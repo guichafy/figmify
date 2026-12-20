@@ -45,6 +45,15 @@ function findNodeInTree(node: FigNode, id: string): FigNode | null {
   return null;
 }
 
+function findParentInTree(node: FigNode, childId: string): FigNode | null {
+  for (const child of node.children) {
+    if (child.id === childId) return node;
+    const found = findParentInTree(child, childId);
+    if (found) return found;
+  }
+  return null;
+}
+
 function findRootFrameForNode(doc: ParsedFigDocument, nodeId: string): FigNode | null {
   for (const page of doc.pages) {
     for (const frame of page.children) {
@@ -770,6 +779,11 @@ export default function App() {
               activeDesignSystem={activeDesignSystem}
               selectedNode={selectedNode}
               isRootFrame={!!selectedNode && selectedNode.id === rootFrame?.id}
+              parentHasAutoLayout={
+                !!selectedNode &&
+                !!rootFrame &&
+                !!findParentInTree(rootFrame, selectedNode.id)?.autoLayout
+              }
               tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
               frameIr={frameIr}
               codeConnect={workspace.codeConnect}

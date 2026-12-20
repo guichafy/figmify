@@ -32,6 +32,7 @@ import type {
 interface DesignEditorPanelProps {
   node: FigNode;
   isRootFrame: boolean;
+  parentHasAutoLayout: boolean;
   activeDesignSystem: DesignSystemProfile | null;
   tokens: DesignToken[];
   onDispatchOps: (
@@ -61,6 +62,7 @@ function isHexColor(val: string): boolean {
 export function DesignEditorPanel({
   node,
   isRootFrame,
+  parentHasAutoLayout,
   activeDesignSystem,
   tokens,
   onDispatchOps,
@@ -213,6 +215,43 @@ export function DesignEditorPanel({
             </label>
           )}
         </div>
+
+        {/* Auto Layout Child Positioning Mode (Figma "Ignore Auto Layout / Absolute Position") */}
+        {parentHasAutoLayout && !isRootFrame && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2 py-1.5">
+            <span className="text-[10px] font-medium text-indigo-200">
+              Pai com Auto Layout
+            </span>
+            <div className="flex rounded-md border border-[var(--ff-border)] bg-[#0f121b] p-0.5">
+              <button
+                type="button"
+                onClick={() =>
+                  patchNode("Posição no fluxo Auto Layout", { layoutPositioning: "AUTO" })
+                }
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  node.layoutPositioning !== "ABSOLUTE"
+                    ? "bg-[#0D99FF] text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Fluxo
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  patchNode("Posição Livre (Absoluta)", { layoutPositioning: "ABSOLUTE" })
+                }
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  node.layoutPositioning === "ABSOLUTE"
+                    ? "bg-amber-500 text-slate-950"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Livre
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-1.5">
           <ScrubNumberField

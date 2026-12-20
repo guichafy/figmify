@@ -20,6 +20,8 @@ pub struct NodePositionDelta {
     pub node_id: String,
     pub x: f64,
     pub y: f64,
+    #[serde(default)]
+    pub absolute: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ pub struct CreateNodeSpec {
     #[serde(default)]
     pub clips_content: Option<bool>,
     #[serde(default)]
+    pub layout_positioning: Option<String>,
+    #[serde(default)]
     pub component_key: Option<String>,
     #[serde(default)]
     pub instance_ref: Option<InstanceRef>,
@@ -76,6 +80,7 @@ pub struct NodePatch {
     pub visible: Option<bool>,
     pub locked: Option<bool>,
     pub clips_content: Option<bool>,
+    pub layout_positioning: Option<String>,
     pub opacity: Option<f64>,
     pub x: Option<f64>,
     pub y: Option<f64>,
@@ -262,20 +267,33 @@ pub fn apply_ops_to_document(
             }
 
             EditorOp::UpdateNode { node_id, patch } => {
+                let parent_has_al = parent_has_auto_layout(doc, node_id);
                 let target = find_node_mut(doc, node_id).ok_or_else(|| {
                     AppError::NotFound(format!("Node '{}' not found", node_id))
                 })?;
                 apply_node_patch(target, patch);
+                // If the user explicitly edited X/Y on a child inside an Auto Layout parent,
+                // switch to ABSOLUTE positioning so taffy does not silently snap it back!
+                if parent_has_al
+                    && patch.layout_positioning.is_none()
+                    && (patch.x.is_some() || patch.y.is_some())
+                {
+                    target.layout_positioning = "ABSOLUTE".into();
+                }
                 outcome.mutated_node_ids.push(node_id.clone());
                 outcome.primary_selected_id = Some(node_id.clone());
             }
 
             EditorOp::MoveNodes { moves } => {
                 for m in moves {
+                    let parent_has_al = parent_has_auto_layout(doc, &m.node_id);
                     if let Some(target) = find_node_mut(doc, &m.node_id) {
                         if !target.locked {
                             target.x = round2(m.x);
                             target.y = round2(m.y);
+                            if m.absolute == Some(true) || (parent_has_al && m.absolute.is_none()) {
+                                target.layout_positioning = "ABSOLUTE".into();
+                            }
                             outcome.mutated_node_ids.push(m.node_id.clone());
                             outcome.primary_selected_id = Some(m.node_id.clone());
                         }
@@ -405,6 +423,7 @@ pub fn apply_ops_to_document(
                     visible: true,
                     locked: false,
                     clips_content: false,
+                    layout_positioning: "AUTO".into(),
                     opacity: 1.0,
                     x: round2(min_x),
                     y: round2(min_y),
@@ -604,6 +623,7 @@ pub fn apply_ops_to_document(
                     visible: true,
                     locked: false,
                     clips_content: false,
+                    layout_positioning: "AUTO".into(),
                     opacity: 1.0,
                     x: 0.0,
                     y: 0.0,
@@ -745,6 +765,7 @@ fn build_ds_component_instance(
         visible: true,
         locked: false,
         clips_content: false,
+        layout_positioning: "AUTO".into(),
         opacity: 1.0,
         x: pad_h,
         y: pad_v,
@@ -805,6 +826,7 @@ fn build_ds_component_instance(
         visible: true,
         locked: false,
         clips_content: true,
+        layout_positioning: "AUTO".into(),
         opacity: 1.0,
         x: round2(x),
         y: round2(y),
@@ -976,6 +998,10 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
         visible: true,
         locked: false,
         clips_content: spec.clips_content.unwrap_or(ntype == "FRAME"),
+        layout_positioning: spec
+            .layout_positioning
+            .clone()
+            .unwrap_or_else(|| "AUTO".into()),
         opacity: 1.0,
         x: round2(spec.x),
         y: round2(spec.y),
@@ -1013,6 +1039,9 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
     }
     if let Some(clips) = patch.clips_content {
         node.clips_content = clips;
+    }
+    if let Some(ref lp) = patch.layout_positioning {
+        node.layout_positioning = lp.clone();
     }
     if let Some(opacity) = patch.opacity {
         node.opacity = opacity.clamp(0.0, 1.0);
@@ -1111,6 +1140,26 @@ pub fn find_node_mut<'a>(doc: &'a mut ParsedFigDocument, node_id: &str) -> Optio
         }
     }
     None
+}
+
+fn parent_has_auto_layout(doc: &ParsedFigDocument, node_id: &str) -> bool {
+    fn walk(parent: &FigNode, target: &str) -> Option<bool> {
+        for child in &parent.children {
+            if child.id == target {
+                return Some(parent.auto_layout.is_some());
+            }
+            if let Some(found) = walk(child, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for page in &doc.pages {
+        if let Some(has_al) = walk(page, node_id) {
+            return has_al;
+        }
+    }
+    false
 }
 
 fn find_node_ref<'a>(doc: &'a ParsedFigDocument, node_id: &str) -> Option<&'a FigNode> {

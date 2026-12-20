@@ -137,6 +137,8 @@ pub struct FigNode {
     pub locked: bool,
     #[serde(default)]
     pub clips_content: bool,
+    #[serde(default = "default_layout_positioning")]
+    pub layout_positioning: String,
     pub opacity: f64,
     pub x: f64,
     pub y: f64,
@@ -155,6 +157,10 @@ pub struct FigNode {
     pub instance_ref: Option<InstanceRef>,
     pub bound_variables: HashMap<String, String>,
     pub children: Vec<FigNode>,
+}
+
+pub fn default_layout_positioning() -> String {
+    "AUTO".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -797,6 +803,7 @@ fn build_document_from_message(
             visible: true,
             locked: false,
             clips_content: false,
+            layout_positioning: "AUTO".into(),
             opacity: 1.0,
             x: 0.0,
             y: 0.0,
@@ -931,6 +938,11 @@ fn reconstruct_node(
         .and_then(|v| v.as_bool())
         .map(|disabled| !disabled)
         .unwrap_or(node_type == "FRAME");
+    let layout_positioning = nc
+        .get("stackPositioning")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "AUTO".to_string());
     let opacity = nc.get("opacity").and_then(|v| v.as_f64()).unwrap_or(1.0);
     let width = nc
         .get("size")
@@ -1232,6 +1244,7 @@ fn reconstruct_node(
         visible,
         locked,
         clips_content,
+        layout_positioning,
         opacity,
         x,
         y,

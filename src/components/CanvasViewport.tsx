@@ -157,6 +157,16 @@ export function CanvasViewport({
   // Direct manipulation 60fps state
   const [optimisticRect, setOptimisticRect] = useState<OptimisticRect | null>(null);
   const [smartGuides, setSmartGuides] = useState<SmartGuideLine[]>([]);
+  const [autoLayoutDrop, setAutoLayoutDrop] = useState<{
+    parentId: string;
+    insertIndex: number;
+    orientation: "horizontal" | "vertical";
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+  const [freePositionModeDrag, setFreePositionModeDrag] = useState(false);
   const [drawDraft, setDrawDraft] = useState<{
     tool: CanvasTool;
     parentId: string;
@@ -181,6 +191,8 @@ export function CanvasViewport({
   const moveDragRef = useRef<{
     nodeId: string;
     parentBounds: NodeBounds | null;
+    parentAutoLayoutMode: string | null;
+    isAbsoluteChild: boolean;
     siblings: NodeBounds[];
     startCanvasX: number;
     startCanvasY: number;
@@ -525,6 +537,8 @@ export function CanvasViewport({
       resizeDragRef.current = null;
       setOptimisticRect(null);
       setSmartGuides([]);
+      setAutoLayoutDrop(null);
+      setFreePositionModeDrag(false);
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -627,15 +641,16 @@ export function CanvasViewport({
       const trail = geometry.pathById.get(deepest.id) ?? [];
       if (trail.length <= 2) return deepest;
 
+      // Never accidentally drill inside an already-selected node (e.g. a Button's inner "Label" text)
+      // on single-click! Keep the selected node active so dragging moves the Button/Container itself.
+      // Use double-click (inline text / drill-in) or Cmd/Ctrl+Click for deep selection, just like Figma.
       if (selectedNodeId) {
+        if (trail.some((n) => n.id === selectedNodeId)) {
+          return geometry.boundsById.get(selectedNodeId) ?? deepest;
+        }
         const selBounds = geometry.boundsById.get(selectedNodeId);
         if (selBounds) {
           const selTrail = geometry.pathById.get(selectedNodeId) ?? [];
-          if (trail.some((n) => n.id === selectedNodeId)) {
-            const idx = trail.findIndex((n) => n.id === selectedNodeId);
-            const nextChild = trail[Math.min(idx + 1, trail.length - 1)];
-            return geometry.boundsById.get(nextChild.id) ?? deepest;
-          }
           const sameParentTarget = trail.find((n) => {
             const nb = geometry.boundsById.get(n.id);
             return nb?.parentId === selBounds.parentId;
@@ -775,6 +790,8 @@ export function CanvasViewport({
       const parentBounds = target.parentId
         ? geometry.boundsById.get(target.parentId) ?? null
         : null;
+      const parentAutoLayoutMode = parentBounds?.node.autoLayout?.mode ?? null;
+      const isAbsoluteChild = target.node.layoutPositioning === "ABSOLUTE";
       const siblings = geometry.orderedNodes.filter(
         (b) => b.parentId === target.parentId && b.id !== target.id
       );
@@ -782,6 +799,8 @@ export function CanvasViewport({
       moveDragRef.current = {
         nodeId: target.id,
         parentBounds,
+        parentAutoLayoutMode,
+        isAbsoluteChild,
         siblings,
         startCanvasX: canvasX,
         startCanvasY: canvasY,
@@ -890,7 +909,7 @@ export function CanvasViewport({
       return;
     }
 
-    // Live drag-to-move with Smart Guides magnetic snap
+    // Live drag-to-move: supports Free Move (with Smart Guides) AND Figma Auto Layout Reorder
     if (moveDragRef.current) {
       const m = moveDragRef.current;
       const dx = canvasX - m.startCanvasX;
@@ -903,8 +922,97 @@ export function CanvasViewport({
       const rawAbsX = m.origAbsX + dx;
       const rawAbsY = m.origAbsY + dy;
 
+      const inAutoLayoutFlow =
+        !!m.parentAutoLayoutMode && !m.isAbsoluteChild && !!m.parentBounds;
+
+      // Inside an Auto Layout parent: dragging along the stack axis reorders siblings with a blue
+      // Figma insertion bar; dragging sideways (>72px off-axis) or holding Shift switches to Free/Absolute move!
+      const isVerticalStack = m.parentAutoLayoutMode === "VERTICAL";
+      const offAxisDist = isVerticalStack ? Math.abs(dx) : Math.abs(dy);
+      const flowSiblings = m.siblings.filter(
+        (s) => s.node.layoutPositioning !== "ABSOLUTE"
+      );
+      const wantAutoLayoutReorder =
+        inAutoLayoutFlow && !e.shiftKey && offAxisDist < 72 && flowSiblings.length > 0;
+
+      if (wantAutoLayoutReorder && m.parentBounds) {
+        setFreePositionModeDrag(false);
+        setSmartGuides([]);
+        setOptimisticRect({
+          nodeId: m.nodeId,
+          localX: Math.round(m.origLocalX + dx),
+          localY: Math.round(m.origLocalY + dy),
+          width: m.width,
+          height: m.height,
+          absX: Math.round(rawAbsX),
+          absY: Math.round(rawAbsY),
+        });
+
+        // Compute insertion slot among parent's flow children (excluding moving node)
+        const orderedFlow = m.parentBounds.node.children
+          .filter(
+            (c) =>
+              c.visible &&
+              c.id !== m.nodeId &&
+              c.layoutPositioning !== "ABSOLUTE"
+          )
+          .map((c) => geometry.boundsById.get(c.id))
+          .filter((b): b is NodeBounds => !!b);
+
+        const cursorCenterX = rawAbsX + m.width / 2;
+        const cursorCenterY = rawAbsY + m.height / 2;
+        let insertIndex = orderedFlow.length;
+        for (let i = 0; i < orderedFlow.length; i++) {
+          const sb = orderedFlow[i];
+          const mid = isVerticalStack ? sb.y + sb.height / 2 : sb.x + sb.width / 2;
+          const cur = isVerticalStack ? cursorCenterY : cursorCenterX;
+          if (cur < mid) {
+            insertIndex = i;
+            break;
+          }
+        }
+
+        const pb = m.parentBounds;
+        if (isVerticalStack) {
+          const lineY =
+            insertIndex === 0
+              ? orderedFlow[0].y - 6
+              : insertIndex >= orderedFlow.length
+                ? orderedFlow[orderedFlow.length - 1].bottom + 6
+                : (orderedFlow[insertIndex - 1].bottom + orderedFlow[insertIndex].y) / 2;
+          setAutoLayoutDrop({
+            parentId: pb.id,
+            insertIndex,
+            orientation: "horizontal",
+            x1: pb.x + 12,
+            y1: lineY,
+            x2: pb.right - 12,
+            y2: lineY,
+          });
+        } else {
+          const lineX =
+            insertIndex === 0
+              ? orderedFlow[0].x - 6
+              : insertIndex >= orderedFlow.length
+                ? orderedFlow[orderedFlow.length - 1].right + 6
+                : (orderedFlow[insertIndex - 1].right + orderedFlow[insertIndex].x) / 2;
+          setAutoLayoutDrop({
+            parentId: pb.id,
+            insertIndex,
+            orientation: "vertical",
+            x1: lineX,
+            y1: pb.y + 8,
+            x2: lineX,
+            y2: pb.bottom - 8,
+          });
+        }
+        return;
+      }
+
+      setAutoLayoutDrop(null);
+      setFreePositionModeDrag(inAutoLayoutFlow);
+
       if (e.metaKey || e.ctrlKey) {
-        // Hold Cmd/Ctrl to bypass snapping just like Figma
         setSmartGuides([]);
         setOptimisticRect({
           nodeId: m.nodeId,
@@ -1058,20 +1166,43 @@ export function CanvasViewport({
       return;
     }
 
-    // Commit Move
+    // Commit Move (either Auto Layout Reorder OR Free / Absolute Move)
     if (moveDragRef.current) {
       const m = moveDragRef.current;
       moveDragRef.current = null;
       const rect = optimisticRect;
+      const alDrop = autoLayoutDrop;
+      const wasInAutoLayout = !!m.parentAutoLayoutMode;
       setOptimisticRect(null);
       setSmartGuides([]);
-      if (m.moved && rect && rect.nodeId === m.nodeId) {
-        await onDispatchOps("Mover camada", [
-          {
-            op: "move_nodes",
-            moves: [{ nodeId: m.nodeId, x: rect.localX, y: rect.localY }],
-          },
-        ]);
+      setAutoLayoutDrop(null);
+      setFreePositionModeDrag(false);
+
+      if (m.moved) {
+        if (alDrop) {
+          await onDispatchOps("Reordenar no Auto Layout", [
+            {
+              op: "reparent_node",
+              nodeId: m.nodeId,
+              newParentId: alDrop.parentId,
+              index: alDrop.insertIndex,
+            },
+          ]);
+        } else if (rect && rect.nodeId === m.nodeId) {
+          await onDispatchOps("Mover camada", [
+            {
+              op: "move_nodes",
+              moves: [
+                {
+                  nodeId: m.nodeId,
+                  x: rect.localX,
+                  y: rect.localY,
+                  absolute: wasInAutoLayout ? true : undefined,
+                },
+              ],
+            },
+          ]);
+        }
       }
     }
   };
@@ -1669,9 +1800,42 @@ export function CanvasViewport({
                   className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shadow-md"
                 >
                   {Math.round(selectedBounds.width)} × {Math.round(selectedBounds.height)}
+                  {selectedBounds.node.layoutPositioning === "ABSOLUTE" || freePositionModeDrag
+                    ? " · Livre"
+                    : ""}
                   {selectedBounds.node.locked ? " 🔒" : ""}
                 </span>
               </div>
+            )}
+
+            {/* Figma Auto Layout Reorder Insertion Bar */}
+            {autoLayoutDrop && (
+              <svg
+                aria-hidden="true"
+                className="absolute inset-0 h-full w-full overflow-visible"
+              >
+                <line
+                  x1={pan.x + autoLayoutDrop.x1 * zoom}
+                  y1={pan.y + autoLayoutDrop.y1 * zoom}
+                  x2={pan.x + autoLayoutDrop.x2 * zoom}
+                  y2={pan.y + autoLayoutDrop.y2 * zoom}
+                  stroke="#0D99FF"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                />
+                <circle
+                  cx={pan.x + autoLayoutDrop.x1 * zoom}
+                  cy={pan.y + autoLayoutDrop.y1 * zoom}
+                  r="4"
+                  fill="#0D99FF"
+                />
+                <circle
+                  cx={pan.x + autoLayoutDrop.x2 * zoom}
+                  cy={pan.y + autoLayoutDrop.y2 * zoom}
+                  r="4"
+                  fill="#0D99FF"
+                />
+              </svg>
             )}
 
             {/* Live Creation Blueprint Box (F, R, O, L, T) */}

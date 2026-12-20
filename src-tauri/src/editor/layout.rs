@@ -101,6 +101,23 @@ pub fn recompute_node_layout(node: &mut FigNode) {
     {
         apply_taffy_results(&tree, node, &node_map);
     }
+
+    // Recompute internal Auto Layout for any children excluded from the parent stack flow
+    // (e.g., ABSOLUTE-positioned DS components like a Button whose own Label is centered via Auto Layout).
+    recompute_skipped_descendants(node);
+}
+
+fn recompute_skipped_descendants(node: &mut FigNode) {
+    for child in &mut node.children {
+        if !child.visible {
+            continue;
+        }
+        if child.layout_positioning == "ABSOLUTE" {
+            recompute_node_layout(child);
+        } else if node.auto_layout.is_some() {
+            recompute_skipped_descendants(child);
+        }
+    }
 }
 
 fn build_taffy_subtree(
@@ -116,7 +133,7 @@ fn build_taffy_subtree(
         node.children
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.visible)
+            .filter(|(_, c)| c.visible && c.layout_positioning != "ABSOLUTE")
             .map(|(idx, child)| {
                 path.push(idx);
                 let cid = build_taffy_subtree(tree, child, node.auto_layout.as_ref(), path, node_map);

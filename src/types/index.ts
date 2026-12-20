@@ -68,6 +68,7 @@ export interface FigNode {
   visible: boolean;
   locked?: boolean;
   clipsContent?: boolean;
+  layoutPositioning?: "AUTO" | "ABSOLUTE" | string;
   opacity: number;
   x: number;
   y: number;
@@ -423,6 +424,7 @@ export interface NodePositionDelta {
   nodeId: string;
   x: number;
   y: number;
+  absolute?: boolean;
 }
 
 export interface CreateNodeSpec {
@@ -440,6 +442,7 @@ export interface CreateNodeSpec {
   autoLayout?: AutoLayout | null;
   text?: TextStyle | null;
   clipsContent?: boolean | null;
+  layoutPositioning?: string | null;
   componentKey?: string | null;
   instanceRef?: InstanceRef | null;
   boundVariables?: Record<string, string> | null;
@@ -461,6 +464,7 @@ export interface NodePatch {
   visible?: boolean;
   locked?: boolean;
   clipsContent?: boolean;
+  layoutPositioning?: string;
   opacity?: number;
   x?: number;
   y?: number;

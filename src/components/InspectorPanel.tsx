@@ -41,6 +41,7 @@ interface InspectorPanelProps {
   activeDesignSystem: DesignSystemProfile | null;
   selectedNode: FigNode | null;
   isRootFrame: boolean;
+  parentHasAutoLayout: boolean;
   tokens: DesignToken[];
   frameIr: DesignIRDocument | null;
   codeConnect: CodeConnectRegistry;
@@ -62,6 +63,7 @@ export function InspectorPanel({
   activeDesignSystem,
   selectedNode,
   isRootFrame,
+  parentHasAutoLayout,
   tokens,
   frameIr,
   codeConnect,
@@ -510,6 +512,7 @@ export function InspectorPanel({
           <DesignEditorPanel
             node={selectedNode}
             isRootFrame={isRootFrame}
+            parentHasAutoLayout={parentHasAutoLayout}
             activeDesignSystem={activeDesignSystem}
             tokens={tokens}
             onDispatchOps={onDispatchOps}

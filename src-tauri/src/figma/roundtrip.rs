@@ -462,6 +462,11 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     obj.insert("visible".into(), Value::Bool(node.visible));
     obj.insert("locked".into(), Value::Bool(node.locked));
     obj.insert("frameMaskDisabled".into(), Value::Bool(!node.clips_content));
+    if node.layout_positioning == "ABSOLUTE"
+        && schema_message_has_field(schema, "NodeChange", "stackPositioning")
+    {
+        obj.insert("stackPositioning".into(), Value::String("ABSOLUTE".into()));
+    }
     obj.insert("opacity".into(), json!(node.opacity));
     obj.insert("size".into(), json!({ "x": node.width, "y": node.height }));
 

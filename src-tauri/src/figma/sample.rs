@@ -296,6 +296,7 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "stackPaddingRight".into(), type_id: -5, is_array: false, value: 36 },
                     KiwiField { name: "stackPaddingBottom".into(), type_id: -5, is_array: false, value: 37 },
                     KiwiField { name: "stackWrap".into(), type_id: -6, is_array: false, value: 38 },
+                    KiwiField { name: "stackPositioning".into(), type_id: -6, is_array: false, value: 39 },
                 ],
             },
             KiwiDefinition {

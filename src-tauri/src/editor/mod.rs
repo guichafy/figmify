@@ -120,6 +120,7 @@ pub fn create_blank_document(
         visible: true,
         locked: false,
         clips_content: true,
+        layout_positioning: "AUTO".into(),
         opacity: 1.0,
         x: 0.0,
         y: 0.0,
@@ -160,6 +161,7 @@ pub fn create_blank_document(
         visible: true,
         locked: false,
         clips_content: false,
+        layout_positioning: "AUTO".into(),
         opacity: 1.0,
         x: 0.0,
         y: 0.0,
@@ -246,6 +248,7 @@ mod tests {
                             auto_layout: None,
                             text: None,
                             clips_content: None,
+                            layout_positioning: None,
                             component_key: None,
                             instance_ref: None,
                             bound_variables: None,
@@ -269,6 +272,7 @@ mod tests {
                             auto_layout: None,
                             text: None,
                             clips_content: None,
+                            layout_positioning: None,
                             component_key: None,
                             instance_ref: None,
                             bound_variables: None,
@@ -324,5 +328,113 @@ mod tests {
         redo_document(&mut doc, &mut history).unwrap();
         assert_eq!(find_node(&doc, &root_frame_id).unwrap().children.len(), 2);
         assert!((find_node(&doc, &root_frame_id).unwrap().children[1].y - 108.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn test_move_button_inside_auto_layout_and_reorder() {
+        use crate::editor::ops::NodePositionDelta;
+
+        let mut doc = create_blank_document("Screen".into(), DocumentRole::Screen, Some("desktop"));
+        let doc_id = doc.id.clone();
+        let mut history = EditorHistoryStore::default();
+        let root_frame_id = doc.pages[0].children[0].id.clone();
+
+        // Enable VERTICAL Auto Layout on root frame and insert two DS buttons
+        let r1 = execute_transaction(
+            &mut doc,
+            &mut history,
+            &TransactionRequest {
+                doc_id: doc_id.clone(),
+                label: "Insert buttons".into(),
+                source: "user".into(),
+                coalesce_key: None,
+                ops: vec![
+                    EditorOp::ToggleAutoLayout {
+                        node_id: root_frame_id.clone(),
+                        enabled: true,
+                        direction: Some("VERTICAL".into()),
+                    },
+                    EditorOp::InsertDsComponent {
+                        parent_id: root_frame_id.clone(),
+                        component_name: "Button".into(),
+                        figma_name: "Button/First".into(),
+                        component_key: None,
+                        x: 0.0,
+                        y: 0.0,
+                        width: Some(160.0),
+                        height: Some(42.0),
+                        primary_hex: Some("#EC7000".into()),
+                        label_text: Some("Primeiro".into()),
+                        token_name: None,
+                    },
+                    EditorOp::InsertDsComponent {
+                        parent_id: root_frame_id.clone(),
+                        component_name: "Button".into(),
+                        figma_name: "Button/Second".into(),
+                        component_key: None,
+                        x: 0.0,
+                        y: 0.0,
+                        width: Some(160.0),
+                        height: Some(42.0),
+                        primary_hex: Some("#EC7000".into()),
+                        label_text: Some("Segundo".into()),
+                        token_name: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        let btn1_id = r1.outcome.created_node_ids[0].clone();
+        let btn2_id = r1.outcome.created_node_ids[1].clone();
+
+        // 1. Reorder btn2 before btn1 in Auto Layout stack
+        execute_transaction(
+            &mut doc,
+            &mut history,
+            &TransactionRequest {
+                doc_id: doc_id.clone(),
+                label: "Reorder".into(),
+                source: "user".into(),
+                coalesce_key: None,
+                ops: vec![EditorOp::ReparentNode {
+                    node_id: btn2_id.clone(),
+                    new_parent_id: root_frame_id.clone(),
+                    index: Some(0),
+                }],
+            },
+        )
+        .unwrap();
+        let frame = find_node(&doc, &root_frame_id).unwrap();
+        assert_eq!(frame.children[0].id, btn2_id);
+        assert!((frame.children[0].y - 16.0).abs() < 0.1);
+
+        // 2. Move btn1 freely to (420, 260) inside the Auto Layout frame -> switches to ABSOLUTE & keeps exact coords!
+        execute_transaction(
+            &mut doc,
+            &mut history,
+            &TransactionRequest {
+                doc_id: doc_id.clone(),
+                label: "Move button freely".into(),
+                source: "user".into(),
+                coalesce_key: None,
+                ops: vec![EditorOp::MoveNodes {
+                    moves: vec![NodePositionDelta {
+                        node_id: btn1_id.clone(),
+                        x: 420.0,
+                        y: 260.0,
+                        absolute: Some(true),
+                    }],
+                }],
+            },
+        )
+        .unwrap();
+        let moved_btn = find_node(&doc, &btn1_id).unwrap();
+        assert_eq!(moved_btn.layout_positioning, "ABSOLUTE");
+        assert!((moved_btn.x - 420.0).abs() < 0.1);
+        assert!((moved_btn.y - 260.0).abs() < 0.1);
+        // Verify internal Label text inside the button STILL stayed centered by button's own Auto Layout!
+        assert_eq!(moved_btn.children.len(), 1);
+        assert!(moved_btn.children[0].y > 0.0);
     }
 }
