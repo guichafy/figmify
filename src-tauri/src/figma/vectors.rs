@@ -142,36 +142,239 @@ pub fn decode_commands_blob(bytes: &[u8]) -> Option<String> {
 }
 
 /// Encode simple path commands into a Figma `commandsBlob` byte vector (used for tests & samples).
+/// Converts `QuadTo` into exact `CubicTo` so emitted blobs strictly use Figma's native
+/// `0=Close, 1=MoveTo, 2=LineTo, 4=CubicTo` opcodes.
 pub fn encode_commands_blob_from_svg_commands(cmds: &[PathCmd]) -> Vec<u8> {
     let mut out = Vec::new();
+    let mut cur = (0.0f32, 0.0f32);
+    let mut sub_start = (0.0f32, 0.0f32);
     for cmd in cmds {
         match *cmd {
-            PathCmd::Close => out.push(0),
+            PathCmd::Close => {
+                out.push(0);
+                cur = sub_start;
+            }
             PathCmd::MoveTo(x, y) => {
                 out.push(1);
                 out.extend_from_slice(&x.to_le_bytes());
                 out.extend_from_slice(&y.to_le_bytes());
+                cur = (x, y);
+                sub_start = (x, y);
             }
             PathCmd::LineTo(x, y) => {
                 out.push(2);
                 out.extend_from_slice(&x.to_le_bytes());
                 out.extend_from_slice(&y.to_le_bytes());
+                cur = (x, y);
             }
             PathCmd::QuadTo(cx, cy, x, y) => {
-                out.push(3);
-                for v in [cx, cy, x, y] {
+                // Exact degree elevation from quadratic Bezier (cur, c, p) to cubic Bezier
+                let c1x = cur.0 + (2.0 / 3.0) * (cx - cur.0);
+                let c1y = cur.1 + (2.0 / 3.0) * (cy - cur.1);
+                let c2x = x + (2.0 / 3.0) * (cx - x);
+                let c2y = y + (2.0 / 3.0) * (cy - y);
+                out.push(4);
+                for v in [c1x, c1y, c2x, c2y, x, y] {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
+                cur = (x, y);
             }
             PathCmd::CubicTo(c1x, c1y, c2x, c2y, x, y) => {
                 out.push(4);
                 for v in [c1x, c1y, c2x, c2y, x, y] {
                     out.extend_from_slice(&v.to_le_bytes());
                 }
+                cur = (x, y);
             }
         }
     }
     out
+}
+
+/// Encode a `VectorNetwork` into Figma's native binary `vectorNetworkBlob` format
+/// (exact inverse of `decode_vector_network_blob`).
+pub fn encode_vector_network_blob(net: &VectorNetwork) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(
+        12 + net.vertices.len() * 12 + net.segments.len() * 28 + net.regions.len() * 24,
+    );
+    bytes.extend_from_slice(&(net.vertices.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(net.segments.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(net.regions.len() as u32).to_le_bytes());
+
+    for v in &net.vertices {
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // styleID = 0
+        bytes.extend_from_slice(&(v.x as f32).to_le_bytes());
+        bytes.extend_from_slice(&(v.y as f32).to_le_bytes());
+    }
+
+    for s in &net.segments {
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // styleID = 0
+        bytes.extend_from_slice(&(s.start as u32).to_le_bytes());
+        bytes.extend_from_slice(&(s.tangent_start_x as f32).to_le_bytes());
+        bytes.extend_from_slice(&(s.tangent_start_y as f32).to_le_bytes());
+        bytes.extend_from_slice(&(s.end as u32).to_le_bytes());
+        bytes.extend_from_slice(&(s.tangent_end_x as f32).to_le_bytes());
+        bytes.extend_from_slice(&(s.tangent_end_y as f32).to_le_bytes());
+    }
+
+    for r in &net.regions {
+        let rule_bit: u32 = if r.winding_rule.eq_ignore_ascii_case("evenodd")
+            || r.winding_rule.eq_ignore_ascii_case("odd")
+        {
+            1
+        } else {
+            0
+        };
+        bytes.extend_from_slice(&rule_bit.to_le_bytes());
+        bytes.extend_from_slice(&(r.loops.len() as u32).to_le_bytes());
+        for lp in &r.loops {
+            bytes.extend_from_slice(&(lp.len() as u32).to_le_bytes());
+            for &seg_idx in lp {
+                bytes.extend_from_slice(&(seg_idx as u32).to_le_bytes());
+            }
+        }
+    }
+
+    bytes
+}
+
+/// Convert a sequence of `PathCmd`s into an editable Figma `VectorNetwork` (with closed regions
+/// when `fill_closed == true`, or open stroked segments when `fill_closed == false`).
+pub fn commands_to_vector_network(
+    cmds: &[PathCmd],
+    winding_rule: &str,
+    fill_closed: bool,
+) -> VectorNetwork {
+    let mut vertices: Vec<VectorVertex> = Vec::new();
+    let mut segments: Vec<VectorSegment> = Vec::new();
+    let mut closed_loops: Vec<Vec<usize>> = Vec::new();
+
+    let find_or_add_vertex = |verts: &mut Vec<VectorVertex>, x: f64, y: f64| -> usize {
+        if let Some(idx) = verts
+            .iter()
+            .position(|v| (v.x - x).abs() < 1e-3 && (v.y - y).abs() < 1e-3)
+        {
+            return idx;
+        }
+        let idx = verts.len();
+        verts.push(VectorVertex {
+            x,
+            y,
+            stroke_cap: None,
+            stroke_join: None,
+            corner_radius: 0.0,
+        });
+        idx
+    };
+
+    let mut cur_v: Option<usize> = None;
+    let mut sub_start_v: Option<usize> = None;
+    let mut cur_loop: Vec<usize> = Vec::new();
+
+    for cmd in cmds {
+        match *cmd {
+            PathCmd::MoveTo(x, y) => {
+                cur_loop.clear();
+                let vi = find_or_add_vertex(&mut vertices, x as f64, y as f64);
+                cur_v = Some(vi);
+                sub_start_v = Some(vi);
+            }
+            PathCmd::LineTo(x, y) => {
+                if let Some(from) = cur_v {
+                    let to = find_or_add_vertex(&mut vertices, x as f64, y as f64);
+                    if to != from {
+                        let seg_idx = segments.len();
+                        segments.push(VectorSegment {
+                            start: from,
+                            end: to,
+                            tangent_start_x: 0.0,
+                            tangent_start_y: 0.0,
+                            tangent_end_x: 0.0,
+                            tangent_end_y: 0.0,
+                        });
+                        cur_loop.push(seg_idx);
+                        cur_v = Some(to);
+                    }
+                }
+            }
+            PathCmd::QuadTo(cx, cy, x, y) => {
+                if let Some(from) = cur_v {
+                    let p0 = (vertices[from].x, vertices[from].y);
+                    let q = (cx as f64, cy as f64);
+                    let p = (x as f64, y as f64);
+                    let c1x = p0.0 + (2.0 / 3.0) * (q.0 - p0.0);
+                    let c1y = p0.1 + (2.0 / 3.0) * (q.1 - p0.1);
+                    let c2x = p.0 + (2.0 / 3.0) * (q.0 - p.0);
+                    let c2y = p.1 + (2.0 / 3.0) * (q.1 - p.1);
+                    let to = find_or_add_vertex(&mut vertices, p.0, p.1);
+                    let seg_idx = segments.len();
+                    segments.push(VectorSegment {
+                        start: from,
+                        end: to,
+                        tangent_start_x: c1x - p0.0,
+                        tangent_start_y: c1y - p0.1,
+                        tangent_end_x: c2x - p.0,
+                        tangent_end_y: c2y - p.1,
+                    });
+                    cur_loop.push(seg_idx);
+                    cur_v = Some(to);
+                }
+            }
+            PathCmd::CubicTo(c1x, c1y, c2x, c2y, x, y) => {
+                if let Some(from) = cur_v {
+                    let p0 = (vertices[from].x, vertices[from].y);
+                    let p = (x as f64, y as f64);
+                    let to = find_or_add_vertex(&mut vertices, p.0, p.1);
+                    let seg_idx = segments.len();
+                    segments.push(VectorSegment {
+                        start: from,
+                        end: to,
+                        tangent_start_x: c1x as f64 - p0.0,
+                        tangent_start_y: c1y as f64 - p0.1,
+                        tangent_end_x: c2x as f64 - p.0,
+                        tangent_end_y: c2y as f64 - p.1,
+                    });
+                    cur_loop.push(seg_idx);
+                    cur_v = Some(to);
+                }
+            }
+            PathCmd::Close => {
+                if let (Some(from), Some(start)) = (cur_v, sub_start_v) {
+                    if from != start {
+                        let seg_idx = segments.len();
+                        segments.push(VectorSegment {
+                            start: from,
+                            end: start,
+                            tangent_start_x: 0.0,
+                            tangent_start_y: 0.0,
+                            tangent_end_x: 0.0,
+                            tangent_end_y: 0.0,
+                        });
+                        cur_loop.push(seg_idx);
+                    }
+                    if !cur_loop.is_empty() {
+                        closed_loops.push(std::mem::take(&mut cur_loop));
+                    }
+                    cur_v = Some(start);
+                }
+            }
+        }
+    }
+
+    let regions = if fill_closed && !closed_loops.is_empty() {
+        vec![VectorRegion {
+            winding_rule: winding_rule.to_string(),
+            loops: closed_loops,
+        }]
+    } else {
+        Vec::new()
+    };
+
+    VectorNetwork {
+        vertices,
+        segments,
+        regions,
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -470,5 +673,30 @@ mod tests {
         let paths = vector_network_to_svg_paths(&net);
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].data, "M 12 0 L 24 24 L 0 24 L 12 0 Z");
+
+        // Verify encode_vector_network_blob round-trips cleanly
+        let re_encoded = encode_vector_network_blob(&net);
+        assert_eq!(re_encoded, bytes);
+
+        // Verify QuadTo elevation produces pure CubicTo (opcode 4, zero opcode 3)
+        let sparkle_cmds = vec![
+            PathCmd::MoveTo(12.0, 1.5),
+            PathCmd::QuadTo(13.5, 10.5, 22.5, 12.0),
+            PathCmd::QuadTo(13.5, 13.5, 12.0, 22.5),
+            PathCmd::QuadTo(10.5, 13.5, 1.5, 12.0),
+            PathCmd::QuadTo(10.5, 10.5, 12.0, 1.5),
+            PathCmd::Close,
+        ];
+        let cmd_blob = encode_commands_blob_from_svg_commands(&sparkle_cmds);
+        let svg_str = decode_commands_blob(&cmd_blob).unwrap();
+        assert!(!svg_str.contains("Q "), "QuadTo must elevate to CubicTo: {}", svg_str);
+        assert!(svg_str.contains("C "), "Expected CubicTo commands: {}", svg_str);
+
+        let sparkle_net = commands_to_vector_network(&sparkle_cmds, "nonzero", true);
+        let net_blob = encode_vector_network_blob(&sparkle_net);
+        let decoded_sparkle = decode_vector_network_blob(&net_blob).unwrap();
+        assert_eq!(decoded_sparkle.vertices.len(), 4);
+        assert_eq!(decoded_sparkle.segments.len(), 4);
+        assert_eq!(decoded_sparkle.regions.len(), 1);
     }
 }

@@ -318,7 +318,8 @@ pub fn save_document_to_fig_file_with_thumbnail(
 ) -> AppResult<SaveFigResult> {
     let thumb_bytes = thumbnail_png_base64
         .filter(|s| !s.trim().is_empty())
-        .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok());
+        .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok())
+        .filter(|raw| raw.len() >= 24 && &raw[0..8] == b"\x89PNG\r\n\x1a\n");
     let bytes = serialize_document_to_fig_bytes_with_thumbnail(
         doc,
         archive,
@@ -494,7 +495,9 @@ fn encode_kiwi_canvas_payload(
 
     let bin_msg = encode_message(schema, root_name, message)?;
     let chunk1 = if use_zstd_for_data {
-        zstd::stream::encode_all(Cursor::new(&bin_msg), 3)?
+        // Use single-shot `zstd::bulk::compress` so the Zstd frame header ALWAYS includes
+        // Single_Segment_flag + exact Frame_Content_Size (matching Figma Desktop's `ZSTD_compress`).
+        zstd::bulk::compress(&bin_msg, 3)?
     } else {
         let mut msg_deflate = DeflateEncoder::new(Vec::new(), Compression::default());
         msg_deflate.write_all(&bin_msg)?;
@@ -687,8 +690,18 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         return;
     };
 
+    let curr_type = obj
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
     obj.insert("name".into(), Value::String(node.name.clone()));
     obj.insert("visible".into(), Value::Bool(node.visible));
+    if curr_type == "CANVAS" || curr_type == "DOCUMENT" {
+        return;
+    }
+
     obj.insert("locked".into(), Value::Bool(node.locked));
     obj.insert("frameMaskDisabled".into(), Value::Bool(!node.clips_content));
     if node.layout_positioning == "ABSOLUTE"
@@ -711,14 +724,35 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     tf.insert("m12".into(), json!(node.y));
     obj.insert("transform".into(), Value::Object(tf));
 
-    obj.insert("cornerRadius".into(), json!(node.corner_radius));
+    if matches!(
+        curr_type.as_str(),
+        "FRAME" | "RECTANGLE" | "ROUNDED_RECTANGLE" | "SYMBOL" | "INSTANCE" | "COMPONENT"
+    ) {
+        obj.insert("cornerRadius".into(), json!(node.corner_radius));
+    } else {
+        obj.remove("cornerRadius");
+    }
+    if curr_type == "ELLIPSE" && schema_message_has_field(schema, "NodeChange", "arcData") {
+        obj.entry("arcData").or_insert_with(|| {
+            json!({
+                "startingAngle": 0.0,
+                "endingAngle": 6.2831855,
+                "innerRadius": 0.0
+            })
+        });
+    }
     obj.insert("strokeWeight".into(), json!(node.stroke_weight));
-    if node.stroke_weight > 0.0
-        && schema_message_has_field(schema, "NodeChange", "strokeAlign")
+    if schema_message_has_field(schema, "NodeChange", "strokeAlign")
         && schema_enum_supports(schema, "StrokeAlign", "INSIDE")
         && !obj.contains_key("strokeAlign")
     {
         obj.insert("strokeAlign".into(), Value::String("INSIDE".into()));
+    }
+    if schema_message_has_field(schema, "NodeChange", "strokeJoin")
+        && schema_enum_supports(schema, "StrokeJoin", "MITER")
+        && !obj.contains_key("strokeJoin")
+    {
+        obj.insert("strokeJoin".into(), Value::String("MITER".into()));
     }
 
     // Persist fill/stroke token bindings inside real Figma's official `pluginData`
@@ -790,10 +824,35 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         td.insert("characters".into(), Value::String(ts.characters.clone()));
         let line_count = ts.characters.split('\n').count().max(1);
         let lines: Vec<Value> = (0..line_count)
-            .map(|_| json!({ "lineType": "PLAIN", "indentationLevel": 0 }))
+            .map(|_| {
+                json!({
+                    "lineType": "PLAIN",
+                    "styleId": 0,
+                    "indentationLevel": 0,
+                    "sourceDirectionality": "AUTO",
+                    "directionality": "LTR",
+                    "directionalityIntent": "IMPLICIT",
+                    "downgradeStyleId": 0,
+                    "consistencyStyleId": 0,
+                    "listStartOffset": 0,
+                    "isFirstLineOfList": false
+                })
+            })
             .collect();
         td.insert("lines".into(), Value::Array(lines));
         obj.insert("textData".into(), Value::Object(td));
+        if schema_message_has_field(schema, "NodeChange", "letterSpacing") {
+            obj.entry("letterSpacing")
+                .or_insert_with(|| json!({ "value": 0.0, "units": "PERCENT" }));
+        }
+        if schema_enum_supports(schema, "TextCase", "ORIGINAL") {
+            obj.entry("textCase")
+                .or_insert_with(|| Value::String("ORIGINAL".into()));
+        }
+        if schema_enum_supports(schema, "TextDecoration", "NONE") {
+            obj.entry("textDecoration")
+                .or_insert_with(|| Value::String("NONE".into()));
+        }
         obj.insert(
             "fontName".into(),
             json!({
@@ -985,6 +1044,13 @@ fn paints_to_kiwi(paints: &[Paint], schema: &KiwiSchema) -> Value {
                         }),
                     );
                 }
+            } else if ptype.starts_with("GRADIENT_")
+                && schema_message_has_field(schema, "Paint", "transform")
+            {
+                obj.insert(
+                    "transform".into(),
+                    json!({ "m00": 1.0, "m01": 0.0, "m02": 0.0, "m10": 0.0, "m11": 1.0, "m12": 0.0 }),
+                );
             }
             if let Some(ref ih) = p.image_hash {
                 if schema_message_has_field(schema, "Paint", "image") {
@@ -993,7 +1059,22 @@ fn paints_to_kiwi(paints: &[Paint], schema: &KiwiSchema) -> Value {
                     } else {
                         ih.clone()
                     };
-                    obj.insert("image".into(), json!({ "hash": hash_val, "name": "" }));
+                    obj.insert("image".into(), json!({ "hash": hash_val, "name": ih }));
+                }
+                if schema_message_has_field(schema, "Paint", "transform") && !obj.contains_key("transform") {
+                    obj.insert(
+                        "transform".into(),
+                        json!({ "m00": 1.0, "m01": 0.0, "m02": 0.0, "m10": 0.0, "m11": 1.0, "m12": 0.0 }),
+                    );
+                }
+                if schema_message_has_field(schema, "Paint", "scale") {
+                    obj.entry("scale").or_insert(json!(1.0));
+                }
+                if schema_message_has_field(schema, "Paint", "originalImageWidth") {
+                    obj.entry("originalImageWidth").or_insert(json!(80));
+                }
+                if schema_message_has_field(schema, "Paint", "originalImageHeight") {
+                    obj.entry("originalImageHeight").or_insert(json!(80));
                 }
             }
             if let Some(ref sm) = p.image_scale_mode {
@@ -1179,13 +1260,22 @@ mod tests {
                         "{}: Chunk 0 must match authentic Figma v101 schema verbatim",
                         label
                     );
-                    // Chunk 1 must be valid Zstandard
+                    // Chunk 1 must be valid single-shot Zstandard WITH Frame_Content_Size
+                    // (required by Figma Desktop's `ZSTD_getFrameContentSize()` importer!)
                     let c1_off = 16 + c0_len + 4;
                     assert_eq!(
                         &buf[c1_off..c1_off + 4],
                         &[0x28, 0xB5, 0x2F, 0xFD],
                         "{}: Chunk 1 must be zstd",
                         label
+                    );
+                    let fhd = buf[c1_off + 4];
+                    let has_fcs = (fhd & 0x20) != 0 || (fhd >> 6) != 0;
+                    assert!(
+                        has_fcs,
+                        "{}: Chunk 1 zstd Frame_Header_Descriptor {:#x} missing Frame_Content_Size!",
+                        label,
+                        fhd
                     );
                 } else if name == "meta.json" {
                     has_meta = true;
@@ -1279,6 +1369,28 @@ mod tests {
                     let sid = guid_value_to_string(&nc["symbolData"]["symbolID"]).unwrap();
                     assert!(local_syms.contains(&sid), "{}: dangling INSTANCE symbolID {}", label, sid);
                 }
+                if nc["type"] == "ELLIPSE" {
+                    assert!(
+                        nc.get("cornerRadius").is_none(),
+                        "{}: ELLIPSE should not emit cornerRadius",
+                        label
+                    );
+                    assert!(
+                        nc.get("arcData").is_some(),
+                        "{}: ELLIPSE must include arcData",
+                        label
+                    );
+                }
+                if nc["type"] == "VECTOR" {
+                    assert!(
+                        nc.get("vectorData")
+                            .and_then(|vd| vd.get("vectorNetworkBlob"))
+                            .is_some(),
+                        "{}: VECTOR '{}' must include vectorData.vectorNetworkBlob",
+                        label,
+                        nc["name"]
+                    );
+                }
                 if nc["type"] == "VARIABLE" || nc["type"] == "VARIABLE_SET" {
                     // Must live inside Internal Only Canvas, NEVER directly under DOCUMENT (0:0)
                     let pid = guid_value_to_string(&nc["parentIndex"]["guid"]).unwrap();
@@ -1310,5 +1422,30 @@ mod tests {
             extra_btn.component_key.as_deref(),
             Some("bl:btn:primary-md")
         );
+
+        // Verify exact WorkspaceState -> save_document_to_fig_file path for default LaranjaPayApp.fig
+        let ws = crate::workspace::WorkspaceState::initialize_with_showcase("laranjapay");
+        let default_app = ws
+            .documents
+            .iter()
+            .find(|d| d.role == DocumentRole::Screen)
+            .expect("default LaranjaPayApp screen document must exist");
+        let default_arch = ws.raw_archives.get(&default_app.id);
+        let ws_saved = serialize_document_to_fig_bytes_with_thumbnail(
+            default_app,
+            default_arch,
+            &HashSet::new(),
+            &HashSet::new(),
+            None,
+        )
+        .unwrap();
+        let (ws_reparsed, _) = parse_fig_bytes_with_archive(
+            &ws_saved,
+            None,
+            "LaranjaPayApp.fig".into(),
+            DocumentRole::Screen,
+        )
+        .unwrap();
+        assert_eq!(ws_reparsed.pages.len(), 3);
     }
 }

@@ -65,8 +65,10 @@ pub fn package_fig_zip_rich(
     // Chunk 0: Exact Figma v101 raw-DEFLATE binary Kiwi schema verbatim
     let schema_deflated = FIGMA_SCHEMA_V101_DEFLATED;
 
-    // Chunk 1: Zstandard compressed Message payload (exact Figma v101 native format)
-    let msg_zstd = zstd::stream::encode_all(Cursor::new(&bin_msg), 3)?;
+    // Chunk 1: Single-shot Zstandard compressed Message payload WITH Frame_Content_Size
+    // (`zstd::bulk::compress` writes Single_Segment_flag + exact content size just like Figma Desktop;
+    // streaming `encode_all` omits content size and fails `ZSTD_getFrameContentSize()` on import!)
+    let msg_zstd = zstd::bulk::compress(&bin_msg, 3)?;
 
     let mut canvas = Vec::with_capacity(20 + schema_deflated.len() + msg_zstd.len());
     canvas.extend_from_slice(b"fig-kiwi");

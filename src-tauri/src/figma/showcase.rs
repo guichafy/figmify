@@ -21,7 +21,10 @@
 use crate::error::AppResult;
 use crate::figma::compat::generate_laranja_avatar_png;
 use crate::figma::sample::package_fig_zip_rich;
-use crate::figma::vectors::{encode_commands_blob_from_svg_commands, PathCmd};
+use crate::figma::vectors::{
+    commands_to_vector_network, encode_commands_blob_from_svg_commands, encode_vector_network_blob,
+    PathCmd,
+};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -122,16 +125,16 @@ fn inner_shadow(ox: f64, oy: f64, radius: f64, hex: &str, alpha: f64) -> Value {
     })
 }
 
-/// Build the 6 reusable binary `commandsBlob` vector icon blobs (indices 0..5).
-/// 0: PixDiamond, 1: ShieldCheck, 2: ArrowUpRight, 3: CreditCard, 4: Sparkle, 5: ChartBarWave
+/// Build the 12 reusable binary vector blobs:
+/// - Indices 0..5: `commandsBlob` (0=PixDiamond, 1=ShieldCheck, 2=ArrowUpRight, 3=CreditCard, 4=Sparkle, 5=ChartBarWave)
+/// - Indices 6..11: matching native `vectorNetworkBlob` (`VectorData`) for real Figma Desktop editability!
 fn build_icon_blobs() -> Value {
-    let b64 = |cmds: &[PathCmd]| -> Value {
-        let raw = encode_commands_blob_from_svg_commands(cmds);
+    let b64_bytes = |raw: Vec<u8>| -> Value {
         json!({ "bytes": base64::engine::general_purpose::STANDARD.encode(raw) })
     };
 
-    // 0: Pix Diamond (24x24)
-    let pix_diamond = b64(&[
+    // 0: Pix Diamond (24x24, evenodd filled)
+    let pix_cmds = vec![
         PathCmd::MoveTo(12.0, 2.0),
         PathCmd::LineTo(22.0, 12.0),
         PathCmd::LineTo(12.0, 22.0),
@@ -142,10 +145,10 @@ fn build_icon_blobs() -> Value {
         PathCmd::LineTo(12.0, 17.0),
         PathCmd::LineTo(7.0, 12.0),
         PathCmd::Close,
-    ]);
+    ];
 
-    // 1: Shield (24x24)
-    let shield = b64(&[
+    // 1: Shield (24x24, filled)
+    let shield_cmds = vec![
         PathCmd::MoveTo(12.0, 2.0),
         PathCmd::LineTo(20.0, 5.5),
         PathCmd::LineTo(20.0, 11.5),
@@ -153,19 +156,19 @@ fn build_icon_blobs() -> Value {
         PathCmd::CubicTo(7.6, 20.5, 4.0, 16.8, 4.0, 11.5),
         PathCmd::LineTo(4.0, 5.5),
         PathCmd::Close,
-    ]);
+    ];
 
-    // 2: ArrowUpRight (24x24)
-    let arrow = b64(&[
+    // 2: ArrowUpRight (24x24, open stroke)
+    let arrow_cmds = vec![
         PathCmd::MoveTo(7.0, 17.0),
         PathCmd::LineTo(17.0, 7.0),
         PathCmd::MoveTo(9.0, 7.0),
         PathCmd::LineTo(17.0, 7.0),
         PathCmd::LineTo(17.0, 15.0),
-    ]);
+    ];
 
-    // 3: Credit Card (24x24)
-    let card = b64(&[
+    // 3: Credit Card (24x24, open wireframe stroke)
+    let card_cmds = vec![
         PathCmd::MoveTo(3.0, 6.0),
         PathCmd::LineTo(21.0, 6.0),
         PathCmd::LineTo(21.0, 18.0),
@@ -173,27 +176,46 @@ fn build_icon_blobs() -> Value {
         PathCmd::Close,
         PathCmd::MoveTo(3.0, 10.0),
         PathCmd::LineTo(21.0, 10.0),
-    ]);
+    ];
 
-    // 4: 4-Point Sparkle Star (24x24)
-    let sparkle = b64(&[
+    // 4: 4-Point Sparkle Star (24x24, filled — elevated to pure Figma CubicTo!)
+    let sparkle_cmds = vec![
         PathCmd::MoveTo(12.0, 1.5),
         PathCmd::QuadTo(13.5, 10.5, 22.5, 12.0),
         PathCmd::QuadTo(13.5, 13.5, 12.0, 22.5),
         PathCmd::QuadTo(10.5, 13.5, 1.5, 12.0),
         PathCmd::QuadTo(10.5, 10.5, 12.0, 1.5),
         PathCmd::Close,
-    ]);
+    ];
 
-    // 5: Wave Line for Analytics Chart (240x80)
-    let chart_wave = b64(&[
+    // 5: Wave Line for Analytics Chart (240x80, open cubic stroke)
+    let chart_wave_cmds = vec![
         PathCmd::MoveTo(0.0, 62.0),
         PathCmd::CubicTo(40.0, 58.0, 55.0, 24.0, 95.0, 34.0),
         PathCmd::CubicTo(135.0, 44.0, 160.0, 12.0, 200.0, 18.0),
         PathCmd::CubicTo(220.0, 21.0, 232.0, 8.0, 240.0, 6.0),
-    ]);
+    ];
 
-    json!([pix_diamond, shield, arrow, card, sparkle, chart_wave])
+    let specs: [(&[PathCmd], &str, bool); 6] = [
+        (&pix_cmds, "evenodd", true),
+        (&shield_cmds, "nonzero", true),
+        (&arrow_cmds, "nonzero", false),
+        (&card_cmds, "nonzero", false),
+        (&sparkle_cmds, "nonzero", true),
+        (&chart_wave_cmds, "nonzero", false),
+    ];
+
+    let mut blobs_vec: Vec<Value> = Vec::with_capacity(12);
+    // 0..5: commandsBlob (all QuadTo automatically elevated to CubicTo)
+    for (cmds, _, _) in &specs {
+        blobs_vec.push(b64_bytes(encode_commands_blob_from_svg_commands(cmds)));
+    }
+    // 6..11: authentic Figma vectorNetworkBlob
+    for (cmds, rule, fill_closed) in &specs {
+        let net = commands_to_vector_network(cmds, rule, *fill_closed);
+        blobs_vec.push(b64_bytes(encode_vector_network_blob(&net)));
+    }
+    Value::Array(blobs_vec)
 }
 
 fn make_multi_mode_var(
@@ -516,13 +538,17 @@ pub fn generate_showcase_ds_fig() -> AppResult<Vec<u8>> {
             "type": "VECTOR", "name": iname,
             "visible": true, "opacity": 1.0,
             "size": { "x": 24.0, "y": 24.0 }, "transform": mat(54.0, 28.0),
-            "fillPaints": [solid(col, 1.0, None)],
+            "vectorData": {
+                "vectorNetworkBlob": blob_idx + 6,
+                "normalizedSize": { "x": 24.0, "y": 24.0 }
+            },
+            "fillPaints": if *is_stroke { json!([]) } else { json!([solid(col, 1.0, None)]) },
             "strokePaints": if *is_stroke { json!([solid(col, 1.0, None)]) } else { json!([]) },
-            "strokeWeight": if *is_stroke { 2.0 } else { 0.0 }
+            "strokeWeight": if *is_stroke { 2.0 } else { 0.0 },
+            "strokeCap": "ROUND",
+            "strokeJoin": "ROUND"
         });
-        if *is_stroke {
-            vec_node["strokeGeometry"] = json!([{ "windingRule": "NONZERO", "commandsBlob": blob_idx }]);
-        } else {
+        if !*is_stroke {
             vec_node["fillGeometry"] = json!([{ "windingRule": "ODD", "commandsBlob": blob_idx }]);
         }
         nodes.push(vec_node);
@@ -585,18 +611,18 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
     let blobs = build_icon_blobs();
     let (avatar_png, avatar_hex, avatar_b64) = generate_laranja_avatar_png();
     let mut nodes: Vec<Value> = vec![
-        json!({ "guid": { "sessionID": 0, "localID": 0 }, "type": "DOCUMENT", "name": "LaranjaPay SuperApp", "visible": true }),
-        // 3 Pages
-        json!({ "guid": { "sessionID": 20, "localID": 1 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!000" }, "type": "CANVAS", "name": "Mobile App (390×844)", "visible": true }),
-        json!({ "guid": { "sessionID": 20, "localID": 2 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!001" }, "type": "CANVAS", "name": "Desktop Dashboard (1280×820)", "visible": true }),
-        json!({ "guid": { "sessionID": 20, "localID": 3 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!002" }, "type": "CANVAS", "name": "Freeform Playground (Livre)", "visible": true }),
+        json!({ "guid": { "sessionID": 0, "localID": 0 }, "type": "DOCUMENT", "name": "Document", "visible": true }),
+        // 3 Pages using Figma's canonical 0:1 primary page GUID (0:2 is reserved for Internal Only Canvas)
+        json!({ "guid": { "sessionID": 0, "localID": 1 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!000" }, "type": "CANVAS", "name": "Mobile App (390×844)", "visible": true }),
+        json!({ "guid": { "sessionID": 0, "localID": 3 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!001" }, "type": "CANVAS", "name": "Desktop Dashboard (1280×820)", "visible": true }),
+        json!({ "guid": { "sessionID": 0, "localID": 4 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!002" }, "type": "CANVAS", "name": "Freeform Playground (Livre)", "visible": true }),
 
         // =====================================================================
         // SCREEN 1 (Page 1): Mobile Home / Conta Digital (390×844)
         // =====================================================================
         json!({
             "guid": { "sessionID": 20, "localID": 100 },
-            "parentIndex": { "guid": { "sessionID": 20, "localID": 1 }, "position": "!000" },
+            "parentIndex": { "guid": { "sessionID": 0, "localID": 1 }, "position": "!000" },
             "type": "FRAME", "name": "Home / Conta Digital",
             "visible": true, "opacity": 1.0,
             "size": { "x": 390.0, "y": 844.0 }, "transform": mat(0.0, 0.0),
@@ -639,10 +665,9 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "type": "ELLIPSE", "name": "UserAvatar",
             "visible": true, "opacity": 1.0,
             "size": { "x": 38.0, "y": 38.0 }, "transform": mat(0.0, 1.0),
-            "cornerRadius": 999.0,
             "fillPaints": [{
                 "type": "IMAGE", "visible": true, "opacity": 1.0,
-                "image": { "hash": avatar_b64, "name": "laranja_avatar" },
+                "image": { "hash": avatar_b64, "name": avatar_hex },
                 "imageScaleMode": "FILL"
             }]
         }),
@@ -763,6 +788,10 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "type": "VECTOR", "name": "Icon/Sparkle",
             "visible": true, "opacity": 0.95,
             "size": { "x": 24.0, "y": 24.0 }, "transform": mat_rot(304.0, 22.0, 15.0),
+            "vectorData": {
+                "vectorNetworkBlob": 10,
+                "normalizedSize": { "x": 24.0, "y": 24.0 }
+            },
             "fillPaints": [solid("#FFF7ED", 1.0, None)],
             "fillGeometry": [{ "windingRule": "NONZERO", "commandsBlob": 4 }]
         }),
@@ -814,13 +843,17 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "type": "VECTOR", "name": format!("Icon/{}", label),
             "visible": true, "opacity": 1.0,
             "size": { "x": 24.0, "y": 24.0 }, "transform": mat(27.0, 14.0),
-            "fillPaints": [solid(col, 1.0, None)],
+            "vectorData": {
+                "vectorNetworkBlob": blob_idx + 6,
+                "normalizedSize": { "x": 24.0, "y": 24.0 }
+            },
+            "fillPaints": if *is_stroke { json!([]) } else { json!([solid(col, 1.0, None)]) },
             "strokePaints": if *is_stroke { json!([solid(col, 1.0, None)]) } else { json!([]) },
-            "strokeWeight": if *is_stroke { 2.0 } else { 0.0 }
+            "strokeWeight": if *is_stroke { 2.0 } else { 0.0 },
+            "strokeCap": "ROUND",
+            "strokeJoin": "ROUND"
         });
-        if *is_stroke {
-            vnode["strokeGeometry"] = json!([{ "windingRule": "NONZERO", "commandsBlob": blob_idx }]);
-        } else {
+        if !*is_stroke {
             vnode["fillGeometry"] = json!([{ "windingRule": "ODD", "commandsBlob": blob_idx }]);
         }
         nodes.push(vnode);
@@ -1014,7 +1047,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
     // =====================================================================
     nodes.push(json!({
         "guid": { "sessionID": 20, "localID": 200 },
-        "parentIndex": { "guid": { "sessionID": 20, "localID": 1 }, "position": "!001" },
+        "parentIndex": { "guid": { "sessionID": 0, "localID": 1 }, "position": "!001" },
         "type": "FRAME", "name": "Fluxo Pix / Transferência",
         "visible": true, "opacity": 1.0,
         "size": { "x": 390.0, "y": 844.0 }, "transform": mat(440.0, 0.0),
@@ -1180,7 +1213,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
     // =====================================================================
     nodes.push(json!({
         "guid": { "sessionID": 20, "localID": 300 },
-        "parentIndex": { "guid": { "sessionID": 20, "localID": 2 }, "position": "!000" },
+        "parentIndex": { "guid": { "sessionID": 0, "localID": 3 }, "position": "!000" },
         "type": "FRAME", "name": "Internet Banking / Visão Executiva",
         "visible": true, "opacity": 1.0,
         "size": { "x": 1280.0, "y": 820.0 }, "transform": mat(0.0, 0.0),
@@ -1225,6 +1258,10 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
         "type": "VECTOR", "name": "BrandMark",
         "visible": true, "opacity": 1.0,
         "size": { "x": 24.0, "y": 24.0 }, "transform": mat(0.0, 6.0),
+        "vectorData": {
+            "vectorNetworkBlob": 6,
+            "normalizedSize": { "x": 24.0, "y": 24.0 }
+        },
         "fillPaints": [solid("#EC7000", 1.0, Some("color/brand/primary"))],
         "fillGeometry": [{ "windingRule": "ODD", "commandsBlob": 0 }]
     }));
@@ -1451,16 +1488,22 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "fillPaints": [linear_grad(&[("#EC7000", 1.0, 0.0), ("#7C2D12", 0.7, 1.0)])]
         }));
     }
-    // Vector Trend Wave overlay (commandsBlob #5)
+    // Vector Trend Wave overlay (vectorNetworkBlob #11)
     nodes.push(json!({
         "guid": { "sessionID": 20, "localID": 410 },
         "parentIndex": { "guid": { "sessionID": 20, "localID": 391 }, "position": "!010" },
         "type": "VECTOR", "name": "TrendCurveVector",
         "visible": true, "opacity": 1.0,
         "size": { "x": 240.0, "y": 80.0 }, "transform": mat(310.0, 60.0),
+        "vectorData": {
+            "vectorNetworkBlob": 11,
+            "normalizedSize": { "x": 240.0, "y": 80.0 }
+        },
+        "fillPaints": [],
         "strokePaints": [solid("#4ADE80", 1.0, Some("color/status/success"))],
         "strokeWeight": 3.0,
-        "strokeGeometry": [{ "windingRule": "NONZERO", "commandsBlob": 5 }]
+        "strokeCap": "ROUND",
+        "strokeJoin": "ROUND"
     }));
 
     // Right Panel: Rotated Virtual Credit Card (-3.5°!) w/ Linear Gradient + SCREEN Glow
@@ -1515,7 +1558,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
     // =====================================================================
     nodes.push(json!({
         "guid": { "sessionID": 20, "localID": 500 },
-        "parentIndex": { "guid": { "sessionID": 20, "localID": 3 }, "position": "!000" },
+        "parentIndex": { "guid": { "sessionID": 0, "localID": 4 }, "position": "!000" },
         "type": "FRAME", "name": "Canvas Livre / Testes Visuais",
         "visible": true, "opacity": 1.0,
         "size": { "x": 1080.0, "y": 720.0 }, "transform": mat(0.0, 0.0),

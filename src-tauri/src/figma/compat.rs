@@ -731,12 +731,24 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
         ensure_line_height(obj);
 
         if ntype == "TEXT" {
+            obj.remove("cornerRadius");
             obj.entry("textAlignHorizontal")
                 .or_insert(Value::String("LEFT".into()));
             obj.entry("textAlignVertical")
                 .or_insert(Value::String("TOP".into()));
             obj.entry("textAutoResize")
                 .or_insert(Value::String("NONE".into()));
+            obj.entry("textCase")
+                .or_insert(Value::String("ORIGINAL".into()));
+            obj.entry("textDecoration")
+                .or_insert(Value::String("NONE".into()));
+            obj.entry("letterSpacing")
+                .or_insert_with(|| json!({ "value": 0.0, "units": "PERCENT" }));
+            obj.entry("strokeWeight").or_insert(json!(0.0));
+            obj.entry("strokeAlign")
+                .or_insert(Value::String("OUTSIDE".into()));
+            obj.entry("strokeJoin")
+                .or_insert(Value::String("MITER".into()));
             if let Some(td) = obj.get_mut("textData").and_then(|v| v.as_object_mut()) {
                 if !td.contains_key("lines") {
                     let chars = td
@@ -745,7 +757,20 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
                         .unwrap_or("");
                     let line_count = chars.split('\n').count().max(1);
                     let lines: Vec<Value> = (0..line_count)
-                        .map(|_| json!({ "lineType": "PLAIN", "indentationLevel": 0 }))
+                        .map(|_| {
+                            json!({
+                                "lineType": "PLAIN",
+                                "styleId": 0,
+                                "indentationLevel": 0,
+                                "sourceDirectionality": "AUTO",
+                                "directionality": "LTR",
+                                "directionalityIntent": "IMPLICIT",
+                                "downgradeStyleId": 0,
+                                "consistencyStyleId": 0,
+                                "listStartOffset": 0,
+                                "isFirstLineOfList": false
+                            })
+                        })
                         .collect();
                     td.insert("lines".into(), Value::Array(lines));
                 }
@@ -764,6 +789,21 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
                     }
                 }
             }
+        }
+
+        if ntype == "ELLIPSE" {
+            obj.remove("cornerRadius");
+            obj.entry("arcData").or_insert_with(|| {
+                json!({
+                    "startingAngle": 0.0,
+                    "endingAngle": 6.2831855,
+                    "innerRadius": 0.0
+                })
+            });
+        }
+
+        if ntype == "VECTOR" || ntype == "CANVAS" || ntype == "DOCUMENT" {
+            obj.remove("cornerRadius");
         }
 
         if let Some(fp) = obj.get_mut("fillPaints") {
@@ -789,10 +829,9 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
         normalize_stack_size(obj, "stackPrimarySizing");
         normalize_stack_size(obj, "stackCounterSizing");
 
-        if obj.get("strokeWeight").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0 {
-            obj.entry("strokeAlign").or_insert(Value::String("INSIDE".into()));
-            obj.entry("strokeJoin").or_insert(Value::String("MITER".into()));
-        }
+        obj.entry("strokeWeight").or_insert(json!(0.0));
+        obj.entry("strokeAlign").or_insert(Value::String("INSIDE".into()));
+        obj.entry("strokeJoin").or_insert(Value::String("MITER".into()));
 
         out.push(nc);
     }
