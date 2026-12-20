@@ -11,11 +11,14 @@
 use crate::error::{AppError, AppResult};
 use crate::figma::compat::{
     build_figma_meta_json, generate_fallback_thumbnail_png, hex_to_bytes,
-    normalize_node_changes_for_real_figma, postscript_for_font,
+    normalize_node_changes_for_real_figma, postscript_for_font, set_figforge_plugin_data,
+    sort_node_changes_by_guid,
 };
 use crate::figma::kiwi::{encode_binary_schema, encode_message, KiwiSchema};
 use crate::figma::parser::{find_node, FigNode, Paint, ParsedFigDocument, RawFigArchive};
-use crate::figma::sample::build_figma_compatible_schema;
+use crate::figma::sample::{
+    build_figma_compatible_schema, FIGMA_SCHEMA_V101_DEFLATED, FIGMA_VERSION_V101,
+};
 use base64::Engine;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
@@ -25,7 +28,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
-use zip::ZipWriter;
+use zip::{CompressionMethod, ZipWriter};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,180 +93,208 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
         .map(|(n, parent, pos)| (n.id.as_str(), (*n, parent.as_deref(), pos.as_str())))
         .collect();
 
-    let (schema, root_name, magic, version, use_zstd, message_val, extra_files) = if let Some(raw) =
-        archive
-    {
-        let mut msg = raw.raw_message.clone();
-        let orig_changes = msg
-            .get("nodeChanges")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
+    let (schema, raw_schema_opt, root_name, magic, version, use_zstd, message_val, extra_files) =
+        if let Some(raw) = archive {
+            let mut msg = raw.raw_message.clone();
+            let orig_changes = msg
+                .get("nodeChanges")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
 
-        // Collect all local SYMBOL GUIDs so newly inserted cross-file INSTANCEs are serialized safely
-        let local_symbols: HashSet<String> = orig_changes
-            .iter()
-            .filter(|nc| nc.get("type").and_then(|t| t.as_str()) == Some("SYMBOL"))
-            .filter_map(|nc| nc.get("guid").and_then(guid_value_to_string))
-            .collect();
+            // Collect all local SYMBOL GUIDs so newly inserted cross-file INSTANCEs are serialized safely
+            let local_symbols: HashSet<String> = orig_changes
+                .iter()
+                .filter(|nc| nc.get("type").and_then(|t| t.as_str()) == Some("SYMBOL"))
+                .filter_map(|nc| nc.get("guid").and_then(guid_value_to_string))
+                .collect();
 
-        // Expand deleted_ids to include descendants of any deleted node
-        let mut expanded_deleted = deleted_ids.clone();
-        if !expanded_deleted.is_empty() {
-            loop {
-                let before = expanded_deleted.len();
-                for nc in &orig_changes {
-                    let gid = nc.get("guid").and_then(guid_value_to_string);
-                    let pid = nc
-                        .get("parentIndex")
-                        .and_then(|pi| pi.get("guid"))
-                        .and_then(guid_value_to_string);
-                    if let (Some(g), Some(p)) = (gid, pid) {
-                        if expanded_deleted.contains(&p) {
-                            expanded_deleted.insert(g);
+            // Expand deleted_ids to include descendants of any deleted node
+            let mut expanded_deleted = deleted_ids.clone();
+            if !expanded_deleted.is_empty() {
+                loop {
+                    let before = expanded_deleted.len();
+                    for nc in &orig_changes {
+                        let gid = nc.get("guid").and_then(guid_value_to_string);
+                        let pid = nc
+                            .get("parentIndex")
+                            .and_then(|pi| pi.get("guid"))
+                            .and_then(guid_value_to_string);
+                        if let (Some(g), Some(p)) = (gid, pid) {
+                            if expanded_deleted.contains(&p) {
+                                expanded_deleted.insert(g);
+                            }
                         }
                     }
-                }
-                if expanded_deleted.len() == before {
-                    break;
+                    if expanded_deleted.len() == before {
+                        break;
+                    }
                 }
             }
-        }
 
-        let mut seen_guids: HashSet<String> = HashSet::new();
-        let mut out_changes: Vec<Value> = Vec::with_capacity(orig_changes.len() + 16);
+            let mut seen_guids: HashSet<String> = HashSet::new();
+            let mut out_changes: Vec<Value> = Vec::with_capacity(orig_changes.len() + 16);
 
-        for mut nc in orig_changes {
-            let guid_str = nc.get("guid").and_then(guid_value_to_string);
-            if let Some(ref gid) = guid_str {
-                if expanded_deleted.contains(gid) {
-                    continue;
-                }
-                seen_guids.insert(gid.clone());
+            for mut nc in orig_changes {
+                let guid_str = nc.get("guid").and_then(guid_value_to_string);
+                if let Some(ref gid) = guid_str {
+                    if expanded_deleted.contains(gid) {
+                        continue;
+                    }
+                    seen_guids.insert(gid.clone());
 
-                if let Some((fig_node, parent_opt, pos)) = flat_map.get(gid.as_str()) {
-                    if let Some(parent_id) = parent_opt {
-                        if let Some(obj) = nc.as_object_mut() {
-                            obj.insert(
-                                "parentIndex".into(),
-                                json!({
-                                    "guid": parse_guid_to_value(parent_id),
-                                    "position": pos,
-                                }),
-                            );
+                    if let Some((fig_node, parent_opt, pos)) = flat_map.get(gid.as_str()) {
+                        if let Some(parent_id) = parent_opt {
+                            if let Some(obj) = nc.as_object_mut() {
+                                obj.insert(
+                                    "parentIndex".into(),
+                                    json!({
+                                        "guid": parse_guid_to_value(parent_id),
+                                        "position": pos,
+                                    }),
+                                );
+                            }
+                        }
+                        let should_patch_full =
+                            mutated_ids.contains(gid) || has_geometry_changed(&nc, fig_node);
+                        if should_patch_full {
+                            patch_node_change(&mut nc, fig_node, &raw.schema);
                         }
                     }
-                    let should_patch_full =
-                        mutated_ids.contains(gid) || has_geometry_changed(&nc, fig_node);
-                    if should_patch_full {
-                        patch_node_change(&mut nc, fig_node, &raw.schema);
-                    }
+                    // Preserve untouched nodes (DOCUMENT, Internal Only Canvas, SYMBOLs, STYLEs, VARIABLEs, etc.)!
                 }
-                // Preserve untouched nodes (DOCUMENT, Internal Only Canvas, SYMBOLs, STYLEs, VARIABLEs, etc.)!
+                out_changes.push(nc);
             }
-            out_changes.push(nc);
-        }
 
-        // Append newly created nodes that weren't in the original archive
-        for (fig_node, parent_opt, pos) in &flat_nodes {
-            if !seen_guids.contains(&fig_node.id) {
+            // Append newly created nodes that weren't in the original archive
+            for (fig_node, parent_opt, pos) in &flat_nodes {
+                if !seen_guids.contains(&fig_node.id) {
+                    out_changes.push(fig_node_to_new_node_change(
+                        fig_node,
+                        parent_opt.as_deref(),
+                        pos,
+                        &raw.schema,
+                        &local_symbols,
+                    ));
+                }
+            }
+
+            if msg.get("nodeChangeOrder").and_then(|v| v.as_str()) == Some("GUID") {
+                sort_node_changes_by_guid(&mut out_changes);
+            }
+
+            if let Some(obj) = msg.as_object_mut() {
+                if schema_message_has_field(&raw.schema, &raw.root_name, "type")
+                    && !obj.contains_key("type")
+                    && schema_enum_supports(&raw.schema, "MessageType", "NODE_CHANGES")
+                {
+                    obj.insert("type".into(), Value::String("NODE_CHANGES".into()));
+                }
+                if schema_message_has_field(&raw.schema, &raw.root_name, "sessionID")
+                    && !obj.contains_key("sessionID")
+                {
+                    obj.insert("sessionID".into(), json!(0));
+                }
+                if schema_message_has_field(&raw.schema, &raw.root_name, "ackID")
+                    && !obj.contains_key("ackID")
+                {
+                    obj.insert("ackID".into(), json!(0));
+                }
+                obj.insert("nodeChanges".into(), Value::Array(out_changes));
+            }
+
+            let raw_schema_chunk = if !raw.raw_schema_deflated.is_empty() {
+                Some(raw.raw_schema_deflated.clone())
+            } else {
+                None
+            };
+
+            (
+                raw.schema.clone(),
+                raw_schema_chunk,
+                raw.root_name.clone(),
+                raw.magic.clone(),
+                raw.figma_version,
+                raw.chunk1_is_zstd,
+                msg,
+                raw.extra_zip_files.clone(),
+            )
+        } else {
+            // Brand-new document created inside FigForge — emit 100% real-Figma v101 Kiwi binary!
+            let schema = build_figma_compatible_schema();
+            let local_symbols: HashSet<String> = flat_nodes
+                .iter()
+                .filter(|(n, _, _)| n.node_type == "SYMBOL")
+                .map(|(n, _, _)| n.id.clone())
+                .collect();
+            let mut out_changes: Vec<Value> = Vec::with_capacity(flat_nodes.len() + 1);
+            out_changes.push(json!({
+                "guid": { "sessionID": 0, "localID": 0 },
+                "phase": "CREATED",
+                "type": "DOCUMENT",
+                "name": "Document",
+                "visible": true,
+                "opacity": 1.0,
+                "transform": { "m00": 1.0, "m01": 0.0, "m02": 0.0, "m10": 0.0, "m11": 1.0, "m12": 0.0 },
+                "strokeWeight": 0.0,
+                "strokeAlign": "CENTER",
+                "strokeJoin": "BEVEL"
+            }));
+            for (fig_node, parent_opt, pos) in &flat_nodes {
                 out_changes.push(fig_node_to_new_node_change(
                     fig_node,
                     parent_opt.as_deref(),
                     pos,
-                    &raw.schema,
+                    &schema,
                     &local_symbols,
                 ));
             }
-        }
+            let normalized = normalize_node_changes_for_real_figma(&out_changes);
+            (
+                schema,
+                Some(FIGMA_SCHEMA_V101_DEFLATED.to_vec()),
+                "Message".to_string(),
+                if doc.magic.len() == 8 {
+                    doc.magic.clone()
+                } else {
+                    "fig-kiwi".to_string()
+                },
+                FIGMA_VERSION_V101,
+                true,
+                json!({
+                    "type": "NODE_CHANGES",
+                    "sessionID": 0,
+                    "ackID": 0,
+                    "nodeChangeOrder": "GUID",
+                    "nodeChanges": normalized
+                }),
+                vec![],
+            )
+        };
 
-        if let Some(obj) = msg.as_object_mut() {
-            if schema_message_has_field(&raw.schema, &raw.root_name, "type")
-                && !obj.contains_key("type")
-                && schema_enum_supports(&raw.schema, "MessageType", "NODE_CHANGES")
-            {
-                obj.insert("type".into(), Value::String("NODE_CHANGES".into()));
+    // Also ensure any embedded `doc.images` (data URIs) are included in `images/<hash>` even when archive is None
+    let mut all_extra_files = extra_files;
+    for (hash, data_uri) in &doc.images {
+        let entry_path = format!("images/{}", hash);
+        if !all_extra_files.iter().any(|(n, _)| n == &entry_path) {
+            if let Some((_, b64)) = data_uri.split_once(";base64,") {
+                if let Ok(raw_img) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                    all_extra_files.push((entry_path, raw_img));
+                }
             }
-            if schema_message_has_field(&raw.schema, &raw.root_name, "sessionID")
-                && !obj.contains_key("sessionID")
-            {
-                obj.insert("sessionID".into(), json!(0));
-            }
-            if schema_message_has_field(&raw.schema, &raw.root_name, "ackID")
-                && !obj.contains_key("ackID")
-            {
-                obj.insert("ackID".into(), json!(0));
-            }
-            obj.insert("nodeChanges".into(), Value::Array(out_changes));
         }
-
-        (
-            raw.schema.clone(),
-            raw.root_name.clone(),
-            raw.magic.clone(),
-            raw.figma_version,
-            raw.chunk1_is_zstd,
-            msg,
-            raw.extra_zip_files.clone(),
-        )
-    } else {
-        // Brand-new document created inside FigForge — emit 100% real-Figma-compliant Kiwi binary!
-        let schema = build_figma_compatible_schema();
-        let local_symbols: HashSet<String> = flat_nodes
-            .iter()
-            .filter(|(n, _, _)| n.node_type == "SYMBOL")
-            .map(|(n, _, _)| n.id.clone())
-            .collect();
-        let mut out_changes: Vec<Value> = Vec::with_capacity(flat_nodes.len() + 1);
-        out_changes.push(json!({
-            "guid": { "sessionID": 0, "localID": 0 },
-            "phase": "CREATED",
-            "type": "DOCUMENT",
-            "name": doc.name.trim_end_matches(".fig"),
-            "visible": true,
-            "opacity": 1.0,
-            "transform": { "m00": 1.0, "m01": 0.0, "m02": 0.0, "m10": 0.0, "m11": 1.0, "m12": 0.0 }
-        }));
-        for (fig_node, parent_opt, pos) in &flat_nodes {
-            out_changes.push(fig_node_to_new_node_change(
-                fig_node,
-                parent_opt.as_deref(),
-                pos,
-                &schema,
-                &local_symbols,
-            ));
-        }
-        let normalized = normalize_node_changes_for_real_figma(&out_changes);
-        (
-            schema,
-            "Message".to_string(),
-            if doc.magic.len() == 8 {
-                doc.magic.clone()
-            } else {
-                "fig-kiwi".to_string()
-            },
-            20,
-            true,
-            json!({
-                "type": "NODE_CHANGES",
-                "sessionID": 0,
-                "ackID": 0,
-                "nodeChanges": normalized,
-                "blobs": []
-            }),
-            vec![],
-        )
-    };
+    }
 
     let canvas_fig = encode_kiwi_canvas_payload(
         &schema,
+        raw_schema_opt.as_deref(),
         &root_name,
         &magic,
         version,
         use_zstd,
         &message_val,
     )?;
-    package_zip_archive(&doc.name, &canvas_fig, &extra_files, thumbnail_png_bytes)
+    package_zip_archive(&doc.name, &canvas_fig, &all_extra_files, thumbnail_png_bytes)
 }
 
 /// Write serialized `.fig` bytes to disk (with optional freshly rendered `thumbnail.png`) and return metadata.
@@ -333,9 +364,15 @@ pub fn export_nodes_to_figma_clipboard(
         ));
     }
 
-    let (schema, root_name, magic, version) = if let Some(raw) = archive {
+    let (schema, raw_schema_opt, root_name, magic, version) = if let Some(raw) = archive {
+        let raw_chunk = if !raw.raw_schema_deflated.is_empty() {
+            Some(raw.raw_schema_deflated.clone())
+        } else {
+            None
+        };
         (
             raw.schema.clone(),
+            raw_chunk,
             raw.root_name.clone(),
             raw.magic.clone(),
             raw.figma_version,
@@ -343,9 +380,10 @@ pub fn export_nodes_to_figma_clipboard(
     } else {
         (
             build_figma_compatible_schema(),
+            Some(FIGMA_SCHEMA_V101_DEFLATED.to_vec()),
             "Message".to_string(),
             "fig-kiwi".to_string(),
-            20,
+            FIGMA_VERSION_V101,
         )
     };
 
@@ -401,8 +439,15 @@ pub fn export_nodes_to_figma_clipboard(
             obj.insert("ackID".into(), json!(0));
         }
     }
-    let kiwi_bytes =
-        encode_kiwi_canvas_payload(&schema, &root_name, &magic, version, false, &message)?;
+    let kiwi_bytes = encode_kiwi_canvas_payload(
+        &schema,
+        raw_schema_opt.as_deref(),
+        &root_name,
+        &magic,
+        version,
+        false,
+        &message,
+    )?;
 
     let paste_id = chrono::Utc::now().timestamp_millis() as u64 % 1_000_000_000;
     let meta_json = json!({
@@ -431,19 +476,23 @@ pub fn export_nodes_to_figma_clipboard(
 
 fn encode_kiwi_canvas_payload(
     schema: &KiwiSchema,
+    raw_schema_deflated: Option<&[u8]>,
     root_name: &str,
     magic: &str,
     version: u32,
     use_zstd_for_data: bool,
     message: &Value,
 ) -> AppResult<Vec<u8>> {
-    let bin_schema = encode_binary_schema(schema);
+    let chunk0: Vec<u8> = if let Some(verbatim) = raw_schema_deflated {
+        verbatim.to_vec()
+    } else {
+        let bin_schema = encode_binary_schema(schema);
+        let mut schema_deflate = DeflateEncoder::new(Vec::new(), Compression::default());
+        schema_deflate.write_all(&bin_schema)?;
+        schema_deflate.finish()?
+    };
+
     let bin_msg = encode_message(schema, root_name, message)?;
-
-    let mut schema_deflate = DeflateEncoder::new(Vec::new(), Compression::default());
-    schema_deflate.write_all(&bin_schema)?;
-    let chunk0 = schema_deflate.finish()?;
-
     let chunk1 = if use_zstd_for_data {
         zstd::stream::encode_all(Cursor::new(&bin_msg), 3)?
     } else {
@@ -472,7 +521,10 @@ fn has_valid_figma_meta(raw: &[u8]) -> bool {
         .ok()
         .and_then(|v| {
             let cm = v.get("client_meta")?;
-            if cm.get("background_color").is_some() && cm.get("render_coordinates").is_some() {
+            if cm.get("background_color").is_some()
+                && cm.get("render_coordinates").is_some()
+                && v.get("exported_at").is_some()
+            {
                 Some(true)
             } else {
                 None
@@ -490,45 +542,60 @@ fn package_zip_archive(
     let mut zip_buf = Cursor::new(Vec::new());
     {
         let mut zip = ZipWriter::new(&mut zip_buf);
-        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-        zip.start_file("canvas.fig", opts)?;
+        // Exact Figma Desktop ZIP compression profile:
+        // canvas.fig, thumbnail.png, images/, images/* -> Stored (0); meta.json -> Deflated (8)
+        zip.start_file("canvas.fig", stored)?;
         zip.write_all(canvas_fig)?;
 
         let mut wrote_meta = false;
         let mut wrote_thumb = false;
         let has_fresh_thumb = thumbnail_png_bytes.is_some();
-        for (name, data) in extra_files {
-            if name == "canvas.fig" || (has_fresh_thumb && name == "thumbnail.png") {
-                continue;
-            }
-            if name == "meta.json" {
-                if has_valid_figma_meta(data) {
-                    wrote_meta = true;
-                } else {
-                    continue; // Replace legacy incomplete meta.json with authentic Figma meta.json
-                }
-            }
-            if name == "thumbnail.png" {
-                wrote_thumb = true;
-            }
-            zip.start_file(name, opts)?;
-            zip.write_all(data)?;
-        }
 
+        // Write thumbnail.png second (matching Figma Desktop entry order)
         if let Some(thumb) = thumbnail_png_bytes {
-            zip.start_file("thumbnail.png", opts)?;
+            zip.start_file("thumbnail.png", stored)?;
             zip.write_all(thumb)?;
+            wrote_thumb = true;
+        } else if let Some((_, data)) = extra_files.iter().find(|(n, _)| n == "thumbnail.png") {
+            zip.start_file("thumbnail.png", stored)?;
+            zip.write_all(data)?;
             wrote_thumb = true;
         }
         if !wrote_thumb {
-            zip.start_file("thumbnail.png", opts)?;
+            zip.start_file("thumbnail.png", stored)?;
             zip.write_all(&generate_fallback_thumbnail_png())?;
         }
 
+        // Write meta.json third (Deflated)
+        if let Some((_, data)) = extra_files.iter().find(|(n, _)| n == "meta.json") {
+            if has_valid_figma_meta(data) {
+                zip.start_file("meta.json", deflated)?;
+                zip.write_all(data)?;
+                wrote_meta = true;
+            }
+        }
         if !wrote_meta {
-            zip.start_file("meta.json", opts)?;
+            zip.start_file("meta.json", deflated)?;
             zip.write_all(&build_figma_meta_json(doc_name))?;
+        }
+
+        // Always include `images/` directory entry (Stored) + any extra assets
+        zip.add_directory("images/", stored)?;
+
+        for (name, data) in extra_files {
+            if name == "canvas.fig"
+                || name == "meta.json"
+                || name == "thumbnail.png"
+                || name == "images/"
+                || (has_fresh_thumb && name == "thumbnail.png")
+            {
+                continue;
+            }
+            zip.start_file(name, stored)?;
+            zip.write_all(data)?;
         }
         zip.finish()?;
     }
@@ -654,7 +721,18 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         obj.insert("strokeAlign".into(), Value::String("INSIDE".into()));
     }
 
-    // Only replace fillPaints/strokePaints when we have solid paints or user cleared them
+    // Persist fill/stroke token bindings inside real Figma's official `pluginData`
+    if let Some(tok) = node.fills.first().and_then(|f| f.bound_variable.as_deref()) {
+        if !tok.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
+            set_figforge_plugin_data(obj, "fillToken", tok);
+        }
+    }
+    if let Some(tok) = node.strokes.first().and_then(|s| s.bound_variable.as_deref()) {
+        if !tok.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
+            set_figforge_plugin_data(obj, "strokeToken", tok);
+        }
+    }
+
     let fills_val = paints_to_kiwi(&node.fills, schema);
     obj.insert("fillPaints".into(), fills_val);
 
@@ -710,6 +788,11 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
             .cloned()
             .unwrap_or_default();
         td.insert("characters".into(), Value::String(ts.characters.clone()));
+        let line_count = ts.characters.split('\n').count().max(1);
+        let lines: Vec<Value> = (0..line_count)
+            .map(|_| json!({ "lineType": "PLAIN", "indentationLevel": 0 }))
+            .collect();
+        td.insert("lines".into(), Value::Array(lines));
         obj.insert("textData".into(), Value::Object(td));
         obj.insert(
             "fontName".into(),
@@ -809,7 +892,14 @@ fn fig_node_to_new_node_change(
 
     if let Some(ref ckey) = node.component_key {
         if let Some(obj) = nc.as_object_mut() {
-            obj.insert("componentKey".into(), Value::String(ckey.clone()));
+            let is_figma_sha1 = ckey.len() == 40 && ckey.chars().all(|c| c.is_ascii_hexdigit());
+            if is_figma_sha1 && (safe_type == "SYMBOL" || node.is_component_set) {
+                obj.insert("componentKey".into(), Value::String(ckey.clone()));
+            } else if schema_message_has_field(schema, "NodeChange", "pluginData") {
+                set_figforge_plugin_data(obj, "componentKey", ckey);
+            } else {
+                obj.insert("componentKey".into(), Value::String(ckey.clone()));
+            }
         }
     }
     if node.is_component_set {
@@ -819,18 +909,18 @@ fn fig_node_to_new_node_change(
     }
     if is_external_or_nested_instance {
         if let Some(obj) = nc.as_object_mut() {
-            if schema_message_has_field(schema, "NodeChange", "figforgeRole") {
-                obj.insert("figforgeRole".into(), Value::String("INSTANCE".into()));
+            if schema_message_has_field(schema, "NodeChange", "pluginData") {
+                set_figforge_plugin_data(obj, "role", "INSTANCE");
             }
             if let Some(ref iref) = node.instance_ref {
                 if let Some(ref sid) = iref.symbol_id {
-                    if schema_message_has_field(schema, "NodeChange", "figforgeSymbolId") {
-                        obj.insert("figforgeSymbolId".into(), Value::String(sid.clone()));
+                    if schema_message_has_field(schema, "NodeChange", "pluginData") {
+                        set_figforge_plugin_data(obj, "symbolId", sid);
                     }
                 }
-                if !obj.contains_key("componentKey") {
-                    if let Some(ref ckey) = iref.component_key {
-                        obj.insert("componentKey".into(), Value::String(ckey.clone()));
+                if let Some(ref ckey) = iref.component_key {
+                    if schema_message_has_field(schema, "NodeChange", "pluginData") {
+                        set_figforge_plugin_data(obj, "componentKey", ckey);
                     }
                 }
             }
@@ -1080,9 +1170,16 @@ mod tests {
                     has_canvas = true;
                     assert_eq!(&buf[0..8], b"fig-kiwi", "{}: bad magic", label);
                     let ver = u32::from_le_bytes(buf[8..12].try_into().unwrap());
-                    assert_eq!(ver, 20, "{}: expected version 20", label);
-                    // Chunk 1 must be valid Zstandard
+                    assert_eq!(ver, FIGMA_VERSION_V101, "{}: expected version 101", label);
+                    // Chunk 0 must be exact embedded Figma v101 schema
                     let c0_len = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
+                    assert_eq!(
+                        &buf[16..16 + c0_len],
+                        FIGMA_SCHEMA_V101_DEFLATED,
+                        "{}: Chunk 0 must match authentic Figma v101 schema verbatim",
+                        label
+                    );
+                    // Chunk 1 must be valid Zstandard
                     let c1_off = 16 + c0_len + 4;
                     assert_eq!(
                         &buf[c1_off..c1_off + 4],
@@ -1097,10 +1194,11 @@ mod tests {
                     assert!(m["client_meta"]["thumbnail_size"].is_object(), "{}", label);
                     assert!(m["client_meta"]["render_coordinates"].is_object(), "{}", label);
                     assert!(m["developer_related_links"].is_array(), "{}", label);
+                    assert!(m["exported_at"].is_string(), "{}", label);
                 } else if name == "thumbnail.png" {
                     has_thumb = true;
                     assert_eq!(&buf[0..8], &[137, 80, 78, 71, 13, 10, 26, 10], "{}", label);
-                } else if name.starts_with("images/") {
+                } else if name.starts_with("images/") && !f.is_dir() {
                     assert!(!name.ends_with(".svg"), "{}: SVG not allowed in images/", label);
                     let hash_part = name.trim_start_matches("images/");
                     assert_eq!(hash_part.len(), 40, "{}: image hash must be 40-char sha1", label);
@@ -1151,8 +1249,28 @@ mod tests {
                 .filter_map(|n| guid_value_to_string(&n["guid"]))
                 .collect();
 
+            let mut seen_parent_pos: HashSet<(String, String)> = HashSet::new();
             for nc in ncs {
                 assert_eq!(nc["phase"], "CREATED", "{}: node missing phase=CREATED", label);
+                if let Some(pi) = nc.get("parentIndex") {
+                    let pid = guid_value_to_string(&pi["guid"]).unwrap();
+                    let pos = pi["position"].as_str().unwrap().to_string();
+                    assert!(
+                        seen_parent_pos.insert((pid.clone(), pos.clone())),
+                        "{}: duplicate sibling position '{}' under parent {}",
+                        label,
+                        pos,
+                        pid
+                    );
+                }
+                if let Some(ck) = nc.get("componentKey").and_then(|v| v.as_str()) {
+                    assert!(
+                        ck.len() == 40 && ck.chars().all(|c| c.is_ascii_hexdigit()),
+                        "{}: non-40-hex synthetic componentKey '{}' leaked onto NodeChange wire",
+                        label,
+                        ck
+                    );
+                }
                 if nc["type"] == "CANVAS" {
                     assert_eq!(nc["parentIndex"]["guid"]["sessionID"], 0, "{}", label);
                     assert_eq!(nc["parentIndex"]["guid"]["localID"], 0, "{}", label);

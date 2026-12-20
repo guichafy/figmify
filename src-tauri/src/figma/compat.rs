@@ -244,7 +244,7 @@ pub fn generate_fallback_thumbnail_png() -> Vec<u8> {
     encode_png_rgba(w, h, &rgba).unwrap_or_default()
 }
 
-/// Authentic Figma `meta.json` structure expected by Figma Desktop & Web importers.
+/// Authentic Figma `meta.json` structure matching real Figma Desktop exports.
 pub fn build_figma_meta_json(file_name: &str) -> Vec<u8> {
     let clean_name = file_name.trim_end_matches(".fig");
     let meta = json!({
@@ -267,7 +267,8 @@ pub fn build_figma_meta_json(file_name: &str) -> Vec<u8> {
             }
         },
         "file_name": clean_name,
-        "developer_related_links": []
+        "developer_related_links": [],
+        "exported_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     });
     serde_json::to_vec(&meta).unwrap_or_else(|_| b"{}".to_vec())
 }
@@ -332,12 +333,43 @@ fn ensure_line_height(obj: &mut Map<String, Value>) {
     }
 }
 
-fn normalize_paints(val: &mut Value) {
-    let Some(arr) = val.as_array_mut() else {
+/// Append or update a FigForge entry inside real Figma's official `NodeChange.pluginData` array.
+pub fn set_figforge_plugin_data(obj: &mut Map<String, Value>, key: &str, value: &str) {
+    let entries = obj
+        .entry("pluginData")
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Some(arr) = entries.as_array_mut() else {
         return;
     };
+    if let Some(existing) = arr.iter_mut().find(|item| {
+        item.get("pluginID").and_then(|v| v.as_str()) == Some("figforge")
+            && item.get("key").and_then(|v| v.as_str()) == Some(key)
+    }) {
+        if let Some(eo) = existing.as_object_mut() {
+            eo.insert("value".into(), Value::String(value.to_string()));
+        }
+    } else {
+        arr.push(json!({
+            "pluginID": "figforge",
+            "key": key,
+            "value": value
+        }));
+    }
+}
+
+fn normalize_paints(val: &mut Value) -> Option<String> {
+    let arr = val.as_array_mut()?;
+    let mut first_bound_var: Option<String> = None;
     for p in arr.iter_mut() {
         if let Some(obj) = p.as_object_mut() {
+            if let Some(bv) = obj
+                .remove("boundVariable")
+                .and_then(|v| v.as_str().map(|s| s.to_string()))
+            {
+                if first_bound_var.is_none() && !bv.is_empty() {
+                    first_bound_var = Some(bv);
+                }
+            }
             if !obj.contains_key("blendMode") {
                 obj.insert("blendMode".into(), Value::String("NORMAL".into()));
             }
@@ -347,8 +379,23 @@ fn normalize_paints(val: &mut Value) {
             if !obj.contains_key("opacity") {
                 obj.insert("opacity".into(), json!(1.0));
             }
+            let ptype = obj
+                .get("type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("SOLID")
+                .to_string();
+            if ptype.starts_with("GRADIENT_") && !obj.contains_key("transform") {
+                obj.insert("transform".into(), identity_matrix());
+            }
+            if ptype == "IMAGE" {
+                obj.entry("transform").or_insert_with(identity_matrix);
+                obj.entry("scale").or_insert(json!(1.0));
+                obj.entry("originalImageWidth").or_insert(json!(80));
+                obj.entry("originalImageHeight").or_insert(json!(80));
+            }
         }
     }
+    first_bound_var
 }
 
 fn normalize_effects(val: &mut Value) {
@@ -434,37 +481,53 @@ fn infer_var_data_types(vd: &mut Map<String, Value>) {
     } else if val.contains_key("boolValue") {
         ("BOOLEAN", "BOOLEAN")
     } else {
-        ("TEXT", "STRING")
+        ("STRING", "STRING")
     };
     vd.entry("dataType").or_insert(Value::String(dt.into()));
     vd.entry("resolvedDataType").or_insert(Value::String(rdt.into()));
 }
 
+/// Sort a slice of `NodeChange`s by `(guid.sessionID, guid.localID)` to strictly satisfy
+/// Figma's `Message.nodeChangeOrder = "GUID"` invariant.
+pub fn sort_node_changes_by_guid(nodes: &mut [Value]) {
+    nodes.sort_by_key(|nc| {
+        let s = nc
+            .get("guid")
+            .and_then(|g| g.get("sessionID"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(u64::MAX);
+        let l = nc
+            .get("guid")
+            .and_then(|g| g.get("localID"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(u64::MAX);
+        (s, l)
+    });
+}
+
 /// Normalize a stream of synthetic / FigForge `NodeChange`s so the resulting `canvas.fig`
-/// strictly adheres to real Figma Desktop & Web import invariants while preserving full
-/// FigForge semantic metadata (`figforgeRole`, `figforgeSymbolId`, `componentKey`, `boundVariable`).
+/// strictly adheres to real Figma v101 Desktop & Web import invariants while preserving full
+/// FigForge semantic metadata inside official Figma `NodeChange.pluginData`.
 pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
     let mut local_symbols: HashSet<String> = HashSet::new();
     let mut parents_with_children: HashSet<String> = HashSet::new();
+    let mut used_guids: HashSet<String> = HashSet::new();
     let mut has_internal_canvas = false;
-    let mut needs_internal_canvas = false;
     let mut old_doc_guid: Option<String> = None;
 
     for nc in nodes {
         let ntype = nc.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        if ntype == "DOCUMENT" {
-            old_doc_guid = nc.get("guid").and_then(guid_key);
-        }
-        if ntype == "SYMBOL" {
-            if let Some(gid) = nc.get("guid").and_then(guid_key) {
+        if let Some(gid) = nc.get("guid").and_then(guid_key) {
+            used_guids.insert(gid.clone());
+            if ntype == "DOCUMENT" {
+                old_doc_guid = Some(gid.clone());
+            }
+            if ntype == "SYMBOL" {
                 local_symbols.insert(gid);
             }
         }
         if ntype == "CANVAS" && nc.get("internalOnly").and_then(|v| v.as_bool()).unwrap_or(false) {
             has_internal_canvas = true;
-        }
-        if ntype == "VARIABLE" || ntype == "VARIABLE_SET" {
-            needs_internal_canvas = true;
         }
         if let Some(pid) = nc
             .get("parentIndex")
@@ -476,7 +539,12 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
     }
 
     let doc_zero_guid = json!({ "sessionID": 0, "localID": 0 });
-    let internal_canvas_guid = json!({ "sessionID": 0, "localID": 9999 });
+    let internal_canvas_guid = if !used_guids.contains("0:2") {
+        json!({ "sessionID": 0, "localID": 2 })
+    } else {
+        json!({ "sessionID": 0, "localID": 9999 })
+    };
+    let mut internal_child_counter: usize = 0;
     let mut mode_guid_map: HashMap<String, Value> = HashMap::new();
     let mut out: Vec<Value> = Vec::with_capacity(nodes.len() + 1);
 
@@ -504,6 +572,9 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
             obj.entry("visible").or_insert(Value::Bool(true));
             obj.entry("opacity").or_insert(json!(1.0));
             obj.entry("transform").or_insert_with(identity_matrix);
+            obj.entry("strokeWeight").or_insert(json!(0.0));
+            obj.entry("strokeAlign").or_insert(Value::String("CENTER".into()));
+            obj.entry("strokeJoin").or_insert(Value::String("BEVEL".into()));
         } else {
             if let Some(ref old_doc) = old_doc_guid {
                 if old_doc != "0:0" {
@@ -518,21 +589,21 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
                 obj.entry("visible").or_insert(Value::Bool(true));
                 obj.entry("opacity").or_insert(json!(1.0));
                 obj.entry("transform").or_insert_with(identity_matrix);
+                obj.entry("backgroundOpacity").or_insert(json!(1.0));
+                obj.entry("strokeWeight").or_insert(json!(0.0));
+                obj.entry("strokeAlign").or_insert(Value::String("CENTER".into()));
+                obj.entry("strokeJoin").or_insert(Value::String("BEVEL".into()));
                 obj.entry("backgroundColor").or_insert_with(|| {
-                    json!({ "r": 0.1176, "g": 0.1176, "b": 0.1176, "a": 1.0 })
+                    json!({ "r": 0.117647, "g": 0.117647, "b": 0.117647, "a": 1.0 })
                 });
                 obj.entry("backgroundEnabled").or_insert(Value::Bool(true));
             }
         }
 
-        // 3. Re-parent VARIABLE / VARIABLE_SET under Internal Only Canvas (never directly under DOCUMENT!)
+        // 3. Re-parent VARIABLE / VARIABLE_SET under Internal Only Canvas with unique fractional positions
         if (ntype == "VARIABLE" || ntype == "VARIABLE_SET") && !has_internal_canvas {
-            let pos = obj
-                .get("parentIndex")
-                .and_then(|pi| pi.get("position"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("!000")
-                .to_string();
+            let pos = format!("!{:03}", internal_child_counter);
+            internal_child_counter += 1;
             obj.insert(
                 "parentIndex".into(),
                 json!({ "guid": internal_canvas_guid, "position": pos }),
@@ -546,14 +617,16 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
             }
         }
 
-        // Normalize variableSetModes[].id -> GUID
+        // Normalize variableSetModes[].id -> GUID + sortPosition
         if let Some(modes) = obj.get_mut("variableSetModes").and_then(|v| v.as_array_mut()) {
-            for m in modes.iter_mut() {
+            for (idx, m) in modes.iter_mut().enumerate() {
                 if let Some(mo) = m.as_object_mut() {
                     if let Some(id_str) = mo.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
                         let g = mode_string_to_guid(&id_str, &mut mode_guid_map);
                         mo.insert("id".into(), g);
                     }
+                    mo.entry("sortPosition")
+                        .or_insert_with(|| Value::String(format!("!{:03}", idx)));
                 }
             }
         }
@@ -585,10 +658,22 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
             infer_var_data_types(vd);
         }
 
+        // Migrate any legacy non-schema FigForge fields into official Figma `pluginData`
+        if let Some(r) = obj
+            .remove("figforgeRole")
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+        {
+            set_figforge_plugin_data(obj, "role", &r);
+        }
+        if let Some(sid) = obj
+            .remove("figforgeSymbolId")
+            .and_then(|v| v.as_str().map(|s| s.to_string()))
+        {
+            set_figforge_plugin_data(obj, "symbolId", &sid);
+        }
+
         // 4. Safe standalone serialization for cross-file or direct-child INSTANCEs:
-        //    Real Figma rejects INSTANCE nodes whose symbolID doesn't exist locally or that own
-        //    direct non-override child NodeChanges. Emit them as valid native Figma FRAMEs on the wire
-        //    while preserving FigForge's `figforgeRole` & `figforgeSymbolId` & `componentKey` for 100% lossless reload!
+        //    Emit as valid native Figma FRAMEs on the wire while storing role/symbolId in official `pluginData`.
         if ntype == "INSTANCE" {
             let sym_id = obj
                 .get("symbolData")
@@ -602,11 +687,10 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
 
             if !is_local_symbol || has_direct_children {
                 obj.insert("type".into(), Value::String("FRAME".into()));
-                obj.insert("figforgeRole".into(), Value::String("INSTANCE".into()));
+                set_figforge_plugin_data(obj, "role", "INSTANCE");
                 if let Some(sid) = sym_id {
-                    obj.insert("figforgeSymbolId".into(), Value::String(sid));
+                    set_figforge_plugin_data(obj, "symbolId", &sid);
                 }
-                // Preserve componentKey on NodeChange if it was only inside symbolData
                 if !obj.contains_key("componentKey") {
                     if let Some(ck) = obj
                         .get("symbolData")
@@ -619,12 +703,30 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
                 }
                 obj.remove("symbolData");
             } else if let Some(sd) = obj.get_mut("symbolData").and_then(|v| v.as_object_mut()) {
-                // Real Figma SymbolData does not carry `componentKey`
                 sd.remove("componentKey");
             }
         }
 
-        // 5. Fonts, LineHeight, Text overrides, Paints, Effects, Geometry, Auto Layout, Strokes
+        // 4b. Move synthetic non-40-hex `componentKey`s (or any `componentKey` on a regular FRAME)
+        //     into official Figma `pluginData` so Figma's server importer never rejects synthetic keys!
+        if let Some(ck) = obj
+            .get("componentKey")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+        {
+            let is_figma_sha1_hex =
+                ck.len() == 40 && ck.chars().all(|c| c.is_ascii_hexdigit());
+            let current_type = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let is_state_group = obj
+                .get("isStateGroup")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let allowed_on_node = current_type == "SYMBOL" || is_state_group;
+            if !is_figma_sha1_hex || !allowed_on_node {
+                obj.remove("componentKey");
+                set_figforge_plugin_data(obj, "componentKey", &ck);
+            }
+        }
         ensure_font_name(obj);
         ensure_line_height(obj);
 
@@ -635,19 +737,29 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
                 .or_insert(Value::String("TOP".into()));
             obj.entry("textAutoResize")
                 .or_insert(Value::String("NONE".into()));
-        }
-
-        if let Some(td) = obj.get_mut("textData").and_then(|v| v.as_object_mut()) {
-            if let Some(table) = td
-                .get_mut("styleOverrideTable")
-                .and_then(|v| v.as_array_mut())
-            {
-                for ov in table.iter_mut() {
-                    if let Some(ov_obj) = ov.as_object_mut() {
-                        ensure_font_name(ov_obj);
-                        ensure_line_height(ov_obj);
-                        if let Some(fp) = ov_obj.get_mut("fillPaints") {
-                            normalize_paints(fp);
+            if let Some(td) = obj.get_mut("textData").and_then(|v| v.as_object_mut()) {
+                if !td.contains_key("lines") {
+                    let chars = td
+                        .get("characters")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let line_count = chars.split('\n').count().max(1);
+                    let lines: Vec<Value> = (0..line_count)
+                        .map(|_| json!({ "lineType": "PLAIN", "indentationLevel": 0 }))
+                        .collect();
+                    td.insert("lines".into(), Value::Array(lines));
+                }
+                if let Some(table) = td
+                    .get_mut("styleOverrideTable")
+                    .and_then(|v| v.as_array_mut())
+                {
+                    for ov in table.iter_mut() {
+                        if let Some(ov_obj) = ov.as_object_mut() {
+                            ensure_font_name(ov_obj);
+                            ensure_line_height(ov_obj);
+                            if let Some(fp) = ov_obj.get_mut("fillPaints") {
+                                let _ = normalize_paints(fp);
+                            }
                         }
                     }
                 }
@@ -655,10 +767,14 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
         }
 
         if let Some(fp) = obj.get_mut("fillPaints") {
-            normalize_paints(fp);
+            if let Some(tok) = normalize_paints(fp) {
+                set_figforge_plugin_data(obj, "fillToken", &tok);
+            }
         }
         if let Some(sp) = obj.get_mut("strokePaints") {
-            normalize_paints(sp);
+            if let Some(tok) = normalize_paints(sp) {
+                set_figforge_plugin_data(obj, "strokeToken", &tok);
+            }
         }
         if let Some(ef) = obj.get_mut("effects") {
             normalize_effects(ef);
@@ -673,40 +789,34 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
         normalize_stack_size(obj, "stackPrimarySizing");
         normalize_stack_size(obj, "stackCounterSizing");
 
-        if obj.get("strokeWeight").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0
-            && !obj.contains_key("strokeAlign")
-        {
-            obj.insert("strokeAlign".into(), Value::String("INSIDE".into()));
+        if obj.get("strokeWeight").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0 {
+            obj.entry("strokeAlign").or_insert(Value::String("INSIDE".into()));
+            obj.entry("strokeJoin").or_insert(Value::String("MITER".into()));
         }
 
         out.push(nc);
     }
 
-    if needs_internal_canvas && !has_internal_canvas {
-        // Insert Internal Only Canvas right after DOCUMENT (0:0)
-        let insert_pos = out
-            .iter()
-            .position(|n| n.get("type").and_then(|v| v.as_str()) == Some("DOCUMENT"))
-            .map(|i| i + 1)
-            .unwrap_or(0);
-        out.insert(
-            insert_pos,
-            json!({
-                "guid": internal_canvas_guid,
-                "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "~" },
-                "phase": "CREATED",
-                "type": "CANVAS",
-                "name": "Internal Only Canvas",
-                "visible": true,
-                "opacity": 1.0,
-                "internalOnly": true,
-                "transform": identity_matrix(),
-                "backgroundColor": { "r": 0.1176, "g": 0.1176, "b": 0.1176, "a": 1.0 },
-                "backgroundEnabled": true
-            }),
-        );
+    // Real Figma Desktop ALWAYS includes an Internal Only Canvas (0:2, visible=false, internalOnly=true)
+    if !has_internal_canvas {
+        out.push(json!({
+            "guid": internal_canvas_guid,
+            "parentIndex": { "guid": doc_zero_guid, "position": " ~" },
+            "phase": "CREATED",
+            "type": "CANVAS",
+            "name": "Internal Only Canvas",
+            "visible": false,
+            "opacity": 1.0,
+            "internalOnly": true,
+            "transform": identity_matrix(),
+            "strokeWeight": 0.0,
+            "strokeAlign": "CENTER",
+            "strokeJoin": "BEVEL"
+        }));
     }
 
+    // Sort by (sessionID, localID) to strictly match `nodeChangeOrder: "GUID"`
+    sort_node_changes_by_guid(&mut out);
     out
 }
 

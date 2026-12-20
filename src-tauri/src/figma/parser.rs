@@ -294,6 +294,7 @@ pub struct RawFigArchive {
     pub magic: String,
     pub figma_version: u32,
     pub chunk1_is_zstd: bool,
+    pub raw_schema_deflated: Vec<u8>,
     pub schema: KiwiSchema,
     pub root_name: String,
     pub raw_message: Value,
@@ -507,6 +508,7 @@ fn parse_canvas_kiwi(
     let version = u32::from_le_bytes(data[8..12].try_into().unwrap());
     let mut offset = 12usize;
     let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut raw_schema_deflated: Vec<u8> = Vec::new();
     let mut chunk1_is_zstd = false;
 
     while offset + 4 <= data.len() {
@@ -517,6 +519,9 @@ fn parse_canvas_kiwi(
         }
         let raw_chunk = &data[offset..offset + chunk_len];
         offset += chunk_len;
+        if chunks.is_empty() {
+            raw_schema_deflated = raw_chunk.to_vec();
+        }
         if chunks.len() == 1 && raw_chunk.len() >= 4 && raw_chunk[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
             chunk1_is_zstd = true;
         }
@@ -561,6 +566,7 @@ fn parse_canvas_kiwi(
         magic,
         figma_version: version,
         chunk1_is_zstd,
+        raw_schema_deflated,
         schema,
         root_name,
         raw_message: message,
@@ -849,7 +855,13 @@ fn build_document_from_message(
             let ckey = nc
                 .get("componentKey")
                 .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    get_figforge_plugin_data(nc, "componentKey")
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                });
             symbol_names.insert(id.clone(), (name.clone(), ckey));
         }
 
@@ -1127,6 +1139,22 @@ fn extract_variable_value(val_obj: &Value) -> Value {
     val_obj.clone()
 }
 
+fn get_figforge_plugin_data<'a>(nc: &'a Value, key: &str) -> Option<&'a str> {
+    nc.get("pluginData")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|item| {
+                if item.get("pluginID").and_then(|v| v.as_str()) == Some("figforge")
+                    && item.get("key").and_then(|v| v.as_str()) == Some(key)
+                {
+                    item.get("value").and_then(|v| v.as_str())
+                } else {
+                    None
+                }
+            })
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reconstruct_node(
     id: &str,
@@ -1148,7 +1176,9 @@ fn reconstruct_node(
         .get("type")
         .and_then(|v| v.as_str())
         .unwrap_or("FRAME");
-    let node_type = if nc.get("figforgeRole").and_then(|v| v.as_str()) == Some("INSTANCE") {
+    let is_ff_instance = get_figforge_plugin_data(nc, "role") == Some("INSTANCE")
+        || nc.get("figforgeRole").and_then(|v| v.as_str()) == Some("INSTANCE");
+    let node_type = if is_ff_instance {
         "INSTANCE".to_string()
     } else {
         raw_node_type.to_string()
@@ -1232,14 +1262,27 @@ fn reconstruct_node(
     };
 
     let mut fills = parse_paints(nc.get("fillPaints"));
-    for fill in &mut fills {
+    let ff_fill_token = get_figforge_plugin_data(nc, "fillToken").map(|s| s.to_string());
+    for (idx, fill) in fills.iter_mut().enumerate() {
+        if fill.bound_variable.is_none() && idx == 0 {
+            if let Some(ref tok) = ff_fill_token {
+                fill.bound_variable = Some(tok.clone());
+            }
+        }
         if let Some(vid) = &fill.bound_variable {
             if let Some(vname) = var_name_by_id.get(vid) {
                 fill.bound_variable = Some(vname.clone());
             }
         }
     }
-    let strokes = parse_paints(nc.get("strokePaints"));
+    let mut strokes = parse_paints(nc.get("strokePaints"));
+    if let Some(tok) = get_figforge_plugin_data(nc, "strokeToken") {
+        if let Some(first) = strokes.first_mut() {
+            if first.bound_variable.is_none() {
+                first.bound_variable = Some(tok.to_string());
+            }
+        }
+    }
     let stroke_weight = nc
         .get("strokeWeight")
         .and_then(|v| v.as_f64())
@@ -1352,7 +1395,12 @@ fn reconstruct_node(
         .get("componentKey")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string());
+        .map(|s| s.to_string())
+        .or_else(|| {
+            get_figforge_plugin_data(nc, "componentKey")
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        });
     let is_component_set = nc
         .get("isStateGroup")
         .and_then(|v| v.as_bool())
@@ -1388,6 +1436,11 @@ fn reconstruct_node(
             .get("symbolData")
             .and_then(|sd| sd.get("symbolID"))
             .and_then(guid_to_string)
+            .or_else(|| {
+                get_figforge_plugin_data(nc, "symbolId")
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
             .or_else(|| {
                 nc.get("figforgeSymbolId")
                     .and_then(|v| v.as_str())
