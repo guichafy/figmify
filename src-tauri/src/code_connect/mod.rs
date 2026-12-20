@@ -1,0 +1,382 @@
+//! Local Code Connect Registry (`figforge.connect.json`) — 100% independent of Figma Dev Mode.
+//!
+//! Maps Figma `componentKey`s and canonical names to React/TypeScript Design System components,
+//! props, slots, and Storybook IDs, with automatic repository component discovery.
+
+use crate::error::AppResult;
+use crate::figma::parser::ComponentCatalogEntry;
+use crate::storybook::ScannedComponent;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PropMapping {
+    pub figma_prop: String,
+    pub code_prop: String,
+    pub prop_type: String,
+    pub fixed_value: Option<String>,
+    pub default_value: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeConnectEntry {
+    pub id: String,
+    pub figma_component_key: Option<String>,
+    pub figma_name_pattern: String,
+    pub component_name: String,
+    pub import_path: String,
+    /// "named" | "default"
+    pub export_type: String,
+    pub storybook_id: Option<String>,
+    pub prop_mappings: Vec<PropMapping>,
+    pub slots: Vec<String>,
+    pub notes: Option<String>,
+    /// "manual" | "auto_discovered" | "agent_suggested"
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeConnectRegistry {
+    pub version: String,
+    pub framework: String,
+    pub styling: String,
+    pub entries: Vec<CodeConnectEntry>,
+}
+
+impl Default for CodeConnectRegistry {
+    fn default() -> Self {
+        Self {
+            version: "1.0".into(),
+            framework: "react".into(),
+            styling: "tailwind".into(),
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl CodeConnectRegistry {
+    /// Starter mappings corresponding to the built-in `AcmeDesignSystem.fig` sample workspace.
+    pub fn sample_acme_registry() -> Self {
+        Self {
+            version: "1.0".into(),
+            framework: "react".into(),
+            styling: "tailwind".into(),
+            entries: vec![
+                CodeConnectEntry {
+                    id: "cc-btn-primary".into(),
+                    figma_component_key: Some("acme-ds:button-primary".into()),
+                    figma_name_pattern: "Button/Primary".into(),
+                    component_name: "Button".into(),
+                    import_path: "@/components/ui/Button".into(),
+                    export_type: "named".into(),
+                    storybook_id: Some("components-button--primary".into()),
+                    prop_mappings: vec![
+                        PropMapping {
+                            figma_prop: "variant".into(),
+                            code_prop: "variant".into(),
+                            prop_type: "enum".into(),
+                            fixed_value: Some("primary".into()),
+                            default_value: Some("primary".into()),
+                        },
+                        PropMapping {
+                            figma_prop: "label".into(),
+                            code_prop: "children".into(),
+                            prop_type: "string".into(),
+                            fixed_value: None,
+                            default_value: Some("Continue".into()),
+                        },
+                    ],
+                    slots: vec!["leftIcon".into(), "rightIcon".into()],
+                    notes: Some("Primary brand action button".into()),
+                    source: "manual".into(),
+                },
+                CodeConnectEntry {
+                    id: "cc-btn-secondary".into(),
+                    figma_component_key: Some("acme-ds:button-secondary".into()),
+                    figma_name_pattern: "Button/Secondary".into(),
+                    component_name: "Button".into(),
+                    import_path: "@/components/ui/Button".into(),
+                    export_type: "named".into(),
+                    storybook_id: Some("components-button--secondary".into()),
+                    prop_mappings: vec![
+                        PropMapping {
+                            figma_prop: "variant".into(),
+                            code_prop: "variant".into(),
+                            prop_type: "enum".into(),
+                            fixed_value: Some("secondary".into()),
+                            default_value: Some("secondary".into()),
+                        },
+                        PropMapping {
+                            figma_prop: "label".into(),
+                            code_prop: "children".into(),
+                            prop_type: "string".into(),
+                            fixed_value: None,
+                            default_value: Some("Cancel".into()),
+                        },
+                    ],
+                    slots: vec![],
+                    notes: Some("Secondary outlined button".into()),
+                    source: "manual".into(),
+                },
+                CodeConnectEntry {
+                    id: "cc-badge-status".into(),
+                    figma_component_key: Some("acme-ds:badge-status".into()),
+                    figma_name_pattern: "Badge/Status".into(),
+                    component_name: "StatusBadge".into(),
+                    import_path: "@/components/ui/StatusBadge".into(),
+                    export_type: "named".into(),
+                    storybook_id: Some("components-statusbadge--success".into()),
+                    prop_mappings: vec![
+                        PropMapping {
+                            figma_prop: "tone".into(),
+                            code_prop: "tone".into(),
+                            prop_type: "enum".into(),
+                            fixed_value: Some("success".into()),
+                            default_value: Some("success".into()),
+                        },
+                        PropMapping {
+                            figma_prop: "label".into(),
+                            code_prop: "children".into(),
+                            prop_type: "string".into(),
+                            fixed_value: None,
+                            default_value: Some("Active".into()),
+                        },
+                    ],
+                    slots: vec![],
+                    notes: Some("Semantic pill indicator".into()),
+                    source: "manual".into(),
+                },
+                CodeConnectEntry {
+                    id: "cc-input-textfield".into(),
+                    figma_component_key: Some("acme-ds:input-textfield".into()),
+                    figma_name_pattern: "Input/TextField".into(),
+                    component_name: "TextField".into(),
+                    import_path: "@/components/ui/TextField".into(),
+                    export_type: "named".into(),
+                    storybook_id: Some("components-textfield--default".into()),
+                    prop_mappings: vec![PropMapping {
+                        figma_prop: "placeholder".into(),
+                        code_prop: "placeholder".into(),
+                        prop_type: "string".into(),
+                        fixed_value: None,
+                        default_value: Some("Enter value...".into()),
+                    }],
+                    slots: vec![],
+                    notes: Some("Accessible labeled input field".into()),
+                    source: "manual".into(),
+                },
+                CodeConnectEntry {
+                    id: "cc-card-metric".into(),
+                    figma_component_key: Some("acme-ds:card-metric".into()),
+                    figma_name_pattern: "Card/Metric".into(),
+                    component_name: "MetricCard".into(),
+                    import_path: "@/components/ui/MetricCard".into(),
+                    export_type: "named".into(),
+                    storybook_id: Some("components-metriccard--default".into()),
+                    prop_mappings: vec![
+                        PropMapping {
+                            figma_prop: "title".into(),
+                            code_prop: "label".into(),
+                            prop_type: "string".into(),
+                            fixed_value: None,
+                            default_value: Some("Metric".into()),
+                        },
+                        PropMapping {
+                            figma_prop: "value".into(),
+                            code_prop: "value".into(),
+                            prop_type: "string".into(),
+                            fixed_value: None,
+                            default_value: Some("0".into()),
+                        },
+                    ],
+                    slots: vec![],
+                    notes: Some("KPI summary card".into()),
+                    source: "manual".into(),
+                },
+            ],
+        }
+    }
+
+    /// Match a Figma component instance by `componentKey` first, then exact name, then prefix/wildcard.
+    pub fn find_match(
+        &self,
+        component_key: Option<&str>,
+        figma_name: &str,
+    ) -> Option<&CodeConnectEntry> {
+        if let Some(key) = component_key {
+            if let Some(found) = self
+                .entries
+                .iter()
+                .find(|e| e.figma_component_key.as_deref() == Some(key))
+            {
+                return Some(found);
+            }
+        }
+
+        let needle = figma_name.trim().to_lowercase();
+        if let Some(found) = self
+            .entries
+            .iter()
+            .find(|e| e.figma_name_pattern.trim().to_lowercase() == needle)
+        {
+            return Some(found);
+        }
+
+        // Wildcard prefix match (e.g., "Button/*")
+        self.entries.iter().find(|e| {
+            let pat = e.figma_name_pattern.trim().to_lowercase();
+            if let Some(prefix) = pat.strip_suffix('*') {
+                needle.starts_with(prefix)
+            } else {
+                false
+            }
+        })
+    }
+
+    pub fn upsert_entry(&mut self, mut entry: CodeConnectEntry) -> CodeConnectEntry {
+        if entry.id.is_empty() {
+            entry.id = format!("cc-{}", &Uuid::new_v4().to_string()[..8]);
+        }
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.id == entry.id) {
+            *existing = entry.clone();
+        } else {
+            self.entries.push(entry.clone());
+        }
+        entry
+    }
+
+    pub fn remove_entry(&mut self, id: &str) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.id != id);
+        self.entries.len() < before
+    }
+
+    /// Load `figforge.connect.json` from a repository directory if it exists.
+    pub fn load_from_repo(repo_dir: &Path) -> AppResult<Option<Self>> {
+        let path = repo_dir.join("figforge.connect.json");
+        if !path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&path)?;
+        let parsed: Self = serde_json::from_str(&raw)?;
+        Ok(Some(parsed))
+    }
+
+    /// Save `figforge.connect.json` to a repository directory.
+    pub fn save_to_repo(&self, repo_dir: &Path) -> AppResult<String> {
+        let path = repo_dir.join("figforge.connect.json");
+        let pretty = serde_json::to_string_pretty(self)?;
+        std::fs::write(&path, pretty)?;
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    /// Auto-discover candidate Code Connect mappings by matching loaded Figma components
+    /// against scanned React/TypeScript components from the target repository.
+    pub fn auto_discover(
+        &self,
+        figma_components: &[ComponentCatalogEntry],
+        repo_components: &[ScannedComponent],
+    ) -> Vec<CodeConnectEntry> {
+        let mut suggestions = Vec::new();
+
+        for fc in figma_components {
+            if self
+                .find_match(fc.component_key.as_deref(), &fc.name)
+                .is_some()
+            {
+                continue;
+            }
+
+            let fig_segments: Vec<String> = fc
+                .name
+                .split(&['/', '-', '_', ' '][..])
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_lowercase())
+                .collect();
+            let fig_joined = fig_segments.join("");
+            let fig_base = fig_segments.first().cloned().unwrap_or_default();
+
+            let matched_repo = repo_components.iter().find(|rc| {
+                let rname = rc.name.to_lowercase();
+                rname == fig_joined
+                    || rname == fig_base
+                    || fig_joined.contains(&rname)
+                    || rname.contains(&fig_base) && fig_base.len() >= 4
+            });
+
+            if let Some(rc) = matched_repo {
+                let mut prop_mappings = Vec::new();
+                // If Figma name looks like `Button/Primary`, auto-map second segment as `variant` if prop exists
+                if fig_segments.len() >= 2 {
+                    if let Some(variant_prop) = rc.props.iter().find(|p| {
+                        p.name == "variant" || p.name == "tone" || p.name == "size"
+                    }) {
+                        prop_mappings.push(PropMapping {
+                            figma_prop: variant_prop.name.clone(),
+                            code_prop: variant_prop.name.clone(),
+                            prop_type: "enum".into(),
+                            fixed_value: Some(fig_segments[1].clone()),
+                            default_value: variant_prop.default_value.clone(),
+                        });
+                    }
+                }
+                for p in rc.props.iter().take(4) {
+                    if prop_mappings.iter().any(|m| m.code_prop == p.name) {
+                        continue;
+                    }
+                    prop_mappings.push(PropMapping {
+                        figma_prop: p.name.clone(),
+                        code_prop: p.name.clone(),
+                        prop_type: p.prop_type.clone(),
+                        fixed_value: None,
+                        default_value: p.default_value.clone(),
+                    });
+                }
+
+                suggestions.push(CodeConnectEntry {
+                    id: format!("cc-auto-{}", &Uuid::new_v4().to_string()[..8]),
+                    figma_component_key: fc.component_key.clone(),
+                    figma_name_pattern: fc.name.clone(),
+                    component_name: rc.name.clone(),
+                    import_path: rc.import_path.clone(),
+                    export_type: rc.export_type.clone(),
+                    storybook_id: rc.storybook_id.clone(),
+                    prop_mappings,
+                    slots: vec![],
+                    notes: Some(format!(
+                        "Auto-discovered from {}",
+                        rc.file_path
+                    )),
+                    source: "auto_discovered".into(),
+                });
+            }
+        }
+
+        suggestions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_code_connect_priority_matching() {
+        let reg = CodeConnectRegistry::sample_acme_registry();
+        let m1 = reg
+            .find_match(Some("acme-ds:button-primary"), "Renamed Button")
+            .unwrap();
+        assert_eq!(m1.component_name, "Button");
+
+        let m2 = reg.find_match(None, "card/metric").unwrap();
+        assert_eq!(m2.component_name, "MetricCard");
+
+        assert!(reg
+            .find_match(Some("unknown"), "PromoBanner/AnnualDiscount")
+            .is_none());
+    }
+}

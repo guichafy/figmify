@@ -1,0 +1,187 @@
+//! Workspace state managing loaded `.fig` documents (DS + Screens + Clipboard),
+//! target React/TypeScript repository path, Multi-Design-System profiles (`shadcn/ui`,
+//! `Banco Laranja DS`, custom DSs), Hybrid Storybook catalog, and ACP harness config.
+
+use crate::acp::protocol::AcpHarnessConfig;
+use crate::code_connect::CodeConnectRegistry;
+use crate::design_systems::registry::{detect_shadcn_components_json, DetectedShadcnConfig};
+use crate::design_systems::{DesignSystemProfile, DesignSystemStore};
+use crate::error::AppResult;
+use crate::figma::parser::{
+    parse_fig_bytes, resolve_cross_file_references, DocumentRole, ParsedFigDocument,
+};
+use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
+use crate::mcp_server::McpWorkspaceSnapshot;
+use crate::storybook::{ScannedComponent, StorybookCatalog};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSnapshot {
+    pub documents: Vec<ParsedFigDocument>,
+    pub target_repo_path: Option<String>,
+    pub active_design_system_id: String,
+    pub design_systems: Vec<DesignSystemProfile>,
+    pub detected_shadcn: Option<DetectedShadcnConfig>,
+    pub code_connect: CodeConnectRegistry,
+    pub storybook: StorybookCatalog,
+    pub acp_config: AcpHarnessConfig,
+    pub devin_detected: bool,
+    pub devin_path: Option<String>,
+}
+
+pub struct WorkspaceState {
+    pub documents: Vec<ParsedFigDocument>,
+    pub target_repo_path: Option<PathBuf>,
+    pub design_systems: DesignSystemStore,
+    pub detected_shadcn: Option<DetectedShadcnConfig>,
+    pub repo_scanned_components: Vec<ScannedComponent>,
+    pub storybook_mode: String,
+    pub storybook_url: Option<String>,
+    pub external_stories: Vec<crate::storybook::StorybookStoryEntry>,
+    pub acp_config: AcpHarnessConfig,
+    pub devin_detected: bool,
+    pub devin_path: Option<String>,
+}
+
+impl WorkspaceState {
+    pub fn initialize_with_sample() -> Self {
+        let (devin_detected, devin_path) = detect_devin_binary();
+        let mut docs = Vec::new();
+        if let Ok(ds_bytes) = generate_sample_design_system_fig() {
+            if let Ok(ds_doc) = parse_fig_bytes(
+                &ds_bytes,
+                None,
+                "AcmeDesignSystem.fig".into(),
+                DocumentRole::DesignSystem,
+            ) {
+                docs.push(ds_doc);
+            }
+        }
+        if let Ok(screen_bytes) = generate_sample_screen_fig() {
+            if let Ok(screen_doc) = parse_fig_bytes(
+                &screen_bytes,
+                None,
+                "CheckoutDashboard.fig".into(),
+                DocumentRole::Screen,
+            ) {
+                docs.push(screen_doc);
+            }
+        }
+        resolve_cross_file_references(&mut docs);
+
+        let mut acp_config = AcpHarnessConfig::default();
+        if let Some(ref p) = devin_path {
+            acp_config.binary = p.clone();
+        } else {
+            acp_config.use_mock_agent = true;
+        }
+
+        let cwd = std::env::current_dir().ok();
+        let detected_shadcn = cwd.as_deref().and_then(detect_shadcn_components_json);
+        let design_systems = cwd
+            .as_deref()
+            .and_then(|d| DesignSystemStore::load_from_path(d).ok().flatten())
+            .unwrap_or_else(DesignSystemStore::with_builtin_presets);
+
+        Self {
+            documents: docs,
+            target_repo_path: cwd,
+            design_systems,
+            detected_shadcn,
+            repo_scanned_components: vec![],
+            storybook_mode: "workbench".into(),
+            storybook_url: None,
+            external_stories: vec![],
+            acp_config,
+            devin_detected,
+            devin_path,
+        }
+    }
+
+    pub fn active_ds(&self) -> &DesignSystemProfile {
+        self.design_systems.active()
+    }
+
+    pub fn active_ds_mut(&mut self) -> &mut DesignSystemProfile {
+        self.design_systems.active_mut()
+    }
+
+    /// Merge the active Design System profile's component catalog with any components scanned
+    /// from the user's local repository (preferring repo-scanned definitions on name collision).
+    pub fn merged_storybook_catalog(&self) -> StorybookCatalog {
+        let mut merged: Vec<ScannedComponent> = self.repo_scanned_components.clone();
+        for profile_comp in &self.active_ds().catalog_components {
+            if !merged
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case(&profile_comp.name))
+            {
+                merged.push(profile_comp.clone());
+            }
+        }
+        StorybookCatalog {
+            mode: self.storybook_mode.clone(),
+            connected_url: self.storybook_url.clone(),
+            external_stories: self.external_stories.clone(),
+            local_components: merged,
+        }
+    }
+
+    pub fn to_snapshot(&self) -> WorkspaceSnapshot {
+        let active = self.active_ds();
+        WorkspaceSnapshot {
+            documents: self.documents.clone(),
+            target_repo_path: self
+                .target_repo_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            active_design_system_id: active.id.clone(),
+            design_systems: self.design_systems.profiles.clone(),
+            detected_shadcn: self.detected_shadcn.clone(),
+            code_connect: active.code_connect.clone(),
+            storybook: self.merged_storybook_catalog(),
+            acp_config: self.acp_config.clone(),
+            devin_detected: self.devin_detected,
+            devin_path: self.devin_path.clone(),
+        }
+    }
+
+    /// Persist a lightweight JSON snapshot for the embedded MCP stdio server spawned by `devin acp`.
+    pub fn write_mcp_snapshot_file(&self) -> AppResult<PathBuf> {
+        let active = self.active_ds().clone();
+        let snap = McpWorkspaceSnapshot {
+            documents: self.documents.clone(),
+            code_connect: active.code_connect.clone(),
+            storybook: self.merged_storybook_catalog(),
+            active_design_system: Some(active),
+        };
+        let path = std::env::temp_dir().join("figforge-mcp-snapshot.json");
+        let data = serde_json::to_string(&snap)?;
+        std::fs::write(&path, data)?;
+        Ok(path)
+    }
+}
+
+fn detect_devin_binary() -> (bool, Option<String>) {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            candidates.push(dir.join("devin"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let h = PathBuf::from(home);
+        candidates.push(h.join(".local/bin/devin"));
+        candidates.push(h.join(".devin/bin/devin"));
+        candidates.push(PathBuf::from("/opt/homebrew/bin/devin"));
+        candidates.push(PathBuf::from("/usr/local/bin/devin"));
+    }
+
+    for cand in candidates {
+        if cand.is_file() {
+            return (true, Some(cand.to_string_lossy().into_owned()));
+        }
+    }
+    (false, None)
+}

@@ -1,0 +1,131 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --ff-bg: #0b0d14;
+  --ff-panel: #11141f;
+  --ff-surface: #171b29;
+  --ff-border: #252b3d;
+  --ff-accent: #6366f1;
+  --ff-accent-soft: rgba(99, 102, 241, 0.16);
+  --ff-text: #f1f5f9;
+  --ff-muted: #94a3b8;
+  --scrollbar-thumb: #475569;
+  --scrollbar-track: #0f131f;
+  accent-color: var(--ff-accent);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background-color: var(--ff-bg);
+  color: var(--ff-text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Modern scrollbar styling with accessible >= 3:1 contrast and legacy WebKit fallback */
+.ff-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .ff-scroll {
+    scrollbar-width: auto;
+  }
+  .ff-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .ff-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+  .ff-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* Accessible high-contrast focus indicators */
+:where(button, a, input, select, textarea, [tabindex="0"]):focus-visible {
+  outline: 2px solid #818cf8;
+  outline-offset: 2px;
+}
+
+/* Native <dialog> modal styling (Modern Web Guidance) */
+dialog.ff-dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--ff-border);
+  border-radius: 16px;
+  background: var(--ff-panel);
+  color: var(--ff-text);
+  max-width: min(680px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  width: 100%;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+dialog.ff-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ff-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ff-dialog::backdrop {
+  background: rgba(5, 7, 13, 0.72);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Visually hidden utility keeping content available to screen readers */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+/* Subtle dot grid for Figma canvas viewport */
+.ff-canvas-grid {
+  background-color: #111319;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+/* Figma-style precision cursors for the infinite canvas */
+.ff-cursor-select {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 22 22'%3E%3Cpath d='M4 2.5L4 17.5L8.2 13.4L11.2 19.2L13.5 18L10.6 12.4L16 12.2L4 2.5Z' fill='%23111827' stroke='%23FFFFFF' stroke-width='1.5' stroke-linejoin='round'/%3E%3C/svg%3E") 4 2, default;
+}
+
+.ff-cursor-hand {
+  cursor: grab;
+}
+
+.ff-cursor-hand-grabbing {
+  cursor: grabbing;
+}
+
+.ff-cursor-measure {
+  cursor: crosshair;
+}
+
+.ff-cursor-zoom-in {
+  cursor: zoom-in;
+}
+
+.ff-cursor-zoom-out {
+  cursor: zoom-out;
+}

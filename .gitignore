@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Frontend build outputs
+dist/
+dist-ssr/
+*.tsbuildinfo
+
+# Rust & Tauri build / generated artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+src-tauri/WixTools/
+**/*.rs.bk
+
+# FigForge runtime & local test outputs
+.figforge/
+.figforge-tmp/
+src-tauri/.figforge/
+src-tauri/figforge.connect.json
+src-tauri/generated/
+generated/
+
+# Environment variables & local secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Logs & debugging
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test coverage
+coverage/
+.nyc_output/
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+*.swp
+*.swo
+*~

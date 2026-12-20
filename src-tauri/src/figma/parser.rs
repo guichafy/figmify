@@ -1,0 +1,1265 @@
+//! Offline `.fig` (ZIP + Kiwi binary) & Figma Clipboard parser with multi-document
+//! cross-file Design System resolution.
+
+use crate::error::{AppError, AppResult};
+use crate::figma::kiwi::{decode_binary_schema, decode_message, extract_figma_clipboard_bytes};
+use base64::Engine;
+use flate2::read::{DeflateDecoder, ZlibDecoder};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+use std::path::Path;
+use uuid::Uuid;
+use zip::ZipArchive;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentRole {
+    Screen,
+    DesignSystem,
+    Clipboard,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RgbaColor {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+    pub a: f64,
+}
+
+impl RgbaColor {
+    pub fn to_hex(&self) -> String {
+        let r = (self.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let g = (self.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let b = (self.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+        if (self.a - 1.0).abs() > 0.01 {
+            let a = (self.a.clamp(0.0, 1.0) * 255.0).round() as u8;
+            format!("#{:02X}{:02X}{:02X}{:02X}", r, g, b, a)
+        } else {
+            format!("#{:02X}{:02X}{:02X}", r, g, b)
+        }
+    }
+
+    pub fn to_css(&self) -> String {
+        if (self.a - 1.0).abs() > 0.01 {
+            format!(
+                "rgba({}, {}, {}, {:.2})",
+                (self.r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (self.g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (self.b.clamp(0.0, 1.0) * 255.0).round() as u8,
+                self.a.clamp(0.0, 1.0)
+            )
+        } else {
+            self.to_hex()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Paint {
+    pub paint_type: String,
+    pub visible: bool,
+    pub opacity: f64,
+    pub color: Option<RgbaColor>,
+    pub image_hash: Option<String>,
+    pub bound_variable: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Effect {
+    pub effect_type: String,
+    pub visible: bool,
+    pub radius: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub spread: f64,
+    pub color: Option<RgbaColor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoLayout {
+    /// NONE | HORIZONTAL | VERTICAL
+    pub mode: String,
+    pub spacing: f64,
+    pub padding_top: f64,
+    pub padding_right: f64,
+    pub padding_bottom: f64,
+    pub padding_left: f64,
+    pub primary_align: String,
+    pub counter_align: String,
+    pub primary_sizing: String,
+    pub counter_sizing: String,
+    pub wrap: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextStyle {
+    pub characters: String,
+    pub font_family: String,
+    pub font_style: String,
+    pub font_weight: u32,
+    pub font_size: f64,
+    pub line_height: Option<f64>,
+    pub letter_spacing: Option<f64>,
+    pub text_align: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceRef {
+    pub symbol_id: Option<String>,
+    pub component_key: Option<String>,
+    pub component_name: Option<String>,
+    /// local | cross_file_ds | code_connect_only | unresolved_external
+    pub resolution: String,
+    pub source_doc_id: Option<String>,
+    pub overrides: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FigNode {
+    pub id: String,
+    pub doc_id: String,
+    pub name: String,
+    pub node_type: String,
+    pub visible: bool,
+    pub opacity: f64,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub corner_radius: f64,
+    pub corner_radii: Option<[f64; 4]>,
+    pub fills: Vec<Paint>,
+    pub strokes: Vec<Paint>,
+    pub stroke_weight: f64,
+    pub effects: Vec<Effect>,
+    pub auto_layout: Option<AutoLayout>,
+    pub text: Option<TextStyle>,
+    pub component_key: Option<String>,
+    pub is_component_set: bool,
+    pub instance_ref: Option<InstanceRef>,
+    pub bound_variables: HashMap<String, String>,
+    pub children: Vec<FigNode>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentCatalogEntry {
+    pub doc_id: String,
+    pub doc_name: String,
+    pub node_id: String,
+    pub name: String,
+    pub component_key: Option<String>,
+    pub is_component_set: bool,
+    pub width: f64,
+    pub height: f64,
+    pub description: Option<String>,
+    pub variant_properties: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawFigmaVariable {
+    pub id: String,
+    pub doc_id: String,
+    pub name: String,
+    pub collection_name: String,
+    /// COLOR | FLOAT | STRING | BOOLEAN
+    pub value_type: String,
+    pub value: Value,
+    pub mode_values: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedFigDocument {
+    pub id: String,
+    pub name: String,
+    pub file_path: Option<String>,
+    pub role: DocumentRole,
+    pub figma_version: u32,
+    pub magic: String,
+    pub node_count: usize,
+    pub pages: Vec<FigNode>,
+    pub components: Vec<ComponentCatalogEntry>,
+    pub variables: Vec<RawFigmaVariable>,
+    /// Image hash -> data URI (for preview / asset export)
+    pub images: HashMap<String, String>,
+    pub thumbnail_data_uri: Option<String>,
+}
+
+/// Parse a `.fig` file from disk (ZIP archive or raw `canvas.fig`).
+pub fn parse_fig_file(path: &Path, role: DocumentRole) -> AppResult<ParsedFigDocument> {
+    let bytes = std::fs::read(path)?;
+    let default_name = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled")
+        .to_string();
+    parse_fig_bytes(&bytes, Some(path.to_string_lossy().into_owned()), default_name, role)
+}
+
+/// Parse a Figma clipboard string (`<!--(figma)...(/figma)-->` HTML or base64).
+pub fn parse_figma_clipboard(payload: &str, name: Option<String>) -> AppResult<ParsedFigDocument> {
+    let (meta, bytes) = extract_figma_clipboard_bytes(payload)?;
+    let doc_name = name.unwrap_or_else(|| {
+        meta.as_ref()
+            .and_then(|m| m.get("fileKey").and_then(|v| v.as_str()))
+            .map(|k| format!("Clipboard ({})", &k[..k.len().min(8)]))
+            .unwrap_or_else(|| "Figma Clipboard Paste".to_string())
+    });
+    parse_fig_bytes(&bytes, None, doc_name, DocumentRole::Clipboard)
+}
+
+/// Parse raw `.fig` bytes (auto-detects ZIP archive vs raw `fig-kiwi` / `fig-jam.`).
+pub fn parse_fig_bytes(
+    bytes: &[u8],
+    file_path: Option<String>,
+    default_name: String,
+    role: DocumentRole,
+) -> AppResult<ParsedFigDocument> {
+    let mut images: HashMap<String, String> = HashMap::new();
+    let mut thumbnail_data_uri: Option<String> = None;
+    let mut doc_name = default_name;
+
+    let canvas_bytes = if bytes.len() >= 2 && &bytes[0..2] == b"PK" {
+        let cursor = Cursor::new(bytes);
+        let mut archive = ZipArchive::new(cursor)?;
+        let mut canvas_data: Option<Vec<u8>> = None;
+
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i)?;
+            let entry_name = file.name().to_string();
+            if entry_name == "canvas.fig" || (canvas_data.is_none() && entry_name.ends_with(".fig"))
+            {
+                let mut buf = Vec::new();
+                file.read_to_end(&mut buf)?;
+                canvas_data = Some(buf);
+            } else if entry_name == "meta.json" {
+                let mut text = String::new();
+                if file.read_to_string(&mut text).is_ok() {
+                    if let Ok(meta) = serde_json::from_str::<Value>(&text) {
+                        if let Some(n) = meta.get("file_name").and_then(|v| v.as_str()) {
+                            if !n.is_empty() {
+                                doc_name = n.to_string();
+                            }
+                        }
+                    }
+                }
+            } else if entry_name == "thumbnail.png" {
+                let mut buf = Vec::new();
+                if file.read_to_end(&mut buf).is_ok() {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+                    thumbnail_data_uri = Some(format!("data:image/png;base64,{}", b64));
+                }
+            } else if entry_name.starts_with("images/") && !file.is_dir() {
+                let hash = entry_name.trim_start_matches("images/").to_string();
+                let mut buf = Vec::new();
+                if file.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                    let mime = detect_image_mime(&buf);
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+                    images.insert(hash, format!("data:{};base64,{}", mime, b64));
+                }
+            }
+        }
+
+        canvas_data.ok_or_else(|| {
+            AppError::FigmaParse("ZIP archive does not contain a canvas.fig entry".into())
+        })?
+    } else {
+        bytes.to_vec()
+    };
+
+    parse_canvas_kiwi(&canvas_bytes, doc_name, file_path, role, images, thumbnail_data_uri)
+}
+
+fn detect_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else if bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
+        "image/svg+xml"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn decompress_chunk(chunk: &[u8]) -> AppResult<Vec<u8>> {
+    // 1. Check Zstandard magic number: 0x28 0xB5 0x2F 0xFD
+    if chunk.len() >= 4 && chunk[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+        return zstd::stream::decode_all(Cursor::new(chunk))
+            .map_err(|e| AppError::FigmaParse(format!("Zstd decompression failed: {}", e)));
+    }
+
+    // 2. Try raw DEFLATE (Figma's most common chunk compression)
+    {
+        let mut decoder = DeflateDecoder::new(chunk);
+        let mut out = Vec::new();
+        if decoder.read_to_end(&mut out).is_ok() && !out.is_empty() {
+            return Ok(out);
+        }
+    }
+
+    // 3. Try Zlib wrapper
+    {
+        let mut decoder = ZlibDecoder::new(chunk);
+        let mut out = Vec::new();
+        if decoder.read_to_end(&mut out).is_ok() && !out.is_empty() {
+            return Ok(out);
+        }
+    }
+
+    // 4. Fallback: assume uncompressed chunk
+    Ok(chunk.to_vec())
+}
+
+fn parse_canvas_kiwi(
+    data: &[u8],
+    doc_name: String,
+    file_path: Option<String>,
+    role: DocumentRole,
+    images: HashMap<String, String>,
+    thumbnail_data_uri: Option<String>,
+) -> AppResult<ParsedFigDocument> {
+    if data.len() < 16 {
+        return Err(AppError::FigmaParse(
+            "File too small to be a valid Figma Kiwi payload".into(),
+        ));
+    }
+
+    let magic = String::from_utf8_lossy(&data[0..8]).to_string();
+    if magic != "fig-kiwi" && magic != "fig-jam." {
+        return Err(AppError::FigmaParse(format!(
+            "Unsupported Figma magic header '{}' (expected 'fig-kiwi' or 'fig-jam.')",
+            magic
+        )));
+    }
+
+    let version = u32::from_le_bytes(data[8..12].try_into().unwrap());
+    let mut offset = 12usize;
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+
+    while offset + 4 <= data.len() {
+        let chunk_len = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
+        offset += 4;
+        if offset + chunk_len > data.len() {
+            break;
+        }
+        let raw_chunk = &data[offset..offset + chunk_len];
+        offset += chunk_len;
+        chunks.push(decompress_chunk(raw_chunk)?);
+        if chunks.len() >= 2 {
+            break;
+        }
+    }
+
+    if chunks.len() < 2 {
+        return Err(AppError::FigmaParse(format!(
+            "Expected at least 2 Kiwi chunks (schema + message), found {}",
+            chunks.len()
+        )));
+    }
+
+    let schema = decode_binary_schema(&chunks[0])?;
+    let root_name = if schema.find_definition_index("Message").is_some() {
+        "Message"
+    } else {
+        schema
+            .definitions
+            .last()
+            .map(|d| d.name.as_str())
+            .ok_or_else(|| AppError::FigmaParse("Empty Kiwi schema".into()))?
+    };
+
+    let message = decode_message(&schema, root_name, &chunks[1])?;
+    let doc_id = Uuid::new_v4().to_string();
+    build_document_from_message(
+        doc_id,
+        doc_name,
+        file_path,
+        role,
+        version,
+        magic,
+        &message,
+        images,
+        thumbnail_data_uri,
+    )
+}
+
+fn guid_to_string(v: &Value) -> Option<String> {
+    let obj = v.as_object()?;
+    let session = obj.get("sessionID")?.as_u64().or_else(|| obj.get("sessionID")?.as_i64().map(|x| x as u64))?;
+    let local = obj.get("localID")?.as_u64().or_else(|| obj.get("localID")?.as_i64().map(|x| x as u64))?;
+    Some(format!("{}:{}", session, local))
+}
+
+fn parse_color(v: &Value) -> Option<RgbaColor> {
+    let obj = v.as_object()?;
+    Some(RgbaColor {
+        r: obj.get("r").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        g: obj.get("g").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        b: obj.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        a: obj.get("a").and_then(|x| x.as_f64()).unwrap_or(1.0),
+    })
+}
+
+fn parse_paints(v: Option<&Value>) -> Vec<Paint> {
+    let Some(arr) = v.and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|p| {
+            let obj = p.as_object()?;
+            let paint_type = obj
+                .get("type")
+                .and_then(|x| x.as_str())
+                .unwrap_or("SOLID")
+                .to_string();
+            let visible = obj.get("visible").and_then(|x| x.as_bool()).unwrap_or(true);
+            let opacity = obj.get("opacity").and_then(|x| x.as_f64()).unwrap_or(1.0);
+            let color = obj.get("color").and_then(parse_color);
+            let image_hash = obj
+                .get("image")
+                .and_then(|img| img.get("hash"))
+                .and_then(|h| h.as_str())
+                .map(|s| s.to_string());
+            let bound_variable = obj
+                .get("colorVar")
+                .and_then(|cv| cv.get("value"))
+                .and_then(|vv| vv.get("alias"))
+                .and_then(|a| a.get("guid"))
+                .and_then(guid_to_string)
+                .or_else(|| {
+                    obj.get("boundVariable")
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.to_string())
+                });
+            Some(Paint {
+                paint_type,
+                visible,
+                opacity,
+                color,
+                image_hash,
+                bound_variable,
+            })
+        })
+        .collect()
+}
+
+fn parse_effects(v: Option<&Value>) -> Vec<Effect> {
+    let Some(arr) = v.and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|e| {
+            let obj = e.as_object()?;
+            let effect_type = obj
+                .get("type")
+                .and_then(|x| x.as_str())
+                .unwrap_or("DROP_SHADOW")
+                .to_string();
+            let visible = obj.get("visible").and_then(|x| x.as_bool()).unwrap_or(true);
+            let radius = obj.get("radius").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let offset_x = obj
+                .get("offset")
+                .and_then(|o| o.get("x"))
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0);
+            let offset_y = obj
+                .get("offset")
+                .and_then(|o| o.get("y"))
+                .and_then(|x| x.as_f64())
+                .unwrap_or(0.0);
+            let spread = obj.get("spread").and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let color = obj.get("color").and_then(parse_color);
+            Some(Effect {
+                effect_type,
+                visible,
+                radius,
+                offset_x,
+                offset_y,
+                spread,
+                color,
+            })
+        })
+        .collect()
+}
+
+fn infer_font_weight(style: &str) -> u32 {
+    let s = style.to_lowercase();
+    if s.contains("thin") || s.contains("hairline") {
+        100
+    } else if s.contains("extralight") || s.contains("ultralight") {
+        200
+    } else if s.contains("light") {
+        300
+    } else if s.contains("medium") {
+        500
+    } else if s.contains("semibold") || s.contains("demibold") {
+        600
+    } else if s.contains("extrabold") || s.contains("ultrabold") {
+        800
+    } else if s.contains("black") || s.contains("heavy") {
+        900
+    } else if s.contains("bold") {
+        700
+    } else {
+        400
+    }
+}
+
+fn build_document_from_message(
+    doc_id: String,
+    doc_name: String,
+    file_path: Option<String>,
+    role: DocumentRole,
+    figma_version: u32,
+    magic: String,
+    message: &Value,
+    images: HashMap<String, String>,
+    thumbnail_data_uri: Option<String>,
+) -> AppResult<ParsedFigDocument> {
+    let node_changes = message
+        .get("nodeChanges")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| {
+            AppError::FigmaParse("Decoded Kiwi message does not contain 'nodeChanges' array".into())
+        })?;
+
+    let mut raw_nodes: HashMap<String, &Value> = HashMap::new();
+    let mut children_by_parent: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    let mut variable_sets: HashMap<String, String> = HashMap::new();
+    let mut variables: Vec<RawFigmaVariable> = Vec::new();
+    let mut symbol_names: HashMap<String, (String, Option<String>)> = HashMap::new();
+
+    // First pass: index nodes, parent-child links, variable sets, and symbols
+    for nc in node_changes {
+        let Some(id) = nc.get("guid").and_then(guid_to_string) else {
+            continue;
+        };
+        let node_type = nc.get("type").and_then(|v| v.as_str()).unwrap_or("UNKNOWN");
+        let name = nc
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unnamed")
+            .to_string();
+
+        if node_type == "VARIABLE_SET" {
+            variable_sets.insert(id.clone(), name.clone());
+        } else if node_type == "SYMBOL" {
+            let ckey = nc
+                .get("componentKey")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            symbol_names.insert(id.clone(), (name.clone(), ckey));
+        }
+
+        if let Some(parent_idx) = nc.get("parentIndex") {
+            if let Some(parent_id) = parent_idx.get("guid").and_then(guid_to_string) {
+                let pos = parent_idx
+                    .get("position")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                children_by_parent
+                    .entry(parent_id)
+                    .or_default()
+                    .push((pos, id.clone()));
+            }
+        }
+
+        raw_nodes.insert(id, nc);
+    }
+
+    // Second pass: extract Figma variables
+    for (id, nc) in &raw_nodes {
+        let node_type = nc.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if node_type == "VARIABLE" {
+            let name = nc
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unnamed-token")
+                .to_string();
+            let set_id = nc
+                .get("variableSetID")
+                .and_then(|v| v.get("guid").or(Some(v)))
+                .and_then(guid_to_string)
+                .unwrap_or_default();
+            let collection_name = variable_sets
+                .get(&set_id)
+                .cloned()
+                .unwrap_or_else(|| "Tokens".to_string());
+            let value_type = nc
+                .get("variableResolvedType")
+                .and_then(|v| v.as_str())
+                .unwrap_or("STRING")
+                .to_string();
+
+            let mut mode_values = HashMap::new();
+            let mut primary_value = Value::Null;
+
+            if let Some(entries) = nc
+                .get("variableDataValues")
+                .and_then(|v| v.get("entries"))
+                .and_then(|e| e.as_array())
+            {
+                for (idx, entry) in entries.iter().enumerate() {
+                    let mode_key = entry
+                        .get("modeID")
+                        .and_then(guid_to_string)
+                        .unwrap_or_else(|| format!("mode-{}", idx));
+                    let val = extract_variable_value(entry.get("variableData").unwrap_or(entry));
+                    if primary_value.is_null() {
+                        primary_value = val.clone();
+                    }
+                    mode_values.insert(mode_key, val);
+                }
+            } else if let Some(val_obj) = nc.get("variableData") {
+                primary_value = extract_variable_value(val_obj);
+                mode_values.insert("default".into(), primary_value.clone());
+            }
+
+            variables.push(RawFigmaVariable {
+                id: id.clone(),
+                doc_id: doc_id.clone(),
+                name,
+                collection_name,
+                value_type,
+                value: primary_value,
+                mode_values,
+            });
+        }
+    }
+
+    // Sort children lexicographically by Figma fractional position string
+    for list in children_by_parent.values_mut() {
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+
+    let mut components: Vec<ComponentCatalogEntry> = Vec::new();
+    let var_name_by_id: HashMap<String, String> = variables
+        .iter()
+        .map(|v| (v.id.clone(), v.name.clone()))
+        .collect();
+
+    // Find DOCUMENT root(s) or top-level CANVAS nodes
+    let mut canvas_ids: Vec<String> = Vec::new();
+    for (id, nc) in &raw_nodes {
+        if nc.get("type").and_then(|v| v.as_str()) == Some("DOCUMENT") {
+            if let Some(children) = children_by_parent.get(id) {
+                for (_, cid) in children {
+                    canvas_ids.push(cid.clone());
+                }
+            }
+        }
+    }
+
+    if canvas_ids.is_empty() {
+        for (id, nc) in &raw_nodes {
+            if nc.get("type").and_then(|v| v.as_str()) == Some("CANVAS") {
+                canvas_ids.push(id.clone());
+            }
+        }
+    }
+
+    // Clipboard snippets sometimes omit DOCUMENT/CANVAS and start directly at FRAME/INSTANCE
+    if canvas_ids.is_empty() {
+        let roots: Vec<String> = raw_nodes
+            .iter()
+            .filter(|(_, nc)| {
+                let p = nc.get("parentIndex").and_then(|pi| pi.get("guid")).and_then(guid_to_string);
+                match p {
+                    None => true,
+                    Some(pid) => !raw_nodes.contains_key(&pid),
+                }
+            })
+            .filter(|(_, nc)| {
+                let t = nc.get("type").and_then(|v| v.as_str()).unwrap_or("");
+                t != "VARIABLE" && t != "VARIABLE_SET"
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        let mut virtual_children = Vec::new();
+        for rid in roots {
+            if let Some(node) = reconstruct_node(
+                &rid,
+                &doc_id,
+                &doc_name,
+                &raw_nodes,
+                &children_by_parent,
+                &symbol_names,
+                &var_name_by_id,
+                &mut components,
+                0,
+            ) {
+                virtual_children.push(node);
+            }
+        }
+        let page = FigNode {
+            id: format!("{}:page-0", doc_id),
+            doc_id: doc_id.clone(),
+            name: "Clipboard Canvas".into(),
+            node_type: "CANVAS".into(),
+            visible: true,
+            opacity: 1.0,
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+            corner_radius: 0.0,
+            corner_radii: None,
+            fills: vec![],
+            strokes: vec![],
+            stroke_weight: 0.0,
+            effects: vec![],
+            auto_layout: None,
+            text: None,
+            component_key: None,
+            is_component_set: false,
+            instance_ref: None,
+            bound_variables: HashMap::new(),
+            children: virtual_children,
+        };
+        return Ok(ParsedFigDocument {
+            id: doc_id,
+            name: doc_name,
+            file_path,
+            role,
+            figma_version,
+            magic,
+            node_count: raw_nodes.len(),
+            pages: vec![page],
+            components,
+            variables,
+            images,
+            thumbnail_data_uri,
+        });
+    }
+
+    let mut pages = Vec::new();
+    for cid in canvas_ids {
+        if let Some(page) = reconstruct_node(
+            &cid,
+            &doc_id,
+            &doc_name,
+            &raw_nodes,
+            &children_by_parent,
+            &symbol_names,
+            &var_name_by_id,
+            &mut components,
+            0,
+        ) {
+            pages.push(page);
+        }
+    }
+
+    Ok(ParsedFigDocument {
+        id: doc_id,
+        name: doc_name,
+        file_path,
+        role,
+        figma_version,
+        magic,
+        node_count: raw_nodes.len(),
+        pages,
+        components,
+        variables,
+        images,
+        thumbnail_data_uri,
+    })
+}
+
+fn extract_variable_value(val_obj: &Value) -> Value {
+    if let Some(inner) = val_obj.get("value") {
+        if let Some(color) = inner.get("colorValue").and_then(parse_color) {
+            return Value::String(color.to_hex());
+        }
+        if let Some(f) = inner.get("floatValue").and_then(|v| v.as_f64()) {
+            return Value::from(f);
+        }
+        if let Some(s) = inner.get("textValue").and_then(|v| v.as_str()) {
+            return Value::String(s.to_string());
+        }
+        if let Some(b) = inner.get("boolValue").and_then(|v| v.as_bool()) {
+            return Value::Bool(b);
+        }
+        return inner.clone();
+    }
+    if let Some(color) = val_obj.get("colorValue").and_then(parse_color) {
+        return Value::String(color.to_hex());
+    }
+    if let Some(f) = val_obj.get("floatValue").and_then(|v| v.as_f64()) {
+        return Value::from(f);
+    }
+    if let Some(s) = val_obj.get("textValue").and_then(|v| v.as_str()) {
+        return Value::String(s.to_string());
+    }
+    val_obj.clone()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconstruct_node(
+    id: &str,
+    doc_id: &str,
+    doc_name: &str,
+    raw_nodes: &HashMap<String, &Value>,
+    children_by_parent: &HashMap<String, Vec<(String, String)>>,
+    symbol_names: &HashMap<String, (String, Option<String>)>,
+    var_name_by_id: &HashMap<String, String>,
+    components: &mut Vec<ComponentCatalogEntry>,
+    depth: usize,
+) -> Option<FigNode> {
+    if depth > 48 {
+        return None;
+    }
+    let nc = raw_nodes.get(id)?;
+    let node_type = nc
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("FRAME")
+        .to_string();
+
+    if node_type == "VARIABLE" || node_type == "VARIABLE_SET" {
+        return None;
+    }
+
+    let name = nc
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Layer")
+        .to_string();
+    let visible = nc.get("visible").and_then(|v| v.as_bool()).unwrap_or(true);
+    let opacity = nc.get("opacity").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let width = nc
+        .get("size")
+        .and_then(|s| s.get("x"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let height = nc
+        .get("size")
+        .and_then(|s| s.get("y"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let x = nc
+        .get("transform")
+        .and_then(|t| t.get("m02"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let y = nc
+        .get("transform")
+        .and_then(|t| t.get("m12"))
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+
+    let corner_radius = nc
+        .get("cornerRadius")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let corner_radii = if nc.get("rectangleCornerRadiiIndependent").and_then(|v| v.as_bool()).unwrap_or(false) {
+        Some([
+            nc.get("rectangleTopLeftCornerRadius").and_then(|v| v.as_f64()).unwrap_or(corner_radius),
+            nc.get("rectangleTopRightCornerRadius").and_then(|v| v.as_f64()).unwrap_or(corner_radius),
+            nc.get("rectangleBottomRightCornerRadius").and_then(|v| v.as_f64()).unwrap_or(corner_radius),
+            nc.get("rectangleBottomLeftCornerRadius").and_then(|v| v.as_f64()).unwrap_or(corner_radius),
+        ])
+    } else {
+        None
+    };
+
+    let mut fills = parse_paints(nc.get("fillPaints"));
+    for fill in &mut fills {
+        if let Some(vid) = &fill.bound_variable {
+            if let Some(vname) = var_name_by_id.get(vid) {
+                fill.bound_variable = Some(vname.clone());
+            }
+        }
+    }
+    let strokes = parse_paints(nc.get("strokePaints"));
+    let stroke_weight = nc
+        .get("strokeWeight")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let effects = parse_effects(nc.get("effects"));
+
+    let stack_mode = nc
+        .get("stackMode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("NONE");
+    let auto_layout = if stack_mode != "NONE" {
+        let pad_h = nc.get("stackHorizontalPadding").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let pad_v = nc.get("stackVerticalPadding").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let pad_r = nc.get("stackPaddingRight").and_then(|v| v.as_f64()).unwrap_or(pad_h);
+        let pad_b = nc.get("stackPaddingBottom").and_then(|v| v.as_f64()).unwrap_or(pad_v);
+        Some(AutoLayout {
+            mode: stack_mode.to_string(),
+            spacing: nc.get("stackSpacing").and_then(|v| v.as_f64()).unwrap_or(0.0),
+            padding_top: pad_v,
+            padding_right: pad_r,
+            padding_bottom: pad_b,
+            padding_left: pad_h,
+            primary_align: nc
+                .get("stackPrimaryAlignItems")
+                .and_then(|v| v.as_str())
+                .unwrap_or("MIN")
+                .to_string(),
+            counter_align: nc
+                .get("stackCounterAlignItems")
+                .and_then(|v| v.as_str())
+                .unwrap_or("MIN")
+                .to_string(),
+            primary_sizing: nc
+                .get("stackPrimarySizing")
+                .and_then(|v| v.as_str())
+                .unwrap_or("AUTO")
+                .to_string(),
+            counter_sizing: nc
+                .get("stackCounterSizing")
+                .and_then(|v| v.as_str())
+                .unwrap_or("AUTO")
+                .to_string(),
+            wrap: nc
+                .get("stackWrap")
+                .and_then(|v| v.as_str())
+                .map(|s| s == "WRAP")
+                .unwrap_or(false),
+        })
+    } else {
+        None
+    };
+
+    let text = if node_type == "TEXT" {
+        let chars = nc
+            .get("textData")
+            .and_then(|td| td.get("characters"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let font_family = nc
+            .get("fontName")
+            .and_then(|f| f.get("family"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Inter")
+            .to_string();
+        let font_style = nc
+            .get("fontName")
+            .and_then(|f| f.get("style"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("Regular")
+            .to_string();
+        let font_size = nc.get("fontSize").and_then(|v| v.as_f64()).unwrap_or(14.0);
+        let line_height = nc
+            .get("lineHeight")
+            .and_then(|lh| lh.get("value"))
+            .and_then(|v| v.as_f64());
+        let letter_spacing = nc
+            .get("letterSpacing")
+            .and_then(|ls| ls.get("value"))
+            .and_then(|v| v.as_f64());
+        let text_align = nc
+            .get("textAlignHorizontal")
+            .and_then(|v| v.as_str())
+            .unwrap_or("LEFT")
+            .to_string();
+
+        Some(TextStyle {
+            characters: chars,
+            font_family,
+            font_weight: infer_font_weight(&font_style),
+            font_style,
+            font_size,
+            line_height,
+            letter_spacing,
+            text_align,
+        })
+    } else {
+        None
+    };
+
+    let component_key = nc
+        .get("componentKey")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let is_component_set = nc
+        .get("isStateGroup")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let mut bound_variables = HashMap::new();
+    if let Some(entries) = nc
+        .get("variableConsumptionMap")
+        .and_then(|m| m.get("entries"))
+        .and_then(|e| e.as_array())
+    {
+        for entry in entries {
+            let field = entry
+                .get("variableField")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let target = entry
+                .get("variableData")
+                .and_then(|vd| vd.get("value"))
+                .and_then(|v| v.get("alias"))
+                .and_then(|a| a.get("guid"))
+                .and_then(guid_to_string)
+                .and_then(|gid| var_name_by_id.get(&gid).cloned().or(Some(gid)));
+            if let Some(t) = target {
+                bound_variables.insert(field, t);
+            }
+        }
+    }
+
+    let instance_ref = if node_type == "INSTANCE" {
+        let sym_id = nc
+            .get("symbolData")
+            .and_then(|sd| sd.get("symbolID"))
+            .and_then(guid_to_string);
+        let inst_ckey = component_key.clone().or_else(|| {
+            nc.get("symbolData")
+                .and_then(|sd| sd.get("componentKey"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+        });
+        let (resolved_name, resolved_key, resolution, source_doc) =
+            if let Some(sid) = &sym_id {
+                if let Some((sname, skey)) = symbol_names.get(sid) {
+                    (
+                        Some(sname.clone()),
+                        inst_ckey.clone().or_else(|| skey.clone()),
+                        "local".to_string(),
+                        Some(doc_id.to_string()),
+                    )
+                } else {
+                    (
+                        Some(name.clone()),
+                        inst_ckey.clone(),
+                        "unresolved_external".to_string(),
+                        None,
+                    )
+                }
+            } else {
+                (
+                    Some(name.clone()),
+                    inst_ckey.clone(),
+                    "unresolved_external".to_string(),
+                    None,
+                )
+            };
+
+        let mut overrides = HashMap::new();
+        if let Some(ov_arr) = nc
+            .get("symbolData")
+            .and_then(|sd| sd.get("symbolOverrides"))
+            .and_then(|v| v.as_array())
+        {
+            for (idx, ov) in ov_arr.iter().enumerate() {
+                if let Some(txt) = ov
+                    .get("textData")
+                    .and_then(|t| t.get("characters"))
+                    .and_then(|c| c.as_str())
+                {
+                    let key = ov
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| format!("text_{}", idx));
+                    overrides.insert(key, Value::String(txt.to_string()));
+                }
+            }
+        }
+
+        Some(InstanceRef {
+            symbol_id: sym_id,
+            component_key: resolved_key,
+            component_name: resolved_name,
+            resolution,
+            source_doc_id: source_doc,
+            overrides,
+        })
+    } else {
+        None
+    };
+
+    let mut children = Vec::new();
+    if let Some(child_ids) = children_by_parent.get(id) {
+        for (_, cid) in child_ids {
+            if let Some(child_node) = reconstruct_node(
+                cid,
+                doc_id,
+                doc_name,
+                raw_nodes,
+                children_by_parent,
+                symbol_names,
+                var_name_by_id,
+                components,
+                depth + 1,
+            ) {
+                children.push(child_node);
+            }
+        }
+    }
+
+    if node_type == "SYMBOL" || is_component_set {
+        let variant_properties = name
+            .split(',')
+            .filter_map(|part| part.split_once('=').map(|(k, _)| k.trim().to_string()))
+            .collect();
+        components.push(ComponentCatalogEntry {
+            doc_id: doc_id.to_string(),
+            doc_name: doc_name.to_string(),
+            node_id: id.to_string(),
+            name: name.clone(),
+            component_key: component_key.clone(),
+            is_component_set,
+            width,
+            height,
+            description: nc
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            variant_properties,
+        });
+    }
+
+    Some(FigNode {
+        id: id.to_string(),
+        doc_id: doc_id.to_string(),
+        name,
+        node_type,
+        visible,
+        opacity,
+        x,
+        y,
+        width,
+        height,
+        corner_radius,
+        corner_radii,
+        fills,
+        strokes,
+        stroke_weight,
+        effects,
+        auto_layout,
+        text,
+        component_key,
+        is_component_set,
+        instance_ref,
+        bound_variables,
+        children,
+    })
+}
+
+/// Resolve cross-file `INSTANCE` references across all loaded `.fig` documents
+/// (e.g., matching instances in `Screens.fig` against master `SYMBOL` definitions in `DS.fig`).
+pub fn resolve_cross_file_references(documents: &mut [ParsedFigDocument]) {
+    let mut by_key: HashMap<String, (String, String)> = HashMap::new();
+    let mut by_name: HashMap<String, (String, String, Option<String>)> = HashMap::new();
+
+    // Prioritize DesignSystem documents first, then all others
+    for pass in 0..2 {
+        for doc in documents.iter() {
+            let is_ds = doc.role == DocumentRole::DesignSystem;
+            if (pass == 0 && !is_ds) || (pass == 1 && is_ds) {
+                continue;
+            }
+            for comp in &doc.components {
+                if let Some(key) = &comp.component_key {
+                    by_key
+                        .entry(key.clone())
+                        .or_insert_with(|| (doc.id.clone(), comp.name.clone()));
+                }
+                by_name
+                    .entry(comp.name.to_lowercase())
+                    .or_insert_with(|| (doc.id.clone(), comp.name.clone(), comp.component_key.clone()));
+            }
+        }
+    }
+
+    for doc in documents.iter_mut() {
+        let current_doc_id = doc.id.clone();
+        for page in &mut doc.pages {
+            resolve_node_refs(page, &current_doc_id, &by_key, &by_name);
+        }
+    }
+}
+
+fn resolve_node_refs(
+    node: &mut FigNode,
+    current_doc_id: &str,
+    by_key: &HashMap<String, (String, String)>,
+    by_name: &HashMap<String, (String, String, Option<String>)>,
+) {
+    if let Some(ref mut inst) = node.instance_ref {
+        if inst.resolution == "unresolved_external" {
+            if let Some(key) = &inst.component_key {
+                if let Some((src_doc, cname)) = by_key.get(key) {
+                    inst.component_name = Some(cname.clone());
+                    inst.source_doc_id = Some(src_doc.clone());
+                    inst.resolution = if src_doc == current_doc_id {
+                        "local".into()
+                    } else {
+                        "cross_file_ds".into()
+                    };
+                }
+            }
+            if inst.resolution == "unresolved_external" {
+                let candidate = inst
+                    .component_name
+                    .as_deref()
+                    .unwrap_or(&node.name)
+                    .to_lowercase();
+                if let Some((src_doc, cname, ckey)) = by_name.get(&candidate) {
+                    inst.component_name = Some(cname.clone());
+                    if inst.component_key.is_none() {
+                        inst.component_key = ckey.clone();
+                    }
+                    inst.source_doc_id = Some(src_doc.clone());
+                    inst.resolution = if src_doc == current_doc_id {
+                        "local".into()
+                    } else {
+                        "cross_file_ds".into()
+                    };
+                }
+            }
+        }
+    }
+
+    for child in &mut node.children {
+        resolve_node_refs(child, current_doc_id, by_key, by_name);
+    }
+}
+
+/// Find a node by ID across all pages of a document.
+pub fn find_node<'a>(doc: &'a ParsedFigDocument, node_id: &str) -> Option<&'a FigNode> {
+    for page in &doc.pages {
+        if let Some(found) = find_node_recursive(page, node_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_node_recursive<'a>(node: &'a FigNode, node_id: &str) -> Option<&'a FigNode> {
+    if node.id == node_id {
+        return Some(node);
+    }
+    for child in &node.children {
+        if let Some(found) = find_node_recursive(child, node_id) {
+            return Some(found);
+        }
+    }
+    None
+}
