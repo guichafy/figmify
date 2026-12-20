@@ -555,7 +555,6 @@ fn package_zip_archive(
 
         let mut wrote_meta = false;
         let mut wrote_thumb = false;
-        let has_fresh_thumb = thumbnail_png_bytes.is_some();
 
         // Write thumbnail.png second (matching Figma Desktop entry order)
         if let Some(thumb) = thumbnail_png_bytes {
@@ -593,7 +592,6 @@ fn package_zip_archive(
                 || name == "meta.json"
                 || name == "thumbnail.png"
                 || name == "images/"
-                || (has_fresh_thumb && name == "thumbnail.png")
             {
                 continue;
             }

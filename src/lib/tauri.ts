@@ -3,6 +3,10 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AcpHarnessConfig,
+  AgentMode,
+  AgentResult,
+  ProjectSkill,
+  VisualIssue,
   AcpSessionInfo,
   AcpUiEvent,
   CodeConnectEntry,
@@ -162,15 +166,23 @@ export const api = {
   disconnectStorybook: () => invoke<StorybookCatalog>("disconnect_storybook"),
   updateAcpConfig: (config: AcpHarnessConfig) =>
     invoke<AcpHarnessConfig>("update_acp_config", { config }),
+  listSkills: () => invoke<ProjectSkill[]>("list_skills"),
+  setSkillEnabled: (id: string, enabled: boolean) =>
+    invoke<ProjectSkill[]>("set_skill_enabled", { id, enabled }),
+  removeSkill: (id: string) => invoke<ProjectSkill[]>("remove_skill", { id }),
+  reportVisualIssue: (issue: VisualIssue) =>
+    invoke<ProjectSkill[]>("report_visual_issue", { issue }),
   acpStatus: () => invoke<AcpSessionInfo>("acp_status"),
   acpConnect: () => invoke<AcpSessionInfo>("acp_connect"),
   acpDisconnect: () => invoke<void>("acp_disconnect"),
   acpSendPrompt: (
+    mode: AgentMode,
     prompt: string,
     attachFrameDocId?: string | null,
     attachFrameNodeId?: string | null
   ) =>
-    invoke<unknown>("acp_send_prompt", {
+    invoke<AgentResult>("acp_send_prompt", {
+      mode,
       prompt,
       attachFrameDocId: attachFrameDocId ?? null,
       attachFrameNodeId: attachFrameNodeId ?? null,

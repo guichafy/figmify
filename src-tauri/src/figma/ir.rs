@@ -278,7 +278,7 @@ fn resolve_code_connect_entry(
     for pm in &entry.prop_mappings {
         if let Some(fixed) = &pm.fixed_value {
             resolved_props.insert(pm.code_prop.clone(), fixed.clone());
-        } else if let Some(ov) = inst.overrides.get(&pm.figma_prop) {
+        } else if let Some(ov) = inst.override_for(&pm.figma_prop) {
             if let Some(s) = ov.as_str() {
                 resolved_props.insert(pm.code_prop.clone(), s.to_string());
             } else {
@@ -290,7 +290,9 @@ fn resolve_code_connect_entry(
     }
     // Include any direct text overrides not explicitly mapped
     for (k, v) in &inst.overrides {
-        if !resolved_props.contains_key(k) {
+        if !resolved_props.contains_key(k)
+            && !entry.prop_mappings.iter().any(|p| p.figma_prop.eq_ignore_ascii_case(k))
+        {
             if let Some(s) = v.as_str() {
                 resolved_props.insert(k.clone(), s.to_string());
             }

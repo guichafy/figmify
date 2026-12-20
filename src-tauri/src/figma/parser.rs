@@ -165,6 +165,19 @@ pub struct InstanceRef {
     pub overrides: HashMap<String, Value>,
 }
 
+impl InstanceRef {
+    /// Imported components can capitalize Figma property names differently
+    /// from Code Connect. An exact match always has priority.
+    pub(crate) fn override_for(&self, name: &str) -> Option<&Value> {
+        self.overrides.get(name).or_else(|| {
+            self.overrides
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+        })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FigNode {
@@ -1479,27 +1492,17 @@ fn reconstruct_node(
                 )
             };
 
-        let mut overrides = HashMap::new();
-        if let Some(ov_arr) = nc
-            .get("symbolData")
-            .and_then(|sd| sd.get("symbolOverrides"))
-            .and_then(|v| v.as_array())
-        {
-            for (idx, ov) in ov_arr.iter().enumerate() {
-                if let Some(txt) = ov
-                    .get("textData")
-                    .and_then(|t| t.get("characters"))
-                    .and_then(|c| c.as_str())
-                {
-                    let key = ov
-                        .get("name")
-                        .and_then(|n| n.as_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| format!("text_{}", idx));
-                    overrides.insert(key, Value::String(txt.to_string()));
-                }
-            }
-        }
+        let text = match nc.get("symbolData") {
+            Some(native) => crate::figma::compat::symbol_text_overrides(native),
+            None if is_ff_instance => get_figforge_plugin_data(nc, "textOverrides")
+                .and_then(|raw| serde_json::from_str(raw).ok())
+                .unwrap_or_default(),
+            None => Default::default(),
+        };
+        let overrides = text
+            .into_iter()
+            .map(|(key, value)| (key, Value::String(value)))
+            .collect();
 
         Some(InstanceRef {
             symbol_id: sym_id,

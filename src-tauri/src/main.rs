@@ -17,15 +17,20 @@ fn main() {
             .windows(2)
             .find(|w| w[0] == "--snapshot")
             .map(|w| PathBuf::from(&w[1]))
-            .unwrap_or_else(|| std::env::temp_dir().join("figforge-mcp-snapshot.json"));
+            // Without an explicit path the server can still advertise its tools.
+            // Never open a shared snapshot left by an unrelated desktop instance.
+            .unwrap_or_default();
         let bridge_addr = args
             .windows(2)
             .find(|w| w[0] == "--bridge-addr")
             .map(|w| w[1].clone());
-        let bridge_token = args
-            .windows(2)
-            .find(|w| w[0] == "--bridge-token")
-            .map(|w| w[1].clone());
+        let bridge_token = std::env::var(figforge_lib::acp::BRIDGE_TOKEN_ENV)
+            .ok()
+            .or_else(|| {
+                args.windows(2)
+                    .find(|w| w[0] == "--bridge-token")
+                    .map(|w| w[1].clone())
+            });
         figforge_lib::mcp_server::run_mcp_server_stdio(&snapshot_path, bridge_addr, bridge_token);
     }
 

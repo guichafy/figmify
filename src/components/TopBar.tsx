@@ -23,6 +23,8 @@ interface TopBarProps {
   onOpenDesignSystemsManager: () => void;
   targetRepoPath: string | null;
   acpSession: AcpSessionInfo;
+  agentBusy: boolean;
+  permissionCount: number;
   onOpenScreenFig: () => void;
   onOpenDsFig: () => void;
   onOpenClipboardModal: () => void;
@@ -31,11 +33,11 @@ interface TopBarProps {
 }
 
 const NAV_ITEMS: { id: StudioTab; label: string }[] = [
+  { id: "agent", label: "Agent" },
   { id: "canvas", label: "Canvas & IR" },
   { id: "code-connect", label: "Code Connect" },
-  { id: "storybook", label: "Storybook & Workbench" },
-  { id: "tokens", label: "Design Tokens" },
-  { id: "agent", label: "Devin ACP" },
+  { id: "storybook", label: "Storybook" },
+  { id: "tokens", label: "Tokens" },
 ];
 
 export function TopBar({
@@ -47,6 +49,8 @@ export function TopBar({
   onOpenDesignSystemsManager,
   targetRepoPath,
   acpSession,
+  agentBusy,
+  permissionCount,
   onOpenScreenFig,
   onOpenDsFig,
   onOpenClipboardModal,
@@ -80,6 +84,7 @@ export function TopBar({
         <div className="relative">
           <button
             type="button"
+            disabled={agentBusy}
             aria-expanded={dsMenuOpen}
             onClick={() => setDsMenuOpen((v) => !v)}
             className="flex min-h-8 items-center gap-2 rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1 text-xs font-medium text-slate-100 hover:border-indigo-500/60"
@@ -183,7 +188,10 @@ export function TopBar({
                     : "text-slate-400 hover:bg-slate-800/70 hover:text-slate-100"
                 }`}
               >
-                {item.label}
+                {item.id === "agent" && <Bot className="mr-1 inline h-3.5 w-3.5" />}
+                {item.id === "agent" && permissionCount ? "Permissão" : item.label}
+                {item.id === "agent" && (agentBusy || acpSession.connected) &&
+                  <span className={`ml-1 inline-block h-1.5 w-1.5 rounded-full ${permissionCount ? "bg-amber-300" : agentBusy ? "animate-pulse bg-sky-200" : "bg-emerald-400"}`} />}
               </button>
             );
           })}
@@ -223,6 +231,7 @@ export function TopBar({
 
         <button
           type="button"
+          disabled={agentBusy}
           onClick={onSelectRepo}
           className="flex min-h-8 items-center gap-1.5 rounded-lg border border-[var(--ff-border)] bg-[var(--ff-surface)] px-2.5 py-1 text-xs text-slate-200 hover:border-slate-600"
           title={targetRepoPath ?? "Selecionar repositório do Design System / Projeto alvo"}
@@ -233,31 +242,7 @@ export function TopBar({
 
         <button
           type="button"
-          onClick={() => onSelectTab("agent")}
-          className={`flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
-            acpSession.connected
-              ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-              : "border-[var(--ff-border)] bg-[var(--ff-surface)] text-slate-300 hover:border-indigo-500/60"
-          }`}
-        >
-          <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${
-              acpSession.connected ? "bg-emerald-400" : "bg-slate-500"
-            }`}
-            aria-hidden="true"
-          />
-          <span className="hidden lg:inline">
-            {acpSession.connected
-              ? acpSession.isMock
-                ? "ACP Sim"
-                : "Devin ACP"
-              : "ACP"}
-          </span>
-        </button>
-
-        <button
-          type="button"
+          disabled={agentBusy}
           onClick={onOpenSettings}
           aria-label="Configurações do Harness ACP e Workspace"
           className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ff-border)] bg-[var(--ff-surface)] text-slate-300 hover:border-slate-600 hover:text-white"

@@ -1,494 +1,343 @@
-//! Built-in ACP v1 stdio JSON-RPC 2.0 Simulator (`--acp-mock-agent`).
-//!
-//! Speaks the EXACT same Agent Client Protocol wire format as `devin acp`:
-//! - `initialize`
-//! - `session/new` (acknowledges `cwd` and `mcpServers`)
-//! - `session/prompt` -> streams `agent_thought_chunk`, `plan`, `tool_call`, requests user
-//!   authorization via `session/request_permission`, optionally calls `fs/write_text_file`,
-//!   and streams grounded React + TypeScript + Design System code via `agent_message_chunk`.
-
+//! Local ACP v1 agent. The transcript, MCP measurements and optional file write
+//! all travel over the same interfaces used by a connected external agent.
+use super::{mock_design, mock_preview};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
-use std::time::Duration;
+use std::path::PathBuf;
+
+pub(super) fn bridge(server: &Value) -> Option<(&str, &str)> {
+    let addr = server["args"]
+        .as_array()?
+        .windows(2)
+        .find(|pair| pair[0] == "--bridge-addr")?[1]
+        .as_str()?;
+    let token = server["env"]
+        .as_array()?
+        .iter()
+        .find(|var| var["name"] == super::BRIDGE_TOKEN_ENV)?["value"]
+        .as_str()?;
+    Some((addr, token))
+}
 
 pub fn run_mock_acp_agent_stdio() -> ! {
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
-    let mut reader = stdin.lock();
-    let mut cwd = String::from(".");
-    let mut next_agent_req_id = 1000u64;
-
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let bytes = match reader.read_line(&mut line) {
-            Ok(n) => n,
-            Err(_) => break,
-        };
-        if bytes == 0 {
-            break;
-        }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
-            continue;
-        };
-
-        let Some(method) = msg.get("method").and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let id = msg.get("id").cloned();
-        let params = msg.get("params").cloned().unwrap_or(Value::Null);
-
-        match method {
-            "initialize" => {
-                if let Some(req_id) = id {
-                    write_json(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": {
-                                "protocolVersion": 1,
-                                "agentCapabilities": {
-                                    "loadSession": false,
-                                    "promptCapabilities": { "image": false, "audio": false, "embeddedContext": true },
-                                    "mcpCapabilities": { "http": false, "sse": false }
-                                },
-                                "agentInfo": {
-                                    "name": "devin-acp-simulator",
-                                    "title": "Devin CLI ACP Simulator (Local Harness)",
-                                    "version": env!("CARGO_PKG_VERSION")
-                                }
-                            }
-                        }),
-                    );
-                }
-            }
-            "session/new" => {
-                if let Some(c) = params.get("cwd").and_then(|v| v.as_str()) {
-                    cwd = c.to_string();
-                }
-                let mcp_count = params
-                    .get("mcpServers")
-                    .and_then(|v| v.as_array())
-                    .map(|a| a.len())
-                    .unwrap_or(0);
-                if let Some(req_id) = id {
-                    write_json(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": {
-                                "sessionId": format!("sess-mock-{}", mcp_count)
-                            }
-                        }),
-                    );
-                }
-            }
-            "session/prompt" => {
-                let session_id = params
-                    .get("sessionId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("sess-mock")
-                    .to_string();
-                let prompt_text = params
-                    .get("prompt")
-                    .and_then(|p| p.as_array())
-                    .and_then(|a| a.first())
-                    .and_then(|b| b.get("text"))
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
-
-                // 1. Stream agent reasoning thought chunk
-                send_update(
-                    &mut stdout,
-                    &session_id,
-                    json!({
-                        "sessionUpdate": "agent_thought_chunk",
-                        "content": {
-                            "type": "text",
-                            "text": "Inspecting Semantic Design IR, Code Connect imports, and W3C Design Tokens from FigForge context...\n"
-                        }
-                    }),
-                );
-                std::thread::sleep(Duration::from_millis(120));
-
-                // 2. Stream execution plan
-                send_update(
-                    &mut stdout,
-                    &session_id,
-                    json!({
-                        "sessionUpdate": "plan",
-                        "entries": [
-                            { "content": "Resolve Code Connect imports & prop bindings from Design IR", "status": "completed", "priority": "high" },
-                            { "content": "Generate accessible React 19 + TypeScript + Tailwind v4 component", "status": "in_progress", "priority": "high" },
-                            { "content": "Write output component to workspace after permission check", "status": "pending", "priority": "medium" }
-                        ]
-                    }),
-                );
-
-                // 3. Tool call: inspect IR via MCP
-                send_update(
-                    &mut stdout,
-                    &session_id,
-                    json!({
-                        "sessionUpdate": "tool_call",
-                        "toolCallId": "tc-ir-1",
-                        "title": "MCP: figforge-design-context/get_frame_ir",
-                        "kind": "read",
-                        "status": "completed"
-                    }),
-                );
-                std::thread::sleep(Duration::from_millis(120));
-
-                let (component_name, generated_tsx) = synthesize_tsx_from_prompt(prompt_text);
-                let target_rel_path = format!("generated/{}.tsx", component_name);
-
-                // 4. Request real ACP permission before writing file!
-                send_update(
-                    &mut stdout,
-                    &session_id,
-                    json!({
-                        "sessionUpdate": "tool_call",
-                        "toolCallId": "tc-write-1",
-                        "title": format!("Write React component to {}", target_rel_path),
-                        "kind": "edit",
-                        "status": "pending"
-                    }),
-                );
-
-                let perm_req_id = next_agent_req_id;
-                next_agent_req_id += 1;
-                write_json(
-                    &mut stdout,
-                    &json!({
-                        "jsonrpc": "2.0",
-                        "id": perm_req_id,
-                        "method": "session/request_permission",
-                        "params": {
-                            "sessionId": session_id,
-                            "toolCall": {
-                                "toolCallId": "tc-write-1",
-                                "title": format!("Create {}", target_rel_path),
-                                "kind": "edit",
-                                "rawInput": {
-                                    "path": target_rel_path,
-                                    "cwd": cwd,
-                                    "lines": generated_tsx.lines().count()
-                                }
-                            },
-                            "options": [
-                                { "optionId": "allow-once", "name": "Allow Once", "kind": "allow_once" },
-                                { "optionId": "allow-always", "name": "Allow Always", "kind": "allow_always" },
-                                { "optionId": "reject-once", "name": "Reject", "kind": "reject_once" }
-                            ]
-                        }
-                    }),
-                );
-
-                // Wait for client's permission response on stdin
-                let approved = wait_for_response(&mut reader, perm_req_id)
-                    .and_then(|resp| {
-                        resp.get("result")
-                            .and_then(|r| r.get("outcome"))
-                            .and_then(|o| o.get("optionId"))
-                            .and_then(|s| s.as_str())
-                            .map(|id| id.starts_with("allow"))
-                    })
-                    .unwrap_or(false);
-
-                let write_status_note = if approved {
-                    // Issue real `fs/write_text_file` RPC back to Client!
-                    let write_req_id = next_agent_req_id;
-                    next_agent_req_id += 1;
-                    write_json(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": write_req_id,
-                            "method": "fs/write_text_file",
-                            "params": {
-                                "sessionId": session_id,
-                                "path": target_rel_path,
-                                "content": generated_tsx
-                            }
-                        }),
-                    );
-                    let write_resp = wait_for_response(&mut reader, write_req_id);
-                    let ok = write_resp
-                        .as_ref()
-                        .map(|r| r.get("error").is_none())
-                        .unwrap_or(false);
-                    send_update(
-                        &mut stdout,
-                        &session_id,
-                        json!({
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": "tc-write-1",
-                            "status": if ok { "completed" } else { "failed" }
-                        }),
-                    );
-                    if ok {
-                        format!("Arquivo salvo em `{}` no repositório alvo.", target_rel_path)
-                    } else {
-                        "Permissão concedida, mas o repositório alvo não permitiu escrita (mostrando código abaixo).".to_string()
-                    }
-                } else {
-                    send_update(
-                        &mut stdout,
-                        &session_id,
-                        json!({
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": "tc-write-1",
-                            "status": "failed"
-                        }),
-                    );
-                    "Escrita em disco recusada pelo usuário — exibindo código gerado apenas em preview.".to_string()
-                };
-
-                // 5. Stream final assistant markdown + TSX code chunks
-                let full_reply = format!(
-                    "### Componente gerado com Design System (`{}.tsx`)\n\n{}\n\n```tsx\n{}\n```\n\n> **Notas de aderência ao DS:** Todas as instâncias mapeadas no Code Connect usam imports reais do Design System; itens não mapeados receberam comentário `TODO(code-connect)` com classes Tailwind v4 semânticas.",
-                    component_name, write_status_note, generated_tsx
-                );
-
-                for chunk in full_reply.as_bytes().chunks(180) {
-                    let text = String::from_utf8_lossy(chunk);
-                    send_update(
-                        &mut stdout,
-                        &session_id,
-                        json!({
-                            "sessionUpdate": "agent_message_chunk",
-                            "content": { "type": "text", "text": text }
-                        }),
-                    );
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-
-                if let Some(req_id) = id {
-                    write_json(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": { "stopReason": "end_turn" }
-                        }),
-                    );
-                }
-            }
-            "session/cancel" => {}
-            _ => {
-                if let Some(req_id) = id {
-                    write_json(
-                        &mut stdout,
-                        &json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "error": { "code": -32601, "message": format!("Method '{}' not found", method) }
-                        }),
-                    );
-                }
-            }
-        }
-    }
-
+    let _ = run(io::stdin().lock(), io::stdout().lock());
     std::process::exit(0);
 }
 
-fn write_json(stdout: &mut io::Stdout, val: &Value) {
-    if let Ok(s) = serde_json::to_string(val) {
-        let _ = writeln!(stdout, "{}", s);
-        let _ = stdout.flush();
-    }
-}
-
-fn send_update(stdout: &mut io::Stdout, session_id: &str, update: Value) {
-    write_json(
-        stdout,
-        &json!({
-            "jsonrpc": "2.0",
-            "method": "session/update",
-            "params": {
-                "sessionId": session_id,
-                "update": update
+fn run(mut reader: impl BufRead, mut stdout: impl Write) -> io::Result<()> {
+    let mut cwd = PathBuf::new();
+    let mut server = None;
+    let mut next_request = 1000;
+    while let Some(msg) = read_message(&mut reader)? {
+        let Some(method) = msg["method"].as_str() else {
+            continue;
+        };
+        let Some(id) = msg.get("id") else { continue };
+        let params = &msg["params"];
+        let result = match method {
+            "initialize" => json!({
+                "protocolVersion":1, "agentCapabilities":{},
+                "agentInfo":{"name":"devin-acp-simulator","title":"Simulador local","version":env!("CARGO_PKG_VERSION")}
+            }),
+            "session/new" => {
+                cwd = PathBuf::from(params["cwd"].as_str().unwrap_or("."));
+                server = params["mcpServers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|server| server["name"] == "figforge-design-studio")
+                    .cloned();
+                json!({"sessionId": format!("sim-{}",uuid::Uuid::new_v4())})
             }
-        }),
-    );
+            "session/prompt" => {
+                let mut turn = MockTurn {
+                    reader: &mut reader,
+                    writer: &mut stdout,
+                    sid: &params["sessionId"],
+                    request: next_request,
+                };
+                next_request += 2;
+                let prompt = params["prompt"][0]["text"].as_str().unwrap_or_default();
+                let reason = turn.respond(prompt, &cwd, server.as_ref())?;
+                json!({"stopReason":reason})
+            }
+            _ => {
+                writeln!(
+                    stdout,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown method"}})
+                )?;
+                stdout.flush()?;
+                continue;
+            }
+        };
+        writeln!(
+            stdout,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"result":result})
+        )?;
+        stdout.flush()?;
+    }
+    Ok(())
 }
 
-fn wait_for_response(reader: &mut io::StdinLock<'_>, expected_id: u64) -> Option<Value> {
+fn read_message(reader: &mut impl BufRead) -> io::Result<Option<Value>> {
     let mut line = String::new();
     loop {
         line.clear();
-        if reader.read_line(&mut line).ok()? == 0 {
-            return None;
+        if reader.read_line(&mut line)? == 0 {
+            return Ok(None);
         }
-        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
-            if val.get("id").and_then(|v| v.as_u64()) == Some(expected_id) {
-                return Some(val);
-            }
+        if let Ok(msg) = serde_json::from_str(&line) {
+            return Ok(Some(msg));
         }
     }
 }
 
-fn synthesize_tsx_from_prompt(prompt: &str) -> (String, String) {
-    let frame_name = prompt
-        .lines()
-        .find_map(|l| {
-            let trimmed = l.trim();
-            trimmed
-                .strip_prefix("# Design IR: `")
-                .and_then(|s| s.strip_suffix('`'))
-        })
-        .unwrap_or("GeneratedScreen");
+struct MockTurn<'a, R, W> {
+    reader: &'a mut R,
+    writer: &'a mut W,
+    sid: &'a Value,
+    request: u64,
+}
 
-    let comp_name: String = frame_name
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect();
-    let comp_name = if comp_name.is_empty() {
-        "GeneratedScreen".to_string()
-    } else {
-        comp_name
-    };
-
-    // Extract any Code Connect imports present in the IR prompt
-    let imports: Vec<String> = prompt
-        .lines()
-        .filter(|l| l.trim_start().starts_with("import "))
-        .map(|l| l.trim().to_string())
-        .collect();
-
-    if prompt.contains("BillingOverview") || imports.iter().any(|i| i.contains("MetricCard")) {
-        let import_block = if imports.is_empty() {
-            "import { Button } from '@/components/ui/Button';\nimport { MetricCard } from '@/components/ui/MetricCard';\nimport { StatusBadge } from '@/components/ui/StatusBadge';\nimport { TextField } from '@/components/ui/TextField';".to_string()
-        } else {
-            imports.join("\n")
-        };
-
-        let code = format!(
-            r#"import React, {{ useState }} from 'react';
-{imports}
-
-export interface {name}Props {{
-  onUpgrade?: () => void;
-  onExportPdf?: () => void;
-}}
-
-export function {name}({{ onUpgrade, onExportPdf }}: {name}Props) {{
-  const [billingEmail, setBillingEmail] = useState('billing@acme.dev');
-  const [taxId, setTaxId] = useState('');
-
-  return (
-    <section
-      aria-labelledby="billing-heading"
-      className="flex flex-col gap-6 rounded-2xl border border-slate-800 bg-[var(--color-surface-canvas,#0F1118)] p-8 text-[var(--color-text-primary,#F3F5FA)]"
-    >
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <h1 id="billing-heading" className="text-[22px] font-bold leading-[30px]">
-            Enterprise Billing &amp; Usage
-          </h1>
-          <p className="text-[13px] leading-[18px] text-[var(--color-text-muted,#94A3B8)]">
-            Manage seats, invoices, and real-time ACP agent compute quota.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <StatusBadge tone="success">Pro Active</StatusBadge>
-          <Button variant="secondary" onClick={{onExportPdf}}>
-            Export PDF
-          </Button>
-          <Button variant="primary" onClick={{onUpgrade}}>
-            Upgrade Plan
-          </Button>
-        </div>
-      </header>
-
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <MetricCard label="Monthly Spend" value="$2,480" delta="+4.2%" />
-        <MetricCard label="Active Seats" value="18 / 25" delta="72% utilized" />
-        <MetricCard label="ACP Agent Runs" value="1,420" delta="+18.9%" />
-      </div>
-
-      <form
-        className="flex flex-col gap-4 rounded-xl border border-slate-800 bg-[var(--color-surface-card,#191C27)] p-6"
-        onSubmit={{(e) => e.preventDefault()}}
-      >
-        <h2 className="text-base font-semibold leading-6">Billing Contact &amp; Tax ID</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <TextField
-            label="Billing Email"
-            placeholder="billing@acme.dev"
-            value={{billingEmail}}
-            onChange={{(e) => setBillingEmail(e.target.value)}}
-          />
-          <TextField
-            label="VAT / CNPJ"
-            placeholder="VAT / CNPJ"
-            value={{taxId}}
-            onChange={{(e) => setTaxId(e.target.value)}}
-          />
-        </div>
-      </form>
-
-      {{/* TODO(code-connect): Map 'PromoBanner/AnnualDiscount' (external:unmapped-promo-banner) to a Design System Alert/Banner component & replace hardcoded amber fill */}}
-      <aside
-        role="note"
-        className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/60 bg-amber-500/15 px-5 py-4"
-      >
-        <p className="text-sm font-medium text-amber-200">
-          Save 20% by switching your workspace to annual enterprise billing.
-        </p>
-      </aside>
-    </section>
-  );
-}}
-"#,
-            imports = import_block,
-            name = comp_name
-        );
-        return (comp_name, code);
+impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
+    fn update(&mut self, update: Value) -> io::Result<()> {
+        writeln!(
+            self.writer,
+            "{}",
+            json!({
+                "jsonrpc":"2.0", "method":"session/update","params":{"sessionId":self.sid,"update":update}
+            })
+        )?;
+        self.writer.flush()
     }
 
-    let import_block = if imports.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n\n", imports.join("\n"))
-    };
+    fn stream(&mut self, mut message: &str) -> io::Result<()> {
+        while !message.is_empty() {
+            let mut end = message.len().min(2048);
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text": &message[..end]}}))?;
+            message = &message[end..];
+            if !cfg!(test) {
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+        }
+        Ok(())
+    }
 
-    let code = format!(
-        r#"import React from 'react';
-{imports}export interface {name}Props {{
-  className?: string;
-}}
+    fn ask(&mut self, method: &str, mut params: Value) -> io::Result<Option<Value>> {
+        params["sessionId"] = self.sid.clone();
+        let id = self.request;
+        self.request += 1;
+        writeln!(
+            self.writer,
+            "{}",
+            json!({"jsonrpc":"2.0","method":method,"id":id,"params":params})
+        )?;
+        self.writer.flush()?;
+        while let Some(msg) = read_message(self.reader)? {
+            if msg["method"] == "session/cancel" && msg["params"]["sessionId"] == *self.sid {
+                return Ok(None);
+            }
+            if msg["id"] == id {
+                return Ok(Some(msg));
+            }
+        }
+        Ok(None)
+    }
 
-export function {name}({{ className = '' }}: {name}Props) {{
-  return (
-    <section className={{`flex flex-col gap-4 rounded-xl border border-slate-800 bg-slate-950 p-6 text-slate-100 ${{className}}`}}>
-      <h1 className="text-lg font-semibold">{frame}</h1>
-      <p className="text-sm text-slate-400">
-        Generated via FigForge ACP Harness using Semantic Design IR and local Code Connect mappings.
-      </p>
-    </section>
-  );
-}}
-"#,
-        imports = import_block,
-        name = comp_name,
-        frame = frame_name
-    );
+    fn design(&mut self, prompt: &str, server: Option<&Value>) -> io::Result<&'static str> {
+        let Some(endpoint) = server.and_then(bridge) else {
+            self.stream(
+                "O modo Design precisa da ponte MCP ao vivo. Reconecte o agente com o MCP ativo.",
+            )?;
+            return Ok("end_turn");
+        };
+        let id = format!("design-{}", self.request);
+        self.update(json!({"sessionUpdate":"tool_call","kind":"read","title":"Ler páginas e Design System","toolCallId":id,"status":"in_progress"}))?;
+        let draft = mock_design::prepare(prompt, endpoint);
+        self.update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":if draft.is_ok() {"completed"} else {"failed"}}))?;
+        let Ok(draft) = draft else {
+            self.stream("Não consegui consultar o Canvas ou o Design System. Reconecte o agente e tente novamente.")?;
+            return Ok("end_turn");
+        };
+        self.stream("O simulador usa um modelo editável com textos de exemplo. Posso adicionar o rascunho ao Canvas sem alterar as telas existentes ou gerar código.\n\n")?;
+        let tool = json!({
+            "toolCallId":format!("compose-{}",self.request), "kind":"edit",
+            "title":format!("Criar {}",draft.name),
+            "rawInput":draft.summary()
+        });
+        self.update(json!({"sessionUpdate":"tool_call","kind":"edit","title":tool["title"],"toolCallId":tool["toolCallId"],"status":"pending"}))?;
+        let Some(answer) = self.ask(
+            "session/request_permission",
+            json!({
+                "toolCall":tool,
+                "options":[
+                    {"optionId":"allow-once","kind":"allow_once","name":"Criar no Canvas"},
+                    {"optionId":"reject-once","kind":"reject_once","name":"Descartar"}
+                ]
+            }),
+        )?
+        else {
+            return Ok("cancelled");
+        };
+        let approved = answer["result"]["outcome"]["optionId"] == "allow-once";
+        let (title, text, status) = if !approved {
+            (
+                "Rascunho descartado",
+                "Nenhum frame alterado.".into(),
+                "completed",
+            )
+        } else {
+            match draft.apply(endpoint) {
+                Ok(id) => ("MCP · compose_frame",format!("Criei “{}” ({id}) no Canvas. Selecione as camadas para editar o conteúdo e os componentes. A simulação usa o catálogo local e não interpreta todos os detalhes do pedido.", draft.name),"completed"),
+                Err(_) => ("MCP · compose_frame","Não consegui confirmar a criação. Confira o Canvas antes de tentar novamente.".into(),"failed")
+            }
+        };
+        self.update(json!({"sessionUpdate":"tool_call_update","toolCallId":tool["toolCallId"],"status":status,"title":title}))?;
+        self.stream(&text)?;
+        Ok("end_turn")
+    }
 
-    (comp_name, code)
+    fn respond(
+        &mut self,
+        prompt: &str,
+        cwd: &std::path::Path,
+        server: Option<&Value>,
+    ) -> io::Result<&'static str> {
+        if let Some(design) = prompt.strip_prefix(super::DESIGN_PREFIX) {
+            return self.design(design, server);
+        }
+        let request = prompt
+            .strip_prefix("Pedido do usuário\n")
+            .unwrap_or(prompt)
+            .split("\n\n")
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        if request.contains("criar um novo frame no canvas") {
+            self.stream("Escolha “Criar no Figma” para montar um rascunho editável no Canvas.")?;
+            return Ok("end_turn");
+        }
+        let selection = prompt.lines().find_map(|line| {
+            serde_json::from_str::<Value>(line.strip_prefix("FigForge target: ")?).ok()
+        });
+        if selection.is_none() && prompt.starts_with("Pedido do usuário\n") {
+            self.stream("Para testar o simulador, selecione um frame e marque Anexar. O Devin também pode trabalhar sem uma seleção.")?;
+            return Ok("end_turn");
+        }
+        let tool_id = format!("context-{}", self.request);
+        let context = if let (Some(selection), Some(server)) = (selection, server) {
+            self.update(json!({
+                "sessionUpdate":"tool_call", "toolCallId":tool_id, "kind":"read",
+                "title":"MCP · get_implementation_context", "status":"in_progress"
+            }))?;
+            let context = mock_preview::fetch(&selection, server).ok();
+            self.update(json!({
+                "sessionUpdate":"tool_call_update", "toolCallId":tool_id,
+                "status":if context.is_some() {"completed"} else {"failed"}
+            }))?;
+            context
+        } else {
+            None
+        };
+
+        if request.contains("sem editar arquivos") || request.starts_with("audite ") {
+            let review = context
+                .as_ref()
+                .map(mock_preview::review)
+                .unwrap_or_else(|| {
+                    "Anexe uma camada e ative o MCP para revisar os mapeamentos.".into()
+                });
+            self.stream(&review)?;
+            return Ok("end_turn");
+        }
+        let preview = mock_preview::render(context.as_ref(), prompt);
+        self.stream(&format!(
+            "{}\n\n```html\n{}\n```\n\n```tsx\n{}```\n\n",
+            preview.summary, preview.html, preview.tsx
+        ))?;
+
+        let path = cwd.join("generated").join(format!("{}.tsx", preview.name));
+        let tool = json!({
+            "toolCallId":format!("write-{}",self.request),
+            "title":format!("Salvar generated/{}.tsx",preview.name),
+            "kind":"edit",
+            "rawInput":{"path":path, "lines":preview.tsx.lines().count(),"overwrite":path.exists()}
+        });
+        self.update(json!({
+            "sessionUpdate":"tool_call", "toolCallId":tool["toolCallId"], "title":tool["title"],
+            "kind":"edit", "status":"pending"
+        }))?;
+        let Some(answer) = self.ask(
+            "session/request_permission",
+            json!({
+                "toolCall":tool,
+                "options":[
+                    {"optionId":"allow-once","kind":"allow_once","name":"Salvar arquivo"},
+                    {"optionId":"reject-once","kind":"reject_once","name":"Só prévia"}
+                ]
+            }),
+        )?
+        else {
+            return Ok("cancelled");
+        };
+
+        let allow = answer["result"]["outcome"]["optionId"] == "allow-once";
+        let (ok, message) = if allow {
+            let Some(response) = self.ask(
+                "fs/write_text_file",
+                json!({"path":path,"content":preview.tsx}),
+            )?
+            else {
+                return Ok("cancelled");
+            };
+            if response.get("result").is_some() {
+                (
+                    true,
+                    format!("Arquivo salvo em `generated/{}.tsx`.", preview.name),
+                )
+            } else {
+                (
+                    false,
+                    "Falha na gravação. O código permanece disponível na conversa.".into(),
+                )
+            }
+        } else {
+            (
+                true,
+                "Prévia mantida na conversa. Nenhum arquivo alterado.".into(),
+            )
+        };
+        self.update(json!({
+            "sessionUpdate":"tool_call_update", "toolCallId":tool["toolCallId"],
+            "title":if allow {tool["title"].as_str().unwrap_or_default()} else {"Manter apenas a prévia"},
+            "status":if ok {"completed"} else {"failed"}
+        }))?;
+        self.stream(&message)?;
+        Ok("end_turn")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cancellation_unblocks_permission_without_writing() {
+        let input = [
+            json!({"id":3, "method":"session/prompt", "params":{"sessionId":"one","prompt":[{"type":"text","text":"# Design IR: `Tela`"}]}}),
+            json!({"method":"session/cancel","params":{"sessionId":"one"}}),
+        ].map(|line|line.to_string()).join("\n");
+        let mut output = Vec::new();
+        run(input.as_bytes(), &mut output).unwrap();
+        let transcript = String::from_utf8(output).unwrap();
+        assert!(transcript.contains("```html"));
+        assert!(transcript.contains("PreviewTela"));
+        assert!(transcript.contains("session/request_permission"));
+        assert!(!transcript.contains("fs/write_text_file"));
+        assert!(transcript.contains("cancelled"));
+    }
 }

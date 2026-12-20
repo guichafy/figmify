@@ -1,10 +1,12 @@
 pub mod acp;
+mod agent_turn;
 pub mod code_connect;
 pub mod design_systems;
 pub mod editor;
 pub mod error;
 pub mod figma;
 pub mod mcp_server;
+pub mod skills;
 pub mod storybook;
 pub mod workspace;
 
@@ -27,7 +29,7 @@ use crate::editor::{
 };
 use crate::error::{AppError, AppResult};
 use crate::figma::exporter::{save_exported_asset, ExportAssetResult};
-use crate::figma::ir::{build_design_ir, DesignIRDocument};
+use crate::figma::ir::DesignIRDocument;
 use crate::figma::parser::{
     find_node, parse_fig_file_with_archive, parse_figma_clipboard_with_archive,
     resolve_cross_file_references, DocumentRole,
@@ -37,7 +39,7 @@ use crate::figma::roundtrip::{
     FigmaClipboardExport, SaveFigResult,
 };
 use crate::figma::tokens::{extract_design_tokens_with_profile, TokenExportBundle};
-use crate::mcp_server::{start_live_mcp_bridge, LiveBridgeEndpoint};
+use crate::mcp_server::{start_guarded_mcp_bridge, LiveBridgeEndpoint};
 use crate::storybook::{
     fetch_storybook_index, scan_repository_components, ScannedComponent, StorybookCatalog,
 };
@@ -47,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
@@ -67,6 +70,8 @@ pub struct SaveFigResponse {
 pub struct ManagedAppState {
     pub workspace: Arc<Mutex<WorkspaceState>>,
     pub acp: Arc<AcpClientManager>,
+    canvas_write: Arc<AtomicBool>,
+    turn: tokio::sync::Mutex<()>,
     pub mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
 }
 
@@ -76,10 +81,11 @@ fn get_workspace_state(state: State<'_, ManagedAppState>) -> AppResult<Workspace
 }
 
 #[tauri::command]
-fn load_sample_workspace(
+async fn load_sample_workspace(
     preset: Option<String>,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
+    state.acp.disconnect().await;
     let kind = preset.as_deref().unwrap_or("laranjapay");
     let fresh = WorkspaceState::initialize_with_showcase(kind);
     let snap = fresh.to_snapshot();
@@ -430,17 +436,7 @@ fn get_frame_ir(
     node_id: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DesignIRDocument> {
-    let ws = state.workspace.lock();
-    let doc = ws
-        .documents
-        .iter()
-        .find(|d| d.id == doc_id)
-        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
-    let node = find_node(doc, &node_id)
-        .ok_or_else(|| AppError::NotFound(format!("Node '{}' not found", node_id)))?;
-    let active_ds = ws.active_ds();
-    let tokens = extract_design_tokens_with_profile(&ws.documents, &active_ds.reference_tokens);
-    Ok(build_design_ir(node, &active_ds.code_connect, &tokens.tokens))
+    agent_turn::selection(&state.workspace.lock(), &doc_id, &node_id)
 }
 
 #[tauri::command]
@@ -454,10 +450,11 @@ fn get_design_tokens(state: State<'_, ManagedAppState>) -> AppResult<TokenExport
 }
 
 #[tauri::command]
-fn set_active_design_system(
+async fn set_active_design_system(
     profile_id: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
+    state.acp.disconnect().await;
     let mut ws = state.workspace.lock();
     ws.design_systems.set_active(&profile_id)?;
     let active = ws.active_ds().clone();
@@ -567,11 +564,11 @@ fn save_design_systems_to_repo(state: State<'_, ManagedAppState>) -> AppResult<S
 }
 
 #[tauri::command]
-fn set_target_repository(
+async fn set_target_repository(
     repo_path: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
-    let dir = PathBuf::from(&repo_path);
+    let dir = PathBuf::from(&repo_path).canonicalize()?;
     if !dir.exists() || !dir.is_dir() {
         return Err(AppError::NotFound(format!(
             "Target directory does not exist: {}",
@@ -584,6 +581,7 @@ fn set_target_repository(
     let loaded_profiles = DesignSystemStore::load_from_path(&dir)?;
     let loaded_cc = CodeConnectRegistry::load_from_repo(&dir)?;
 
+    state.acp.disconnect().await;
     let mut ws = state.workspace.lock();
     ws.target_repo_path = Some(dir);
     ws.detected_shadcn = detected_shadcn;
@@ -669,13 +667,41 @@ fn disconnect_storybook(state: State<'_, ManagedAppState>) -> AppResult<Storyboo
 }
 
 #[tauri::command]
-fn update_acp_config(
+async fn update_acp_config(
     config: AcpHarnessConfig,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<AcpHarnessConfig> {
+    state.acp.disconnect().await;
     let mut ws = state.workspace.lock();
     ws.acp_config = config.clone();
     Ok(config)
+}
+
+#[tauri::command]
+fn list_skills(state: State<'_, ManagedAppState>) -> AppResult<Vec<skills::Skill>> {
+    skills::list(&state.workspace.lock())
+}
+
+#[tauri::command]
+fn set_skill_enabled(
+    id: String,
+    enabled: bool,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<Vec<skills::Skill>> {
+    skills::set_enabled(&state.workspace.lock(), &id, enabled)
+}
+
+#[tauri::command]
+fn remove_skill(id: String, state: State<'_, ManagedAppState>) -> AppResult<Vec<skills::Skill>> {
+    skills::remove(&state.workspace.lock(), &id)
+}
+
+#[tauri::command]
+fn report_visual_issue(
+    issue: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<Vec<skills::Skill>> {
+    skills::report(&state.workspace.lock(), &issue)
 }
 
 #[tauri::command]
@@ -688,21 +714,27 @@ async fn acp_connect(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<AcpSessionInfo> {
-    let (config, cwd, snapshot_path) = {
-        let ws = state.workspace.lock();
-        let cwd = ws
-            .target_repo_path
-            .clone()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let snap = ws.write_mcp_snapshot_file().ok();
-        (ws.acp_config.clone(), cwd, snap)
-    };
-
     let bridge_tuple = state
         .mcp_bridge
         .lock()
         .as_ref()
         .map(|b| (b.addr.clone(), b.token.clone()));
+    let (config, cwd, snapshot_path) = {
+        let ws = state.workspace.lock();
+        let cwd = ws
+            .target_repo_path
+            .clone()
+            .ok_or_else(|| AppError::InvalidInput("Selecione um repositório alvo.".into()))?;
+        if cwd.parent().is_none() {
+            return Err(AppError::InvalidInput("Escolha a pasta do projeto antes de conectar. A raiz do disco não é um repositório alvo.".into()));
+        }
+        let snap = if !ws.acp_config.attach_mcp_server || bridge_tuple.is_some() {
+            None
+        } else {
+            Some(ws.write_mcp_snapshot_file()?)
+        };
+        (ws.acp_config.clone(), cwd, snap)
+    };
 
     let emitter: EventEmitter = Arc::new(move |evt: AcpUiEvent| {
         let _ = app.emit("acp:event", evt);
@@ -720,47 +752,111 @@ async fn acp_disconnect(state: State<'_, ManagedAppState>) -> AppResult<()> {
     Ok(())
 }
 
+// Reset write access even when the future exits with an error or is dropped.
+struct CanvasAccess<'a>(&'a AtomicBool);
+impl Drop for CanvasAccess<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 #[tauri::command]
 async fn acp_send_prompt(
+    mode: agent_turn::Mode,
     prompt: String,
     attach_frame_doc_id: Option<String>,
     attach_frame_node_id: Option<String>,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<Value> {
-    let enriched_prompt = {
+    let _turn = state
+        .turn
+        .try_lock()
+        .map_err(|_| AppError::Acp("Já existe uma execução em andamento.".into()))?;
+    let session = state.acp.status().await;
+    let design = mode == agent_turn::Mode::Design;
+    if design && !session.mcp_live {
+        return Err(AppError::Acp(
+            "Criar no Figma requer o MCP ao vivo. Ative o MCP e reconecte o agente.".into(),
+        ));
+    }
+    let mut warnings = Vec::new();
+    let (enriched_prompt, plan, preview) = {
         let ws = state.workspace.lock();
-        let _ = ws.write_mcp_snapshot_file();
-        let ds = ws.active_ds();
-        let ds_header = ds.build_acp_context_block();
-
-        if let (Some(did), Some(nid)) = (attach_frame_doc_id, attach_frame_node_id) {
-            if let Some(doc) = ws.documents.iter().find(|d| d.id == did) {
-                if let Some(node) = find_node(doc, &nid) {
-                    let tokens =
-                        extract_design_tokens_with_profile(&ws.documents, &ds.reference_tokens);
-                    let ir = build_design_ir(node, &ds.code_connect, &tokens.tokens);
-                    format!("{}\n\n---\n{}\n\n---\n{}", prompt, ds_header, ir.llm_markdown)
-                } else {
-                    format!("{}\n\n---\n{}", prompt, ds_header)
-                }
-            } else {
-                format!("{}\n\n---\n{}", prompt, ds_header)
-            }
-        } else {
-            format!("{}\n\n---\n{}", prompt, ds_header)
+        let repo = ws
+            .target_repo_path
+            .as_deref()
+            .ok_or_else(|| AppError::InvalidInput("Selecione um repositório alvo.".into()))?;
+        if !session.connected
+            || repo.canonicalize()? != std::path::Path::new(&session.cwd)
+            || ws.acp_config.use_mock_agent != session.is_mock
+            || ws.acp_config.attach_mcp_server != session.mcp_attached
+        {
+            return Err(AppError::Acp("Reconecte o agente ao projeto atual.".into()));
         }
+        let target = match (attach_frame_doc_id, attach_frame_node_id) {
+            (Some(doc), Some(node)) => {
+                let ir = agent_turn::selection(&ws, &doc, &node)?;
+                Some((doc, ir))
+            }
+            (None, None) => None,
+            _ => return Err(AppError::InvalidInput("Seleção incompleta.".into())),
+        };
+        if session.mcp_attached && !session.mcp_live {
+            ws.write_mcp_snapshot_file()?;
+        }
+        let plan = target.as_ref().and_then(|(_, ir)| {
+            skills::prepare(&ws, &ir.audit)
+                .map_err(|e| {
+                    warnings.push(format!("Skills indisponíveis · {e}"));
+                })
+                .ok()
+        });
+        let preview = (!design && target.is_some()).then(|| agent_turn::Preview::new(repo));
+        let enriched = agent_turn::prompt(
+            mode,
+            &prompt,
+            &ws.active_ds().build_acp_context_block(),
+            target.as_ref().map(|(doc, ir)| (doc.as_str(), ir)),
+            session.mcp_attached,
+            plan.as_ref().map_or("", |p| p.context.as_str()),
+            preview.as_ref(),
+        );
+        (enriched, plan, preview)
     };
 
     let emitter: EventEmitter = Arc::new(move |evt: AcpUiEvent| {
         let _ = app.emit("acp:event", evt);
     });
-
-    state.acp.send_prompt(enriched_prompt, emitter).await
+    state.canvas_write.store(design, Ordering::Release);
+    let access = CanvasAccess(&state.canvas_write);
+    let result = state.acp.send_prompt(enriched_prompt, emitter).await?;
+    drop(access);
+    let mut screenshot = None;
+    if result["stopReason"] == "end_turn" {
+        if let Some(preview) = preview {
+            match preview.read() {
+                Ok(data) => screenshot = data,
+                Err(e) => warnings.push(e.to_string()),
+            }
+        }
+        if let Some(plan) = plan {
+            if let Err(e) = plan.finish(&result, session.is_mock) {
+                warnings.push(format!("Falha ao atualizar skills · {e}"));
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "stopReason": result["stopReason"],
+        "activity": result["figforge"],
+        "screenshot": screenshot,
+        "warnings": warnings,
+    }))
 }
 
 #[tauri::command]
 async fn acp_cancel_turn(state: State<'_, ManagedAppState>) -> AppResult<()> {
+    state.canvas_write.store(false, Ordering::Release);
     state.acp.cancel_turn().await
 }
 
@@ -784,28 +880,9 @@ fn write_generated_file(
         .target_repo_path
         .as_ref()
         .ok_or_else(|| AppError::InvalidInput("Select a target repository first".into()))?;
-    let root = repo.canonicalize()?;
-    let target = root.join(&relative_path);
-    let mut normalized = PathBuf::new();
-    for comp in target.components() {
-        match comp {
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            std::path::Component::CurDir => {}
-            other => normalized.push(other),
-        }
-    }
-    if !normalized.starts_with(&root) {
-        return Err(AppError::InvalidInput(
-            "Output path must stay inside the target repository".into(),
-        ));
-    }
-    if let Some(parent) = normalized.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&normalized, content)?;
-    Ok(normalized.to_string_lossy().into_owned())
+    let path = acp::client::write_scoped_file(repo, &relative_path, &content)
+        .map_err(AppError::InvalidInput)?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -813,7 +890,10 @@ pub fn run() {
     let workspace = Arc::new(Mutex::new(WorkspaceState::initialize_with_sample()));
     let mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>> = Arc::new(Mutex::new(None));
 
+    let canvas_write = Arc::new(AtomicBool::new(false));
     let managed = ManagedAppState {
+        canvas_write: canvas_write.clone(),
+        turn: tokio::sync::Mutex::new(()),
         workspace: workspace.clone(),
         acp: Arc::new(AcpClientManager::default()),
         mcp_bridge: mcp_bridge.clone(),
@@ -828,9 +908,13 @@ pub fn run() {
             let bridge_slot = mcp_bridge.clone();
             tauri::async_runtime::spawn(async move {
                 let handle_emit = handle.clone();
-                if let Ok(endpoint) = start_live_mcp_bridge(ws_clone, move |ws| {
-                    let _ = handle_emit.emit("workspace:updated", ws.to_snapshot());
-                })
+                if let Ok(endpoint) = start_guarded_mcp_bridge(
+                    ws_clone,
+                    move |ws| {
+                        let _ = handle_emit.emit("workspace:updated", ws.to_snapshot());
+                    },
+                    canvas_write,
+                )
                 .await
                 {
                     *bridge_slot.lock() = Some(endpoint);
@@ -872,6 +956,10 @@ pub fn run() {
             connect_storybook,
             disconnect_storybook,
             update_acp_config,
+            list_skills,
+            set_skill_enabled,
+            remove_skill,
+            report_visual_issue,
             acp_status,
             acp_connect,
             acp_disconnect,

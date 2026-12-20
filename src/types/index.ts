@@ -376,6 +376,7 @@ export interface AcpSessionInfo {
   cwd: string;
   isMock: boolean;
   mcpAttached: boolean;
+  mcpLive: boolean;
 }
 
 export interface PermissionOption {
@@ -678,3 +679,25 @@ export interface WorkspaceSnapshot {
 }
 
 export type StudioTab = "canvas" | "code-connect" | "storybook" | "tokens" | "agent";
+
+export interface ProjectSkill {
+  id: string;
+  title: string;
+  reason: string;
+  instruction: string;
+  enabled: boolean;
+  runs: number;
+  source: "feedback" | "audit";
+  lastSeen: string;
+}
+
+export type VisualIssue = "layout" | "color" | "typography";
+
+export type AgentMode = "design" | "code";
+
+export interface AgentResult {
+  stopReason: string;
+  warnings: string[];
+  screenshot: string | null;
+  activity: { completedTools: number; failedTools: number; filesWritten: string[] };
+}

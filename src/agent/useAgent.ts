@@ -1,0 +1,141 @@
+import { useEffect, useRef, useState } from "react";
+import { api, isTauriRuntime } from "../lib/tauri";
+import type { AcpSessionInfo, AcpUiEvent, AgentMode } from "../types";
+import { applyUpdate, type Target, type Turn } from "./turn";
+
+const offline: AcpSessionInfo = {
+  connected: false,
+  sessionId: null,
+  agentName: null,
+  agentVersion: null,
+  protocolVersion: null,
+  cwd: "",
+  isMock: false,
+  mcpAttached: false,
+  mcpLive: false,
+};
+
+type Permission = Extract<AcpUiEvent, { eventType: "permission_request" }>;
+type Wire = Extract<AcpUiEvent, { eventType: "raw_wire_log" }>;
+
+export function useAgent(scope: string, notify: (message: string) => void) {
+  const [session, setSession] = useState(offline);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [permissions, setPermissions] = useState<Permission[]>([]);
+  const [logs, setLogs] = useState<Wire[]>([]);
+  const [phase, setPhase] = useState<"idle" | "connecting" | "working" | "cancelling">("idle");
+  const active = useRef<string | null>(null);
+  const busy = phase !== "idle";
+
+  useEffect(() => {
+    setTurns([]);
+    setLogs([]);
+    setPermissions([]);
+  }, [scope]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let disposed = false;
+    const subscription = api.listenAcpEvents((evt) => {
+      if (disposed) return;
+      switch (evt.eventType) {
+        case "connected":
+          setSession(evt.info);
+          break;
+        case "disconnected":
+          setSession(offline);
+          setPermissions([]);
+          break;
+        case "permission_request":
+          setPermissions((p) => [...p, evt]);
+          break;
+        case "error":
+          notify(evt.message);
+          break;
+        case "raw_wire_log":
+          setLogs((l) => [...l.slice(-119), evt]);
+          break;
+        case "session_update":
+        case "file_written": {
+          const id = active.current;
+          if (id) setTurns((t) => t.map((turn) => (turn.id === id ? applyUpdate(turn, evt) : turn)));
+          break;
+        }
+      }
+    });
+    void api
+      .acpStatus()
+      .then((info) => {
+        if (!disposed) setSession(info);
+      })
+      .catch((e) => notify(String(e)));
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten());
+    };
+  }, [notify]);
+
+  async function respond(requestId: string, optionId: string | null) {
+    try {
+      await api.acpRespondPermission(requestId, optionId);
+      setPermissions((p) => p.filter((v) => v.request_id !== requestId));
+    } catch (err) {
+      notify(String(err));
+    }
+  }
+
+  async function toggleConnection() {
+    if (busy) return;
+    setPhase("connecting");
+    try {
+      if (session.connected) {
+        await api.acpDisconnect();
+        setSession(offline);
+      } else setSession(await api.acpConnect());
+    } catch (err) {
+      notify(String(err));
+    } finally {
+      setPhase("idle");
+    }
+  }
+
+  async function send(mode: AgentMode, request: string, target: Target | null, mock: boolean) {
+    if (!request.trim() || active.current || busy) return;
+    const id = crypto.randomUUID?.() ?? String(Date.now());
+    active.current = id;
+    setTurns((t) => [
+      ...t,
+      { id, mode, request, target, mock, response: "", files: [], tools: [], plan: [] },
+    ]);
+    try {
+      if (!session.connected) {
+        setPhase("connecting");
+        setSession(await api.acpConnect());
+      }
+      setPhase("working");
+      const result = await api.acpSendPrompt(mode, request, target?.docId, target?.nodeId);
+      setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, result } : turn)));
+    } catch (err) {
+      setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, error: String(err) } : turn)));
+    } finally {
+      active.current = null;
+      setPermissions([]);
+      setPhase("idle");
+    }
+  }
+
+  async function cancel() {
+    setPhase("cancelling");
+    try {
+      await api.acpCancelTurn();
+      setPermissions([]);
+    } catch (err) {
+      notify(String(err));
+      if (active.current) setPhase("working");
+    }
+  }
+
+  return { session, turns, permissions, logs, busy, phase, respond, toggleConnection, send, cancel };
+}
+
+export type AgentController = ReturnType<typeof useAgent>;

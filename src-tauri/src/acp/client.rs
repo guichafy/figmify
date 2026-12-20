@@ -12,55 +12,87 @@ use crate::acp::protocol::{
 use crate::error::{AppError, AppResult};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 
 pub type EventEmitter = Arc<dyn Fn(AcpUiEvent) + Send + Sync>;
 
-struct ActiveAcpProcess {
-    stdin_tx: mpsc::UnboundedSender<String>,
-    pending_requests: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
-    pending_permissions: Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
-    next_id: Arc<AtomicU64>,
-    info: AcpSessionInfo,
-    child: Arc<tokio::sync::Mutex<Child>>,
+use super::files::read_scoped_file;
+pub(crate) use super::files::write_scoped_file;
+
+#[derive(Default)]
+struct Turn {
+    cancelled: bool,
+    design_only: bool,
+    files: BTreeSet<String>,
+    tools: HashMap<String, String>,
 }
 
-pub struct AcpClientManager {
-    active: tokio::sync::Mutex<Option<ActiveAcpProcess>>,
-}
-
-impl Default for AcpClientManager {
-    fn default() -> Self {
-        Self {
-            active: tokio::sync::Mutex::new(None),
+impl Turn {
+    fn record(&mut self, update: &Value) {
+        if let (Some(id), Some(status)) = (update["toolCallId"].as_str(), update["status"].as_str())
+        {
+            self.tools.insert(id.to_owned(), status.to_owned());
         }
+    }
+
+    fn summary(&self) -> Value {
+        json!({
+            "filesWritten": self.files,
+            "completedTools": self.tools.values().filter(|s| *s == "completed").count(),
+            "failedTools": self.tools.values().filter(|s| *s == "failed").count()
+        })
     }
 }
 
+struct Permission {
+    rpc_id: Value,
+    options: Vec<PermissionOption>,
+}
+
+#[derive(Default)]
+struct State {
+    child: Option<Child>,
+    info: AcpSessionInfo,
+    next_id: u64,
+    // A single foreground turn is valid in ACP v1. Handshakes are also sequential.
+    pending: Option<oneshot::Sender<AppResult<Value>>>,
+    permissions: HashMap<String, Permission>,
+    turn: Option<Turn>,
+}
+
+struct Connection {
+    state: Mutex<State>,
+    cwd: PathBuf,
+    stdin_tx: mpsc::UnboundedSender<String>,
+    emit: EventEmitter,
+}
+
+#[derive(Default)]
+pub struct AcpClientManager {
+    active: Mutex<Option<Arc<Connection>>>,
+}
+
 impl AcpClientManager {
+    fn connection(&self) -> AppResult<Arc<Connection>> {
+        self.active
+            .lock()
+            .clone()
+            .ok_or_else(|| AppError::Acp("Connect to an ACP agent first".into()))
+    }
+
     pub async fn status(&self) -> AcpSessionInfo {
-        let guard = self.active.lock().await;
-        if let Some(proc_ref) = guard.as_ref() {
-            proc_ref.info.clone()
-        } else {
-            AcpSessionInfo {
-                connected: false,
-                session_id: None,
-                agent_name: None,
-                agent_version: None,
-                protocol_version: None,
-                cwd: String::new(),
-                is_mock: false,
-                mcp_attached: false,
-            }
-        }
+        self.active
+            .lock()
+            .as_ref()
+            .map(|c| c.state.lock().info.clone())
+            .unwrap_or_default()
     }
 
     /// Connect to `devin acp` (or mock agent), run `initialize` + `session/new`, and return session info.
@@ -72,11 +104,10 @@ impl AcpClientManager {
         mcp_bridge: Option<(String, String)>,
         emitter: EventEmitter,
     ) -> AppResult<AcpSessionInfo> {
-        self.disconnect().await;
+        let cwd = cwd.canonicalize()?;
 
-        let current_exe = std::env::current_exe().map_err(|e| {
-            AppError::Acp(format!("Cannot locate current executable path: {}", e))
-        })?;
+        let current_exe = std::env::current_exe()
+            .map_err(|e| AppError::Acp(format!("Cannot locate current executable path: {}", e)))?;
 
         let (program, args, is_mock) = if config.use_mock_agent {
             (
@@ -117,9 +148,8 @@ impl AcpClientManager {
 
         let mut child = cmd.spawn().map_err(|e| {
             AppError::Acp(format!(
-                "Failed to spawn ACP harness '{} {}': {}. Tip: verify Devin CLI is installed or enable Mock ACP Harness in Settings.",
+                "Failed to spawn ACP harness '{}': {}. Tip: verify Devin CLI is installed or enable Mock ACP Harness in Settings.",
                 program,
-                args.join(" "),
                 e
             ))
         })?;
@@ -134,75 +164,181 @@ impl AcpClientManager {
             .ok_or_else(|| AppError::Acp("Child process stdout unavailable".into()))?;
         let stderr = child.stderr.take();
 
-        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
-        let pending_requests: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let pending_permissions: Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
-        let next_id = Arc::new(AtomicU64::new(1));
-
-        // Spawn writer task
-        let emitter_w = emitter.clone();
-        tokio::spawn(async move {
-            writer_loop(stdin, stdin_rx, emitter_w).await;
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
+        let connection = Arc::new(Connection {
+            state: Mutex::new(State {
+                child: Some(child),
+                ..State::default()
+            }),
+            stdin_tx,
+            cwd,
+            emit: emitter,
         });
+        {
+            let mut active = self.active.lock();
+            if let Some(old) = active.replace(connection.clone()) {
+                old.close("ACP connection replaced");
+            }
+        }
 
-        // Spawn stderr logger task
-        if let Some(err_stream) = stderr {
-            let emitter_e = emitter.clone();
+        // Weak references keep the child tied to the manager's lifetime, even on EOF.
+        tokio::spawn(writer_loop(stdin, stdin_rx, Arc::downgrade(&connection)));
+        tokio::spawn(reader_loop(stdout, Arc::downgrade(&connection)));
+        if let Some(mut stream) = stderr {
+            // CLI stderr can include environment values, prompts and server tokens.
             tokio::spawn(async move {
-                let mut reader = BufReader::new(err_stream).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
-                    if !line.trim().is_empty() {
-                        emitter_e(AcpUiEvent::RawWireLog {
-                            direction: "stderr".into(),
-                            payload: line,
-                        });
-                    }
-                }
+                let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
             });
         }
 
-        // Spawn reader/dispatcher task
-        let pr_clone = pending_requests.clone();
-        let pp_clone = pending_permissions.clone();
-        let tx_clone = stdin_tx.clone();
-        let cwd_clone = cwd.clone();
-        let emitter_r = emitter.clone();
-        tokio::spawn(async move {
-            reader_loop(stdout, pr_clone, pp_clone, tx_clone, cwd_clone, emitter_r).await;
-        });
+        let init = connection.initialize(
+            &program,
+            current_exe,
+            is_mock,
+            config.attach_mcp_server,
+            mcp_snapshot_path,
+            mcp_bridge,
+        );
+        match tokio::time::timeout(Duration::from_secs(45), init).await {
+            Ok(Ok(info)) => Ok(info),
+            Ok(Err(error)) => {
+                connection.close("ACP handshake failed");
+                Err(error)
+            }
+            Err(_) => {
+                connection.close("ACP handshake timed out");
+                Err(AppError::Acp(
+                    "ACP handshake timed out. Check the CLI and authentication.".into(),
+                ))
+            }
+        }
+    }
 
-        // 1. Handshake: `initialize`
-        let init_res = send_rpc(
-            &stdin_tx,
-            &pending_requests,
-            &next_id,
-            "initialize",
-            json!({
-                "protocolVersion": 1,
-                "clientCapabilities": {
-                    "fs": {
-                        "readTextFile": true,
-                        "writeTextFile": true
-                    },
-                    "terminal": false
-                },
-                "clientInfo": {
-                    "name": "figforge-studio",
-                    "title": "FigForge Studio",
-                    "version": env!("CARGO_PKG_VERSION")
+    pub async fn send_prompt(
+        &self,
+        prompt_text: String,
+        emitter: EventEmitter,
+    ) -> AppResult<Value> {
+        let conn = self.connection()?;
+        let session_id = conn
+            .state
+            .lock()
+            .info
+            .session_id
+            .clone()
+            .ok_or_else(|| AppError::Acp("No active ACP session".into()))?;
+        let result = conn
+            .rpc(
+                "session/prompt",
+                json!({
+                    "sessionId":session_id, "prompt":[{"type":"text","text":prompt_text}]
+                }),
+            )
+            .await?;
+        let stop_reason = result["stopReason"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::Acp("Missing stopReason in ACP response".into()))?;
+        emitter(AcpUiEvent::TurnCompleted {
+            session_id,
+            stop_reason: stop_reason.into(),
+        });
+        Ok(result)
+    }
+
+    pub async fn cancel_turn(&self) -> AppResult<()> {
+        let conn = self.connection()?;
+        let mut state = conn.state.lock();
+        let Some(turn) = &mut state.turn else {
+            return Ok(());
+        };
+        if turn.cancelled {
+            return Ok(());
+        }
+        turn.cancelled = true;
+        conn.send(&json!({"jsonrpc":"2.0","method":"session/cancel",
+            "params":{"sessionId":state.info.session_id}}))?;
+        conn.dismiss_permissions(&mut state);
+        let id = state.next_id;
+        let weak = Arc::downgrade(&conn);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            if let Some(conn) = weak.upgrade() {
+                let mut state = conn.state.lock();
+                if state.next_id == id && state.turn.is_some() {
+                    conn.close_locked(&mut state, "Agent did not acknowledge cancellation");
                 }
-            }),
-        )
-        .await?;
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn respond_permission(
+        &self,
+        request_id: &str,
+        selected_option_id: Option<String>,
+    ) -> AppResult<()> {
+        let conn = self.connection()?;
+        let mut state = conn.state.lock();
+        let permission = state
+            .permissions
+            .get(request_id)
+            .ok_or_else(|| AppError::NotFound("Permission request expired".into()))?;
+        if let Some(id) = &selected_option_id {
+            if !permission.options.iter().any(|o| o.option_id == *id) {
+                return Err(AppError::InvalidInput("Unknown permission option".into()));
+            }
+        }
+        conn.permission_response(&permission.rpc_id, selected_option_id)?;
+        state.permissions.remove(request_id);
+        Ok(())
+    }
+
+    pub async fn disconnect(&self) {
+        if let Some(conn) = self.active.lock().take() {
+            conn.close("ACP session closed");
+        }
+    }
+}
+
+impl Connection {
+    async fn initialize(
+        &self,
+        program: &str,
+        current_exe: PathBuf,
+        is_mock: bool,
+        attach_mcp_server: bool,
+        mcp_snapshot_path: Option<PathBuf>,
+        mcp_bridge: Option<(String, String)>,
+    ) -> AppResult<AcpSessionInfo> {
+        // 1. Handshake: `initialize`
+        let init_res = self
+            .rpc(
+                "initialize",
+                json!({
+                    "protocolVersion": 1,
+                    "clientCapabilities": {
+                        "fs": {
+                            "readTextFile": true,
+                            "writeTextFile": true
+                        },
+                        "terminal": false
+                    },
+                    "clientInfo": {
+                        "name": "figforge-studio",
+                        "title": "FigForge Studio",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            )
+            .await?;
 
         let agent_name = init_res
             .get("agentInfo")
             .and_then(|a| a.get("name"))
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
-            .or_else(|| Some(program.clone()));
+            .or_else(|| Some(program.to_string()));
         let agent_version = init_res
             .get("agentInfo")
             .and_then(|a| a.get("version"))
@@ -210,48 +346,49 @@ impl AcpClientManager {
             .map(|s| s.to_string());
         let protocol_version = init_res.get("protocolVersion").and_then(|v| v.as_u64());
 
+        if protocol_version != Some(1) {
+            return Err(AppError::Acp("Expected ACP protocol version 1".into()));
+        }
+
         // 2. Build embedded MCP server definition for `session/new.mcpServers`
         let mut mcp_servers = Vec::new();
-        let mut mcp_attached = false;
-        if config.attach_mcp_server {
-            if let Some(snap_path) = mcp_snapshot_path {
-                let mut mcp_args = vec![
-                    "--mcp-server".to_string(),
-                    "--snapshot".to_string(),
-                    snap_path.to_string_lossy().into_owned(),
-                ];
-                if let Some((addr, token)) = mcp_bridge {
-                    mcp_args.push("--bridge-addr".into());
-                    mcp_args.push(addr);
-                    mcp_args.push("--bridge-token".into());
-                    mcp_args.push(token);
-                }
-                mcp_servers.push(json!({
-                    "name": "figforge-design-studio",
-                    "command": current_exe.to_string_lossy(),
-                    "args": mcp_args,
-                    "env": []
-                }));
-                mcp_attached = true;
+        let mcp_live = attach_mcp_server && mcp_bridge.is_some();
+        if attach_mcp_server {
+            let mut args = vec!["--mcp-server".to_string()];
+            let mut env = Vec::new();
+            if let Some((addr, token)) = mcp_bridge {
+                args.extend(["--bridge-addr".into(), addr]);
+                env.push(json!({"name":super::BRIDGE_TOKEN_ENV, "value":token}));
+            } else if let Some(path) = mcp_snapshot_path {
+                args.extend(["--snapshot".into(), path.to_string_lossy().into_owned()]);
+            } else {
+                return Err(AppError::Acp(
+                    "Missing MCP bridge or workspace snapshot".into(),
+                ));
             }
+            mcp_servers.push(json!({
+                "name":"figforge-design-studio",
+                "command":current_exe.to_string_lossy(),
+                "args":args,
+                "env":env,
+            }));
         }
 
         // 3. Create ACP session: `session/new`
-        let session_res = send_rpc(
-            &stdin_tx,
-            &pending_requests,
-            &next_id,
-            "session/new",
-            json!({
-                "cwd": cwd.to_string_lossy(),
-                "mcpServers": mcp_servers
-            }),
-        )
-        .await?;
+        let session_res = self
+            .rpc(
+                "session/new",
+                json!({
+                    "cwd": self.cwd.to_string_lossy(),
+                    "mcpServers": mcp_servers
+                }),
+            )
+            .await?;
 
         let session_id = session_res
             .get("sessionId")
             .and_then(|v| v.as_str())
+            .filter(|id| !id.is_empty())
             .ok_or_else(|| AppError::Acp("Agent session/new response missing 'sessionId'".into()))?
             .to_string();
 
@@ -261,243 +398,289 @@ impl AcpClientManager {
             agent_name,
             agent_version,
             protocol_version,
-            cwd: cwd.to_string_lossy().into_owned(),
+            cwd: self.cwd.to_string_lossy().into_owned(),
             is_mock,
-            mcp_attached,
+            mcp_attached: attach_mcp_server,
+            mcp_live,
         };
 
-        emitter(AcpUiEvent::Connected { info: info.clone() });
-
-        let mut guard = self.active.lock().await;
-        *guard = Some(ActiveAcpProcess {
-            stdin_tx,
-            pending_requests,
-            pending_permissions,
-            next_id,
-            info: info.clone(),
-            child: Arc::new(tokio::sync::Mutex::new(child)),
-        });
-
+        let mut state = self.state.lock();
+        if state.child.is_none() {
+            return Err(AppError::Acp(
+                "ACP session closed during initialization".into(),
+            ));
+        }
+        state.info = info.clone();
+        (self.emit)(AcpUiEvent::Connected { info: info.clone() });
         Ok(info)
     }
 
-    /// Send a `session/prompt` turn to the active ACP session.
-    pub async fn send_prompt(&self, prompt_text: String, emitter: EventEmitter) -> AppResult<Value> {
-        let (stdin_tx, pending_requests, next_id, session_id) = {
-            let guard = self.active.lock().await;
-            let active = guard
-                .as_ref()
-                .ok_or_else(|| AppError::Acp("No active ACP session. Connect to Devin CLI first.".into()))?;
-            let sid = active
-                .info
-                .session_id
-                .clone()
-                .ok_or_else(|| AppError::Acp("Missing active ACP session ID".into()))?;
-            (
-                active.stdin_tx.clone(),
-                active.pending_requests.clone(),
-                active.next_id.clone(),
-                sid,
-            )
-        };
-
-        let result = send_rpc(
-            &stdin_tx,
-            &pending_requests,
-            &next_id,
-            "session/prompt",
-            json!({
-                "sessionId": session_id,
-                "prompt": [
-                    {
-                        "type": "text",
-                        "text": prompt_text
-                    }
-                ]
-            }),
-        )
-        .await?;
-
-        let stop_reason = result
-            .get("stopReason")
-            .and_then(|v| v.as_str())
-            .unwrap_or("end_turn")
-            .to_string();
-        emitter(AcpUiEvent::TurnCompleted {
-            session_id,
-            stop_reason,
-        });
-
-        Ok(result)
+    fn close(&self, reason: &str) {
+        self.close_locked(&mut self.state.lock(), reason);
     }
 
-    /// Send a `session/cancel` notification for an in-flight turn.
-    pub async fn cancel_turn(&self) -> AppResult<()> {
-        let guard = self.active.lock().await;
-        let active = guard
-            .as_ref()
-            .ok_or_else(|| AppError::Acp("No active ACP session".into()))?;
-        let sid = active.info.session_id.clone().unwrap_or_default();
-        let notif = JsonRpcOutgoing {
-            jsonrpc: "2.0",
-            id: None,
-            method: "session/cancel".into(),
-            params: Some(json!({ "sessionId": sid })),
-        };
-        let line = serde_json::to_string(&notif)?;
-        let _ = active.stdin_tx.send(line);
-        Ok(())
+    fn close_locked(&self, state: &mut State, reason: &str) {
+        // Child is kill_on_drop. Close only once, so a stale reader cannot disconnect
+        // a new session after a reconnect.
+        if state.child.take().is_none() {
+            return;
+        }
+        if let Some(tx) = state.pending.take() {
+            let _ = tx.send(Err(AppError::Acp(reason.into())));
+        }
+        state.permissions.clear();
+        state.turn = None;
+        if state.info.connected {
+            state.info = AcpSessionInfo::default();
+            (self.emit)(AcpUiEvent::Disconnected {
+                reason: reason.into(),
+            });
+        }
     }
 
-    /// Resolve a pending `session/request_permission` prompt from the user UI.
-    pub async fn respond_permission(
-        &self,
-        request_id: &str,
-        selected_option_id: Option<String>,
-    ) -> AppResult<()> {
-        let guard = self.active.lock().await;
-        let active = guard
-            .as_ref()
-            .ok_or_else(|| AppError::Acp("No active ACP session".into()))?;
-        let tx = active.pending_permissions.lock().remove(request_id);
-        if let Some(sender) = tx {
-            let _ = sender.send(selected_option_id);
-            Ok(())
+    fn send(&self, msg: &impl serde::Serialize) -> AppResult<()> {
+        self.stdin_tx
+            .send(serde_json::to_string(msg)?)
+            .map_err(|_| AppError::Acp("ACP process stdin closed".into()))
+    }
+
+    async fn rpc(&self, method: &str, params: Value) -> AppResult<Value> {
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut state = self.state.lock();
+            if state.child.is_none() {
+                return Err(AppError::Acp("ACP agent disconnected".into()));
+            }
+            if state.pending.is_some() {
+                return Err(AppError::Acp(
+                    "Another ACP request is already in progress".into(),
+                ));
+            }
+            state.next_id += 1;
+            let design_only = params["prompt"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with(super::DESIGN_PREFIX));
+            self.send(&JsonRpcOutgoing {
+                jsonrpc: "2.0",
+                id: Some(state.next_id.into()),
+                method: method.into(),
+                params: Some(params),
+            })?;
+            if method == "session/prompt" {
+                state.turn = Some(Turn {
+                    design_only,
+                    ..Default::default()
+                });
+            }
+            state.pending = Some(tx);
+            // Never copy prompt contents or MCP credentials into the wire inspector.
+            (self.emit)(AcpUiEvent::RawWireLog {
+                direction: "client->agent".into(),
+                payload: format!("#{} {}", state.next_id, method),
+            });
+        }
+        rx.await
+            .map_err(|_| AppError::Acp("ACP request interrupted".into()))?
+    }
+
+    fn on_response(&self, state: &mut State, msg: Value) {
+        if msg["id"].as_u64() != Some(state.next_id) {
+            return;
+        }
+        let Some(tx) = state.pending.take() else {
+            return;
+        };
+        self.dismiss_permissions(state);
+        let turn = state.turn.take();
+        let response = if let Some(error) = msg.get("error") {
+            let message = error["message"].as_str().unwrap_or("Unknown ACP error");
+            let hint = if error["code"] == -32000 && message.to_lowercase().contains("auth") {
+                " Check Devin CLI authentication."
+            } else {
+                ""
+            };
+            Err(AppError::Acp(format!("{message}{hint}")))
+        } else if msg["result"].is_object() {
+            let mut result = msg["result"].clone();
+            if let Some(turn) = turn {
+                if turn.cancelled {
+                    result["stopReason"] = json!("cancelled");
+                }
+                result["figforge"] = turn.summary();
+            }
+            Ok(result)
         } else {
-            Err(AppError::NotFound(format!(
-                "No pending permission request with id '{}'",
-                request_id
-            )))
+            Err(AppError::Acp("Invalid ACP response".into()))
+        };
+        (self.emit)(AcpUiEvent::RawWireLog {
+            direction: "agent->client".into(),
+            payload: format!(
+                "#{} {}",
+                state.next_id,
+                if response.is_ok() { "result" } else { "error" }
+            ),
+        });
+        let _ = tx.send(response);
+    }
+
+    fn dismiss_permissions(&self, state: &mut State) {
+        for (_, permission) in state.permissions.drain() {
+            let _ = self.permission_response(&permission.rpc_id, None);
         }
     }
 
-    pub async fn disconnect(&self) {
-        let prev = self.active.lock().await.take();
-        if let Some(active) = prev {
-            let mut child = active.child.lock().await;
-            let _ = child.kill().await;
-        }
+    fn permission_response(&self, id: &Value, selected: Option<String>) -> AppResult<()> {
+        let outcome = match selected {
+            Some(option) => json!({"outcome":"selected","optionId":option}),
+            None => json!({"outcome":"cancelled"}),
+        };
+        self.send(&json!({"jsonrpc":"2.0", "id":id, "result":{"outcome":outcome}}))
     }
-}
 
-async fn send_rpc(
-    stdin_tx: &mpsc::UnboundedSender<String>,
-    pending: &Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
-    next_id: &Arc<AtomicU64>,
-    method: &str,
-    params: Value,
-) -> AppResult<Value> {
-    let id = next_id.fetch_add(1, Ordering::SeqCst);
-    let (tx, rx) = oneshot::channel();
-    pending.lock().insert(id, tx);
+    fn request_permission(&self, state: &mut State, id: Value, params: &Value) {
+        let options: Vec<PermissionOption> =
+            serde_json::from_value(params["options"].clone()).unwrap_or_default();
+        if options.is_empty() {
+            let _ = self.permission_response(&id, None);
+            return;
+        }
+        let key = uuid::Uuid::new_v4().to_string();
+        let tool = &params["toolCall"];
+        state.permissions.insert(
+            key.clone(),
+            Permission {
+                rpc_id: id,
+                options: options.clone(),
+            },
+        );
+        (self.emit)(AcpUiEvent::PermissionRequest {
+            request_id: key,
+            session_id: state.info.session_id.clone().unwrap_or_default(),
+            tool_call_id: tool["toolCallId"].as_str().map(str::to_owned),
+            title: tool["title"]
+                .as_str()
+                .unwrap_or("Agent tool execution")
+                .into(),
+            description: tool
+                .get("rawInput")
+                .map(|input| serde_json::to_string_pretty(input).unwrap_or_default()),
+            options,
+        });
+    }
 
-    let msg = JsonRpcOutgoing {
-        jsonrpc: "2.0",
-        id: Some(Value::from(id)),
-        method: method.to_string(),
-        params: Some(params),
-    };
-    let line = serde_json::to_string(&msg)?;
-    stdin_tx
-        .send(line)
-        .map_err(|_| AppError::Acp("ACP process stdin channel closed".into()))?;
+    fn handle_message(&self, msg: Value) {
+        let mut state = self.state.lock();
+        if state.child.is_none() {
+            return;
+        }
+        let Some(method) = msg["method"].as_str() else {
+            self.on_response(&mut state, msg);
+            return;
+        };
+        let params = &msg["params"];
+        let valid_session = state.info.connected
+            && params["sessionId"].as_str() == state.info.session_id.as_deref();
+        let Some(id) = msg.get("id").cloned() else {
+            if method == "session/update" && valid_session {
+                if let Some(turn) = &mut state.turn {
+                    turn.record(&params["update"]);
+                }
+                handle_session_update(params, &self.emit);
+            }
+            return;
+        };
 
-    let resp = rx
-        .await
-        .map_err(|_| AppError::Acp(format!("ACP agent disconnected before answering '{}'", method)))?;
-    resp.map_err(AppError::Acp)
+        let in_turn = valid_session && state.turn.as_ref().is_some_and(|turn| !turn.cancelled);
+        if method == "session/request_permission" {
+            if in_turn {
+                self.request_permission(&mut state, id, params);
+            } else {
+                let _ = self.permission_response(&id, None);
+            }
+            return;
+        }
+
+        let result = match method {
+            "fs/read_text_file" | "fs/write_text_file" if !in_turn => {
+                Err("No matching active session".to_string())
+            }
+            "fs/read_text_file" => {
+                read_scoped_file(&self.cwd, params).map(|content| json!({"content":content}))
+            }
+            "fs/write_text_file" if state.turn.as_ref().is_some_and(|turn| turn.design_only) => {
+                Err("Design turns can only edit the canvas via MCP".into())
+            }
+            "fs/write_text_file" => match (params["path"].as_str(), params["content"].as_str()) {
+                (Some(path), Some(content)) => {
+                    write_scoped_file(&self.cwd, path, content).map(|file| {
+                        let path = file.to_string_lossy().into_owned();
+                        if let Some(turn) = state.turn.as_mut() {
+                            turn.files.insert(path.clone());
+                        }
+                        (self.emit)(AcpUiEvent::FileWritten {
+                            path,
+                            bytes: content.len(),
+                        });
+                        json!({})
+                    })
+                }
+                _ => Err("Missing path or content".into()),
+            },
+            _ => {
+                let _ = self.send(&json!({"jsonrpc":"2.0","id":id,
+                    "error":{"code":-32601, "message":"Unsupported ACP client method"}}));
+                return;
+            }
+        };
+        let (result, error) = match result {
+            Ok(val) => (Some(val), None),
+            Err(message) => (None, Some(json!({"code":-32000,"message":message}))),
+        };
+        let _ = self.send(&JsonRpcResponseOut {
+            jsonrpc: "2.0",
+            id,
+            result,
+            error,
+        });
+    }
 }
 
 async fn writer_loop(
     mut stdin: ChildStdin,
     mut rx: mpsc::UnboundedReceiver<String>,
-    emitter: EventEmitter,
+    conn: Weak<Connection>,
 ) {
-    while let Some(line) = rx.recv().await {
-        emitter(AcpUiEvent::RawWireLog {
-            direction: "client->agent".into(),
-            payload: line.clone(),
-        });
-        if stdin.write_all(line.as_bytes()).await.is_err() {
-            break;
+    while let Some(mut line) = rx.recv().await {
+        line.push('\n');
+        if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            if let Some(conn) = conn.upgrade() {
+                conn.close("Failed to send ACP request");
+            }
+            return;
         }
-        if stdin.write_all(b"\n").await.is_err() {
-            break;
-        }
-        let _ = stdin.flush().await;
     }
 }
 
-async fn reader_loop(
-    stdout: tokio::process::ChildStdout,
-    pending_requests: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
-    pending_permissions: Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
-    stdin_tx: mpsc::UnboundedSender<String>,
-    cwd: PathBuf,
-    emitter: EventEmitter,
-) {
+async fn reader_loop(stdout: tokio::process::ChildStdout, conn: Weak<Connection>) {
     let mut lines = BufReader::new(stdout).lines();
     while let Ok(Some(line)) = lines.next_line().await {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        emitter(AcpUiEvent::RawWireLog {
-            direction: "agent->client".into(),
-            payload: trimmed.to_string(),
-        });
-
-        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        let Some(conn) = conn.upgrade() else { return };
+        let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-
-        let has_method = val.get("method").and_then(|v| v.as_str()).is_some();
-        let id = val.get("id").cloned();
-
-        if !has_method {
-            // Response to a Client -> Agent request
-            if let Some(num_id) = id.as_ref().and_then(|v| v.as_u64()) {
-                if let Some(sender) = pending_requests.lock().remove(&num_id) {
-                    if let Some(err) = val.get("error") {
-                        let msg = err
-                            .get("message")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("Unknown JSON-RPC error")
-                            .to_string();
-                        let _ = sender.send(Err(msg));
-                    } else {
-                        let _ = sender.send(Ok(val.get("result").cloned().unwrap_or(Value::Null)));
-                    }
-                }
-            }
-            continue;
-        }
-
-        let method = val["method"].as_str().unwrap_or("");
-        let params = val.get("params").cloned().unwrap_or(Value::Null);
-
-        if id.is_none() {
-            // Notification from Agent -> Client (e.g., `session/update`)
-            if method == "session/update" {
-                handle_session_update(&params, &emitter);
-            }
-        } else if let Some(req_id) = id {
-            // Bidirectional Request from Agent -> Client!
-            let tx_resp = stdin_tx.clone();
-            let pp = pending_permissions.clone();
-            let cwd_ref = cwd.clone();
-            let emit = emitter.clone();
-            let method_owned = method.to_string();
-            tokio::spawn(async move {
-                handle_agent_request(req_id, &method_owned, params, tx_resp, pp, cwd_ref, emit).await;
-            });
+        if matches!(
+            msg["method"].as_str(),
+            Some("fs/read_text_file" | "fs/write_text_file")
+        ) {
+            // Serialize file callbacks with updates, without blocking the async executor.
+            let _ = tokio::task::spawn_blocking(move || conn.handle_message(msg)).await;
+        } else {
+            conn.handle_message(msg);
         }
     }
-
-    emitter(AcpUiEvent::Disconnected {
-        reason: "ACP agent stdout stream closed".into(),
-    });
+    if let Some(conn) = conn.upgrade() {
+        conn.close("ACP agent closed stdout. Check CLI arguments and authentication.");
+    }
 }
 
 fn handle_session_update(params: &Value, emitter: &EventEmitter) {
@@ -546,202 +729,4 @@ fn handle_session_update(params: &Value, emitter: &EventEmitter) {
         tool_status,
         raw: update.clone(),
     });
-}
-
-async fn handle_agent_request(
-    req_id: Value,
-    method: &str,
-    params: Value,
-    stdin_tx: mpsc::UnboundedSender<String>,
-    pending_permissions: Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
-    cwd: PathBuf,
-    emitter: EventEmitter,
-) {
-    let response = match method {
-        "session/request_permission" => {
-            let perm_key = format!("perm-{}", req_id);
-            let session_id = params
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let tool_call = params.get("toolCall").unwrap_or(&Value::Null);
-            let tool_call_id = tool_call
-                .get("toolCallId")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let title = tool_call
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Agent tool execution")
-                .to_string();
-            let description = tool_call
-                .get("rawInput")
-                .map(|v| serde_json::to_string_pretty(v).unwrap_or_default());
-
-            let options: Vec<PermissionOption> = params
-                .get("options")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|o| {
-                            Some(PermissionOption {
-                                option_id: o.get("optionId")?.as_str()?.to_string(),
-                                name: o.get("name")?.as_str()?.to_string(),
-                                kind: o.get("kind")?.as_str()?.to_string(),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_else(|| {
-                    vec![
-                        PermissionOption {
-                            option_id: "allow-once".into(),
-                            name: "Allow Once".into(),
-                            kind: "allow_once".into(),
-                        },
-                        PermissionOption {
-                            option_id: "reject-once".into(),
-                            name: "Reject".into(),
-                            kind: "reject_once".into(),
-                        },
-                    ]
-                });
-
-            let (tx, rx) = oneshot::channel();
-            pending_permissions.lock().insert(perm_key.clone(), tx);
-
-            emitter(AcpUiEvent::PermissionRequest {
-                request_id: perm_key,
-                session_id,
-                tool_call_id,
-                title,
-                description,
-                options,
-            });
-
-            match rx.await.ok().flatten() {
-                Some(option_id) => JsonRpcResponseOut {
-                    jsonrpc: "2.0",
-                    id: req_id,
-                    result: Some(json!({
-                        "outcome": {
-                            "outcome": "selected",
-                            "optionId": option_id
-                        }
-                    })),
-                    error: None,
-                },
-                None => JsonRpcResponseOut {
-                    jsonrpc: "2.0",
-                    id: req_id,
-                    result: Some(json!({
-                        "outcome": {
-                            "outcome": "cancelled"
-                        }
-                    })),
-                    error: None,
-                },
-            }
-        }
-        "fs/read_text_file" => {
-            let path_str = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            match resolve_scoped_path(&cwd, path_str).and_then(|p| {
-                std::fs::read_to_string(&p).map_err(|e| format!("Read failed: {}", e))
-            }) {
-                Ok(content) => JsonRpcResponseOut {
-                    jsonrpc: "2.0",
-                    id: req_id,
-                    result: Some(json!({ "content": content })),
-                    error: None,
-                },
-                Err(msg) => JsonRpcResponseOut {
-                    jsonrpc: "2.0",
-                    id: req_id,
-                    result: None,
-                    error: Some(json!({ "code": -32000, "message": msg })),
-                },
-            }
-        }
-        "fs/write_text_file" => {
-            let path_str = params.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            let content = params.get("content").and_then(|v| v.as_str()).unwrap_or("");
-            match resolve_scoped_path(&cwd, path_str).and_then(|p| {
-                if let Some(parent) = p.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed creating parent directory: {}", e))?;
-                }
-                std::fs::write(&p, content).map_err(|e| format!("Write failed: {}", e))?;
-                Ok(p)
-            }) {
-                Ok(written_path) => {
-                    emitter(AcpUiEvent::FileWritten {
-                        path: written_path.to_string_lossy().into_owned(),
-                        bytes: content.len(),
-                    });
-                    JsonRpcResponseOut {
-                        jsonrpc: "2.0",
-                        id: req_id,
-                        result: Some(json!({})),
-                        error: None,
-                    }
-                }
-                Err(msg) => JsonRpcResponseOut {
-                    jsonrpc: "2.0",
-                    id: req_id,
-                    result: None,
-                    error: Some(json!({ "code": -32000, "message": msg })),
-                },
-            }
-        }
-        other => JsonRpcResponseOut {
-            jsonrpc: "2.0",
-            id: req_id,
-            result: None,
-            error: Some(json!({
-                "code": -32601,
-                "message": format!("Unsupported client method '{}'", other)
-            })),
-        },
-    };
-
-    if let Ok(line) = serde_json::to_string(&response) {
-        let _ = stdin_tx.send(line);
-    }
-}
-
-/// Ensure agent filesystem operations stay safely within the configured workspace `cwd`.
-fn resolve_scoped_path(cwd: &Path, requested: &str) -> Result<PathBuf, String> {
-    if requested.trim().is_empty() {
-        return Err("Empty path".into());
-    }
-    let root = cwd
-        .canonicalize()
-        .map_err(|e| format!("Invalid workspace cwd: {}", e))?;
-    let candidate = if Path::new(requested).is_absolute() {
-        PathBuf::from(requested)
-    } else {
-        root.join(requested)
-    };
-
-    // Normalize lexical components to prevent `..` escapes even if file does not exist yet
-    let mut normalized = PathBuf::new();
-    for comp in candidate.components() {
-        match comp {
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            std::path::Component::CurDir => {}
-            other => normalized.push(other),
-        }
-    }
-
-    if !normalized.starts_with(&root) {
-        return Err(format!(
-            "Security block: path '{}' is outside target repository '{}'",
-            requested,
-            root.display()
-        ));
-    }
-    Ok(normalized)
 }

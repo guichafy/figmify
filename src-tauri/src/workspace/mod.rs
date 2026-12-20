@@ -16,7 +16,7 @@ use crate::figma::parser::{
 };
 use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
 use crate::figma::showcase::{generate_showcase_app_fig, generate_showcase_ds_fig};
-use crate::mcp_server::McpWorkspaceSnapshot;
+use crate::mcp_server::persist_read_only_snapshot;
 use crate::storybook::{ScannedComponent, StorybookCatalog};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -41,6 +41,8 @@ pub struct WorkspaceSnapshot {
 }
 
 pub struct WorkspaceState {
+    /// True for the desktop fallback copy. Edits require the authenticated live bridge.
+    pub(crate) mcp_read_only: bool,
     pub documents: Vec<ParsedFigDocument>,
     /// Preserved original `.fig` Kiwi archives kept purely in Rust memory for lossless round-trip saves.
     pub raw_archives: HashMap<String, RawFigArchive>,
@@ -140,6 +142,7 @@ impl WorkspaceState {
         let _ = design_systems.set_active(target_ds);
 
         Self {
+            mcp_read_only: false,
             documents: docs,
             raw_archives,
             history: EditorHistoryStore::default(),
@@ -222,18 +225,23 @@ impl WorkspaceState {
 
     /// Persist a lightweight JSON snapshot for the embedded MCP stdio server spawned by `devin acp`.
     pub fn write_mcp_snapshot_file(&self) -> AppResult<PathBuf> {
-        let active = self.active_ds().clone();
-        let snap = McpWorkspaceSnapshot {
-            documents: self.documents.clone(),
-            code_connect: active.code_connect.clone(),
-            storybook: self.merged_storybook_catalog(),
-            active_design_system: Some(active),
-        };
-        let path = std::env::temp_dir().join("figforge-mcp-snapshot.json");
-        let data = serde_json::to_string(&snap)?;
-        std::fs::write(&path, data)?;
+        let path = mcp_snapshot_path();
+        persist_read_only_snapshot(self, &path)?;
         Ok(path)
     }
+}
+
+pub(crate) fn mcp_snapshot_path() -> PathBuf {
+    static SNAPSHOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    SNAPSHOT
+        .get_or_init(|| {
+            std::env::temp_dir().join(format!(
+                "figforge-mcp-{}-{}.json",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ))
+        })
+        .clone()
 }
 
 fn detect_devin_binary() -> (bool, Option<String>) {

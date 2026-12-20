@@ -1,547 +1,739 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUp,
+  ArrowUpRight,
+  BookOpen,
   Bot,
-  CheckCircle2,
-  Copy,
-  Cpu,
+  Box,
+  Check,
+  ChevronDown,
+  CircleAlert,
+  CodeXml,
   FileCheck2,
-  Play,
+  FolderGit2,
+  Frame,
+  Layers,
+  Link2,
+  LoaderCircle,
+  MessageSquareText,
+  Paintbrush,
   Plug,
-  Save,
+  Settings2,
   ShieldAlert,
   Square,
   Terminal,
+  Trash2,
   Unplug,
-  Wrench,
+  WandSparkles,
+  X,
 } from "lucide-react";
+import { AgentPreview } from "../agent/AgentPreview";
+import { responseText, type Turn } from "../agent/turn";
+import type { AgentController } from "../agent/useAgent";
+import { api } from "../lib/tauri";
 import type {
-  AcpHarnessConfig,
-  AcpSessionInfo,
+  AgentMode,
   DesignIRDocument,
-  DesignSystemProfile,
-  PermissionOption,
+  FigNode,
+  ProjectSkill,
+  VisualIssue,
+  WorkspaceSnapshot,
 } from "../types";
+import "../agent/agent.css";
 
-export interface AgentTimelineItem {
-  id: string;
-  kind: "user" | "thought" | "plan" | "tool" | "assistant" | "system" | "file";
-  title?: string;
-  status?: string;
-  text: string;
-  timestamp: string;
-}
-
-export interface PendingPermission {
-  requestId: string;
-  sessionId: string;
-  toolCallId: string | null;
-  title: string;
-  description: string | null;
-  options: PermissionOption[];
-}
-
-export interface WireLogEntry {
-  id: string;
-  direction: string;
-  payload: string;
-}
-
-interface AgentPanelProps {
-  activeDesignSystem: DesignSystemProfile | null;
-  session: AcpSessionInfo;
-  config: AcpHarnessConfig;
-  devinDetected: boolean;
+interface Props {
+  workspace: WorkspaceSnapshot;
+  agent: AgentController;
+  docId: string | null;
+  frame: FigNode | null;
+  selection: FigNode | null;
   frameIr: DesignIRDocument | null;
-  timeline: AgentTimelineItem[];
-  pendingPermissions: PendingPermission[];
-  wireLogs: WireLogEntry[];
-  busy: boolean;
-  prefillPrompt?: string | null;
-  onClearPrefill?: () => void;
-  onConnect: () => Promise<void>;
-  onDisconnect: () => Promise<void>;
-  onSendPrompt: (prompt: string, attachIr: boolean) => Promise<void>;
-  onCancelTurn: () => Promise<void>;
-  onRespondPermission: (requestId: string, optionId: string | null) => Promise<void>;
-  onSaveExtractedCode: (relativePath: string, code: string) => Promise<void>;
+  prefill: string | null;
+  onClearPrefill: () => void;
+  onSelect: (docId: string, frameId: string) => void;
   onOpenSettings: () => void;
+  onSelectRepo: () => void;
+  onCanvas: () => void;
+  onSave: () => void;
+  onCopy: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  notify: (message: string) => void;
 }
 
-function extractTsxBlocks(text: string): string[] {
-  const matches: string[] = [];
-  const regex = /```(?:tsx|typescript|jsx|ts)\n([\s\S]*?)```/g;
-  let m: RegExpExecArray | null;
-  while ((m = regex.exec(text)) !== null) {
-    matches.push(m[1].trim());
-  }
-  return matches;
+const suggestions = [
+  [
+    CodeXml,
+    "Implementar tela",
+    "Implemente a seleção em React e TypeScript usando os componentes e tokens do Design System ativo. Confira o resultado nas dimensões originais e mostre a prévia.",
+  ],
+  [
+    Link2,
+    "Revisar mapeamentos",
+    "Audite Code Connect e tokens da seleção. Liste lacunas, procure equivalentes no projeto e sugira os mapeamentos sem editar arquivos.",
+  ],
+  [
+    Box,
+    "Criar componente e story",
+    "Crie um componente reutilizável a partir da seleção e uma story com as variações do Design System. Valide a renderização e mostre a prévia.",
+  ],
+] as const;
+
+const designSuggestions = [
+  [Paintbrush, "Criar uma tela", "Crie uma nova tela de "],
+  [
+    Layers,
+    "Explorar uma variação",
+    "Crie uma variação da seleção em um novo frame. Preserve a hierarquia e os tokens. Quero mudar ",
+  ],
+  [Box, "Ajustar a seleção", "No frame selecionado, ajuste "],
+] as const;
+
+const review: Record<VisualIssue, string> = {
+  layout: "Revise alinhamento, dimensões e espaçamentos do layout",
+  typography: "Revise a família, o peso, o tamanho e as quebras de linha dos textos",
+  color: "Confira as cores, opacidades e vínculos com os tokens do tema",
+};
+
+function TurnMessage({ turn, name, edit }: { turn: Turn; name: string; edit: (text: string) => void }) {
+  const { result, error } = turn;
+  const text = responseText(turn.response);
+  return (
+    <article className="agent-turn">
+      <button className="agent-question" onClick={() => edit(turn.request)} title="Reutilizar pedido">
+        <small>
+          {turn.mode === "design" ? <Paintbrush /> : <CodeXml />}
+          {turn.mode === "design" ? "Design" : "Código"}
+          {turn.target && " · " + turn.target.name}
+        </small>
+        {turn.request}
+      </button>
+      <h3>
+        <Bot />
+        {turn.mock ? "Simulador" : name}
+      </h3>
+      {!!turn.plan.length && (
+        <details open={!result && !error}>
+          <summary>
+            Plano · {turn.plan.filter((e) => e.status === "completed").length}/{turn.plan.length}
+          </summary>
+          {turn.plan.map((e, i) => (
+            <div key={i}>
+              {e.status === "completed" ? "✓" : "·"} {e.content}
+            </div>
+          ))}
+        </details>
+      )}
+      {turn.tools.map((tool) => (
+        <div className="agent-tool" key={tool.id}>
+          {tool.status === "completed" ? (
+            <Check className="text-emerald-300" />
+          ) : tool.status === "failed" ? (
+            <CircleAlert className="text-amber-300" />
+          ) : !result && !error ? (
+            <LoaderCircle className="animate-spin" />
+          ) : (
+            <Square />
+          )}
+          {tool.title}
+        </div>
+      ))}
+      {turn.files.map((file) => (
+        <div className="agent-tool text-emerald-300" key={file}>
+          <FileCheck2 />
+          {file}
+        </div>
+      ))}
+      {text && <p>{text}</p>}
+      {error && (
+        <div role="alert" className="text-rose-300">
+          {error} <button onClick={() => edit(turn.request)}>Editar pedido</button>
+        </div>
+      )}
+      {result && (
+        <small>
+          {result.stopReason === "end_turn"
+            ? result.activity.failedTools
+              ? "Concluído com falhas em ferramentas"
+              : "Concluído"
+            : result.stopReason === "cancelled"
+              ? "Cancelado"
+              : "Interrompido · " + result.stopReason}
+          {result.warnings.map((w) => (
+            <span key={w} className="text-amber-300">
+              {w}
+            </span>
+          ))}
+        </small>
+      )}
+    </article>
+  );
 }
 
 export function AgentPanel({
-  activeDesignSystem,
-  session,
-  config,
-  devinDetected,
+  workspace,
+  agent,
+  docId,
+  frame,
+  selection,
   frameIr,
-  timeline,
-  pendingPermissions,
-  wireLogs,
-  busy,
-  prefillPrompt,
+  prefill,
   onClearPrefill,
-  onConnect,
-  onDisconnect,
-  onSendPrompt,
-  onCancelTurn,
-  onRespondPermission,
-  onSaveExtractedCode,
+  onSelect,
   onOpenSettings,
-}: AgentPanelProps) {
-  const stackPromptHint = useMemo(() => {
-    if (!activeDesignSystem) return "React 19 + TypeScript seguindo o Design System ativo";
-    if (activeDesignSystem.styling === "tokens_css") {
-      return `React 19 + TypeScript usando a stack proprietária de ${activeDesignSystem.name} (${activeDesignSystem.packageScope} + CSS Custom Properties/Tokens, SEM Tailwind/shadcn/Radix)`;
-    }
-    if (activeDesignSystem.styling === "mui_sx") {
-      return `React 19 + TypeScript usando ${activeDesignSystem.name} (${activeDesignSystem.packageScope} + sx prop, SEM Tailwind/shadcn)`;
-    }
-    const prim =
-      activeDesignSystem.primitives === "base-ui"
-        ? "Base UI (use prop `render`, NÃO `asChild`)"
-        : activeDesignSystem.primitives === "radix-ui"
-          ? "Radix UI"
-          : activeDesignSystem.primitives;
-    return `React 19 + TypeScript + Tailwind CSS v4 usando ${activeDesignSystem.name} (${prim})`;
-  }, [activeDesignSystem]);
-
-  const [promptInput, setPromptInput] = useState(
-    "Converta o frame selecionado em um componente reutilizando rigorosamente os componentes do Design System ativo mapeados no Code Connect."
+  onSelectRepo,
+  onCanvas,
+  onSave,
+  onCopy,
+  onUndo,
+  onRedo,
+  notify,
+}: Props) {
+  const { turns, session, permissions, logs, phase, busy } = agent;
+  const { acpConfig: config, documents, targetRepoPath } = workspace;
+  const ds = workspace.designSystems.find((d) => d.id === workspace.activeDesignSystemId);
+  const mock = session.connected ? session.isMock : config.useMockAgent;
+  const binary = config.binary.split(/[\\/]/).pop();
+  const agentName = mock
+    ? "Simulador ACP"
+    : binary === "devin"
+      ? "Devin"
+      : session.agentName || binary || "ACP";
+  const mcp = session.connected ? session.mcpAttached : config.attachMcpServer;
+  const [mode, setMode] = useState<AgentMode>("code");
+  const design = mode === "design";
+  const choices = design ? designSuggestions : suggestions;
+  const history = docId ? workspace.history?.[docId] : undefined;
+  const needsMcp = design && (!mcp || (session.connected && !session.mcpLive));
+  const [drafts, setDrafts] = useState({ code: "", design: "" });
+  const draft = drafts[mode];
+  const setDraft = (text: string, which = mode) => setDrafts((prev) => ({ ...prev, [which]: text }));
+  const [attach, setAttach] = useState(true);
+  const [tab, setTab] = useState<"chat" | "skills" | "logs">("chat");
+  const [skills, setSkills] = useState<ProjectSkill[]>([]);
+  const [skillsError, setSkillsError] = useState("");
+  const [childIr, setChildIr] = useState<DesignIRDocument | null>(null);
+  const [presets, setPresets] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const stream = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const node = selection ?? frame;
+  const doc = documents.find((d) => d.id === docId);
+  const target = useMemo(
+    () => (node && docId ? { docId, nodeId: node.id, name: node.name } : null),
+    [docId, node],
   );
+  const local = node?.id !== frame?.id;
+  const ir = local ? childIr : frameIr;
+  const audit = ir?.audit;
+  const [context, setContext] = useState(false);
+  const last = turns.at(-1);
 
-  // Keep default prompt aligned when switching Design System (only if user hasn't customized or pressed a preset)
-  const [userEditedPrompt, setUserEditedPrompt] = useState(false);
   useEffect(() => {
-    if (!userEditedPrompt && !prefillPrompt) {
-      setPromptInput(
-        `Converta o frame selecionado em ${stackPromptHint}, reutilizando rigorosamente os componentes mapeados no Code Connect.`
+    let active = true;
+    setChildIr(null);
+    if (local && docId && node)
+      void api
+        .getFrameIr(docId, node.id)
+        .then((ir) => {
+          if (active) setChildIr(ir);
+        })
+        .catch((e) => notify(String(e)));
+    return () => {
+      active = false;
+    };
+  }, [node, docId, local, workspace.codeConnect, notify]);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .listSkills()
+      .then((s) => {
+        if (active) {
+          setSkills(s);
+          setSkillsError("");
+        }
+      })
+      .catch((e) => {
+        if (active) setSkillsError(String(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [last?.result, tab]);
+
+  useEffect(() => {
+    if (follow.current && stream.current) stream.current.scrollTop = stream.current.scrollHeight;
+  }, [turns, tab, permissions]);
+
+  function edit(text: string, which = mode) {
+    setMode(which);
+    setTab("chat");
+    setPresets(false);
+    setContext(false);
+    setDraft(text, which);
+    requestAnimationFrame(() => input.current?.focus());
+  }
+  useEffect(() => {
+    if (prefill) {
+      setAttach(true);
+      edit(prefill, "code");
+      onClearPrefill();
+    }
+  }, [prefill, onClearPrefill]);
+  useEffect(() => {
+    if (permissions.length) setTab("chat");
+  }, [permissions]);
+
+  async function updateSkills(action: Promise<ProjectSkill[]>) {
+    try {
+      setSkills(await action);
+      setSkillsError("");
+    } catch (e) {
+      notify(String(e));
+    }
+  }
+
+  async function report(issue: VisualIssue) {
+    try {
+      setSkills(await api.reportVisualIssue(issue));
+      setAttach(true);
+      edit(
+        `${review[issue]} em “${node?.name}” conforme o Figma. Corrija a implementação e capture outra prévia. `,
+        "code",
       );
+      notify("Revisão registrada nas skills. Complete o pedido antes de enviar.");
+    } catch (e) {
+      notify(String(e));
     }
-  }, [stackPromptHint, userEditedPrompt, prefillPrompt]);
-  const [attachIr, setAttachIr] = useState(true);
-  const [showWire, setShowWire] = useState(false);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  }
 
-  useEffect(() => {
-    if (prefillPrompt) {
-      setPromptInput(prefillPrompt);
-      onClearPrefill?.();
-    }
-  }, [prefillPrompt, onClearPrefill]);
+  function send() {
+    if (!draft.trim() || busy || needsMcp) return;
+    follow.current = true;
+    setPresets(false);
+    setContext(false);
+    void agent.send(mode, draft.trim(), attach ? target : null, mock);
+    setDraft("");
+  }
 
-  const latestCode = useMemo(() => {
-    for (let i = timeline.length - 1; i >= 0; i--) {
-      if (timeline[i].kind === "assistant") {
-        const blocks = extractTsxBlocks(timeline[i].text);
-        if (blocks.length > 0) return blocks[blocks.length - 1];
-      }
-    }
-    return null;
-  }, [timeline]);
-
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!promptInput.trim() || busy) return;
-    await onSendPrompt(promptInput.trim(), attachIr);
-  };
-
-  const applyPreset = (text: string) => {
-    setUserEditedPrompt(true);
-    setPromptInput(text);
-  };
-
-  const copyCode = async (id: string, code: string) => {
-    await navigator.clipboard.writeText(code);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
-  };
-
+  const frameKey = (doc: string, node: string) => JSON.stringify([doc, node]);
   return (
-    <section
-      aria-label="Console do Agente Devin CLI via ACP"
-      className="flex flex-1 flex-col overflow-hidden"
-    >
-      {/* ACP Connection Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ff-border)] bg-[var(--ff-panel)] px-5 py-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <Bot className="h-4 w-4 text-indigo-400" aria-hidden="true" />
-            <h1 className="text-sm font-semibold text-slate-100">
-              ACP Harness — Devin CLI
-            </h1>
-          </div>
-
-          {activeDesignSystem && (
-            <span className="flex items-center gap-1.5 rounded-full border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-0.5 text-[11px] font-medium text-slate-200">
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: activeDesignSystem.brandColor }}
-                aria-hidden="true"
-              />
-              <span>{activeDesignSystem.name}</span>
-              <span className="font-mono text-[10px] text-slate-400">
-                ({activeDesignSystem.spec} · {activeDesignSystem.primitives})
-              </span>
-            </span>
-          )}
-
-          <span
-            className={`rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium ${
-              session.connected
-                ? "bg-emerald-500/15 text-emerald-300"
-                : "bg-slate-800 text-slate-400"
-            }`}
-          >
-            {session.connected
-              ? `${session.agentName ?? "devin"} · ACP v${session.protocolVersion ?? 1}`
-              : config.useMockAgent
-                ? "Modo: Simulador ACP v1 (stdio)"
-                : `Comando: ${config.binary} ${config.args.join(" ")}`}
-          </span>
-
-          {session.mcpAttached && (
-            <span className="flex items-center gap-1 rounded-full bg-violet-500/15 px-2.5 py-0.5 font-mono text-[11px] text-violet-300">
-              <Cpu className="h-3 w-3" aria-hidden="true" />
-              MCP: figforge-design-context
-            </span>
-          )}
-
-          {!devinDetected && !session.connected && (
-            <span className="text-[11px] text-amber-300">
-              Binário <code>devin</code> não detectado no PATH — simulador ACP habilitado por padrão.
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            aria-pressed={showWire}
-            onClick={() => setShowWire((v) => !v)}
-            className={`flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${
-              showWire
-                ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
-                : "border-[var(--ff-border)] bg-[var(--ff-surface)] text-slate-300"
-            }`}
-          >
-            <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>ACP Wire ({wireLogs.length})</span>
+    <section className="agent-root" aria-label="Modo Agent">
+      <section className="agent-chat" aria-label="Conversa com o agente">
+        <div className="agent-bar">
+          <button title="Configurar agente" onClick={onOpenSettings} disabled={busy}>
+            <span className={session.connected ? "agent-dot online" : "agent-dot"} />
+            <strong className="max-w-28 truncate">{agentName}</strong>
+            <Settings2 />
           </button>
-
           <button
-            type="button"
-            onClick={onOpenSettings}
-            className="min-h-8 rounded-lg border border-[var(--ff-border)] bg-[var(--ff-surface)] px-2.5 py-1 text-xs text-slate-300 hover:text-white"
+            className="ml-auto"
+            title={session.connected ? "Desconectar agente" : "Conectar agente"}
+            disabled={busy}
+            onClick={agent.toggleConnection}
           >
-            Configurar Harness
+            {session.connected ? <Unplug /> : <Plug />}
           </button>
-
-          {session.connected ? (
-            <button
-              type="button"
-              onClick={onDisconnect}
-              className="flex min-h-8 items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25"
-            >
-              <Unplug className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Desconectar</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onConnect}
-              className="flex min-h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
-            >
-              <Plug className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Conectar Sessão ACP</span>
-            </button>
-          )}
+          <button
+            title="Eventos ACP"
+            aria-pressed={tab === "logs"}
+            onClick={() => setTab(tab === "logs" ? "chat" : "logs")}
+          >
+            <Terminal />
+          </button>
+          <button
+            aria-pressed={tab === "skills"}
+            onClick={() => setTab(tab === "skills" ? "chat" : "skills")}
+          >
+            <BookOpen />
+            Skills {skills.filter((s) => s.enabled).length || ""}
+          </button>
         </div>
-      </div>
-
-      {/* Main Split: Agent Stream + Optional Wire Inspector / Extracted Code */}
-      <div className="flex flex-1 overflow-hidden">
-        <div className="flex flex-1 flex-col overflow-hidden">
-          {/* Pending ACP Permission Requests (Interactive Security Gate) */}
-          {pendingPermissions.length > 0 && (
-            <div
-              role="alert"
-              className="space-y-2 border-b border-amber-500/40 bg-amber-500/10 px-5 py-3"
-            >
-              {pendingPermissions.map((perm) => (
-                <div
-                  key={perm.requestId}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-400/40 bg-[#10131e] p-3"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
-                      <ShieldAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-                      <span>Solicitação de Permissão ACP: {perm.title}</span>
-                    </div>
-                    {perm.description && (
-                      <pre className="mt-1.5 max-h-24 overflow-auto rounded bg-[#080a10] p-2 font-mono text-[10px] text-slate-300">
-                        {perm.description}
-                      </pre>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {perm.options.map((opt) => {
-                      const isAllow = opt.kind.startsWith("allow");
-                      return (
-                        <button
-                          key={opt.optionId}
-                          type="button"
-                          onClick={() =>
-                            onRespondPermission(perm.requestId, opt.optionId)
-                          }
-                          className={`min-h-8 rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                            isAllow
-                              ? "bg-emerald-600 text-white hover:bg-emerald-500"
-                              : "border border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
-                          }`}
-                        >
-                          {opt.name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ))}
+        {tab !== "chat" ? (
+          <div className="ff-scroll flex-1 overflow-auto p-5">
+            <div className="mb-3 flex items-center justify-between">
+              <h2>{tab === "skills" ? "Skills do projeto" : "Eventos ACP"}</h2>
+              <button onClick={() => setTab("chat")} title="Voltar à conversa">
+                <X />
+              </button>
             </div>
-          )}
-
-          {/* Timeline Output */}
-          <div className="ff-scroll flex-1 space-y-3 overflow-y-auto p-5">
-            {timeline.length === 0 ? (
-              <div className="mx-auto mt-10 max-w-xl rounded-2xl border border-[var(--ff-border)] bg-[var(--ff-panel)] p-6 text-center">
-                <Bot className="mx-auto h-9 w-9 text-indigo-400" aria-hidden="true" />
-                <h2 className="mt-3 text-sm font-semibold text-slate-100">
-                  Pronto para gerar código via ACP + MCP
-                </h2>
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
-                  Conecte a sessão ACP ao <code>devin acp</code> (ou use o Simulador ACP embutido para testar o fluxo completo de JSON-RPC 2.0, MCP e permissões agora mesmo). O FigForge injeta automaticamente a IR semântica, o registro local do Code Connect e os Design Tokens.
+            {tab === "skills" ? (
+              <>
+                <p className="mb-5 text-slate-400">
+                  {ds?.name} · {targetRepoPath?.split("/").pop()}
                 </p>
-              </div>
-            ) : (
-              timeline.map((item) => (
-                <div
-                  key={item.id}
-                  className={`rounded-xl border p-3.5 text-xs ${
-                    item.kind === "user"
-                      ? "ml-auto max-w-2xl border-indigo-500/40 bg-indigo-600/15 text-slate-100"
-                      : item.kind === "thought"
-                        ? "border-slate-800 bg-[#0d1019] italic text-slate-400"
-                        : item.kind === "tool"
-                          ? "border-sky-500/30 bg-sky-500/10 text-sky-200"
-                          : item.kind === "file"
-                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
-                            : item.kind === "plan"
-                              ? "border-violet-500/30 bg-violet-500/10 text-violet-200"
-                              : "border-[var(--ff-border)] bg-[var(--ff-panel)] text-slate-200"
-                  }`}
-                >
-                  <div className="mb-1.5 flex items-center justify-between text-[10px] uppercase tracking-wider opacity-75">
-                    <span className="flex items-center gap-1.5 font-semibold">
-                      {item.kind === "tool" && <Wrench className="h-3 w-3" aria-hidden="true" />}
-                      {item.kind === "file" && <FileCheck2 className="h-3 w-3" aria-hidden="true" />}
-                      {item.kind === "assistant" && (
-                        <CheckCircle2 className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-                      )}
-                      {item.title ?? item.kind}
-                    </span>
-                    <span className="font-mono">{item.timestamp}</span>
+                <p>
+                  Execuções reais com ferramentas ou arquivos e sem falhas reforçam verificações da
+                  auditoria. Revisões feitas em Comparar ficam salvas de imediato.
+                </p>
+                <p className="mt-3 text-slate-400">
+                  Só contagens e preferências ficam no computador. Desative para impedir o uso. Uma skill
+                  excluída pode ser aprendida novamente.
+                </p>
+                {skillsError && <p role="alert">{skillsError}</p>}
+                {!skills.length && <p className="mt-6">Nenhuma skill registrada neste contexto.</p>}
+                {skills.map((skill) => (
+                  <div key={skill.id} className="agent-rule">
+                    <div className="flex items-center gap-2">
+                      <label className="flex flex-1 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={skill.enabled}
+                          disabled={busy}
+                          onChange={() => updateSkills(api.setSkillEnabled(skill.id, !skill.enabled))}
+                        />
+                        {skill.title}
+                      </label>
+                      <button
+                        title={"Excluir " + skill.title}
+                        disabled={busy}
+                        onClick={() => updateSkills(api.removeSkill(skill.id))}
+                      >
+                        <Trash2 />
+                      </button>
+                    </div>
+                    <p>{skill.instruction}</p>
+                    <small>
+                      {skill.reason} · {skill.runs} {skill.source === "audit" ? "execuções" : "revisões"} ·{" "}
+                      {new Date(skill.lastSeen).toLocaleDateString("pt-BR")}
+                    </small>
                   </div>
-                  <pre className="whitespace-pre-wrap break-words font-sans leading-relaxed">
-                    {item.text}
-                  </pre>
+                ))}
+              </>
+            ) : logs.length ? (
+              logs.map((log, i) => (
+                <div className="agent-rule" key={i}>
+                  <small>{log.direction}</small>
+                  <code>{log.payload}</code>
                 </div>
               ))
+            ) : (
+              <p className="text-slate-400">Conecte o agente para acompanhar a sessão.</p>
             )}
           </div>
-
-          {/* Prompt Composer */}
-          <form
-            onSubmit={handleSend}
-            className="border-t border-[var(--ff-border)] bg-[var(--ff-panel)] p-4"
-          >
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() =>
-                    applyPreset(
-                      `Converta o frame selecionado em ${stackPromptHint} usando rigorosamente os imports do Code Connect.`
-                    )
-                  }
-                  className="rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
-                >
-                  Gerar Componente React
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    applyPreset(
-                      "Audite o frame selecionado, substitua cores hardcoded pelos Design Tokens W3C e crie uma story Storybook para o componente gerado."
-                    )
-                  }
-                  className="rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
-                >
-                  Gerar + Story Storybook
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    applyPreset(
-                      `Use as ferramentas MCP de escrita (create_document, apply_auto_layout, create_frame, create_element, insert_ds_component, bind_design_token) para desenhar uma nova tela completa no Canvas usando rigorosamente os componentes e tokens do Design System "${activeDesignSystem?.name ?? "ativo"}".`
-                    )
-                  }
-                  className="rounded-md border border-violet-500/40 bg-violet-500/15 px-2 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25"
-                >
-                  ✦ Desenhar tela no Canvas (MCP)
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    applyPreset(
-                      "Analise os componentes não mapeados no Design IR e proponha entradas de figforge.connect.json compatíveis com o repositório."
-                    )
-                  }
-                  className="rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
-                >
-                  Sugerir Code Connect
-                </button>
-              </div>
-
-              <label className="flex items-center gap-1.5 text-xs text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={attachIr}
-                  onChange={(e) => setAttachIr(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded"
-                />
-                <span>
-                  Anexar IR de <strong>{frameIr?.frameName ?? "nenhum frame"}</strong>
-                </span>
-              </label>
+        ) : (
+          <>
+            <div className="agent-mode" role="group" aria-label="Modo de trabalho">
+              <button aria-pressed={!design} disabled={busy} onClick={() => setMode("code")}>
+                <CodeXml />
+                Design para código
+              </button>
+              <button aria-pressed={design} disabled={busy} onClick={() => setMode("design")}>
+                <Paintbrush />
+                Criar no Figma
+              </button>
             </div>
-
-            <div className="flex gap-2">
-              <label htmlFor="acp-prompt-box" className="visually-hidden">
-                Instrução para o agente Devin via ACP
-              </label>
-              <textarea
-                id="acp-prompt-box"
-                rows={2}
-                value={promptInput}
-                onChange={(e) => {
-                  setUserEditedPrompt(true);
-                  setPromptInput(e.target.value);
-                }}
-                placeholder="Descreva como o Devin deve gerar ou refatorar o componente com seu Design System..."
-                className="ff-scroll flex-1 resize-none rounded-xl border border-[var(--ff-border)] bg-[#0b0d14] px-3 py-2 text-xs text-slate-100"
-              />
-              {busy ? (
-                <button
-                  type="button"
-                  onClick={onCancelTurn}
-                  className="flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500"
-                >
-                  <Square className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Cancelar</span>
-                </button>
+            <div
+              ref={stream}
+              className="agent-stream ff-scroll"
+              role="log"
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 50;
+              }}
+            >
+              {turns.length ? (
+                turns.map((turn) => (
+                  <TurnMessage
+                    key={turn.id}
+                    name={agentName}
+                    turn={turn}
+                    edit={(text) => {
+                      if (!busy) edit(text, turn.mode);
+                    }}
+                  />
+                ))
               ) : (
-                <button
-                  type="submit"
-                  className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-500"
-                >
-                  <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Enviar via ACP</span>
-                </button>
+                <div className="agent-welcome">
+                  <div className="agent-mark">
+                    <MessageSquareText />
+                  </div>
+                  <h2>{design ? "O que vamos desenhar?" : "O que vamos construir?"}</h2>
+                  <p>
+                    {design
+                      ? mock
+                        ? "O simulador monta um rascunho editável com o tema ativo. Depois, abra no Canvas ou implemente em código."
+                        : "Crie um frame editável no Canvas local. Revise o resultado e copie para o Figma ou gere o código."
+                      : mock
+                        ? "Teste o fluxo com a seleção do Figma. O simulador gera uma demonstração local."
+                        : "Descreva a mudança ou comece com uma sugestão. O agente recebe a seleção e as regras do Design System."}
+                  </p>
+                  {!presets && (
+                    <div className="agent-suggestions">
+                      {choices.map(([Icon, name, text]) => (
+                        <button key={name} onClick={() => edit(text)}>
+                          <Icon />
+                          {name}
+                          <ArrowUpRight />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+              {busy && (
+                <div className="agent-tool" role="status">
+                  <LoaderCircle className="animate-spin" />
+                  {permissions.length
+                    ? "Aguardando permissão"
+                    : phase === "connecting"
+                      ? "Conectando…"
+                      : phase === "cancelling"
+                        ? "Cancelando…"
+                        : "Em execução…"}
+                </div>
               )}
             </div>
-          </form>
-        </div>
-
-        {/* Right Side Panel: Extracted TSX Preview or Raw ACP JSON-RPC Wire Log */}
-        {(showWire || latestCode) && (
-          <aside
-            aria-label={showWire ? "ACP JSON-RPC Wire Inspector" : "Código TSX gerado"}
-            className="ff-scroll flex w-[420px] shrink-0 flex-col border-l border-[var(--ff-border)] bg-[#0c0f18]"
-          >
-            {showWire ? (
-              <>
-                <div className="border-b border-[var(--ff-border)] px-3.5 py-2.5 text-xs font-semibold text-sky-300">
-                  ACP JSON-RPC 2.0 Wire Inspector (stdio)
-                </div>
-                <div className="ff-scroll flex-1 space-y-1.5 overflow-y-auto p-3 font-mono text-[10px]">
-                  {wireLogs.map((w) => (
-                    <div
-                      key={w.id}
-                      className="rounded border border-[var(--ff-border)] bg-[#080a10] p-2"
-                    >
-                      <div
-                        className={`mb-1 font-semibold ${
-                          w.direction === "client->agent"
-                            ? "text-indigo-300"
-                            : w.direction === "stderr"
-                              ? "text-amber-300"
-                              : "text-emerald-300"
-                        }`}
-                      >
-                        {w.direction}
-                      </div>
-                      <div className="break-all text-slate-300">{w.payload}</div>
+            {permissions.length > 0 && (
+              <div role="alert" className="agent-permissions ff-scroll">
+                {permissions.map((p) => (
+                  <section key={p.request_id}>
+                    <strong className="flex items-center gap-2">
+                      <ShieldAlert />
+                      {p.title}
+                    </strong>
+                    {p.description && (
+                      <pre className="my-2 max-h-24 overflow-auto text-xs whitespace-pre-wrap">
+                        {p.description}
+                      </pre>
+                    )}
+                    <div className="flex flex-wrap gap-1">
+                      {p.options.map((o) => (
+                        <button
+                          key={o.optionId}
+                          className={o.kind.startsWith("allow") ? "primary" : ""}
+                          onClick={() => agent.respond(p.request_id, o.optionId)}
+                        >
+                          {o.name}
+                        </button>
+                      ))}
+                      {!p.options.length && (
+                        <button onClick={() => agent.respond(p.request_id, null)}>Recusar</button>
+                      )}
                     </div>
+                  </section>
+                ))}
+              </div>
+            )}
+            <div className="agent-compose">
+              {presets && (
+                <div className="agent-suggestions">
+                  {choices.map(([Icon, name, text]) => (
+                    <button key={name} onClick={() => edit(text)}>
+                      <Icon />
+                      {name}
+                      <ArrowUpRight />
+                    </button>
                   ))}
                 </div>
-              </>
-            ) : (
-              latestCode && (
-                <>
-                  <div className="flex items-center justify-between border-b border-[var(--ff-border)] px-3.5 py-2.5">
-                    <span className="text-xs font-semibold text-emerald-300">
-                      Último TSX Gerado
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => copyCode("latest", latestCode)}
-                        className="flex items-center gap-1 rounded bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-                      >
-                        <Copy className="h-3 w-3" aria-hidden="true" />
-                        <span>{copiedId === "latest" ? "Copiado" : "Copiar"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSaveExtractedCode(
-                            `generated/${(frameIr?.frameName ?? "GeneratedScreen").replace(/[^A-Za-z0-9]/g, "")}.tsx`,
-                            latestCode
-                          )
-                        }
-                        className="flex items-center gap-1 rounded bg-emerald-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
-                      >
-                        <Save className="h-3 w-3" aria-hidden="true" />
-                        <span>Salvar .tsx</span>
-                      </button>
-                    </div>
-                  </div>
-                  <pre className="ff-scroll flex-1 overflow-auto p-3.5 font-mono text-[11px] leading-relaxed text-slate-200">
-                    {latestCode}
-                  </pre>
-                </>
-              )
-            )}
-          </aside>
+              )}
+              <div className="agent-context">
+                <Frame />
+                <select
+                  aria-label="Seleção enviada ao agente"
+                  disabled={busy}
+                  value={target ? frameKey(target.docId, target.nodeId) : ""}
+                  onChange={(e) => {
+                    const [doc, node] = JSON.parse(e.target.value);
+                    onSelect(doc, node);
+                    setAttach(true);
+                  }}
+                >
+                  {!target && (
+                    <option disabled value="">
+                      Escolher frame
+                    </option>
+                  )}
+                  {local && target && (
+                    <option value={frameKey(target.docId, target.nodeId)}>Camada · {target.name}</option>
+                  )}
+                  {documents.map((d) => (
+                    <optgroup key={d.id} label={d.name}>
+                      {d.pages.flatMap((p) =>
+                        p.children.map((f) => (
+                          <option value={frameKey(d.id, f.id)} key={f.id}>
+                            {f.name}
+                          </option>
+                        )),
+                      )}
+                    </optgroup>
+                  ))}
+                </select>
+                <ChevronDown />
+                <label title="Incluir a IR da seleção no pedido. O MCP é configurado separadamente.">
+                  <input
+                    type="checkbox"
+                    disabled={!target || busy}
+                    checked={attach && !!target}
+                    onChange={(e) => setAttach(e.target.checked)}
+                  />
+                  Anexar
+                </label>
+              </div>
+              {attach && audit && audit.frameId === node?.id && (
+                <button
+                  className="agent-facts"
+                  aria-expanded={context}
+                  title="Revisar contexto da seleção"
+                  onClick={() => setContext(!context)}
+                >
+                  <span>
+                    <Layers />
+                    {audit.totalNodes} camadas
+                  </span>
+                  <span title="Instâncias mapeadas no Code Connect">
+                    <Link2 />
+                    {audit.mappedInstances}/{audit.totalInstances} mapeadas
+                  </span>
+                  <span>{audit.boundTokensCount} tokens</span>
+                  <ChevronDown />
+                </button>
+              )}
+              {context && attach && ir && ir.frameId === node?.id && (
+                <div className="agent-inspect ff-scroll">
+                  <strong>Contexto da seleção</strong>
+                  <p>
+                    {ds?.name} · {ds?.styling} · {ds?.primitives}
+                  </p>
+                  <p>
+                    {ir.audit.unmappedInstances} sem vínculo · {ir.audit.hardcodedValuesCount} valores fixos
+                  </p>
+                  <p className="text-slate-400">
+                    A IR pode ser resumida no envio. Desmarcar Anexar retira a seleção do pedido e mantém o
+                    MCP configurado.
+                  </p>
+                  <pre className="whitespace-pre-wrap">{ir.llmMarkdown.slice(0, 16000)}</pre>
+                </div>
+              )}
+              {needsMcp && (
+                <button onClick={onOpenSettings}>Ative o MCP e reconecte para editar o Canvas</button>
+              )}
+              <div className="agent-input">
+                <textarea
+                  rows={3}
+                  aria-label="Pedido ao agente"
+                  ref={input}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={
+                    design ? "Descreva o frame que deseja criar…" : "Descreva a tela ou peça um ajuste…"
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      send();
+                    }
+                  }}
+                />
+                <div className="flex items-center gap-1">
+                  <button
+                    title="Sugestões de pedido"
+                    aria-pressed={presets}
+                    onClick={() => setPresets(!presets)}
+                  >
+                    <WandSparkles />
+                  </button>
+                  <span
+                    title="Servidor de contexto do FigForge"
+                    className={mcp ? "text-indigo-300" : "text-slate-500"}
+                  >
+                    MCP{" "}
+                    {mcp
+                      ? session.connected && !session.mcpLive
+                        ? "só leitura"
+                        : "FigForge"
+                      : "desativado"}
+                  </span>
+                  {busy ? (
+                    <button
+                      className="primary ml-auto"
+                      aria-label="Cancelar"
+                      disabled={phase !== "working"}
+                      onClick={agent.cancel}
+                    >
+                      <Square />
+                    </button>
+                  ) : (
+                    <button
+                      className="primary ml-auto"
+                      onClick={send}
+                      disabled={!draft.trim() || needsMcp}
+                      aria-label="Enviar pedido"
+                      title="Enviar · Enter"
+                    >
+                      <ArrowUp />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <button
+                className="agent-project"
+                onClick={onSelectRepo}
+                disabled={busy}
+                title={targetRepoPath ?? "Escolher repositório"}
+              >
+                <FolderGit2 />
+                <span className="truncate">
+                  {targetRepoPath?.split(/[\\/]/).filter(Boolean).pop() || "Escolher repositório"}
+                </span>
+                <span className="truncate">· {ds?.name}</span>
+              </button>
+            </div>
+          </>
         )}
+      </section>
+      <div className="agent-workspace">
+        {design && (
+          <div className="agent-bar">
+            <button onClick={onCanvas}>
+              <Layers />
+              Canvas
+            </button>
+            <button
+              onClick={onUndo}
+              disabled={busy || !history?.canUndo}
+              title={history?.undoLabel || undefined}
+            >
+              Desfazer
+            </button>
+            <button
+              onClick={onRedo}
+              disabled={busy || !history?.canRedo}
+              title={history?.redoLabel || undefined}
+            >
+              Refazer
+            </button>
+            <button className="ml-auto" onClick={onCopy} disabled={busy || !node}>
+              Copiar para Figma
+            </button>
+            <button onClick={onSave} disabled={busy || !doc}>
+              Salvar .fig
+            </button>
+            <button
+              disabled={busy || !node}
+              className="primary"
+              onClick={() => {
+                setAttach(true);
+                edit(suggestions[0][2], "code");
+              }}
+            >
+              <CodeXml />
+              Implementar
+            </button>
+          </div>
+        )}
+        <AgentPreview
+          design={design}
+          key={frameKey(docId ?? "", node?.id ?? "")}
+          node={node}
+          images={doc?.images}
+          target={target}
+          turns={turns}
+          busy={busy}
+          onIssue={report}
+          notify={notify}
+        />
       </div>
     </section>
   );

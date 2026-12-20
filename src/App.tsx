@@ -1,14 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  AgentPanel,
-  type AgentTimelineItem,
-  type PendingPermission,
-  type WireLogEntry,
-} from "./components/AgentPanel";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AgentPanel } from "./components/AgentPanel";
+import { useAgent } from "./agent/useAgent";
 import { CanvasViewport } from "./components/CanvasViewport";
 import { ClipboardDialog } from "./components/ClipboardDialog";
 import { CodeConnectView } from "./components/CodeConnectView";
 import { DesignSystemsDialog } from "./components/DesignSystemsDialog";
+import { findFigmaNodeForPreview } from "./components/FigmaMiniPreview";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LayerTree } from "./components/LayerTree";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -26,8 +23,6 @@ import {
 } from "./lib/tauri";
 import type {
   AcpHarnessConfig,
-  AcpSessionInfo,
-  AcpUiEvent,
   CodeConnectEntry,
   DesignIRDocument,
   EditorOp,
@@ -85,27 +80,8 @@ function pickInitialSelection(docs: ParsedFigDocument[]): {
   };
 }
 
-function timeNow(): string {
-  return new Date().toLocaleTimeString("pt-BR", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-}
-
-const DEFAULT_ACP_SESSION: AcpSessionInfo = {
-  connected: false,
-  sessionId: null,
-  agentName: null,
-  agentVersion: null,
-  protocolVersion: null,
-  cwd: "",
-  isMock: false,
-  mcpAttached: false,
-};
-
 export default function App() {
-  const [activeTab, setActiveTab] = useState<StudioTab>("canvas");
+  const [activeTab, setActiveTab] = useState<StudioTab>("agent");
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
@@ -121,19 +97,16 @@ export default function App() {
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // ACP Harness State
-  const [acpSession, setAcpSession] = useState<AcpSessionInfo>(DEFAULT_ACP_SESSION);
-  const [timeline, setTimeline] = useState<AgentTimelineItem[]>([]);
-  const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
-  const [wireLogs, setWireLogs] = useState<WireLogEntry[]>([]);
-  const [agentBusy, setAgentBusy] = useState(false);
-
   const notify = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
     }, 3500);
   }, []);
+
+  const scope = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId,
+    workspace?.acpConfig.binary, workspace?.acpConfig.args, workspace?.acpConfig.useMockAgent]);
+  const agent = useAgent(scope, notify);
 
   const refreshTokens = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -158,8 +131,6 @@ export default function App() {
         setSelectedDocId(init.docId);
         setSelectedFrameId(init.frameId);
         setSelectedNodeId(init.nodeId);
-        const status = await api.acpStatus();
-        setAcpSession(status);
         await refreshTokens();
       } catch (err) {
         notify(`Erro ao inicializar workspace: ${String(err)}`);
@@ -169,17 +140,15 @@ export default function App() {
 
   // Subscribe to real-time workspace updates pushed by Rust (e.g., Devin live MCP canvas writes!)
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    api
-      .listenWorkspaceUpdates((snap) => {
-        setWorkspace(snap);
-        void refreshTokens();
-      })
-      .then((fn) => {
-        unlisten = fn;
-      });
+    let disposed = false;
+    const subscription = api.listenWorkspaceUpdates((snap) => {
+      if (disposed) return;
+      setWorkspace(snap);
+      void refreshTokens();
+    });
     return () => {
-      unlisten?.();
+      disposed = true;
+      void subscription.then(unlisten => unlisten());
     };
   }, [refreshTokens]);
 
@@ -202,155 +171,6 @@ export default function App() {
       cancelled = true;
     };
   }, [selectedDocId, selectedFrameId, workspace?.codeConnect, workspace?.documents]);
-
-  // Subscribe to ACP streaming events from Rust backend
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-
-    const handleAcpEvent = (evt: AcpUiEvent) => {
-      switch (evt.eventType) {
-        case "connected":
-          setAcpSession(evt.info);
-          setTimeline((prev) => [
-            ...prev,
-            {
-              id: `sys-${Date.now()}`,
-              kind: "system",
-              title: "ACP Conectado",
-              text: `Sessão ${evt.info.sessionId} iniciada em ${evt.info.agentName} (cwd: ${evt.info.cwd})`,
-              timestamp: timeNow(),
-            },
-          ]);
-          break;
-        case "session_update": {
-          const t = evt.update_type;
-          if (t === "agent_message_chunk" && evt.text) {
-            setTimeline((prev) => {
-              const last = prev[prev.length - 1];
-              if (last && last.kind === "assistant") {
-                return [
-                  ...prev.slice(0, -1),
-                  { ...last, text: last.text + evt.text },
-                ];
-              }
-              return [
-                ...prev,
-                {
-                  id: `msg-${Date.now()}-${Math.random()}`,
-                  kind: "assistant",
-                  title: "Devin (ACP)",
-                  text: evt.text ?? "",
-                  timestamp: timeNow(),
-                },
-              ];
-            });
-          } else if (t === "agent_thought_chunk" && evt.text) {
-            setTimeline((prev) => {
-              const last = prev[prev.length - 1];
-              if (last && last.kind === "thought") {
-                return [
-                  ...prev.slice(0, -1),
-                  { ...last, text: last.text + evt.text },
-                ];
-              }
-              return [
-                ...prev,
-                {
-                  id: `thought-${Date.now()}-${Math.random()}`,
-                  kind: "thought",
-                  title: "Raciocínio do Agente",
-                  text: evt.text ?? "",
-                  timestamp: timeNow(),
-                },
-              ];
-            });
-          } else if (t === "plan") {
-            const entries = Array.isArray(evt.raw?.entries)
-              ? (evt.raw.entries as { content?: string; status?: string }[])
-                  .map((e) => `• [${e.status ?? "pending"}] ${e.content ?? ""}`)
-                  .join("\n")
-              : evt.text ?? "";
-            setTimeline((prev) => [
-              ...prev,
-              {
-                id: `plan-${Date.now()}-${Math.random()}`,
-                kind: "plan",
-                title: "Plano de Execução",
-                text: entries,
-                timestamp: timeNow(),
-              },
-            ]);
-          } else if (t === "tool_call" || t === "tool_call_update") {
-            setTimeline((prev) => [
-              ...prev,
-              {
-                id: `tool-${Date.now()}-${Math.random()}`,
-                kind: "tool",
-                title: `Tool Call (${evt.tool_status ?? "running"})`,
-                text: evt.tool_title ?? evt.tool_call_id ?? "Tool execution",
-                timestamp: timeNow(),
-              },
-            ]);
-          }
-          break;
-        }
-        case "permission_request":
-          setPendingPermissions((prev) => [
-            ...prev,
-            {
-              requestId: evt.request_id,
-              sessionId: evt.session_id,
-              toolCallId: evt.tool_call_id,
-              title: evt.title,
-              description: evt.description,
-              options: evt.options,
-            },
-          ]);
-          break;
-        case "file_written":
-          setTimeline((prev) => [
-            ...prev,
-            {
-              id: `file-${Date.now()}`,
-              kind: "file",
-              title: "Arquivo gravado via ACP fs/write_text_file",
-              text: `${evt.path} (${evt.bytes} bytes)`,
-              timestamp: timeNow(),
-            },
-          ]);
-          break;
-        case "turn_completed":
-          setAgentBusy(false);
-          break;
-        case "raw_wire_log":
-          setWireLogs((prev) => [
-            ...prev.slice(-120),
-            {
-              id: `w-${Date.now()}-${Math.random()}`,
-              direction: evt.direction,
-              payload: evt.payload,
-            },
-          ]);
-          break;
-        case "disconnected":
-          setAcpSession(DEFAULT_ACP_SESSION);
-          setAgentBusy(false);
-          break;
-        case "error":
-          setAgentBusy(false);
-          notify(`Erro ACP: ${evt.message}`);
-          break;
-      }
-    };
-
-    api.listenAcpEvents(handleAcpEvent).then((fn) => {
-      unlisten = fn;
-    });
-
-    return () => {
-      unlisten?.();
-    };
-  }, [notify]);
 
   // Global Figma Clipboard Paste listener (Cmd+V anywhere when not focused on an input)
   useEffect(() => {
@@ -397,6 +217,28 @@ export default function App() {
     if (!selectedDoc || !selectedFrameId) return null;
     return findRootFrameForNode(selectedDoc, selectedFrameId);
   }, [selectedDoc, selectedFrameId]);
+
+  // A design turn can create a new page/frame in one MCP transaction.
+  // Keep subsequent edits focused on that frame, including undo/redo.
+  const previousDocuments = useRef<ParsedFigDocument[]>([]);
+  const lastMode = agent.turns.at(-1)?.mode;
+  useEffect(() => {
+    if (!workspace) return;
+    const before = previousDocuments.current;
+    previousDocuments.current = workspace.documents;
+    if (lastMode !== "design" || !before.length || before === workspace.documents) return;
+    const previous = new Map(before.map(doc => [doc.id, new Set(doc.pages.flatMap(p => p.children.map(f => f.id)))]));
+    const newFrame = workspace.documents.flatMap(doc =>
+      doc.pages.flatMap(p => p.children.filter(f => !previous.get(doc.id)?.has(f.id))
+        .map(frame => ({ docId: doc.id, frameId: frame.id })))
+    ).at(-1);
+    const focus = newFrame ?? (!rootFrame ? pickInitialSelection(workspace.documents) : null);
+    if (focus) {
+      setSelectedDocId(focus.docId);
+      setSelectedFrameId(focus.frameId);
+      setSelectedNodeId(focus.frameId);
+    }
+  }, [workspace, lastMode, rootFrame]);
 
   const selectedNode = useMemo(() => {
     if (!rootFrame || !selectedNodeId) return rootFrame;
@@ -498,6 +340,7 @@ export default function App() {
 
   const handleLoadShowcase = async (preset: "laranjapay" | "acme") => {
     try {
+      if (agent.busy) { notify("Aguarde o agente antes de trocar de projeto."); return; }
       const snap = await api.loadSampleWorkspace(preset);
       setWorkspace(snap);
       const init = pickInitialSelection(snap.documents);
@@ -566,12 +409,12 @@ export default function App() {
     }
   }, [selectedDocId]);
 
-  const handleSaveFig = useCallback(async () => {
+  const handleSaveFig = useCallback(async (saveAs = false) => {
     if (!selectedDocId) return;
     const currDoc = workspace?.documents.find((d) => d.id === selectedDocId);
     if (!currDoc) return;
     try {
-      let targetPath = currDoc.filePath;
+      let targetPath = saveAs ? null : currDoc.filePath;
       if (!targetPath) {
         targetPath = await pickSaveFigDialog(currDoc.name);
         if (!targetPath) return;
@@ -723,6 +566,7 @@ export default function App() {
   );
 
   const handleSelectRepo = async () => {
+    if (agent.busy) { notify("Aguarde o agente antes de trocar de projeto."); return; }
     const dir = await pickDirectoryDialog("Selecionar repositório React / Design System");
     if (!dir) return;
     try {
@@ -736,57 +580,8 @@ export default function App() {
     }
   };
 
-  const handleAcpConnect = async () => {
-    try {
-      const info = await api.acpConnect();
-      setAcpSession(info);
-    } catch (err) {
-      notify(`Erro ao conectar ACP: ${String(err)}`);
-    }
-  };
-
-  const handleAcpSend = async (prompt: string, attachIr: boolean) => {
-    if (!acpSession.connected) {
-      await handleAcpConnect();
-    }
-    setTimeline((prev) => [
-      ...prev,
-      {
-        id: `user-${Date.now()}`,
-        kind: "user",
-        title: "Você",
-        text: prompt,
-        timestamp: timeNow(),
-      },
-    ]);
-    setAgentBusy(true);
-    try {
-      await api.acpSendPrompt(
-        prompt,
-        attachIr ? selectedDocId : null,
-        attachIr ? selectedFrameId : null
-      );
-    } catch (err) {
-      setAgentBusy(false);
-      notify(`Falha ao enviar prompt ACP: ${String(err)}`);
-    }
-  };
-
-  const handleRespondPermission = async (
-    requestId: string,
-    optionId: string | null
-  ) => {
-    setPendingPermissions((prev) =>
-      prev.filter((p) => p.requestId !== requestId)
-    );
-    try {
-      await api.acpRespondPermission(requestId, optionId);
-    } catch (err) {
-      notify(`Erro ao responder permissão ACP: ${String(err)}`);
-    }
-  };
-
   const handleSaveAcpConfig = async (cfg: AcpHarnessConfig) => {
+    if (agent.busy) { notify("Aguarde o agente antes de reconfigurar a sessão."); return; }
     const updated = await api.updateAcpConfig(cfg);
     setWorkspace((prev) => (prev ? { ...prev, acpConfig: updated } : prev));
     notify("Configuração do Harness ACP atualizada.");
@@ -814,6 +609,15 @@ export default function App() {
     figmaName: string,
     componentKey: string | null
   ) => {
+    const match = findFigmaNodeForPreview(workspace?.documents ?? [], componentKey, figmaName);
+    if (match) {
+      const source = workspace?.documents.find(d => d.name === match.docName && findRootFrameForNode(d, match.node.id));
+      if (source) {
+        setSelectedDocId(source.id);
+        setSelectedFrameId(findRootFrameForNode(source, match.node.id)!.id);
+        setSelectedNodeId(match.node.id);
+      }
+    }
     const suggestedComp =
       figmaName.split("/")[0].replace(/[^A-Za-z0-9]/g, "") || "NewComponent";
     const ds = activeDesignSystem;
@@ -829,8 +633,13 @@ export default function App() {
     setActiveTab("agent");
   };
 
-  const handleGenerateFromInspector = () => {
+  const requestImplementation = (text: string) => {
+    setAgentPrefillPrompt(text);
     setActiveTab("agent");
+  };
+
+  const handleGenerateFromInspector = () => {
+    requestImplementation(`Implemente “${selectedNode?.name ?? "a seleção"}” com o Design System ativo. Valide as medidas e mostre a prévia.`);
   };
 
   if (!isTauriRuntime()) {
@@ -854,7 +663,9 @@ export default function App() {
         onSelectDesignSystem={handleSelectDesignSystem}
         onOpenDesignSystemsManager={() => setDesignSystemsOpen(true)}
         targetRepoPath={workspace?.targetRepoPath ?? null}
-        acpSession={acpSession}
+        acpSession={agent.session}
+        agentBusy={agent.busy}
+        permissionCount={agent.permissions.length}
         onOpenScreenFig={() => handleOpenFig("screen")}
         onOpenDsFig={() => handleOpenFig("design_system")}
         onOpenClipboardModal={() => setClipboardOpen(true)}
@@ -985,6 +796,7 @@ export default function App() {
 
         {activeTab === "storybook" && workspace && (
           <StorybookView
+            onUseInAgent={requestImplementation}
             activeDesignSystem={activeDesignSystem}
             catalog={workspace.storybook}
             onConnectStorybook={async (url) => {
@@ -1001,6 +813,10 @@ export default function App() {
 
         {activeTab === "tokens" && (
           <TokensView
+            onUseInAgent={() => {
+              setSelectedNodeId(selectedFrameId);
+              requestImplementation("Revise os desvios de cor do frame em audit_ds_coverage. Aplique os tokens corretos à implementação, preserve os valores visuais e sinalize cores sem correspondência.");
+            }}
             activeDesignSystem={activeDesignSystem}
             bundle={tokensBundle}
             frameIr={frameIr}
@@ -1011,36 +827,33 @@ export default function App() {
           />
         )}
 
-        {activeTab === "agent" && workspace && (
-          <AgentPanel
-            activeDesignSystem={activeDesignSystem}
-            session={acpSession}
-            config={workspace.acpConfig}
-            devinDetected={workspace.devinDetected}
-            frameIr={frameIr}
-            timeline={timeline}
-            pendingPermissions={pendingPermissions}
-            wireLogs={wireLogs}
-            busy={agentBusy}
-            prefillPrompt={agentPrefillPrompt}
-            onClearPrefill={() => setAgentPrefillPrompt(null)}
-            onConnect={handleAcpConnect}
-            onDisconnect={async () => {
-              await api.acpDisconnect();
-              setAcpSession(DEFAULT_ACP_SESSION);
-            }}
-            onSendPrompt={handleAcpSend}
-            onCancelTurn={async () => {
-              await api.acpCancelTurn();
-              setAgentBusy(false);
-            }}
-            onRespondPermission={handleRespondPermission}
-            onSaveExtractedCode={async (rel, code) => {
-              const path = await api.writeGeneratedFile(rel, code);
-              notify(`Componente salvo em ${path}`);
-            }}
-            onOpenSettings={() => setSettingsOpen(true)}
-          />
+        {workspace && (
+          <div className={activeTab === "agent" ? "flex min-w-0 flex-1" : "hidden"}>
+            <AgentPanel
+              key={scope}
+              onSelectRepo={handleSelectRepo}
+              onCanvas={() => setActiveTab("canvas")}
+              onSave={() => void handleSaveFig(true)}
+              onCopy={() => { if (selectedNode) void handleCopyAsFigma(selectedNode.id); }}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              workspace={workspace}
+              agent={agent}
+              docId={selectedDocId}
+              frame={rootFrame}
+              selection={selectedNode}
+              frameIr={frameIr}
+              prefill={agentPrefillPrompt}
+              onClearPrefill={() => setAgentPrefillPrompt(null)}
+              onSelect={(docId, frameId) => {
+                setSelectedDocId(docId);
+                setSelectedFrameId(frameId);
+                setSelectedNodeId(frameId);
+              }}
+              notify={notify}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+          </div>
         )}
       </main>
 

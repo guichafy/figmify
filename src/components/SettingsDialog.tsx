@@ -125,7 +125,7 @@ export function SettingsDialog({
     >
       <div className="flex items-center justify-between border-b border-[var(--ff-border)] px-5 py-4">
         <h1 id={titleId} className="text-sm font-semibold text-slate-100">
-          Configuração do Harness ACP (Devin CLI) &amp; MCP
+          Agente e contexto do projeto
         </h1>
         <button
           type="button"
@@ -152,7 +152,7 @@ export function SettingsDialog({
             </span>
           </div>
           <p className="mt-1 text-[11px] text-slate-400">
-            O FigForge conecta via <strong>Agent Client Protocol (ACP v1 / JSON-RPC 2.0 sobre stdio)</strong> usando <code>devin acp</code> como harness padrão.
+            O FigForge conecta via <strong>Agent Client Protocol (ACP v1 / JSON-RPC 2.0 sobre stdio)</strong> usando <code>devin acp</code> por padrão. Para outro agente ACP, ajuste o executável e os argumentos. Salvar encerra a sessão atual.
           </p>
         </div>
 
@@ -177,7 +177,7 @@ export function SettingsDialog({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label htmlFor="cfg-binary" className="block font-medium text-slate-300">
-              Binário do Harness ACP
+              Executável ACP
             </label>
             <input
               id="cfg-binary"
@@ -260,7 +260,7 @@ export function SettingsDialog({
               Anexar Servidor MCP Embutido (<code>session/new.mcpServers</code>)
             </div>
             <p className="mt-0.5 text-[11px] text-slate-400">
-              Expõe <code>list_frames</code>, <code>get_frame_ir</code>, <code>get_code_connect</code>, <code>get_design_tokens</code> e <code>audit_ds_coverage</code> diretamente para o Devin consultar sob demanda.
+              Em Design para código, o agente consulta camadas, imagens, tokens, Code Connect e skills. Criar no Figma permite editar o Canvas pela ponte local. O executável externo mantém suas próprias permissões no computador.
             </p>
           </div>
         </label>

@@ -321,7 +321,7 @@ function NodeSurface({
         <div
           style={{
             color: solidFill ?? "#F1F5F9",
-            fontFamily: node.text.fontFamily,
+            fontFamily: node.text.fontFamily ? `${node.text.fontFamily}, system-ui, sans-serif` : undefined,
             fontSize: node.text.fontSize,
             fontWeight: node.text.fontWeight,
             lineHeight: node.text.lineHeight ? `${node.text.lineHeight}px` : "1.35",
@@ -399,7 +399,7 @@ function renderStyledRuns(
       <span
         key={`seg-${i}`}
         style={{
-          fontFamily: seg.fontFamily ?? undefined,
+          fontFamily: seg.fontFamily ? `${seg.fontFamily}, system-ui, sans-serif` : undefined,
           fontWeight: seg.fontWeight ?? undefined,
           fontSize: seg.fontSize ?? undefined,
           color: seg.color ? rgbaToCss(seg.color) : undefined,

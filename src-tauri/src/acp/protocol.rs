@@ -37,7 +37,7 @@ impl Default for AcpHarnessConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSessionInfo {
     pub connected: bool,
@@ -48,6 +48,8 @@ pub struct AcpSessionInfo {
     pub cwd: String,
     pub is_mock: bool,
     pub mcp_attached: bool,
+    #[serde(default)]
+    pub mcp_live: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

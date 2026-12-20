@@ -3,6 +3,7 @@ import { AlertTriangle, Copy, Download, Palette } from "lucide-react";
 import type { DesignIRDocument, DesignSystemProfile, TokenExportBundle } from "../types";
 
 interface TokensViewProps {
+  onUseInAgent: () => void;
   activeDesignSystem?: DesignSystemProfile | null;
   bundle: TokenExportBundle | null;
   frameIr: DesignIRDocument | null;
@@ -10,6 +11,7 @@ interface TokensViewProps {
 }
 
 export function TokensView({
+  onUseInAgent,
   activeDesignSystem,
   bundle,
   frameIr,
@@ -79,6 +81,9 @@ export function TokensView({
         </div>
 
         <div className="flex items-center gap-2">
+          <button type="button" disabled={!frameIr} className="rounded-lg bg-indigo-500/15 px-3 py-2 text-xs text-indigo-200" onClick={onUseInAgent}>
+            Revisar frame no Agent
+          </button>
           <button
             type="button"
             onClick={copyCode}

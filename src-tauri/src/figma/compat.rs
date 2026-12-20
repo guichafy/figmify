@@ -12,7 +12,7 @@ use base64::Engine;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 
 /// Pure-Rust SHA-1 (FIPS 180-4) returning raw 20-byte digest (used by Figma for `Image.hash`).
@@ -331,6 +331,23 @@ fn ensure_line_height(obj: &mut Map<String, Value>) {
             }
         }
     }
+}
+
+/// Preserve only user-visible strings when a detached instance loses symbolData.
+pub(crate) fn symbol_text_overrides(symbol_data: &Value) -> BTreeMap<String, String> {
+    let mut text = BTreeMap::new();
+    if let Some(overrides) = symbol_data["symbolOverrides"].as_array() {
+        for (index, entry) in overrides.iter().enumerate() {
+            if let Some(value) = entry["textData"]["characters"].as_str() {
+                let key = entry["name"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("text_{index}"));
+                text.insert(key, value.to_owned());
+            }
+        }
+    }
+    text
 }
 
 /// Append or update a FigForge entry inside real Figma's official `NodeChange.pluginData` array.
@@ -701,7 +718,12 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
                         obj.insert("componentKey".into(), Value::String(ck));
                     }
                 }
-                obj.remove("symbolData");
+                if let Some(symbol_data) = obj.remove("symbolData") {
+                    let text = symbol_text_overrides(&symbol_data);
+                    if !text.is_empty() {
+                        set_figforge_plugin_data(obj, "textOverrides", &json!(text).to_string());
+                    }
+                }
             } else if let Some(sd) = obj.get_mut("symbolData").and_then(|v| v.as_object_mut()) {
                 sd.remove("componentKey");
             }

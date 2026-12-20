@@ -17,6 +17,7 @@ import type {
 } from "../types";
 
 interface StorybookViewProps {
+  onUseInAgent: (text: string) => void;
   activeDesignSystem: DesignSystemProfile | null;
   catalog: StorybookCatalog;
   onConnectStorybook: (url: string) => Promise<void>;
@@ -24,6 +25,7 @@ interface StorybookViewProps {
 }
 
 export function StorybookView({
+  onUseInAgent,
   activeDesignSystem,
   catalog,
   onConnectStorybook,
@@ -247,6 +249,10 @@ export function StorybookView({
                   <span className="font-mono text-slate-300">
                     {selectedStory.title} / {selectedStory.name} ({selectedStory.id})
                   </span>
+                  <button className="rounded-lg bg-indigo-500/15 px-3 py-2 text-xs text-indigo-200"
+                    onClick={() => onUseInAgent(`Implemente a seleção usando a story “${selectedStory.title} / ${selectedStory.name}” (ID ${selectedStory.id}) como referência. Valide as props no projeto.`)}>
+                    Usar no Agent
+                  </button>
                   <a
                     href={selectedStory.iframeUrl}
                     target="_blank"
@@ -326,6 +332,10 @@ export function StorybookView({
                   </p>
                 </div>
 
+                <button className="rounded-lg bg-indigo-500/15 px-3 py-2 text-xs text-indigo-200"
+                  onClick={() => onUseInAgent(`Implemente a seleção com o componente de ${selectedComp.importPath}. Confira a API local e utilize esta configuração do Workbench como referência.\n${generatedJsx}`)}>
+                  Usar no Agent
+                </button>
                 <button
                   type="button"
                   onClick={copySnippet}

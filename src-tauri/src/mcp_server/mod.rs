@@ -3,26 +3,29 @@
 //! Passed automatically into `devin acp` via `session/new.mcpServers` so the coding/design agent can:
 //! - READ: parsed `.fig` frames, Semantic Design IR, Code Connect mappings, W3C Design Tokens,
 //!   DS coverage audit, Storybook specs, and the active 3-layer Design System profile.
-//! - WRITE (M3 AI Co-Designer): create `.fig` documents, create frames/shapes/text, insert
-//!   Design System components, update node geometry/styles, apply `taffy` Auto Layout, bind
-//!   DS tokens, delete/undo AI batches, and save `.fig` files — pushing live updates straight
-//!   to the running Tauri Canvas via `workspace:updated`!
+//! - WRITE: Design turns can compose frames and edit layers on the live canvas.
+//!   Only standalone sessions can persist files via the server. Desktop users save via the UI.
+
+mod compose;
+mod context;
+#[cfg(test)]
+mod tests;
 
 use crate::code_connect::CodeConnectRegistry;
 use crate::design_systems::DesignSystemProfile;
-use crate::editor::components::{
-    reconcile_instances_for_mutated_symbols, switch_instance_variant,
-};
+use crate::editor::components::{reconcile_instances_for_mutated_symbols, switch_instance_variant};
 use crate::editor::modes::apply_variable_mode_to_node;
-use crate::editor::ops::{parse_hex_color, CreateNodeSpec, EditorOp, NodePatch, TextPatch};
-use crate::editor::{create_blank_document, execute_transaction, undo_document, TransactionRequest};
+use crate::editor::ops::{parse_hex_color, EditorOp, NodePatch, TextPatch};
+use crate::editor::{
+    create_blank_document, execute_transaction, undo_document, TransactionRequest,
+    TransactionResponse,
+};
 use crate::figma::exporter::render_node_to_svg_rust;
 use crate::figma::ir::build_design_ir;
 use crate::figma::parser::{
     find_node, resolve_cross_file_references, AutoLayout, DocumentRole, Paint, ParsedFigDocument,
-    TextStyle,
 };
-use crate::figma::roundtrip::save_document_to_fig_file;
+use crate::figma::roundtrip::{serialize_document_to_fig_bytes, SaveFigResult};
 use crate::figma::tokens::extract_design_tokens_with_profile;
 use crate::storybook::StorybookCatalog;
 use crate::workspace::WorkspaceState;
@@ -33,8 +36,11 @@ use std::collections::HashSet;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as TokioBufReader};
+use std::time::{Duration, SystemTime};
+use tempfile::NamedTempFile;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as TokioBufReader};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
@@ -46,6 +52,10 @@ pub struct McpWorkspaceSnapshot {
     pub storybook: StorybookCatalog,
     #[serde(default)]
     pub active_design_system: Option<DesignSystemProfile>,
+    #[serde(default)]
+    pub target_repo_path: Option<PathBuf>,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +86,24 @@ pub async fn start_live_mcp_bridge<F>(
 where
     F: Fn(&WorkspaceState) + Send + Sync + 'static,
 {
+    start_guarded_mcp_bridge(
+        workspace,
+        on_workspace_mutated,
+        Arc::new(AtomicBool::new(true)),
+    )
+    .await
+}
+
+/// The desktop owns write authority for the duration of a Design turn. Check
+/// the gate after authenticating and locking the workspace, never at connect.
+pub async fn start_guarded_mcp_bridge<F>(
+    workspace: Arc<Mutex<WorkspaceState>>,
+    on_workspace_mutated: F,
+    allow_design: Arc<AtomicBool>,
+) -> io::Result<LiveBridgeEndpoint>
+where
+    F: Fn(&WorkspaceState) + Send + Sync + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?.to_string();
     let token = Uuid::new_v4().to_string();
@@ -87,41 +115,24 @@ where
             let ws_arc = workspace.clone();
             let tok = expected_token.clone();
             let notify_cb = notify.clone();
+            let gate = allow_design.clone();
             tokio::spawn(async move {
                 let (read_half, mut write_half) = stream.into_split();
-                let mut reader = TokioBufReader::new(read_half);
+                // This protocol uses a fresh connection per call. Bound the
+                // unauthenticated request before deserializing any JSON.
+                let mut reader = TokioBufReader::new(read_half).take(2 * 1024 * 1024);
                 let mut line = String::new();
-                while let Ok(n) = reader.read_line(&mut line).await {
-                    if n == 0 {
-                        break;
-                    }
-                    let resp = match serde_json::from_str::<BridgeRequest>(line.trim()) {
-                        Ok(req) if req.token == tok => {
-                            let mut ws = ws_arc.lock();
-                            let (text, mutated) =
-                                execute_mcp_tool_on_workspace(&mut ws, &req.tool, &req.args);
-                            if mutated {
-                                resolve_cross_file_references(&mut ws.documents);
-                                let _ = ws.write_mcp_snapshot_file();
-                                notify_cb(&ws);
-                            }
-                            BridgeResponse { ok: true, text }
-                        }
-                        Ok(_) => BridgeResponse {
-                            ok: false,
-                            text: "Unauthorized MCP bridge token".into(),
-                        },
-                        Err(e) => BridgeResponse {
-                            ok: false,
-                            text: format!("Invalid bridge payload: {}", e),
-                        },
-                    };
-                    if let Ok(encoded) = serde_json::to_string(&resp) {
-                        let _ = write_half.write_all(encoded.as_bytes()).await;
-                        let _ = write_half.write_all(b"\n").await;
-                        let _ = write_half.flush().await;
-                    }
-                    line.clear();
+                let read =
+                    tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
+                        .await;
+                if !matches!(read, Ok(Ok(_))) || !line.ends_with('\n') {
+                    return;
+                }
+                let resp = bridge_response(&ws_arc, &tok, &line, &gate, &*notify_cb);
+                if let Ok(encoded) = serde_json::to_string(&resp) {
+                    let _ = write_half.write_all(encoded.as_bytes()).await;
+                    let _ = write_half.write_all(b"\n").await;
+                    let _ = write_half.flush().await;
                 }
             });
         }
@@ -130,13 +141,53 @@ where
     Ok(LiveBridgeEndpoint { addr, token })
 }
 
+fn bridge_response(
+    workspace: &Mutex<WorkspaceState>,
+    token: &str,
+    line: &str,
+    allow_design: &AtomicBool,
+    notify: &impl Fn(&WorkspaceState),
+) -> BridgeResponse {
+    let req = match serde_json::from_str::<BridgeRequest>(line) {
+        Ok(req) if req.token == token => req,
+        Ok(_) => {
+            return BridgeResponse {
+                ok: false,
+                text: "Unauthorized MCP bridge token".into(),
+            }
+        }
+        Err(e) => {
+            return BridgeResponse {
+                ok: false,
+                text: format!("Invalid bridge payload: {e}"),
+            }
+        }
+    };
+    let mut ws = workspace.lock();
+    let access = if allow_design.load(Ordering::Acquire) {
+        Access::Canvas
+    } else {
+        Access::ReadOnly
+    };
+    match dispatch(&mut ws, &req.tool, &req.args, access) {
+        Ok((text, mutated)) => {
+            if mutated {
+                resolve_cross_file_references(&mut ws.documents);
+                notify(&ws);
+            }
+            BridgeResponse { ok: true, text }
+        }
+        Err(text) => BridgeResponse { ok: false, text },
+    }
+}
+
 /// Headless stdio MCP JSON-RPC 2.0 server entrypoint (`--mcp-server`).
 pub fn run_mcp_server_stdio(
     snapshot_path: &Path,
     bridge_addr: Option<String>,
     bridge_token: Option<String>,
 ) -> ! {
-    let mut standalone_ws = load_workspace_from_snapshot(snapshot_path);
+    let mut standalone = Standalone::default();
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -185,14 +236,32 @@ pub fn run_mcp_server_stdio(
                 }
             }
             "notifications/initialized" => {}
+            "ping" => {
+                if let Some(id) = id {
+                    write_mcp(&mut stdout, &json!({"jsonrpc":"2.0","id":id,"result":{}}));
+                }
+            }
             "tools/list" => {
                 if let Some(req_id) = id {
+                    // ACP hosts can cache tools across turns. The bridge enforces
+                    // the dynamic Design gate again for every write.
+                    let access = if bridge_addr.is_some() {
+                        Access::Canvas
+                    } else if standalone
+                        .load(snapshot_path)
+                        .is_ok_and(|(ws, _)| ws.mcp_read_only)
+                    {
+                        Access::ReadOnly
+                    } else {
+                        Access::Standalone
+                    };
+                    let tools = schemas_for(access);
                     write_mcp(
                         &mut stdout,
                         &json!({
                             "jsonrpc": "2.0",
                             "id": req_id,
-                            "result": { "tools": mcp_tool_schemas() }
+                            "result": { "tools": tools }
                         }),
                     );
                 }
@@ -202,32 +271,19 @@ pub fn run_mcp_server_stdio(
                     let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                     let args = params.get("arguments").cloned().unwrap_or(json!({}));
 
-                    let text_out = if let (Some(addr), Some(tok)) =
-                        (bridge_addr.as_deref(), bridge_token.as_deref())
-                    {
-                        call_live_bridge(addr, tok, tool_name, &args).unwrap_or_else(|err| {
-                            let (fallback, _) =
-                                execute_mcp_tool_on_workspace(&mut standalone_ws, tool_name, &args);
-                            format!("[Bridge fallback: {}]\n{}", err, fallback)
-                        })
-                    } else {
-                        let (out, mutated) =
-                            execute_mcp_tool_on_workspace(&mut standalone_ws, tool_name, &args);
-                        if mutated {
-                            resolve_cross_file_references(&mut standalone_ws.documents);
-                            let _ = persist_standalone_snapshot(&standalone_ws, snapshot_path);
+                    // Never replay a failed live request against a stale local copy.
+                    // A timed-out mutation may already have committed in the desktop app.
+                    let output = match (bridge_addr.as_deref(), bridge_token.as_deref()) {
+                        (Some(addr), Some(token)) => {
+                            call_live_bridge(addr, token, tool_name, &args)
                         }
-                        out
+                        (None, None) => standalone.call(snapshot_path, tool_name, &args),
+                        _ => Err("Incomplete live bridge configuration.".into()),
                     };
-
                     write_mcp(
                         &mut stdout,
                         &json!({
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": {
-                                "content": [{ "type": "text", "text": text_out }]
-                            }
+                            "jsonrpc":"2.0", "id":req_id, "result":tool_result(tool_name,output)
                         }),
                     );
                 }
@@ -250,8 +306,40 @@ pub fn run_mcp_server_stdio(
     std::process::exit(0);
 }
 
-fn call_live_bridge(addr: &str, token: &str, tool: &str, args: &Value) -> Result<String, String> {
-    let mut stream = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+fn tool_result(tool: &str, output: Result<String, String>) -> Value {
+    let result = output.and_then(|text| {
+        if tool == "get_image_asset" {
+            serde_json::from_str(&text).map_err(|e| format!("Invalid image result: {e}"))
+        } else {
+            Ok(json!({"type":"text","text":text}))
+        }
+    });
+    match result {
+        Ok(content) => json!({"content":[content]}),
+        Err(error) => json!({"isError":true, "content":[{"type":"text","text":error}]}),
+    }
+}
+
+pub(crate) fn call_live_bridge(
+    addr: &str,
+    token: &str,
+    tool: &str,
+    args: &Value,
+) -> Result<String, String> {
+    let addr = addr
+        .parse::<std::net::SocketAddr>()
+        .map_err(|e| e.to_string())?;
+    if !addr.ip().is_loopback() {
+        return Err("The live MCP bridge must be local.".into());
+    }
+    let mut stream =
+        TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .map_err(|e| e.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .map_err(|e| e.to_string())?;
     let payload = serde_json::to_string(&BridgeRequest {
         token: token.to_string(),
         tool: tool.to_string(),
@@ -265,7 +353,9 @@ fn call_live_bridge(addr: &str, token: &str, tool: &str, args: &Value) -> Result
 
     let mut reader = BufReader::new(stream);
     let mut resp_line = String::new();
-    reader.read_line(&mut resp_line).map_err(|e| e.to_string())?;
+    reader
+        .read_line(&mut resp_line)
+        .map_err(|e| e.to_string())?;
     let resp: BridgeResponse = serde_json::from_str(resp_line.trim()).map_err(|e| e.to_string())?;
     if resp.ok {
         Ok(resp.text)
@@ -274,46 +364,143 @@ fn call_live_bridge(addr: &str, token: &str, tool: &str, args: &Value) -> Result
     }
 }
 
-fn load_workspace_from_snapshot(snapshot_path: &Path) -> WorkspaceState {
-    let mut ws = WorkspaceState::initialize_with_sample();
-    if let Ok(raw) = std::fs::read_to_string(snapshot_path) {
-        if let Ok(snap) = serde_json::from_str::<McpWorkspaceSnapshot>(&raw) {
-            ws.documents = snap.documents;
-            ws.storybook_mode = snap.storybook.mode;
-            ws.storybook_url = snap.storybook.connected_url;
-            ws.external_stories = snap.storybook.external_stories;
-            ws.repo_scanned_components = snap.storybook.local_components;
-            if let Some(ds) = snap.active_design_system {
-                let ds_id = ds.id.clone();
-                if let Some(existing) = ws.design_systems.profiles.iter_mut().find(|p| p.id == ds_id)
-                {
-                    *existing = ds;
-                } else {
-                    ws.design_systems.profiles.push(ds);
-                }
-                let _ = ws.design_systems.set_active(&ds_id);
-            }
-            ws.active_ds_mut().code_connect = snap.code_connect;
-        }
-    }
-    ws
+#[derive(Default)]
+struct Standalone {
+    loaded: Option<(WorkspaceState, SystemTime)>,
 }
 
-fn persist_standalone_snapshot(ws: &WorkspaceState, snapshot_path: &Path) -> io::Result<()> {
-    let active = ws.active_ds().clone();
+fn modified(path: &Path) -> Result<SystemTime, String> {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .map_err(|e| e.to_string())
+}
+
+impl Standalone {
+    fn load(&mut self, path: &Path) -> Result<&mut (WorkspaceState, SystemTime), String> {
+        // ACP can replace the snapshot between turns. Preserve the local undo
+        // history until a new snapshot arrives.
+        let current = modified(path)?;
+        if self.loaded.as_ref().map(|(_, stamp)| *stamp) != Some(current) {
+            self.loaded = Some((load_workspace_from_snapshot(path)?, current));
+        }
+        self.loaded
+            .as_mut()
+            .ok_or_else(|| "Snapshot unavailable".into())
+    }
+    fn call(&mut self, path: &Path, tool: &str, args: &Value) -> Result<String, String> {
+        let (ws, stamp) = self.load(path)?;
+        let (out, mutated) = try_execute(ws, tool, args)?;
+        if mutated {
+            resolve_cross_file_references(&mut ws.documents);
+            if let Err(err) = persist_standalone_snapshot(ws, path) {
+                self.loaded = None;
+                return Err(format!("Failed to update MCP snapshot: {err}"));
+            }
+            *stamp = modified(path)?;
+        }
+        Ok(out)
+    }
+}
+
+pub(crate) fn load_workspace_from_snapshot(snapshot_path: &Path) -> Result<WorkspaceState, String> {
+    let file = std::fs::File::open(snapshot_path).map_err(|e| e.to_string())?;
+    let snap: McpWorkspaceSnapshot = serde_json::from_reader(BufReader::new(file))
+        .map_err(|e| format!("Invalid MCP snapshot: {e}"))?;
+    let mut ws = WorkspaceState::initialize_with_sample();
+    ws.raw_archives.clear();
+    ws.mcp_read_only = snap.read_only;
+    ws.documents = snap.documents;
+    // A snapshot must never grant access to an arbitrary project. The actual
+    // current directory is set by the MCP host, independently of this file.
+    let repo = snap.target_repo_path.and_then(|p| p.canonicalize().ok());
+    ws.target_repo_path = std::env::current_dir()
+        .and_then(|cwd| cwd.canonicalize())
+        .ok()
+        .filter(|cwd| repo.as_ref() == Some(cwd));
+    ws.storybook_mode = snap.storybook.mode;
+    ws.storybook_url = snap.storybook.connected_url;
+    ws.external_stories = snap.storybook.external_stories;
+    ws.repo_scanned_components = snap.storybook.local_components;
+    if let Some(ds) = snap.active_design_system {
+        let ds_id = ds.id.clone();
+        if let Some(existing) = ws
+            .design_systems
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == ds_id)
+        {
+            *existing = ds;
+        } else {
+            ws.design_systems.profiles.push(ds);
+        }
+        let _ = ws.design_systems.set_active(&ds_id);
+    }
+    ws.active_ds_mut().code_connect = snap.code_connect;
+    Ok(ws)
+}
+
+pub(crate) fn persist_standalone_snapshot(
+    ws: &WorkspaceState,
+    snapshot_path: &Path,
+) -> io::Result<()> {
+    persist_snapshot(ws, snapshot_path, ws.mcp_read_only)
+}
+
+pub(crate) fn persist_read_only_snapshot(
+    ws: &WorkspaceState,
+    snapshot_path: &Path,
+) -> io::Result<()> {
+    persist_snapshot(ws, snapshot_path, true)
+}
+
+fn persist_snapshot(ws: &WorkspaceState, snapshot_path: &Path, read_only: bool) -> io::Result<()> {
+    let active = ws.active_ds();
     let snap = McpWorkspaceSnapshot {
+        read_only,
         documents: ws.documents.clone(),
         code_connect: active.code_connect.clone(),
         storybook: ws.merged_storybook_catalog(),
-        active_design_system: Some(active),
+        active_design_system: Some(active.clone()),
+        target_repo_path: ws.target_repo_path.clone(),
     };
-    let data = serde_json::to_string(&snap).map_err(io::Error::other)?;
-    std::fs::write(snapshot_path, data)
+    // Private temp file (0600 on Unix), replaced atomically in the same directory.
+    let directory = snapshot_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = NamedTempFile::new_in(directory)?;
+    {
+        let mut out = io::BufWriter::new(file.as_file_mut());
+        serde_json::to_writer(&mut out, &snap).map_err(io::Error::other)?;
+        out.flush()?;
+    }
+    file.persist(snapshot_path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 pub fn mcp_tool_schemas() -> Value {
-    json!([
+    schemas_for(Access::Standalone)
+}
+
+fn schemas_for(access: Access) -> Value {
+    let mut tools = json!([
         // --- READ TOOLS ---
+        context::schema(),
+        {
+            "name": "get_project_skills",
+            "description": "List enabled FigForge checks learned for this repository and active design system.",
+            "inputSchema": {"type":"object","properties":{}}
+        },
+        {
+            "name": "get_image_asset",
+            "description": "Return the original embedded PNG, JPEG or WebP referenced by a layer paint. Use the layer id and imageHash from get_implementation_context.",
+            "inputSchema": {
+                "type": "object", "properties":{
+                    "docId":{"type":"string"}, "nodeId":{"type":"string"}, "imageHash":{"type":"string"}
+                },
+                "required":["docId","nodeId","imageHash"]
+            }
+        },
         {
             "name": "list_frames",
             "description": "List all loaded .fig documents, pages, and top-level frames in the FigForge workspace.",
@@ -363,7 +550,24 @@ pub fn mcp_tool_schemas() -> Value {
             "description": "Return the active 3-layer Design System profile (brand, spec, primitives, styling, guidelines, reference tokens).",
             "inputSchema": { "type": "object", "properties": {} }
         },
-        // --- WRITE TOOLS (M3 AI Co-Designer) ---
+        {
+            "name": "render_frame_svg",
+            "description": "Inspect vector paths and basic geometry in approximate SVG. Use get_implementation_context for exact styling and get_image_asset for embedded raster artwork.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string" },
+                    "nodeId": { "type": "string" }
+                },
+                "required": ["docId", "nodeId"]
+            }
+        }
+    ]);
+    if access == Access::ReadOnly {
+        return tools;
+    }
+    let mut writes = json!([
+        compose::schema(),
         {
             "name": "create_document",
             "description": "Create a new blank editable .fig document with a starter artboard (desktop | mobile | tablet | component).",
@@ -517,7 +721,7 @@ pub fn mcp_tool_schemas() -> Value {
         },
         {
             "name": "save_fig_document",
-            "description": "Save a document to disk as a valid binary .fig archive (Round-Trip Kiwi preservation).",
+            "description": "Save a .fig document inside the target repository. Only .fig destinations are allowed.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -525,18 +729,6 @@ pub fn mcp_tool_schemas() -> Value {
                     "path": { "type": "string" }
                 },
                 "required": ["docId", "path"]
-            }
-        },
-        {
-            "name": "render_frame_svg",
-            "description": "Render any frame or node to clean standalone SVG markup so the agent can visually inspect vector layout and geometry.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "docId": { "type": "string" },
-                    "nodeId": { "type": "string" }
-                },
-                "required": ["docId", "nodeId"]
             }
         },
         {
@@ -578,17 +770,52 @@ pub fn mcp_tool_schemas() -> Value {
                 "required": ["docId", "nodeId", "modeId"]
             }
         }
-    ])
+    ]);
+    if let (Some(items), Some(edits)) = (tools.as_array_mut(), writes.as_array_mut()) {
+        if access == Access::Canvas {
+            edits.retain(|tool| tool["name"] != "save_fig_document");
+        }
+        items.append(edits);
+    }
+    tools
 }
 
-/// Execute any of the 17 Read/Write MCP tools directly against `WorkspaceState`.
-/// Returns `(response_text, did_mutate_workspace)`.
+/// In-process interface for ACP preview generation. MCP transports use
+/// try_execute directly to preserve the protocol's explicit error flag.
 pub fn execute_mcp_tool_on_workspace(
     ws: &mut WorkspaceState,
     tool_name: &str,
     args: &Value,
 ) -> (String, bool) {
-    match tool_name {
+    try_execute(ws, tool_name, args).unwrap_or_else(|err| (err, false))
+}
+
+fn try_execute(
+    ws: &mut WorkspaceState,
+    tool_name: &str,
+    args: &Value,
+) -> Result<(String, bool), String> {
+    dispatch(ws, tool_name, args, Access::Standalone)
+}
+
+#[derive(PartialEq, Eq)]
+enum Access {
+    ReadOnly,
+    Canvas,
+    Standalone,
+}
+
+fn dispatch(
+    ws: &mut WorkspaceState,
+    tool_name: &str,
+    args: &Value,
+    access: Access,
+) -> Result<(String, bool), String> {
+    if !args.is_object() {
+        return Err("Arguments must be a JSON object.".into());
+    }
+    let ds = ws.active_ds();
+    let text = match tool_name {
         "list_frames" => {
             let summary: Vec<Value> = ws
                 .documents
@@ -605,6 +832,8 @@ pub fn execute_mcp_tool_on_workspace(
                                     "nodeId": f.id,
                                     "name": f.name,
                                     "type": f.node_type,
+                                    "x": f.x, "y": f.y,
+                                    "width": f.width, "height": f.height,
                                     "size": format!("{}x{}", f.width as i32, f.height as i32)
                                 })
                             })
@@ -614,81 +843,101 @@ pub fn execute_mcp_tool_on_workspace(
                         "docId": doc.id,
                         "name": doc.name,
                         "role": doc.role,
+                        "pages": doc.pages.iter().map(|p|json!({"pageId":p.id,"name":p.name})).collect::<Vec<_>>(),
                         "frames": frames
                     })
                 })
                 .collect();
-            (
-                serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "[]".into()),
-                false,
-            )
+            Value::Array(summary).to_string()
         }
-        "get_frame_ir" => {
-            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
-            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
-            let active_ds = ws.active_ds().clone();
-            if let Some(doc) = ws.documents.iter().find(|d| d.id == doc_id) {
-                if let Some(node) = find_node(doc, node_id) {
-                    let tokens = extract_design_tokens_with_profile(
-                        &ws.documents,
-                        &active_ds.reference_tokens,
-                    );
-                    let ir = build_design_ir(node, &active_ds.code_connect, &tokens.tokens);
-                    return (ir.llm_markdown, false);
+        "get_implementation_context"
+        | "get_image_asset"
+        | "render_frame_svg"
+        | "get_frame_ir"
+        | "audit_ds_coverage" => {
+            let doc_id = args["docId"].as_str().ok_or("docId is required")?;
+            let node_id = args["nodeId"].as_str().ok_or("nodeId is required")?;
+            let doc = ws
+                .documents
+                .iter()
+                .find(|d| d.id == doc_id)
+                .ok_or_else(|| {
+                    format!("Document '{doc_id}' not found. Use list_frames to refresh selections.")
+                })?;
+            let node = find_node(doc, node_id)
+                .ok_or_else(|| format!("Node '{node_id}' not found in document '{doc_id}'."))?;
+            match tool_name {
+                "get_implementation_context" => {
+                    context::implementation_context(ws, doc, node, args)?
+                }
+                "get_image_asset" => {
+                    let hash = args["imageHash"].as_str().ok_or("imageHash is required")?;
+                    if !node
+                        .fills
+                        .iter()
+                        .chain(&node.strokes)
+                        .any(|p| p.visible && p.image_hash.as_deref() == Some(hash))
+                    {
+                        return Err("Image is not referenced by this layer.".into());
+                    }
+                    let (mime, data) = doc
+                        .images
+                        .get(hash)
+                        .and_then(|uri| uri.strip_prefix("data:"))
+                        .and_then(|url| url.split_once(";base64,"))
+                        .ok_or("Image not found in this document.")?;
+                    if !matches!(mime, "image/png" | "image/jpeg" | "image/webp") || data.is_empty()
+                    {
+                        return Err("Expected an embedded PNG, JPEG or WebP image.".into());
+                    }
+                    json!({"type":"image","mimeType":mime,"data":data}).to_string()
+                }
+                "render_frame_svg" => render_node_to_svg_rust(node),
+                _ => {
+                    let tokens =
+                        extract_design_tokens_with_profile(&ws.documents, &ds.reference_tokens);
+                    let ir = build_design_ir(node, &ds.code_connect, &tokens.tokens);
+                    if tool_name == "get_frame_ir" {
+                        ir.llm_markdown
+                    } else {
+                        json!(ir.audit).to_string()
+                    }
                 }
             }
-            (
-                format!("Frame '{}' in document '{}' not found.", node_id, doc_id),
-                false,
-            )
         }
-        "get_code_connect" => (
-            serde_json::to_string_pretty(&ws.active_ds().code_connect)
-                .unwrap_or_else(|_| "{}".into()),
-            false,
-        ),
-        "get_design_tokens" => {
-            let ref_tokens = ws.active_ds().reference_tokens.clone();
-            let bundle = extract_design_tokens_with_profile(&ws.documents, &ref_tokens);
-            (
-                serde_json::to_string_pretty(&bundle).unwrap_or_else(|_| "{}".into()),
-                false,
-            )
+        "get_project_skills" => {
+            let active: Vec<_> = crate::skills::list(ws)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|s| s.enabled)
+                .collect();
+            json!(active).to_string()
         }
-        "audit_ds_coverage" => {
-            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
-            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
-            let active_ds = ws.active_ds().clone();
-            if let Some(doc) = ws.documents.iter().find(|d| d.id == doc_id) {
-                if let Some(node) = find_node(doc, node_id) {
-                    let tokens = extract_design_tokens_with_profile(
-                        &ws.documents,
-                        &active_ds.reference_tokens,
-                    );
-                    let ir = build_design_ir(node, &active_ds.code_connect, &tokens.tokens);
-                    return (
-                        serde_json::to_string_pretty(&ir.audit).unwrap_or_else(|_| "{}".into()),
-                        false,
-                    );
-                }
+        "get_code_connect" => json!(ds.code_connect).to_string(),
+        "get_design_tokens" => json!(extract_design_tokens_with_profile(
+            &ws.documents,
+            &ds.reference_tokens
+        ))
+        .to_string(),
+        "list_storybook_components" => json!(ws.merged_storybook_catalog()).to_string(),
+        "get_active_design_system" => json!(ds).to_string(),
+        // The only route to any mutation, including future write tools.
+        _ => {
+            if ws.mcp_read_only || access == Access::ReadOnly {
+                return Err("Read-only MCP context. Canvas edits require an active Design turn on the live bridge.".into());
             }
-            (
-                format!("Frame '{}' in document '{}' not found.", node_id, doc_id),
-                false,
-            )
+            if access != Access::Standalone && tool_name == "save_fig_document" {
+                return Err("Use Save in the desktop app to persist a .fig file.".into());
+            }
+            let (text, mutated) = execute_write(ws, tool_name, args);
+            return if mutated { Ok((text, true)) } else { Err(text) };
         }
-        "list_storybook_components" => {
-            let cat = ws.merged_storybook_catalog();
-            (
-                serde_json::to_string_pretty(&cat).unwrap_or_else(|_| "{}".into()),
-                false,
-            )
-        }
-        "get_active_design_system" => (
-            serde_json::to_string_pretty(ws.active_ds()).unwrap_or_else(|_| "{}".into()),
-            false,
-        ),
+    };
+    Ok((text, false))
+}
 
+fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (String, bool) {
+    match tool_name {
         // --- WRITE TOOLS ---
         "create_document" => {
             let name = args
@@ -716,219 +965,25 @@ pub fn execute_mcp_tool_on_workspace(
             )
         }
 
-        "create_frame" => {
-            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
-            let parent_id = args.get("parentId").and_then(|v| v.as_str()).unwrap_or("");
-            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("Frame");
-            let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(24.0);
-            let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(24.0);
-            let width = args.get("width").and_then(|v| v.as_f64()).unwrap_or(360.0);
-            let height = args.get("height").and_then(|v| v.as_f64()).unwrap_or(200.0);
-            let corner_radius = args.get("cornerRadius").and_then(|v| v.as_f64()).unwrap_or(12.0);
-            let fills = args.get("fillHex").and_then(|v| v.as_str()).and_then(parse_hex_color).map(|c| {
-                vec![Paint {
-                    paint_type: "SOLID".into(),
-                    visible: true,
-                    opacity: 1.0,
-                    color: Some(c),
-                    image_hash: None,
-                    bound_variable: None,
-                    gradient_stops: vec![],
-                    gradient_transform: None,
-                    image_scale_mode: None,
-                }]
-            });
-            let auto_layout = args.get("autoLayoutDirection").and_then(|v| v.as_str()).map(|dir| {
-                let pad = args.get("padding").and_then(|v| v.as_f64()).unwrap_or(16.0);
-                AutoLayout {
-                    mode: dir.to_string(),
-                    spacing: args.get("spacing").and_then(|v| v.as_f64()).unwrap_or(12.0),
-                    padding_top: pad,
-                    padding_right: pad,
-                    padding_bottom: pad,
-                    padding_left: pad,
-                    primary_align: "MIN".into(),
-                    counter_align: "MIN".into(),
-                    primary_sizing: "AUTO".into(),
-                    counter_sizing: "FIXED".into(),
-                    wrap: false,
-                }
-            });
-
-            run_ai_ops(
-                ws,
-                doc_id,
-                format!("Devin: Criar Frame '{}'", name),
-                vec![EditorOp::CreateNode {
-                    parent_id: parent_id.to_string(),
-                    index: None,
-                    spec: CreateNodeSpec {
-                        name: Some(name.to_string()),
-                        node_type: "FRAME".into(),
-                        x,
-                        y,
-                        width,
-                        height,
-                        corner_radius,
-                        fills,
-                        strokes: None,
-                        stroke_weight: None,
-                        effects: None,
-                        auto_layout,
-                        text: None,
-                        clips_content: Some(true),
-                        layout_positioning: None,
-                        component_key: None,
-                        instance_ref: None,
-                        bound_variables: None,
-                    },
-                }],
-            )
+        "compose_frame" | "create_frame" | "create_element" | "insert_ds_component" => {
+            match compose::create(ws, tool_name, args) {
+                Ok(text) => (text, true),
+                Err(error) => (error, false),
+            }
         }
-
-        "create_element" => {
-            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
-            let parent_id = args.get("parentId").and_then(|v| v.as_str()).unwrap_or("");
-            let node_type = args
-                .get("nodeType")
-                .and_then(|v| v.as_str())
-                .unwrap_or("RECTANGLE")
-                .to_uppercase();
-            let name = args
-                .get("name")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(24.0);
-            let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(24.0);
-            let width = args.get("width").and_then(|v| v.as_f64()).unwrap_or(200.0);
-            let height = args
-                .get("height")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(if node_type == "TEXT" { 28.0 } else { 80.0 });
-            let corner_radius = args.get("cornerRadius").and_then(|v| v.as_f64()).unwrap_or(8.0);
-            let fills = args.get("fillHex").and_then(|v| v.as_str()).and_then(parse_hex_color).map(|c| {
-                vec![Paint {
-                    paint_type: "SOLID".into(),
-                    visible: true,
-                    opacity: 1.0,
-                    color: Some(c),
-                    image_hash: None,
-                    bound_variable: None,
-                    gradient_stops: vec![],
-                    gradient_transform: None,
-                    image_scale_mode: None,
-                }]
-            });
-            let text = if node_type == "TEXT" {
-                let font_size = args.get("fontSize").and_then(|v| v.as_f64()).unwrap_or(16.0);
-                let font_weight = args.get("fontWeight").and_then(|v| v.as_u64()).unwrap_or(500) as u32;
-                Some(TextStyle {
-                    characters: args
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Texto")
-                        .to_string(),
-                    font_family: "Inter".into(),
-                    font_style: if font_weight >= 600 { "SemiBold".into() } else { "Regular".into() },
-                    font_weight,
-                    font_size,
-                    line_height: Some((font_size * 1.4).ceil()),
-                    letter_spacing: Some(0.0),
-                    text_align: "LEFT".into(),
-                    styled_segments: vec![],
-                })
-            } else {
-                None
-            };
-
-            run_ai_ops(
-                ws,
-                doc_id,
-                format!("Devin: Criar {}", node_type),
-                vec![EditorOp::CreateNode {
-                    parent_id: parent_id.to_string(),
-                    index: None,
-                    spec: CreateNodeSpec {
-                        name,
-                        node_type,
-                        x,
-                        y,
-                        width,
-                        height,
-                        corner_radius,
-                        fills,
-                        strokes: None,
-                        stroke_weight: None,
-                        effects: None,
-                        auto_layout: None,
-                        text,
-                        clips_content: None,
-                        layout_positioning: None,
-                        component_key: None,
-                        instance_ref: None,
-                        bound_variables: None,
-                    },
-                }],
-            )
-        }
-
-        "insert_ds_component" => {
-            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
-            let parent_id = args.get("parentId").and_then(|v| v.as_str()).unwrap_or("");
-            let component_name = args
-                .get("componentName")
-                .and_then(|v| v.as_str())
-                .unwrap_or("Button");
-            let active_ds = ws.active_ds().clone();
-            let matched_cc = active_ds
-                .code_connect
-                .entries
-                .iter()
-                .find(|e| e.component_name.eq_ignore_ascii_case(component_name));
-            let figma_name = args
-                .get("figmaName")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .or_else(|| matched_cc.map(|e| e.figma_name_pattern.trim_end_matches('*').to_string()))
-                .unwrap_or_else(|| component_name.to_string());
-            let component_key = matched_cc.and_then(|e| e.figma_component_key.clone());
-            let primary_token = active_ds
-                .reference_tokens
-                .iter()
-                .find(|t| t.token_type == "color")
-                .map(|t| t.name.clone());
-
-            run_ai_ops(
-                ws,
-                doc_id,
-                format!("Devin: Inserir <{} /> ({})", component_name, active_ds.name),
-                vec![EditorOp::InsertDsComponent {
-                    parent_id: parent_id.to_string(),
-                    component_name: component_name.to_string(),
-                    figma_name,
-                    component_key,
-                    x: args.get("x").and_then(|v| v.as_f64()).unwrap_or(24.0),
-                    y: args.get("y").and_then(|v| v.as_f64()).unwrap_or(24.0),
-                    width: args.get("width").and_then(|v| v.as_f64()),
-                    height: args.get("height").and_then(|v| v.as_f64()),
-                    primary_hex: Some(active_ds.brand_color),
-                    label_text: args.get("labelText").and_then(|v| v.as_str()).map(|s| s.to_string()),
-                    token_name: primary_token,
-                }],
-            )
-        }
-
         "update_node" => {
             let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
             let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
-            let mut patch = NodePatch::default();
-            patch.name = args.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
-            patch.x = args.get("x").and_then(|v| v.as_f64());
-            patch.y = args.get("y").and_then(|v| v.as_f64());
-            patch.width = args.get("width").and_then(|v| v.as_f64());
-            patch.height = args.get("height").and_then(|v| v.as_f64());
-            patch.corner_radius = args.get("cornerRadius").and_then(|v| v.as_f64());
-            patch.opacity = args.get("opacity").and_then(|v| v.as_f64());
+            let mut patch = NodePatch {
+                name: args["name"].as_str().map(str::to_owned),
+                x: args["x"].as_f64(),
+                y: args["y"].as_f64(),
+                width: args["width"].as_f64(),
+                height: args["height"].as_f64(),
+                corner_radius: args["cornerRadius"].as_f64(),
+                opacity: args["opacity"].as_f64(),
+                ..Default::default()
+            };
             if let Some(hex) = args.get("fillHex").and_then(|v| v.as_str()) {
                 if let Some(c) = parse_hex_color(hex) {
                     patch.fills = Some(vec![Paint {
@@ -944,7 +999,10 @@ pub fn execute_mcp_tool_on_workspace(
                     }]);
                 }
             }
-            let text_chars = args.get("text").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let text_chars = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             let font_size = args.get("fontSize").and_then(|v| v.as_f64());
             if text_chars.is_some() || font_size.is_some() {
                 patch.text = Some(TextPatch {
@@ -967,7 +1025,10 @@ pub fn execute_mcp_tool_on_workspace(
         "apply_auto_layout" => {
             let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
             let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
-            let enabled = args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            let enabled = args
+                .get("enabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             let op = if !enabled {
                 EditorOp::ToggleAutoLayout {
                     node_id: node_id.to_string(),
@@ -1008,7 +1069,12 @@ pub fn execute_mcp_tool_on_workspace(
                     },
                 }
             };
-            run_ai_ops(ws, doc_id, format!("Devin: Auto Layout em {}", node_id), vec![op])
+            run_ai_ops(
+                ws,
+                doc_id,
+                format!("Devin: Auto Layout em {}", node_id),
+                vec![op],
+            )
         }
 
         "bind_design_token" => {
@@ -1082,47 +1148,52 @@ pub fn execute_mcp_tool_on_workspace(
             let Some(idx) = ws.documents.iter().position(|d| d.id == doc_id) else {
                 return (format!("Document '{}' not found.", doc_id), false);
             };
-            if path.trim().is_empty() {
-                return ("Destination path is required.".into(), false);
+            if !Path::new(path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("fig"))
+            {
+                return ("A .fig destination is required.".into(), false);
             }
-            let archive = ws.raw_archives.get(doc_id).cloned();
+            let Some(repo) = ws.target_repo_path.as_deref() else {
+                return ("No target repository configured.".into(), false);
+            };
+            let archive = ws.raw_archives.get(doc_id);
             let (mutated, deleted) = ws
                 .history
                 .by_doc
                 .get(doc_id)
                 .map(|st| (st.mutated_node_ids.clone(), st.deleted_node_ids.clone()))
                 .unwrap_or_else(|| (HashSet::new(), HashSet::new()));
-            match save_document_to_fig_file(
+            let bytes = match serialize_document_to_fig_bytes(
                 &ws.documents[idx],
-                &PathBuf::from(path),
-                archive.as_ref(),
+                archive,
                 &mutated,
                 &deleted,
             ) {
-                Ok(res) => {
-                    ws.documents[idx].file_path = Some(res.path.clone());
-                    ws.history.get_or_create(doc_id).mark_saved();
-                    (serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into()), true)
-                }
-                Err(e) => (format!("Failed to save .fig: {}", e), false),
-            }
-        }
-
-        "render_frame_svg" => {
-            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
-            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
-            if let Some(doc) = ws.documents.iter().find(|d| d.id == doc_id) {
-                if let Some(node) = find_node(doc, node_id) {
-                    return (render_node_to_svg_rust(node), false);
-                }
-            }
-            (format!("Node '{}' in document '{}' not found.", node_id, doc_id), false)
+                Ok(bytes) => bytes,
+                Err(err) => return (format!("Failed to encode .fig: {err}"), false),
+            };
+            let dest = match crate::acp::files::write_scoped_bytes(repo, path, &bytes) {
+                Ok(dest) => dest,
+                Err(err) => return (format!("Failed to save .fig: {err}"), false),
+            };
+            let res = SaveFigResult {
+                path: dest.to_string_lossy().into_owned(),
+                bytes_written: bytes.len(),
+                roundtrip_preserved: archive.is_some(),
+            };
+            ws.documents[idx].file_path = Some(res.path.clone());
+            ws.history.get_or_create(doc_id).mark_saved();
+            (json!(res).to_string(), true)
         }
 
         "create_component_set" => {
             let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
             let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
-            let name = args.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             run_ai_ops(
                 ws,
                 doc_id,
@@ -1163,7 +1234,11 @@ pub fn execute_mcp_tool_on_workspace(
                         &[node_id.to_string()],
                         &[],
                     );
-                    (json!({ "switched": true, "nodeId": node_id, "variantProps": props }).to_string(), true)
+                    (
+                        json!({ "switched": true, "nodeId": node_id, "variantProps": props })
+                            .to_string(),
+                        true,
+                    )
                 }
                 Err(e) => (format!("Variant switch failed: {}", e), false),
             }
@@ -1172,7 +1247,10 @@ pub fn execute_mcp_tool_on_workspace(
         "set_variable_mode" => {
             let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
             let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
-            let mode_id = args.get("modeId").and_then(|v| v.as_str()).unwrap_or("dark");
+            let mode_id = args
+                .get("modeId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("dark");
             let Some(doc_idx) = ws.documents.iter().position(|d| d.id == doc_id) else {
                 return (format!("Document '{}' not found.", doc_id), false);
             };
@@ -1197,7 +1275,11 @@ pub fn execute_mcp_tool_on_workspace(
                         &mutated,
                         &[],
                     );
-                    (json!({ "modeApplied": mode_id, "updatedNodes": mutated.len() }).to_string(), true)
+                    (
+                        json!({ "modeApplied": mode_id, "updatedNodes": mutated.len() })
+                            .to_string(),
+                        true,
+                    )
                 }
                 Err(e) => (format!("Mode switch failed: {}", e), false),
             }
@@ -1213,9 +1295,23 @@ fn run_ai_ops(
     label: String,
     ops: Vec<EditorOp>,
 ) -> (String, bool) {
-    let Some(idx) = ws.documents.iter().position(|d| d.id == doc_id) else {
-        return (format!("Document '{}' not found.", doc_id), false);
-    };
+    match commit_ai_ops(ws, doc_id, label, ops) {
+        Ok(res) => (json!(res).to_string(), true),
+        Err(error) => (error, false),
+    }
+}
+
+fn commit_ai_ops(
+    ws: &mut WorkspaceState,
+    doc_id: &str,
+    label: String,
+    ops: Vec<EditorOp>,
+) -> Result<TransactionResponse, String> {
+    let idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == doc_id)
+        .ok_or_else(|| format!("Document '{doc_id}' not found."))?;
     let req = TransactionRequest {
         doc_id: doc_id.to_string(),
         label,
@@ -1226,19 +1322,10 @@ fn run_ai_ops(
     let WorkspaceState {
         documents, history, ..
     } = ws;
-    match execute_transaction(&mut documents[idx], history, &req) {
-        Ok(res) => {
-            reconcile_instances_for_mutated_symbols(
-                &mut ws.documents,
-                &res.outcome.mutated_node_ids,
-            );
-            (
-                serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into()),
-                true,
-            )
-        }
-        Err(e) => (format!("Editor op failed: {}", e), false),
-    }
+    let res = execute_transaction(&mut documents[idx], history, &req)
+        .map_err(|e| format!("Editor op failed: {e}"))?;
+    reconcile_instances_for_mutated_symbols(&mut ws.documents, &res.outcome.mutated_node_ids);
+    Ok(res)
 }
 
 fn write_mcp(stdout: &mut io::Stdout, val: &Value) {
@@ -1249,7 +1336,7 @@ fn write_mcp(stdout: &mut io::Stdout, val: &Value) {
 }
 
 #[cfg(test)]
-mod tests {
+mod editor_tests {
     use super::*;
 
     #[test]
@@ -1309,11 +1396,8 @@ mod tests {
         assert!((btn.y - 20.0).abs() < 0.1);
 
         // 4. Undo last AI batch
-        let (_, m_undo) = execute_mcp_tool_on_workspace(
-            &mut ws,
-            "undo_last_batch",
-            &json!({ "docId": doc_id }),
-        );
+        let (_, m_undo) =
+            execute_mcp_tool_on_workspace(&mut ws, "undo_last_batch", &json!({ "docId": doc_id }));
         assert!(m_undo);
         let doc_after = ws.documents.iter().find(|d| d.id == doc_id).unwrap();
         assert!(find_node(doc_after, &created_id).is_none());

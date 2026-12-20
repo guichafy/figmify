@@ -2,6 +2,29 @@
 
 Aplicativo desktop construído com **Tauri v2 (Rust + React 19 + TypeScript + Tailwind CSS v4)** para converter projetos Figma em código aderente a **múltiplos Design Systems** de forma 100% independente da API/Dev Mode da Figma — decodificando diretamente arquivos `.fig` (formato binário **Kiwi**) e payloads do clipboard da Figma, com experiência de canvas estilo Figma Dev Mode, **Local Code Connect visual lado a lado**, **Storybook Híbrido / Workbench** e geração de código via **Agent Client Protocol (ACP v1)** conectado ao **Devin CLI (`devin acp`)**.
 
+## Do pedido à tela
+
+O aplicativo abre no **Agent**. Escolha o repositório na barra superior, selecione o Design System e abra um arquivo `.fig`. Para experimentar sem credenciais, ative **Simulador ACP Local** nas configurações e use o projeto LaranjaPay incluído.
+
+1. Em **Criar no Figma**, peça “Crie uma tela de login”. O agente usa a ponte MCP para editar o Canvas do FigForge. A criação com `compose_frame` insere até 128 camadas em uma transação. Confira o resultado, desfaça ou refaça a operação e ajuste no Canvas. **Copiar para Figma** copia a seleção. **Salvar .fig** exporta o documento local. A integração não publica no Figma online.
+2. Clique em **Implementar** para preparar um pedido em **Design para código** com a seleção atual. Revise o pedido antes de enviar. Também é possível iniciar pelo Inspector, Code Connect, Storybook ou Tokens. O agente recebe o perfil ativo, a IR da seleção anexada e as skills relevantes. Clique na linha de camadas e tokens para inspecionar o contexto. Desmarcar **Anexar** omite a seleção do prompt. O servidor MCP continua disponível se estiver habilitado.
+3. Acompanhe as ferramentas, o plano, as solicitações de permissão e a resposta. Use **Enter** para enviar e **Shift+Enter** para uma nova linha. A aba **Código** apresenta os blocos retornados pelo agente. O agente pode editar o projeto sem incluir blocos na resposta.
+4. Em **Preview**, confira a origem do resultado. O agente recebe um caminho exclusivo em `.figforge/preview-<id>.png` para uma captura a 1x da interface renderizada (até 8 MiB e 32 megapixels). Se não puder capturar, pode retornar uma aproximação HTML isolada e sem scripts. A lista de versões é temporária e separada por seleção. As capturas no repositório permanecem no disco. Ignore `.figforge/` no Git se não quiser versioná-las.
+5. Para ver a aplicação real, inicie seu servidor e use **Local** com uma URL de loopback com porta, por exemplo `http://localhost:5173/checkout`. Use apenas servidores de confiança. O iframe roda scripts do projeto e pode ser bloqueado pelas políticas do servidor. Também é possível importar um PNG ou JPEG.
+6. Em **Comparar**, alterne a opacidade ou use **Diferença**. Preto representa pixels iguais no tamanho exibido. Confira em 100% e observe avisos de redimensionamento. A referência é a renderização local do arquivo, sujeita à disponibilidade de fontes e assets. Compare também o comportamento responsivo e os estados do componente no projeto.
+
+### Skills e revisão
+
+O FigForge mantém verificações locais por repositório e Design System. Ao concluir uma execução real com seleção anexada, atividade de ferramentas ou escrita de arquivos e sem falhas de ferramentas reportadas, registra os sinais da auditoria da seleção. Sinais recorrentes reforçam verificações de mapeamentos, cores, tokens e layout em pedidos futuros. Isso mede recorrência e não certifica a qualidade do código.
+
+Em **Comparar**, registrar **Layout**, **Tipografia** ou **Cor** salva uma preferência de revisão imediata e prepara uma correção no chat. A aba **Skills** permite inspecionar a origem, desativar ou excluir cada regra. Regras excluídas podem ser aprendidas novamente. O histórico guarda contagens, preferências e datas na pasta de dados locais do aplicativo em `dev.figforge.studio/skills-v1`. As instruções vêm de um catálogo controlado. O histórico de skills não armazena código, prompts ou imagens.
+
+### Conexão e limites
+
+O padrão é `devin acp`. As configurações aceitam outro executável e argumentos compatíveis com ACP v1 via stdio. O simulador oferece modelos editáveis de exemplo e uma prévia HTML/TSX limitada a 128 camadas, com suporte parcial a imagens e efeitos. Não executa inferência nem alimenta o aprendizado automático.
+
+A ponte ao vivo só permite edição durante uma execução de design. Os callbacks ACP de escrita são bloqueados nesse modo. Em código, os callbacks ficam restritos ao repositório e o MCP permite apenas leitura. Essas restrições não isolam o processo do agente nem ferramentas externas que ele controla. Revise as permissões do CLI e do repositório. O parser funciona offline, mas um agente conectado pode enviar o contexto ao provedor.
+
 ## Arquitetura & Funcionalidades
 
 - **Parser Offline `.fig` & Clipboard Kiwi (`src-tauri/src/figma/`)**
@@ -19,9 +42,9 @@ Aplicativo desktop construído com **Tauri v2 (Rust + React 19 + TypeScript + Ta
   - Conecta em Storybooks existentes (`index.json`/`stories.json` + iframe) e oferece Workbench embutido escaneando `.tsx` + interfaces `*Props` para repositórios sem Storybook.
 - **Design Tokens (W3C DTCG) & Detector de Drift (`src-tauri/src/figma/tokens.rs`)**
   - Exporta **W3C DTCG JSON**, **CSS Custom Properties** e **Tailwind v4 `@theme`**, sinalizando cores hardcoded sem vínculo com tokens.
-- **Harness ACP v1 (`devin acp`) + Servidor MCP Embutido (`src-tauri/src/acp/`, `src-tauri/src/mcp_server/`)**
-  - Cliente Tokio assíncrono **JSON-RPC 2.0 sobre `stdio`** para `devin acp`, com streaming `session/update`, aprovações de `session/request_permission`, callbacks `fs/read_text_file` / `fs/write_text_file` isolados ao repositório alvo e servidor MCP embutido (`--mcp-server`) injetado em `session/new.mcpServers` (7 ferramentas, incluindo `get_active_design_system`).
-  - Inclui simulador ACP v1 real sobre `stdio` (`--acp-mock-agent`) para testes locais sem credenciais.
+- **ACP e servidor MCP próprio** (`src-tauri/src/acp/`, `src-tauri/src/mcp_server/`)
+  - O cliente conecta o servidor `figforge-design-studio` por `session/new.mcpServers`. A ponte ao vivo anuncia 24 ferramentas, incluindo `get_implementation_context` paginado, `get_image_asset`, `get_project_skills` e `compose_frame`. Sem ponte, o snapshot do desktop fornece 11 ferramentas de leitura.
+  - O cliente acompanha streaming, permissões, cancelamento e atividade da execução. A aba de eventos mostra metadados de transporte.
 
 ## Como executar
 
@@ -41,6 +64,12 @@ pnpm build
 
 # Suíte de testes unitários Rust
 pnpm test:rust
+
+# Inclui os testes que precisam de acesso ao loopback local
+cargo test --manifest-path src-tauri/Cargo.toml --lib -- --include-ignored
+
+# Testes da conversa e do preview (Node.js 22.6+)
+pnpm test:agent
 
 # Build desktop nativo
 pnpm tauri:build
