@@ -1,7 +1,9 @@
 //! Scene Graph & Transaction Engine (Engine 1 + Engine 2 of the 3-Level Evolutionary Architecture).
 
+pub mod components;
 pub mod history;
 pub mod layout;
+pub mod modes;
 pub mod ops;
 
 use crate::editor::history::{EditorHistoryStore, HistoryStatus};
@@ -122,6 +124,10 @@ pub fn create_blank_document(
         clips_content: true,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
+        rotation: 0.0,
+        blend_mode: "NORMAL".into(),
+        is_mask: false,
+        constraints: None,
         x: 0.0,
         y: 0.0,
         width: frame_w,
@@ -140,6 +146,9 @@ pub fn create_blank_document(
             }),
             image_hash: None,
             bound_variable: None,
+            gradient_stops: vec![],
+            gradient_transform: None,
+            image_scale_mode: None,
         }],
         strokes: vec![],
         stroke_weight: 0.0,
@@ -150,6 +159,10 @@ pub fn create_blank_document(
         is_component_set: false,
         instance_ref: None,
         bound_variables: HashMap::new(),
+        vector_paths: vec![],
+        vector_network: None,
+        active_mode_id: None,
+        variant_properties: HashMap::new(),
         children: vec![],
     };
 
@@ -163,6 +176,10 @@ pub fn create_blank_document(
         clips_content: false,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
+        rotation: 0.0,
+        blend_mode: "NORMAL".into(),
+        is_mask: false,
+        constraints: None,
         x: 0.0,
         y: 0.0,
         width: 0.0,
@@ -179,6 +196,10 @@ pub fn create_blank_document(
         is_component_set: false,
         instance_ref: None,
         bound_variables: HashMap::new(),
+        vector_paths: vec![],
+        vector_network: None,
+        active_mode_id: None,
+        variant_properties: HashMap::new(),
         children: vec![starter_frame],
     };
 
@@ -197,6 +218,7 @@ pub fn create_blank_document(
         pages: vec![page],
         components: vec![],
         variables: vec![],
+        variable_collections: vec![],
         images: HashMap::new(),
         thumbnail_data_uri: None,
     }
@@ -436,5 +458,142 @@ mod tests {
         // Verify internal Label text inside the button STILL stayed centered by button's own Auto Layout!
         assert_eq!(moved_btn.children.len(), 1);
         assert!(moved_btn.children[0].y > 0.0);
+    }
+
+    #[test]
+    fn test_component_set_variants_overrides_reconciliation_and_modes() {
+        use crate::editor::components::{
+            instantiate_symbol_in_doc, list_component_sets, reconcile_instances_for_mutated_symbols,
+            switch_instance_variant,
+        };
+        use crate::editor::modes::apply_variable_mode_to_node;
+
+        let mut doc = create_blank_document("DS".into(), DocumentRole::Screen, Some("desktop"));
+        let doc_id = doc.id.clone();
+        let mut history = EditorHistoryStore::default();
+        let root_id = doc.pages[0].children[0].id.clone();
+
+        // 1. Insert a DS button & turn it into a Component Set (Primary + Secondary variants)
+        let r1 = execute_transaction(
+            &mut doc,
+            &mut history,
+            &TransactionRequest {
+                doc_id: doc_id.clone(),
+                label: "Insert Button".into(),
+                source: "user".into(),
+                coalesce_key: None,
+                ops: vec![EditorOp::InsertDsComponent {
+                    parent_id: root_id.clone(),
+                    component_name: "Button".into(),
+                    figma_name: "ActionButton".into(),
+                    component_key: None,
+                    x: 40.0,
+                    y: 40.0,
+                    width: Some(160.0),
+                    height: Some(42.0),
+                    primary_hex: Some("#6366F1".into()),
+                    label_text: Some("Salvar".into()),
+                    token_name: Some("color/brand/primary".into()),
+                }],
+            },
+        )
+        .unwrap();
+        let base_btn_id = r1.outcome.created_node_ids[0].clone();
+
+        let r2 = execute_transaction(
+            &mut doc,
+            &mut history,
+            &TransactionRequest {
+                doc_id: doc_id.clone(),
+                label: "Create Component Set".into(),
+                source: "user".into(),
+                coalesce_key: None,
+                ops: vec![EditorOp::CreateComponentSet {
+                    node_id: base_btn_id,
+                    name: Some("ActionButton".into()),
+                }],
+            },
+        )
+        .unwrap();
+        let set_id = r2.outcome.created_node_ids[0].clone();
+
+        let sets = list_component_sets(&[doc.clone()]);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].variants.len(), 2);
+
+        // 2. Instantiate Primary variant & edit its text override to "Pagar Pix"
+        let set_node = find_node(&doc, &set_id).unwrap().clone();
+        let inst_id = instantiate_symbol_in_doc(&mut doc, &root_id, &set_node, &doc_id, 40.0, 180.0).unwrap();
+        let label_id = find_node(&doc, &inst_id).unwrap().children[0].id.clone();
+        execute_transaction(
+            &mut doc,
+            &mut history,
+            &TransactionRequest {
+                doc_id: doc_id.clone(),
+                label: "Override label".into(),
+                source: "user".into(),
+                coalesce_key: None,
+                ops: vec![EditorOp::UpdateNode {
+                    node_id: label_id,
+                    patch: NodePatch {
+                        text: Some(crate::editor::ops::TextPatch {
+                            characters: Some("Pagar Pix".into()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                }],
+            },
+        )
+        .unwrap();
+
+        // 3. Switch instance to variant=Secondary -> override "Pagar Pix" MUST be preserved!
+        let mut docs = vec![doc];
+        switch_instance_variant(
+            &mut docs,
+            0,
+            &inst_id,
+            &HashMap::from([("variant".into(), "Secondary".into())]),
+        )
+        .unwrap();
+        let swapped = find_node(&docs[0], &inst_id).unwrap();
+        assert_eq!(
+            swapped.variant_properties.get("variant").map(|s| s.as_str()),
+            Some("Secondary")
+        );
+        assert_eq!(
+            swapped.children[0].text.as_ref().unwrap().characters,
+            "Pagar Pix"
+        );
+
+        // 4. Edit Master Secondary cornerRadius -> reconcile propagates live to instance!
+        let sec_sym_id = sets[0].variants[1].symbol_id.clone();
+        execute_transaction(
+            &mut docs[0],
+            &mut history,
+            &TransactionRequest {
+                doc_id: doc_id.clone(),
+                label: "Update Master Radius".into(),
+                source: "user".into(),
+                coalesce_key: None,
+                ops: vec![EditorOp::UpdateNode {
+                    node_id: sec_sym_id.clone(),
+                    patch: NodePatch {
+                        corner_radius: Some(24.0),
+                        ..Default::default()
+                    },
+                }],
+            },
+        )
+        .unwrap();
+        reconcile_instances_for_mutated_symbols(&mut docs, &[sec_sym_id]);
+        assert!((find_node(&docs[0], &inst_id).unwrap().corner_radius - 24.0).abs() < 0.01);
+
+        // 5. Switch Root Frame to "banco-laranja" Mode -> Primary variant fill resolves to #EC7000!
+        let docs_ro = docs.clone();
+        apply_variable_mode_to_node(&docs_ro, &mut docs[0], &root_id, "banco-laranja").unwrap();
+        let primary_sym = find_node(&docs[0], &sets[0].variants[0].symbol_id).unwrap();
+        let hex = primary_sym.fills[0].color.as_ref().unwrap().to_hex();
+        assert_eq!(hex, "#EC7000");
     }
 }

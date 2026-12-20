@@ -15,10 +15,12 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { StorybookView } from "./components/StorybookView";
 import { TokensView } from "./components/TokensView";
 import { TopBar } from "./components/TopBar";
+import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import {
   api,
   isTauriRuntime,
   pickDirectoryDialog,
+  pickExportAssetDialog,
   pickFigFileDialog,
   pickSaveFigDialog,
 } from "./lib/tauri";
@@ -553,17 +555,127 @@ export default function App() {
         targetPath = await pickSaveFigDialog(currDoc.name);
         if (!targetPath) return;
       }
-      const res = await api.saveFigFile(selectedDocId, targetPath);
+      // Generate a real 400x240 rendered thumbnail.png to embed inside the .fig archive!
+      let thumbB64: string | null = null;
+      const thumbFrame = currDoc.pages.flatMap((p) => p.children)[0];
+      if (thumbFrame) {
+        try {
+          const rendered = await renderNodeToDataUrl(
+            thumbFrame,
+            currDoc.images,
+            1,
+            "image/png",
+            { width: 400, height: 240 }
+          );
+          thumbB64 = rendered.base64;
+        } catch {
+          thumbB64 = null;
+        }
+      }
+      const res = await api.saveFigFile(selectedDocId, targetPath, thumbB64);
       setWorkspace(res.workspace);
       notify(
         `Salvo em ${res.result.path} (${(res.result.bytesWritten / 1024).toFixed(1)} KB${
-          res.result.roundtripPreserved ? " · Round-Trip Kiwi" : ""
+          res.result.roundtripPreserved ? " · Round-Trip Kiwi + thumbnail.png" : " · thumbnail.png"
         })`
       );
     } catch (err) {
       notify(`Erro ao salvar .fig: ${String(err)}`);
     }
   }, [selectedDocId, workspace?.documents, notify]);
+
+  const handleExportAsset = useCallback(
+    async (node: FigNode, format: "png" | "svg" | "pdf", scale = 2) => {
+      const currDoc = workspace?.documents.find((d) => d.id === selectedDocId);
+      try {
+        const dest = await pickExportAssetDialog(node.name, format);
+        if (!dest) return;
+        let payload = "";
+        let pixelWidth = Math.max(Math.round(node.width * scale), 1);
+        let pixelHeight = Math.max(Math.round(node.height * scale), 1);
+
+        if (format === "svg") {
+          payload = exportNodeToSvg(node, currDoc?.images);
+        } else if (format === "png") {
+          const r = await renderNodeToDataUrl(node, currDoc?.images, scale, "image/png");
+          payload = r.base64;
+          pixelWidth = r.pixelWidth;
+          pixelHeight = r.pixelHeight;
+        } else {
+          const r = await renderNodeToDataUrl(node, currDoc?.images, scale, "image/jpeg");
+          payload = r.base64;
+          pixelWidth = r.pixelWidth;
+          pixelHeight = r.pixelHeight;
+        }
+
+        const res = await api.exportAssetFile({
+          path: dest,
+          format,
+          payload,
+          widthPt: Math.max(node.width, 16),
+          heightPt: Math.max(node.height, 16),
+          pixelWidth,
+          pixelHeight,
+        });
+        notify(
+          `Exportado ${res.format.toUpperCase()} em ${res.path} (${(res.bytesWritten / 1024).toFixed(1)} KB)`
+        );
+      } catch (err) {
+        notify(`Erro ao exportar ${format.toUpperCase()}: ${String(err)}`);
+      }
+    },
+    [selectedDocId, workspace?.documents, notify]
+  );
+
+  const handleSwitchVariant = useCallback(
+    async (nodeId: string, variantProps: Record<string, string>) => {
+      if (!selectedDocId) return;
+      try {
+        const snap = await api.switchVariant(selectedDocId, nodeId, variantProps);
+        setWorkspace(snap);
+        notify("Variante trocada (overrides preservados).");
+      } catch (err) {
+        notify(`Erro ao trocar variante: ${String(err)}`);
+      }
+    },
+    [selectedDocId, notify]
+  );
+
+  const handleApplyVariableMode = useCallback(
+    async (nodeId: string, modeId: string) => {
+      if (!selectedDocId) return;
+      try {
+        const snap = await api.applyVariableMode(selectedDocId, nodeId, modeId);
+        setWorkspace(snap);
+        await refreshTokens();
+        notify(`Variable Mode alterado para "${modeId}".`);
+      } catch (err) {
+        notify(`Erro ao aplicar Variable Mode: ${String(err)}`);
+      }
+    },
+    [selectedDocId, refreshTokens, notify]
+  );
+
+  const handleInstantiateComponent = useCallback(
+    async (symbolDocId: string, symbolNodeId: string) => {
+      if (!selectedDocId || !selectedFrameId) return;
+      try {
+        const snap = await api.instantiateComponent(
+          selectedDocId,
+          selectedFrameId,
+          symbolDocId,
+          symbolNodeId,
+          48,
+          48
+        );
+        setWorkspace(snap);
+        notify("Instância do componente criada no Canvas!");
+      } catch (err) {
+        notify(`Erro ao instanciar componente: ${String(err)}`);
+      }
+    },
+    [selectedDocId, selectedFrameId, notify]
+  );
 
   const handleCopyAsFigma = useCallback(
     async (nodeId: string) => {
@@ -764,6 +876,7 @@ export default function App() {
               hoveredNodeId={hoveredNodeId}
               codeConnect={workspace.codeConnect}
               activeDesignSystem={activeDesignSystem}
+              availableModes={workspace.availableModes ?? []}
               frameIr={frameIr}
               historyStatus={selectedDocId ? workspace.history?.[selectedDocId] ?? null : null}
               onSelectNode={(nid) => setSelectedNodeId(nid)}
@@ -774,6 +887,8 @@ export default function App() {
               onSaveFig={() => void handleSaveFig()}
               onCopyAsFigma={(nid) => void handleCopyAsFigma(nid)}
               onCreateNewDocument={() => void handleCreateNewDocument("desktop")}
+              onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
+              onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
             <InspectorPanel
               activeDesignSystem={activeDesignSystem}
@@ -785,6 +900,8 @@ export default function App() {
                 !!findParentInTree(rootFrame, selectedNode.id)?.autoLayout
               }
               tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
+              componentSets={workspace.componentSets ?? []}
+              availableModes={workspace.availableModes ?? []}
               frameIr={frameIr}
               codeConnect={workspace.codeConnect}
               onSelectNode={(nid) => setSelectedNodeId(nid)}
@@ -796,6 +913,12 @@ export default function App() {
                 setActiveTab("code-connect");
               }}
               onDispatchOps={handleDispatchOps}
+              onSwitchVariant={(nid, props) => void handleSwitchVariant(nid, props)}
+              onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
+              onInstantiateComponent={(sdoc, snode) =>
+                void handleInstantiateComponent(sdoc, snode)
+              }
+              onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
           </>
         )}

@@ -48,6 +48,17 @@ pub fn serialize_document_to_fig_bytes(
     mutated_ids: &HashSet<String>,
     deleted_ids: &HashSet<String>,
 ) -> AppResult<Vec<u8>> {
+    serialize_document_to_fig_bytes_with_thumbnail(doc, archive, mutated_ids, deleted_ids, None)
+}
+
+/// Serialize `doc` to binary `.fig` ZIP bytes, optionally embedding a fresh rendered `thumbnail.png`.
+pub fn serialize_document_to_fig_bytes_with_thumbnail(
+    doc: &ParsedFigDocument,
+    archive: Option<&RawFigArchive>,
+    mutated_ids: &HashSet<String>,
+    deleted_ids: &HashSet<String>,
+    thumbnail_png_bytes: Option<&[u8]>,
+) -> AppResult<Vec<u8>> {
     // Flatten current document scene tree into GUID -> (FigNode, parent_guid, fractional_pos)
     let mut flat_nodes: Vec<(&FigNode, Option<String>, String)> = Vec::new();
     let doc_root_id = "0:0".to_string();
@@ -168,10 +179,10 @@ pub fn serialize_document_to_fig_bytes(
     };
 
     let canvas_fig = encode_kiwi_canvas_payload(&schema, &root_name, &magic, version, &message_val)?;
-    package_zip_archive(&doc.name, &canvas_fig, &extra_files)
+    package_zip_archive(&doc.name, &canvas_fig, &extra_files, thumbnail_png_bytes)
 }
 
-/// Write serialized `.fig` bytes to disk and return metadata.
+/// Write serialized `.fig` bytes to disk (with optional freshly rendered `thumbnail.png`) and return metadata.
 pub fn save_document_to_fig_file(
     doc: &ParsedFigDocument,
     path: &Path,
@@ -179,7 +190,27 @@ pub fn save_document_to_fig_file(
     mutated_ids: &HashSet<String>,
     deleted_ids: &HashSet<String>,
 ) -> AppResult<SaveFigResult> {
-    let bytes = serialize_document_to_fig_bytes(doc, archive, mutated_ids, deleted_ids)?;
+    save_document_to_fig_file_with_thumbnail(doc, path, archive, mutated_ids, deleted_ids, None)
+}
+
+pub fn save_document_to_fig_file_with_thumbnail(
+    doc: &ParsedFigDocument,
+    path: &Path,
+    archive: Option<&RawFigArchive>,
+    mutated_ids: &HashSet<String>,
+    deleted_ids: &HashSet<String>,
+    thumbnail_png_base64: Option<&str>,
+) -> AppResult<SaveFigResult> {
+    let thumb_bytes = thumbnail_png_base64
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok());
+    let bytes = serialize_document_to_fig_bytes_with_thumbnail(
+        doc,
+        archive,
+        mutated_ids,
+        deleted_ids,
+        thumb_bytes.as_deref(),
+    )?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
@@ -334,6 +365,7 @@ fn package_zip_archive(
     doc_name: &str,
     canvas_fig: &[u8],
     extra_files: &[(String, Vec<u8>)],
+    thumbnail_png_bytes: Option<&[u8]>,
 ) -> AppResult<Vec<u8>> {
     let mut zip_buf = Cursor::new(Vec::new());
     {
@@ -344,8 +376,9 @@ fn package_zip_archive(
         zip.write_all(canvas_fig)?;
 
         let mut wrote_meta = false;
+        let has_fresh_thumb = thumbnail_png_bytes.is_some();
         for (name, data) in extra_files {
-            if name == "canvas.fig" {
+            if name == "canvas.fig" || (has_fresh_thumb && name == "thumbnail.png") {
                 continue;
             }
             if name == "meta.json" {
@@ -353,6 +386,11 @@ fn package_zip_archive(
             }
             zip.start_file(name, opts)?;
             zip.write_all(data)?;
+        }
+
+        if let Some(thumb) = thumbnail_png_bytes {
+            zip.start_file("thumbnail.png", opts)?;
+            zip.write_all(thumb)?;
         }
 
         if !wrote_meta {
@@ -470,20 +508,15 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     obj.insert("opacity".into(), json!(node.opacity));
     obj.insert("size".into(), json!({ "x": node.width, "y": node.height }));
 
-    // Preserve existing rotation/skew in transform matrix, patching only m02/m12 translation
-    let mut tf = obj
-        .get("transform")
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_else(|| {
-            let mut m = Map::new();
-            m.insert("m00".into(), json!(1.0));
-            m.insert("m01".into(), json!(0.0));
-            m.insert("m10".into(), json!(0.0));
-            m.insert("m11".into(), json!(1.0));
-            m
-        });
+    // Write 2D affine transform (rotation + translation)
+    let rad = node.rotation.to_radians();
+    let (cos_r, sin_r) = (rad.cos(), rad.sin());
+    let mut tf = Map::new();
+    tf.insert("m00".into(), json!(cos_r));
+    tf.insert("m01".into(), json!(-sin_r));
     tf.insert("m02".into(), json!(node.x));
+    tf.insert("m10".into(), json!(sin_r));
+    tf.insert("m11".into(), json!(cos_r));
     tf.insert("m12".into(), json!(node.y));
     obj.insert("transform".into(), Value::Object(tf));
 
@@ -640,6 +673,19 @@ fn paints_to_kiwi(paints: &[Paint], schema: &KiwiSchema) -> Value {
             obj.insert("opacity".into(), json!(p.opacity));
             if let Some(ref c) = p.color {
                 obj.insert("color".into(), json!({ "r": c.r, "g": c.g, "b": c.b, "a": c.a }));
+            }
+            if !p.gradient_stops.is_empty() && schema_message_has_field(schema, "Paint", "stops") {
+                let stops: Vec<Value> = p
+                    .gradient_stops
+                    .iter()
+                    .map(|s| {
+                        json!({
+                            "position": s.position,
+                            "color": { "r": s.color.r, "g": s.color.g, "b": s.color.b, "a": s.color.a }
+                        })
+                    })
+                    .collect();
+                obj.insert("stops".into(), Value::Array(stops));
             }
             if let Some(ref bv) = p.bound_variable {
                 if schema_message_has_field(schema, "Paint", "boundVariable") {

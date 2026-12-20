@@ -5,6 +5,8 @@ import {
   Circle,
   ClipboardCopy,
   Component,
+  Cpu,
+  Download,
   Eye,
   Frame,
   Hand,
@@ -19,11 +21,17 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  SunMoon,
   Type,
   Undo2,
 } from "lucide-react";
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
-import type { OptimisticRect } from "../canvas/renderer";
+import { SkiaCanvasRenderer } from "../canvas/SkiaCanvasRenderer";
+import type {
+  CanvasRendererBackend,
+  CanvasRenderStats,
+  OptimisticRect,
+} from "../canvas/renderer";
 import { computeMoveSmartGuides, type SmartGuideLine } from "../canvas/smartGuides";
 import {
   buildFrameGeometryIndex,
@@ -39,6 +47,7 @@ import type {
   EditorOp,
   FigNode,
   HistoryStatus,
+  VariableMode,
 } from "../types";
 
 export type CanvasTool =
@@ -72,6 +81,7 @@ interface CanvasViewportProps {
   hoveredNodeId: string | null;
   codeConnect: CodeConnectRegistry;
   activeDesignSystem: DesignSystemProfile | null;
+  availableModes: VariableMode[];
   frameIr: DesignIRDocument | null;
   historyStatus: HistoryStatus | null;
   onSelectNode: (nodeId: string) => void;
@@ -86,6 +96,8 @@ interface CanvasViewportProps {
   onSaveFig: () => void;
   onCopyAsFigma: (nodeId: string) => void;
   onCreateNewDocument: () => void;
+  onApplyVariableMode: (nodeId: string, modeId: string) => void;
+  onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
 
 const RULER_SIZE = 20;
@@ -127,6 +139,7 @@ export function CanvasViewport({
   hoveredNodeId,
   codeConnect,
   activeDesignSystem,
+  availableModes,
   frameIr,
   historyStatus,
   onSelectNode,
@@ -137,12 +150,18 @@ export function CanvasViewport({
   onSaveFig,
   onCopyAsFigma,
   onCreateNewDocument,
+  onApplyVariableMode,
+  onExportAsset,
 }: CanvasViewportProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 900, height: 640 });
   const [zoom, setZoom] = useState(0.8);
   const [pan, setPan] = useState({ x: 80, y: 64 });
   const [tool, setTool] = useState<CanvasTool>("select");
+  const [rendererBackend, setRendererBackend] = useState<CanvasRendererBackend>("skia");
+  const [renderStats, setRenderStats] = useState<CanvasRenderStats | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [spacePressed, setSpacePressed] = useState(false);
   const [altPressed, setAltPressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
@@ -721,6 +740,8 @@ export function CanvasViewport({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     setZoomMenuOpen(false);
+    setExportMenuOpen(false);
+    setModeMenuOpen(false);
     if (editingTextNodeId) {
       void commitInlineTextEdit();
     }
@@ -1407,6 +1428,126 @@ export function CanvasViewport({
             </button>
           </div>
 
+          {/* Engine Switcher (Level 2 Skia WebGL2 + R-Tree vs Level 1 DOM/SVG) */}
+          <button
+            type="button"
+            onClick={() =>
+              setRendererBackend((b) => (b === "skia" ? "dom" : "skia"))
+            }
+            title={
+              rendererBackend === "skia" && renderStats
+                ? `Engine: ${renderStats.engine} · ${renderStats.visibleNodes}/${renderStats.totalNodes} nós visíveis (${renderStats.frameMs}ms) — clique para alternar para DOM/SVG`
+                : "Alternar engine de renderização (Skia WebGL2 / DOM SVG)"
+            }
+            className={`flex min-h-6 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
+              rendererBackend === "skia"
+                ? "border-violet-500/50 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
+                : "border-[var(--ff-border)] bg-[#0f121b] text-slate-300 hover:border-slate-500"
+            }`}
+          >
+            <Cpu className="h-3 w-3" aria-hidden="true" />
+            <span>{rendererBackend === "skia" ? "Skia" : "DOM"}</span>
+          </button>
+
+          {/* Live Variable Mode Switcher (M6) */}
+          {availableModes.length > 0 && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setModeMenuOpen((v) => !v);
+                  setExportMenuOpen(false);
+                  setZoomMenuOpen(false);
+                }}
+                aria-expanded={modeMenuOpen}
+                title="Alternar Variable Mode ao vivo (Dark / Light / Banco Laranja / White-Label)"
+                className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[11px] text-slate-200 hover:border-indigo-500/60"
+              >
+                <SunMoon className="h-3 w-3 text-amber-300" aria-hidden="true" />
+                <span className="hidden max-w-24 truncate xl:inline">
+                  {availableModes.find((m) => m.modeId === rootFrame.activeModeId)?.name ??
+                    "Mode"}
+                </span>
+              </button>
+              {modeMenuOpen && (
+                <div className="absolute right-0 top-8 z-40 w-44 rounded-xl border border-[var(--ff-border)] bg-[#181c28] p-1 text-xs shadow-2xl">
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Variable Modes
+                  </div>
+                  {availableModes.map((m) => {
+                    const active = (rootFrame.activeModeId ?? "dark") === m.modeId;
+                    return (
+                      <button
+                        key={m.modeId}
+                        type="button"
+                        onClick={() => {
+                          onApplyVariableMode(rootFrame.id, m.modeId);
+                          setModeMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] ${
+                          active
+                            ? "bg-indigo-600 text-white"
+                            : "text-slate-200 hover:bg-slate-700"
+                        }`}
+                      >
+                        <span>{m.name}</span>
+                        {active && <span className="font-mono text-[10px]">✓</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Export PNG / SVG / PDF Dropdown (M5) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setExportMenuOpen((v) => !v);
+                setModeMenuOpen(false);
+                setZoomMenuOpen(false);
+              }}
+              aria-expanded={exportMenuOpen}
+              title="Exportar seleção ou frame como PNG, SVG ou PDF"
+              className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[11px] text-slate-300 hover:border-sky-500/60 hover:text-white"
+            >
+              <Download className="h-3 w-3 text-sky-400" aria-hidden="true" />
+              <span className="hidden xl:inline">Exportar</span>
+            </button>
+            {exportMenuOpen && (
+              <div className="absolute right-0 top-8 z-40 w-44 rounded-xl border border-[var(--ff-border)] bg-[#181c28] p-1 text-xs shadow-2xl">
+                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  Exportar {selectedBounds ? selectedBounds.node.name.slice(0, 14) : "Frame"}
+                </div>
+                {(
+                  [
+                    ["PNG @1x", "png", 1],
+                    ["PNG @2x (Retina)", "png", 2],
+                    ["PNG @3x", "png", 3],
+                    ["SVG Limpo", "svg", 1],
+                    ["PDF 1.4", "pdf", 2],
+                  ] as const
+                ).map(([label, fmt, scale]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => {
+                      const target = selectedBounds?.node ?? rootFrame;
+                      onExportAsset(target, fmt, scale);
+                      setExportMenuOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-slate-200 hover:bg-[#0D99FF] hover:text-white"
+                  >
+                    <span>{label}</span>
+                    <span className="font-mono text-[9px] uppercase opacity-70">{fmt}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           {selectedNodeId && docId && (
             <button
               type="button"
@@ -1638,15 +1779,29 @@ export function CanvasViewport({
             showGrid ? "ff-canvas-grid" : "bg-[#111319]"
           } ${cursorClass} ${isDragOverAsset ? "ring-2 ring-inset ring-indigo-500/80" : ""}`}
         >
-          {/* Pluggable Scene Painting Surface (Level 1: DOM/SVG -> Level 2: Skia/CanvasKit) */}
-          <DomSvgRenderer
-            rootFrame={rootFrame}
-            images={docImages}
-            pan={pan}
-            zoom={zoom}
-            optimisticRect={optimisticRect}
-            editingTextNodeId={editingTextNodeId}
-          />
+          {/* Pluggable Scene Painting Surface (Level 2: Skia WebGL2 + R-Tree | Level 1: DOM/SVG) */}
+          {rendererBackend === "skia" ? (
+            <SkiaCanvasRenderer
+              rootFrame={rootFrame}
+              images={docImages}
+              pan={pan}
+              zoom={zoom}
+              viewportWidth={viewportW}
+              viewportHeight={viewportH}
+              optimisticRect={optimisticRect}
+              editingTextNodeId={editingTextNodeId}
+              onRenderStats={setRenderStats}
+            />
+          ) : (
+            <DomSvgRenderer
+              rootFrame={rootFrame}
+              images={docImages}
+              pan={pan}
+              zoom={zoom}
+              optimisticRect={optimisticRect}
+              editingTextNodeId={editingTextNodeId}
+            />
+          )}
 
           {/* Crisp Screen-Space Interaction Overlay */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden">

@@ -10,6 +10,7 @@ import type {
   DesignIRDocument,
   DocumentRole,
   EditorDispatchResult,
+  ExportAssetResult,
   FigmaClipboardExport,
   ImportRegistryResponse,
   SaveFigResponse,
@@ -49,6 +50,23 @@ export async function pickSaveFigDialog(defaultName = "Untitled.fig"): Promise<s
   return typeof selected === "string" ? selected : null;
 }
 
+export async function pickExportAssetDialog(
+  defaultName: string,
+  format: "png" | "svg" | "pdf"
+): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const ext = format.toLowerCase();
+  const clean = defaultName.replace(/[^a-zA-Z0-9_-]/g, "_") || "export";
+  const selected = await save({
+    title: `Exportar ${ext.toUpperCase()}`,
+    defaultPath: `${clean}.${ext}`,
+    filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
 export async function pickDirectoryDialog(title = "Selecionar repositório alvo"): Promise<string | null> {
   if (!isTauriRuntime()) {
     return null;
@@ -74,12 +92,45 @@ export const api = {
     invoke<WorkspaceSnapshot>("create_new_document", { name, role, preset }),
   dispatchEditorOps: (req: TransactionRequest) =>
     invoke<EditorDispatchResult>("dispatch_editor_ops", { req }),
+  instantiateComponent: (
+    targetDocId: string,
+    parentId: string,
+    symbolDocId: string,
+    symbolNodeId: string,
+    x: number,
+    y: number
+  ) =>
+    invoke<WorkspaceSnapshot>("instantiate_component", {
+      targetDocId,
+      parentId,
+      symbolDocId,
+      symbolNodeId,
+      x,
+      y,
+    }),
+  switchVariant: (docId: string, nodeId: string, variantProps: Record<string, string>) =>
+    invoke<WorkspaceSnapshot>("switch_variant", { docId, nodeId, variantProps }),
+  applyVariableMode: (docId: string, nodeId: string, modeId: string) =>
+    invoke<WorkspaceSnapshot>("apply_variable_mode", { docId, nodeId, modeId }),
+  exportAssetFile: (params: {
+    path: string;
+    format: "png" | "svg" | "pdf";
+    payload: string;
+    widthPt: number;
+    heightPt: number;
+    pixelWidth: number;
+    pixelHeight: number;
+  }) => invoke<ExportAssetResult>("export_asset_file", params),
   undoDocumentEdit: (docId: string) =>
     invoke<WorkspaceSnapshot>("undo_document_edit", { docId }),
   redoDocumentEdit: (docId: string) =>
     invoke<WorkspaceSnapshot>("redo_document_edit", { docId }),
-  saveFigFile: (docId: string, path?: string | null) =>
-    invoke<SaveFigResponse>("save_fig_file", { docId, path: path ?? null }),
+  saveFigFile: (docId: string, path?: string | null, thumbnailPngBase64?: string | null) =>
+    invoke<SaveFigResponse>("save_fig_file", {
+      docId,
+      path: path ?? null,
+      thumbnailPngBase64: thumbnailPngBase64 ?? null,
+    }),
   exportFigmaClipboard: (docId: string, nodeIds: string[]) =>
     invoke<FigmaClipboardExport>("export_figma_clipboard", { docId, nodeIds }),
   getFrameIr: (docId: string, nodeId: string) =>

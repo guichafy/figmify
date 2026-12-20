@@ -1,0 +1,289 @@
+//! Multi-format native asset exporter (PNG, SVG, PDF 1.4) and pure-Rust SVG preview generator
+//! for Devin MCP `render_frame_svg`.
+
+use crate::error::{AppError, AppResult};
+use crate::figma::parser::FigNode;
+use base64::Engine;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportAssetResult {
+    pub path: String,
+    pub format: String,
+    pub bytes_written: usize,
+}
+
+/// Save an exported asset (`svg`, `png`, or `pdf`) to disk.
+/// - `svg`: `payload` is UTF-8 SVG text.
+/// - `png`: `payload` is base64 PNG bytes.
+/// - `pdf`: `payload` is base64 JPEG bytes embedded at exact `(width_pt, height_pt)` into a valid PDF 1.4!
+pub fn save_exported_asset(
+    path: &Path,
+    format: &str,
+    payload: &str,
+    width_pt: f64,
+    height_pt: f64,
+    pixel_width: u32,
+    pixel_height: u32,
+) -> AppResult<ExportAssetResult> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let bytes: Vec<u8> = match format.to_lowercase().as_str() {
+        "svg" => payload.as_bytes().to_vec(),
+        "png" => base64::engine::general_purpose::STANDARD
+            .decode(payload.trim())
+            .map_err(|e| AppError::InvalidInput(format!("Invalid PNG base64: {}", e)))?,
+        "pdf" => {
+            let jpeg_bytes = base64::engine::general_purpose::STANDARD
+                .decode(payload.trim())
+                .map_err(|e| AppError::InvalidInput(format!("Invalid JPEG base64 for PDF: {}", e)))?;
+            build_single_page_jpeg_pdf(
+                &jpeg_bytes,
+                width_pt.max(16.0),
+                height_pt.max(16.0),
+                pixel_width.max(1),
+                pixel_height.max(1),
+            )
+        }
+        other => {
+            return Err(AppError::InvalidInput(format!(
+                "Unsupported export format '{}'",
+                other
+            )));
+        }
+    };
+
+    std::fs::write(path, &bytes)?;
+    Ok(ExportAssetResult {
+        path: path.to_string_lossy().into_owned(),
+        format: format.to_lowercase(),
+        bytes_written: bytes.len(),
+    })
+}
+
+/// Build a valid, spec-compliant PDF 1.4 file embedding a HiDPI JPEG image stream (`DCTDecode`)
+/// at the exact Figma frame artboard dimensions (`width_pt × height_pt`).
+pub fn build_single_page_jpeg_pdf(
+    jpeg: &[u8],
+    width_pt: f64,
+    height_pt: f64,
+    pixel_width: u32,
+    pixel_height: u32,
+) -> Vec<u8> {
+    let mut pdf: Vec<u8> = Vec::with_capacity(jpeg.len() + 1024);
+    let mut offsets: Vec<usize> = vec![0]; // index 0 = free object 0
+
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    // 1: Catalog
+    offsets.push(pdf.len());
+    pdf.extend_from_slice(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+
+    // 2: Pages
+    offsets.push(pdf.len());
+    pdf.extend_from_slice(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+
+    // 3: Page
+    offsets.push(pdf.len());
+    pdf.extend_from_slice(
+        format!(
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+            width_pt, height_pt
+        )
+        .as_bytes(),
+    );
+
+    // 4: Image XObject (DCTDecode JPEG)
+    offsets.push(pdf.len());
+    pdf.extend_from_slice(
+        format!(
+            "4 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+            pixel_width,
+            pixel_height,
+            jpeg.len()
+        )
+        .as_bytes(),
+    );
+    pdf.extend_from_slice(jpeg);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n");
+
+    // 5: Page Content Stream drawing the image across the full MediaBox
+    let content_stream = format!("q {:.2} 0 0 {:.2} 0 0 cm /Im0 Do Q\n", width_pt, height_pt);
+    offsets.push(pdf.len());
+    pdf.extend_from_slice(
+        format!(
+            "5 0 obj\n<< /Length {} >>\nstream\n{}endstream\nendobj\n",
+            content_stream.len(),
+            content_stream
+        )
+        .as_bytes(),
+    );
+
+    // Cross-reference table
+    let xref_offset = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+    for off in offsets.iter().skip(1) {
+        pdf.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
+    }
+
+    pdf.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            offsets.len(),
+            xref_offset
+        )
+        .as_bytes(),
+    );
+    pdf
+}
+
+/// Pure-Rust SVG serializer for headless Devin MCP `render_frame_svg` visual inspection.
+pub fn render_node_to_svg_rust(root: &FigNode) -> String {
+    let mut defs: Vec<String> = Vec::new();
+    let mut seq = 1usize;
+
+    fn esc(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+
+    fn walk(node: &FigNode, is_root: bool, defs: &mut Vec<String>, seq: &mut usize) -> String {
+        if !node.visible {
+            return String::new();
+        }
+        let x = if is_root { 0.0 } else { node.x };
+        let y = if is_root { 0.0 } else { node.y };
+        let w = node.width.max(1.0);
+        let h = node.height.max(1.0);
+
+        let mut tf = Vec::new();
+        if x.abs() > 0.01 || y.abs() > 0.01 {
+            tf.push(format!("translate({:.1} {:.1})", x, y));
+        }
+        if node.rotation.abs() > 0.01 {
+            tf.push(format!("rotate({:.1} {:.1} {:.1})", node.rotation, w / 2.0, h / 2.0));
+        }
+        let tf_attr = if tf.is_empty() {
+            String::new()
+        } else {
+            format!(" transform=\"{}\"", tf.join(" "))
+        };
+
+        let fill_hex = node
+            .fills
+            .iter()
+            .find(|p| p.visible && p.paint_type == "SOLID" && p.color.is_some())
+            .and_then(|p| p.color.as_ref().map(|c| c.to_css()))
+            .unwrap_or_else(|| "none".into());
+        let stroke_hex = node
+            .strokes
+            .iter()
+            .find(|p| p.visible && p.color.is_some())
+            .and_then(|p| p.color.as_ref().map(|c| c.to_css()));
+        let stroke_attr = match stroke_hex {
+            Some(c) if node.stroke_weight > 0.0 => {
+                format!(" stroke=\"{}\" stroke-width=\"{:.1}\"", c, node.stroke_weight.max(1.0))
+            }
+            _ => String::new(),
+        };
+
+        let mut body = String::new();
+        if node.node_type == "VECTOR" && !node.vector_paths.is_empty() {
+            for vp in &node.vector_paths {
+                body.push_str(&format!(
+                    "<path d=\"{}\" fill-rule=\"{}\" fill=\"{}\"{} />",
+                    esc(&vp.data),
+                    vp.winding_rule,
+                    if vp.is_stroke { "none" } else { &fill_hex },
+                    stroke_attr
+                ));
+            }
+        } else if node.node_type == "TEXT" {
+            if let Some(ref ts) = node.text {
+                let col = if fill_hex == "none" { "#F1F5F9" } else { &fill_hex };
+                body.push_str(&format!(
+                    "<text x=\"0\" y=\"{:.1}\" fill=\"{}\" font-family=\"{}, sans-serif\" font-size=\"{:.1}\" font-weight=\"{}\">{}</text>",
+                    ts.font_size, col, esc(&ts.font_family), ts.font_size, ts.font_weight, esc(&ts.characters)
+                ));
+            }
+        } else if node.node_type == "ELLIPSE" {
+            body.push_str(&format!(
+                "<ellipse cx=\"{:.1}\" cy=\"{:.1}\" rx=\"{:.1}\" ry=\"{:.1}\" fill=\"{}\"{} />",
+                w / 2.0,
+                h / 2.0,
+                w / 2.0,
+                h / 2.0,
+                fill_hex,
+                stroke_attr
+            ));
+        } else {
+            let rx = node.corner_radius.min(w.min(h) / 2.0);
+            body.push_str(&format!(
+                "<rect width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"{}\"{} />",
+                w, h, rx, fill_hex, stroke_attr
+            ));
+        }
+
+        let mut children_xml = String::new();
+        for c in &node.children {
+            children_xml.push_str(&walk(c, false, defs, seq));
+        }
+
+        if node.clips_content && !children_xml.is_empty() {
+            let cid = format!("clip-{}", *seq);
+            *seq += 1;
+            let rx = node.corner_radius.min(w.min(h) / 2.0);
+            defs.push(format!(
+                "<clipPath id=\"{}\"><rect width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" /></clipPath>",
+                cid, w, h, rx
+            ));
+            children_xml = format!("<g clip-path=\"url(#{})\">{}</g>", cid, children_xml);
+        }
+
+        format!(
+            "<g data-id=\"{}\" data-name=\"{}\"{}>{}{}</g>",
+            esc(&node.id),
+            esc(&node.name),
+            tf_attr,
+            body,
+            children_xml
+        )
+    }
+
+    let w = root.width.max(1.0);
+    let h = root.height.max(1.0);
+    let inner = walk(root, true, &mut defs, &mut seq);
+    let defs_block = if defs.is_empty() {
+        String::new()
+    } else {
+        format!("<defs>{}</defs>", defs.join(""))
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{:.0}\" height=\"{:.0}\" viewBox=\"0 0 {:.0} {:.0}\">{}{}</svg>",
+        w, h, w, h, defs_block, inner
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_pdf_generation_structure() {
+        let fake_jpeg = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0xFF, 0xD9];
+        let pdf = build_single_page_jpeg_pdf(&fake_jpeg, 960.0, 640.0, 1920, 1280);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.starts_with("%PDF-1.4"));
+        assert!(text.contains("/MediaBox [0 0 960.00 640.00]"));
+        assert!(text.contains("/Filter /DCTDecode"));
+        assert!(text.contains("%%EOF"));
+    }
+}

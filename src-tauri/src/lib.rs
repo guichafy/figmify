@@ -15,18 +15,24 @@ use crate::design_systems::registry::{
     detect_shadcn_components_json, load_shadcn_registry_source,
 };
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput};
+use crate::editor::components::{
+    instantiate_symbol_in_doc, reconcile_instances_for_mutated_symbols, switch_instance_variant,
+};
+use crate::editor::modes::apply_variable_mode_to_node;
 use crate::editor::{
     create_blank_document, execute_transaction, redo_document, undo_document, TransactionRequest,
     TransactionResponse,
 };
 use crate::error::{AppError, AppResult};
+use crate::figma::exporter::{save_exported_asset, ExportAssetResult};
 use crate::figma::ir::{build_design_ir, DesignIRDocument};
 use crate::figma::parser::{
     find_node, parse_fig_file_with_archive, parse_figma_clipboard_with_archive,
     resolve_cross_file_references, DocumentRole,
 };
 use crate::figma::roundtrip::{
-    export_nodes_to_figma_clipboard, save_document_to_fig_file, FigmaClipboardExport, SaveFigResult,
+    export_nodes_to_figma_clipboard, save_document_to_fig_file_with_thumbnail,
+    FigmaClipboardExport, SaveFigResult,
 };
 use crate::figma::tokens::{extract_design_tokens_with_profile, TokenExportBundle};
 use crate::mcp_server::{start_live_mcp_bridge, LiveBridgeEndpoint};
@@ -155,12 +161,141 @@ fn dispatch_editor_ops(
         documents, history, ..
     } = &mut *ws;
     let tx = execute_transaction(&mut documents[doc_idx], history, &req)?;
+    reconcile_instances_for_mutated_symbols(&mut ws.documents, &tx.outcome.mutated_node_ids);
     resolve_cross_file_references(&mut ws.documents);
     let snapshot = ws.to_snapshot();
     Ok(EditorDispatchResult {
         workspace: snapshot,
         transaction: tx,
     })
+}
+
+#[tauri::command]
+fn instantiate_component(
+    target_doc_id: String,
+    parent_id: String,
+    symbol_doc_id: String,
+    symbol_node_id: String,
+    x: f64,
+    y: f64,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let mut ws = state.workspace.lock();
+    let symbol = ws
+        .documents
+        .iter()
+        .find(|d| d.id == symbol_doc_id)
+        .and_then(|d| find_node(d, &symbol_node_id))
+        .cloned()
+        .ok_or_else(|| AppError::NotFound("Master component not found".into()))?;
+
+    let target_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == target_doc_id)
+        .ok_or_else(|| AppError::NotFound("Target document not found".into()))?;
+    let before = ws.documents[target_idx].pages.clone();
+    let inst_id = instantiate_symbol_in_doc(
+        &mut ws.documents[target_idx],
+        &parent_id,
+        &symbol,
+        &symbol_doc_id,
+        x,
+        y,
+    )?;
+    crate::editor::layout::recompute_document_layouts(&mut ws.documents[target_idx]);
+    let after = ws.documents[target_idx].pages.clone();
+    ws.history.get_or_create(&target_doc_id).record(
+        format!("Instanciar {}", symbol.name),
+        "user".into(),
+        None,
+        before,
+        after,
+        &[inst_id],
+        &[],
+    );
+    resolve_cross_file_references(&mut ws.documents);
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn switch_variant(
+    doc_id: String,
+    node_id: String,
+    variant_props: std::collections::HashMap<String, String>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let mut ws = state.workspace.lock();
+    let doc_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
+    let before = ws.documents[doc_idx].pages.clone();
+    switch_instance_variant(&mut ws.documents, doc_idx, &node_id, &variant_props)?;
+    crate::editor::layout::recompute_document_layouts(&mut ws.documents[doc_idx]);
+    let after = ws.documents[doc_idx].pages.clone();
+    ws.history.get_or_create(&doc_id).record(
+        "Trocar variante".into(),
+        "user".into(),
+        None,
+        before,
+        after,
+        &[node_id],
+        &[],
+    );
+    resolve_cross_file_references(&mut ws.documents);
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn apply_variable_mode(
+    doc_id: String,
+    node_id: String,
+    mode_id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let mut ws = state.workspace.lock();
+    let doc_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
+    let before = ws.documents[doc_idx].pages.clone();
+    let docs_ro = ws.documents.clone();
+    let mutated = apply_variable_mode_to_node(&docs_ro, &mut ws.documents[doc_idx], &node_id, &mode_id)?;
+    let after = ws.documents[doc_idx].pages.clone();
+    ws.history.get_or_create(&doc_id).record(
+        format!("Modo: {}", mode_id),
+        "user".into(),
+        None,
+        before,
+        after,
+        &mutated,
+        &[],
+    );
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn export_asset_file(
+    path: String,
+    format: String,
+    payload: String,
+    width_pt: f64,
+    height_pt: f64,
+    pixel_width: u32,
+    pixel_height: u32,
+) -> AppResult<ExportAssetResult> {
+    save_exported_asset(
+        &PathBuf::from(&path),
+        &format,
+        &payload,
+        width_pt,
+        height_pt,
+        pixel_width,
+        pixel_height,
+    )
 }
 
 #[tauri::command]
@@ -205,6 +340,7 @@ fn redo_document_edit(
 fn save_fig_file(
     doc_id: String,
     path: Option<String>,
+    thumbnail_png_base64: Option<String>,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<SaveFigResponse> {
     let mut ws = state.workspace.lock();
@@ -228,13 +364,21 @@ fn save_fig_file(
         .map(|st| (st.mutated_node_ids.clone(), st.deleted_node_ids.clone()))
         .unwrap_or_else(|| (HashSet::new(), HashSet::new()));
 
-    let res = save_document_to_fig_file(
+    let res = save_document_to_fig_file_with_thumbnail(
         &ws.documents[doc_idx],
         &PathBuf::from(&target_path),
         archive.as_ref(),
         &mutated,
         &deleted,
+        thumbnail_png_base64.as_deref(),
     )?;
+
+    if let Some(ref b64) = thumbnail_png_base64 {
+        if !b64.trim().is_empty() {
+            ws.documents[doc_idx].thumbnail_data_uri =
+                Some(format!("data:image/png;base64,{}", b64.trim()));
+        }
+    }
 
     ws.documents[doc_idx].file_path = Some(target_path.clone());
     if let Some(stem) = PathBuf::from(&target_path)
@@ -688,6 +832,10 @@ pub fn run() {
             remove_fig_document,
             create_new_document,
             dispatch_editor_ops,
+            instantiate_component,
+            switch_variant,
+            apply_variable_mode,
+            export_asset_file,
             undo_document_edit,
             redo_document_edit,
             save_fig_file,

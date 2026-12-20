@@ -29,12 +29,14 @@ import { DesignSystemPreview } from "./DesignSystemPreview";
 import type {
   AutoLayout,
   CodeConnectRegistry,
+  ComponentSetInfo,
   DesignIRDocument,
   DesignSystemProfile,
   DesignToken,
   EditorOp,
   FigNode,
   Paint,
+  VariableMode,
 } from "../types";
 
 interface InspectorPanelProps {
@@ -43,6 +45,8 @@ interface InspectorPanelProps {
   isRootFrame: boolean;
   parentHasAutoLayout: boolean;
   tokens: DesignToken[];
+  componentSets: ComponentSetInfo[];
+  availableModes: VariableMode[];
   frameIr: DesignIRDocument | null;
   codeConnect: CodeConnectRegistry;
   onSelectNode: (nodeId: string) => void;
@@ -54,6 +58,10 @@ interface InspectorPanelProps {
     ops: EditorOp[],
     coalesceKey?: string
   ) => Promise<string | null>;
+  onSwitchVariant: (nodeId: string, variantProps: Record<string, string>) => void;
+  onApplyVariableMode: (nodeId: string, modeId: string) => void;
+  onInstantiateComponent: (symbolDocId: string, symbolNodeId: string) => void;
+  onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
 
 type InspectorTab = "inspect" | "design" | "ir";
@@ -65,6 +73,8 @@ export function InspectorPanel({
   isRootFrame,
   parentHasAutoLayout,
   tokens,
+  componentSets,
+  availableModes,
   frameIr,
   codeConnect,
   onSelectNode,
@@ -72,6 +82,10 @@ export function InspectorPanel({
   onGenerateWithDevin,
   onJumpToCodeConnect,
   onDispatchOps,
+  onSwitchVariant,
+  onApplyVariableMode,
+  onInstantiateComponent,
+  onExportAsset,
 }: InspectorPanelProps) {
   const [tab, setTab] = useState<InspectorTab>("design");
   const [codeFormat, setCodeFormat] = useState<CodeFormat>("tailwind");
@@ -515,7 +529,13 @@ export function InspectorPanel({
             parentHasAutoLayout={parentHasAutoLayout}
             activeDesignSystem={activeDesignSystem}
             tokens={tokens}
+            componentSets={componentSets}
+            availableModes={availableModes}
             onDispatchOps={onDispatchOps}
+            onSwitchVariant={onSwitchVariant}
+            onApplyVariableMode={onApplyVariableMode}
+            onInstantiateComponent={onInstantiateComponent}
+            onExportAsset={onExportAsset}
           />
         ) : (
           /* IR & Design System Audit Tab */

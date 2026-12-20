@@ -5,6 +5,10 @@ use crate::error::{AppError, AppResult};
 use crate::figma::kiwi::{
     decode_binary_schema, decode_message, extract_figma_clipboard_bytes, KiwiSchema,
 };
+use crate::figma::vectors::{
+    decode_blob_base64, decode_commands_blob, decode_vector_network_blob,
+    vector_network_to_svg_paths, VectorNetwork, VectorPathData,
+};
 use base64::Engine;
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use serde::{Deserialize, Serialize};
@@ -62,6 +66,13 @@ impl RgbaColor {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GradientStop {
+    pub position: f64,
+    pub color: RgbaColor,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Paint {
     pub paint_type: String,
     pub visible: bool,
@@ -69,6 +80,14 @@ pub struct Paint {
     pub color: Option<RgbaColor>,
     pub image_hash: Option<String>,
     pub bound_variable: Option<String>,
+    #[serde(default)]
+    pub gradient_stops: Vec<GradientStop>,
+    /// 2x3 Figma gradient transform matrix [m00, m01, m02, m10, m11, m12]
+    #[serde(default)]
+    pub gradient_transform: Option<[f64; 6]>,
+    /// FILL | FIT | CROP | TILE
+    #[serde(default)]
+    pub image_scale_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +121,17 @@ pub struct AutoLayout {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct StyledTextSegment {
+    pub start: usize,
+    pub end: usize,
+    pub font_family: Option<String>,
+    pub font_weight: Option<u32>,
+    pub font_size: Option<f64>,
+    pub color: Option<RgbaColor>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TextStyle {
     pub characters: String,
     pub font_family: String,
@@ -111,6 +141,16 @@ pub struct TextStyle {
     pub line_height: Option<f64>,
     pub letter_spacing: Option<f64>,
     pub text_align: String,
+    #[serde(default)]
+    pub styled_segments: Vec<StyledTextSegment>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeConstraints {
+    /// MIN | MAX | CENTER | STRETCH | SCALE
+    pub horizontal: String,
+    pub vertical: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -140,6 +180,14 @@ pub struct FigNode {
     #[serde(default = "default_layout_positioning")]
     pub layout_positioning: String,
     pub opacity: f64,
+    #[serde(default)]
+    pub rotation: f64,
+    #[serde(default = "default_blend_mode")]
+    pub blend_mode: String,
+    #[serde(default)]
+    pub is_mask: bool,
+    #[serde(default)]
+    pub constraints: Option<NodeConstraints>,
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -156,11 +204,39 @@ pub struct FigNode {
     pub is_component_set: bool,
     pub instance_ref: Option<InstanceRef>,
     pub bound_variables: HashMap<String, String>,
+    #[serde(default)]
+    pub vector_paths: Vec<VectorPathData>,
+    #[serde(default)]
+    pub vector_network: Option<VectorNetwork>,
+    #[serde(default)]
+    pub active_mode_id: Option<String>,
+    #[serde(default)]
+    pub variant_properties: HashMap<String, String>,
     pub children: Vec<FigNode>,
 }
 
 pub fn default_layout_positioning() -> String {
     "AUTO".to_string()
+}
+
+pub fn default_blend_mode() -> String {
+    "NORMAL".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariableMode {
+    pub mode_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariableCollection {
+    pub id: String,
+    pub name: String,
+    pub default_mode_id: String,
+    pub modes: Vec<VariableMode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,6 +280,8 @@ pub struct ParsedFigDocument {
     pub pages: Vec<FigNode>,
     pub components: Vec<ComponentCatalogEntry>,
     pub variables: Vec<RawFigmaVariable>,
+    #[serde(default)]
+    pub variable_collections: Vec<VariableCollection>,
     /// Image hash -> data URI (for preview / asset export)
     pub images: HashMap<String, String>,
     pub thumbnail_data_uri: Option<String>,
@@ -533,6 +611,40 @@ fn parse_paints(v: Option<&Value>) -> Vec<Paint> {
                         .and_then(|s| s.as_str())
                         .map(|s| s.to_string())
                 });
+            let gradient_stops: Vec<GradientStop> = obj
+                .get("stops")
+                .and_then(|s| s.as_array())
+                .map(|stops| {
+                    stops
+                        .iter()
+                        .filter_map(|st| {
+                            let color = st.get("color").and_then(parse_color)?;
+                            let position = st
+                                .get("position")
+                                .and_then(|x| x.as_f64())
+                                .unwrap_or(0.0);
+                            Some(GradientStop { position, color })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let gradient_transform = obj.get("transform").and_then(|tf| {
+                Some([
+                    tf.get("m00")?.as_f64().unwrap_or(1.0),
+                    tf.get("m01")?.as_f64().unwrap_or(0.0),
+                    tf.get("m02")?.as_f64().unwrap_or(0.0),
+                    tf.get("m10")?.as_f64().unwrap_or(0.0),
+                    tf.get("m11")?.as_f64().unwrap_or(1.0),
+                    tf.get("m12")?.as_f64().unwrap_or(0.0),
+                ])
+            });
+
+            let image_scale_mode = obj
+                .get("imageScaleMode")
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_string());
+
             Some(Paint {
                 paint_type,
                 visible,
@@ -540,6 +652,9 @@ fn parse_paints(v: Option<&Value>) -> Vec<Paint> {
                 color,
                 image_hash,
                 bound_variable,
+                gradient_stops,
+                gradient_transform,
+                image_scale_mode,
             })
         })
         .collect()
@@ -625,13 +740,30 @@ fn build_document_from_message(
             AppError::FigmaParse("Decoded Kiwi message does not contain 'nodeChanges' array".into())
         })?;
 
+    // Extract binary blobs (`Message.blobs[i].bytes` -> raw bytes for commandsBlob & vectorNetworkBlob)
+    let blobs: Vec<Vec<u8>> = message
+        .get("blobs")
+        .and_then(|b| b.as_array())
+        .map(|arr| {
+            arr.iter()
+                .map(|item| {
+                    item.get("bytes")
+                        .and_then(|v| v.as_str())
+                        .and_then(decode_blob_base64)
+                        .unwrap_or_default()
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     let mut raw_nodes: HashMap<String, &Value> = HashMap::new();
     let mut children_by_parent: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut variable_sets: HashMap<String, String> = HashMap::new();
+    let mut variable_collections: Vec<VariableCollection> = Vec::new();
     let mut variables: Vec<RawFigmaVariable> = Vec::new();
     let mut symbol_names: HashMap<String, (String, Option<String>)> = HashMap::new();
 
-    // First pass: index nodes, parent-child links, variable sets, and symbols
+    // First pass: index nodes, parent-child links, variable sets/modes, and symbols
     for nc in node_changes {
         let Some(id) = nc.get("guid").and_then(guid_to_string) else {
             continue;
@@ -645,6 +777,42 @@ fn build_document_from_message(
 
         if node_type == "VARIABLE_SET" {
             variable_sets.insert(id.clone(), name.clone());
+            let modes: Vec<VariableMode> = nc
+                .get("variableSetModes")
+                .and_then(|m| m.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .enumerate()
+                        .map(|(i, m)| VariableMode {
+                            mode_id: m
+                                .get("id")
+                                .and_then(guid_to_string)
+                                .or_else(|| m.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                                .unwrap_or_else(|| format!("mode-{}", i)),
+                            name: m
+                                .get("name")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Default")
+                                .to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    vec![VariableMode {
+                        mode_id: "default".into(),
+                        name: "Default".into(),
+                    }]
+                });
+            let default_mode_id = modes
+                .first()
+                .map(|m| m.mode_id.clone())
+                .unwrap_or_else(|| "default".into());
+            variable_collections.push(VariableCollection {
+                id: id.clone(),
+                name: name.clone(),
+                default_mode_id,
+                modes,
+            });
         } else if node_type == "SYMBOL" {
             let ckey = nc
                 .get("componentKey")
@@ -789,6 +957,7 @@ fn build_document_from_message(
                 &children_by_parent,
                 &symbol_names,
                 &var_name_by_id,
+                &blobs,
                 &mut components,
                 0,
             ) {
@@ -805,6 +974,10 @@ fn build_document_from_message(
             clips_content: false,
             layout_positioning: "AUTO".into(),
             opacity: 1.0,
+            rotation: 0.0,
+            blend_mode: "NORMAL".into(),
+            is_mask: false,
+            constraints: None,
             x: 0.0,
             y: 0.0,
             width: 0.0,
@@ -821,6 +994,10 @@ fn build_document_from_message(
             is_component_set: false,
             instance_ref: None,
             bound_variables: HashMap::new(),
+            vector_paths: vec![],
+            vector_network: None,
+            active_mode_id: None,
+            variant_properties: HashMap::new(),
             children: virtual_children,
         };
         return Ok(ParsedFigDocument {
@@ -834,6 +1011,7 @@ fn build_document_from_message(
             pages: vec![page],
             components,
             variables,
+            variable_collections,
             images,
             thumbnail_data_uri,
         });
@@ -849,6 +1027,7 @@ fn build_document_from_message(
             &children_by_parent,
             &symbol_names,
             &var_name_by_id,
+            &blobs,
             &mut components,
             0,
         ) {
@@ -867,6 +1046,7 @@ fn build_document_from_message(
         pages,
         components,
         variables,
+        variable_collections,
         images,
         thumbnail_data_uri,
     })
@@ -909,6 +1089,7 @@ fn reconstruct_node(
     children_by_parent: &HashMap<String, Vec<(String, String)>>,
     symbol_names: &HashMap<String, (String, Option<String>)>,
     var_name_by_id: &HashMap<String, String>,
+    blobs: &[Vec<u8>],
     components: &mut Vec<ComponentCatalogEntry>,
     depth: usize,
 ) -> Option<FigNode> {
@@ -944,6 +1125,24 @@ fn reconstruct_node(
         .map(|s| s.to_string())
         .unwrap_or_else(|| "AUTO".to_string());
     let opacity = nc.get("opacity").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let blend_mode = nc
+        .get("blendMode")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| "NORMAL".to_string());
+    let is_mask = nc.get("mask").and_then(|v| v.as_bool()).unwrap_or(false);
+    let constraints = {
+        let h = nc.get("horizontalConstraint").and_then(|v| v.as_str());
+        let v = nc.get("verticalConstraint").and_then(|v| v.as_str());
+        if h.is_some() || v.is_some() {
+            Some(NodeConstraints {
+                horizontal: h.unwrap_or("MIN").to_string(),
+                vertical: v.unwrap_or("MIN").to_string(),
+            })
+        } else {
+            None
+        }
+    };
     let width = nc
         .get("size")
         .and_then(|s| s.get("x"))
@@ -954,16 +1153,17 @@ fn reconstruct_node(
         .and_then(|s| s.get("y"))
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
-    let x = nc
-        .get("transform")
-        .and_then(|t| t.get("m02"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
-    let y = nc
-        .get("transform")
-        .and_then(|t| t.get("m12"))
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
+    let tf = nc.get("transform");
+    let x = tf.and_then(|t| t.get("m02")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let y = tf.and_then(|t| t.get("m12")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let m00 = tf.and_then(|t| t.get("m00")).and_then(|v| v.as_f64()).unwrap_or(1.0);
+    let m10 = tf.and_then(|t| t.get("m10")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let raw_rot = m10.atan2(m00).to_degrees();
+    let rotation = if raw_rot.abs() < 0.01 {
+        0.0
+    } else {
+        (raw_rot * 100.0).round() / 100.0
+    };
 
     let corner_radius = nc
         .get("cornerRadius")
@@ -1075,6 +1275,7 @@ fn reconstruct_node(
             .unwrap_or("LEFT")
             .to_string();
 
+        let styled_segments = parse_styled_text_segments(&chars, nc.get("textData"));
         Some(TextStyle {
             characters: chars,
             font_family,
@@ -1084,6 +1285,7 @@ fn reconstruct_node(
             line_height,
             letter_spacing,
             text_align,
+            styled_segments,
         })
     } else {
         None
@@ -1195,6 +1397,73 @@ fn reconstruct_node(
         None
     };
 
+    // Decode real Figma vector geometry (`fillGeometry`, `strokeGeometry`, `vectorData.vectorNetworkBlob`)
+    let mut vector_paths: Vec<VectorPathData> = Vec::new();
+    for (field_name, is_stroke) in [("fillGeometry", false), ("strokeGeometry", true)] {
+        if let Some(arr) = nc.get(field_name).and_then(|v| v.as_array()) {
+            for geom in arr {
+                let winding_rule = geom
+                    .get("windingRule")
+                    .and_then(|w| w.as_str())
+                    .map(|w| if w == "ODD" { "evenodd" } else { "nonzero" })
+                    .unwrap_or("nonzero")
+                    .to_string();
+                let decoded_path = geom
+                    .get("commandsBlob")
+                    .and_then(|b| b.as_u64())
+                    .and_then(|idx| blobs.get(idx as usize))
+                    .and_then(|raw| decode_commands_blob(raw))
+                    .or_else(|| {
+                        geom.get("commandsBlob")
+                            .and_then(|b| b.as_str())
+                            .and_then(decode_blob_base64)
+                            .and_then(|raw| decode_commands_blob(&raw))
+                    })
+                    .or_else(|| geom.get("path").and_then(|s| s.as_str()).map(|s| s.to_string()));
+                if let Some(data) = decoded_path {
+                    vector_paths.push(VectorPathData {
+                        data,
+                        winding_rule,
+                        is_stroke,
+                    });
+                }
+            }
+        }
+    }
+
+    let vector_network = nc
+        .get("vectorData")
+        .and_then(|vd| vd.get("vectorNetworkBlob"))
+        .and_then(|b| {
+            b.as_u64()
+                .and_then(|idx| blobs.get(idx as usize))
+                .and_then(|raw| decode_vector_network_blob(raw))
+                .or_else(|| {
+                    b.as_str()
+                        .and_then(decode_blob_base64)
+                        .and_then(|raw| decode_vector_network_blob(&raw))
+                })
+        });
+    if vector_paths.is_empty() {
+        if let Some(ref net) = vector_network {
+            vector_paths = vector_network_to_svg_paths(net);
+        }
+    }
+
+    // Parse Figma variant key=value pairs from SYMBOL names inside Component Sets (e.g. "variant=Primary, size=md")
+    let mut variant_properties = HashMap::new();
+    if name.contains('=') {
+        for part in name.split(',') {
+            if let Some((k, v)) = part.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                if !key.is_empty() && !val.is_empty() {
+                    variant_properties.insert(key.to_string(), val.to_string());
+                }
+            }
+        }
+    }
+
     let mut children = Vec::new();
     if let Some(child_ids) = children_by_parent.get(id) {
         for (_, cid) in child_ids {
@@ -1206,6 +1475,7 @@ fn reconstruct_node(
                 children_by_parent,
                 symbol_names,
                 var_name_by_id,
+                blobs,
                 components,
                 depth + 1,
             ) {
@@ -1246,6 +1516,10 @@ fn reconstruct_node(
         clips_content,
         layout_positioning,
         opacity,
+        rotation,
+        blend_mode,
+        is_mask,
+        constraints,
         x,
         y,
         width,
@@ -1262,8 +1536,84 @@ fn reconstruct_node(
         is_component_set,
         instance_ref,
         bound_variables,
+        vector_paths,
+        vector_network,
+        active_mode_id: None,
+        variant_properties,
         children,
     })
+}
+
+fn parse_styled_text_segments(chars: &str, text_data: Option<&Value>) -> Vec<StyledTextSegment> {
+    let Some(td) = text_data else {
+        return Vec::new();
+    };
+    let Some(style_ids) = td.get("characterStyleIDs").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let Some(table) = td.get("styleOverrideTable").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    if style_ids.is_empty() || table.is_empty() {
+        return Vec::new();
+    }
+
+    let mut overrides: HashMap<u64, &Value> = HashMap::new();
+    for entry in table {
+        if let Some(sid) = entry.get("styleID").and_then(|v| v.as_u64()) {
+            overrides.insert(sid, entry);
+        }
+    }
+
+    let char_len = chars.chars().count();
+    let mut segments = Vec::new();
+    let mut run_start = 0usize;
+    let mut run_id = style_ids[0].as_u64().unwrap_or(0);
+
+    for (idx, val) in style_ids.iter().enumerate().take(char_len) {
+        let sid = val.as_u64().unwrap_or(0);
+        if sid != run_id {
+            if let Some(ov) = overrides.get(&run_id) {
+                segments.push(build_styled_segment(run_start, idx, ov));
+            }
+            run_start = idx;
+            run_id = sid;
+        }
+    }
+    if run_start < char_len {
+        if let Some(ov) = overrides.get(&run_id) {
+            segments.push(build_styled_segment(run_start, char_len, ov));
+        }
+    }
+    segments
+}
+
+fn build_styled_segment(start: usize, end: usize, ov: &Value) -> StyledTextSegment {
+    let font_family = ov
+        .get("fontName")
+        .and_then(|f| f.get("family"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let font_weight = ov
+        .get("fontName")
+        .and_then(|f| f.get("style"))
+        .and_then(|v| v.as_str())
+        .map(infer_font_weight);
+    let font_size = ov.get("fontSize").and_then(|v| v.as_f64());
+    let color = ov
+        .get("fillPaints")
+        .and_then(|p| p.as_array())
+        .and_then(|a| a.first())
+        .and_then(|p| p.get("color"))
+        .and_then(parse_color);
+    StyledTextSegment {
+        start,
+        end,
+        font_family,
+        font_weight,
+        font_size,
+        color,
+    }
 }
 
 /// Resolve cross-file `INSTANCE` references across all loaded `.fig` documents

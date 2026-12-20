@@ -5,7 +5,9 @@ import {
   AlignRight,
   ArrowDown,
   ArrowRight,
+  Component,
   Copy,
+  Download,
   Eye,
   EyeOff,
   Group,
@@ -14,19 +16,23 @@ import {
   Lock,
   Plus,
   Scissors,
+  SunMoon,
   Trash2,
   Ungroup,
   Unlock,
+  Unlink,
   X,
 } from "lucide-react";
 import { paintToHex } from "../lib/figmaGeometry";
 import type {
   AutoLayout,
+  ComponentSetInfo,
   DesignSystemProfile,
   DesignToken,
   EditorOp,
   FigNode,
   RgbaColor,
+  VariableMode,
 } from "../types";
 
 interface DesignEditorPanelProps {
@@ -35,11 +41,17 @@ interface DesignEditorPanelProps {
   parentHasAutoLayout: boolean;
   activeDesignSystem: DesignSystemProfile | null;
   tokens: DesignToken[];
+  componentSets: ComponentSetInfo[];
+  availableModes: VariableMode[];
   onDispatchOps: (
     label: string,
     ops: EditorOp[],
     coalesceKey?: string
   ) => Promise<string | null>;
+  onSwitchVariant: (nodeId: string, variantProps: Record<string, string>) => void;
+  onApplyVariableMode: (nodeId: string, modeId: string) => void;
+  onInstantiateComponent: (symbolDocId: string, symbolNodeId: string) => void;
+  onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
 
 function hexToRgba(hex: string, alpha = 1): RgbaColor {
@@ -65,10 +77,18 @@ export function DesignEditorPanel({
   parentHasAutoLayout,
   activeDesignSystem,
   tokens,
+  componentSets,
+  availableModes,
   onDispatchOps,
+  onSwitchVariant,
+  onApplyVariableMode,
+  onInstantiateComponent,
+  onExportAsset,
 }: DesignEditorPanelProps) {
   const [nameDraft, setNameDraft] = useState(node.name);
   const [textDraft, setTextDraft] = useState(node.text?.characters ?? "");
+  const [newVariantLabel, setNewVariantLabel] = useState("Outline");
+  const [newVariantSize, setNewVariantSize] = useState("md");
 
   useEffect(() => {
     setNameDraft(node.name);
@@ -312,7 +332,234 @@ export function DesignEditorPanel({
               )
             }
           />
+          <ScrubNumberField
+            label="Rot°"
+            value={Math.round(node.rotation ?? 0)}
+            min={-360}
+            max={360}
+            disabled={isRootFrame || !!node.locked}
+            onChange={(val) =>
+              patchNode("Rotacionar camada", { rotation: val }, `geom-rot:${node.id}`)
+            }
+          />
+          <select
+            aria-label="Blend Mode"
+            value={node.blendMode ?? "NORMAL"}
+            onChange={(e) => patchNode("Alterar Blend Mode", { blendMode: e.target.value })}
+            className="h-7 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-1.5 font-mono text-[10px] text-slate-200"
+          >
+            {["NORMAL", "MULTIPLY", "SCREEN", "OVERLAY", "DARKEN", "LIGHTEN", "DIFFERENCE"].map(
+              (bm) => (
+                <option key={bm} value={bm}>
+                  {bm}
+                </option>
+              )
+            )}
+          </select>
         </div>
+      </section>
+
+      {/* 2B. Component Sets, Variants & Live Variable Modes (M6) */}
+      <section className="space-y-2.5 p-3.5">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5">
+            <Component className="h-3.5 w-3.5 text-[#c084fc]" />
+            <h3 className="text-[11px] font-semibold text-slate-300">
+              Componentes, Variantes &amp; Modes
+            </h3>
+          </div>
+        </div>
+
+        {/* Live Variable Mode Switcher on Frames/Pages */}
+        {(node.nodeType === "FRAME" || node.nodeType === "CANVAS" || node.isComponentSet) &&
+          availableModes.length > 0 && (
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1.5">
+              <span className="flex items-center gap-1 text-[10px] text-slate-400">
+                <SunMoon className="h-3 w-3 text-amber-300" />
+                Mode
+              </span>
+              <select
+                aria-label="Variable Mode ativo"
+                value={node.activeModeId ?? "dark"}
+                onChange={(e) => onApplyVariableMode(node.id, e.target.value)}
+                className="rounded border border-[var(--ff-border)] bg-[#161925] px-1.5 py-0.5 text-[10px] text-slate-100"
+              >
+                {availableModes.map((m) => (
+                  <option key={m.modeId} value={m.modeId}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+        {/* Promote Frame/Node into Master Component or Component Set */}
+        {!isRootFrame &&
+          !node.isComponentSet &&
+          node.nodeType !== "SYMBOL" &&
+          node.nodeType !== "INSTANCE" && (
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  void onDispatchOps("Criar Master Component", [
+                    { op: "create_component", nodeId: node.id, name: node.name },
+                  ])
+                }
+                className="flex flex-1 items-center justify-center gap-1 rounded-md border border-[#9747FF]/45 bg-[#9747FF]/15 px-2 py-1 text-[10px] font-medium text-[#d8b4fe] hover:bg-[#9747FF]/25"
+              >
+                <Component className="h-3 w-3" /> Componente
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void onDispatchOps("Criar Component Set (Variantes)", [
+                    { op: "create_component_set", nodeId: node.id, name: node.name },
+                  ])
+                }
+                className="flex flex-1 items-center justify-center gap-1 rounded-md border border-indigo-500/45 bg-indigo-500/15 px-2 py-1 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+              >
+                <Plus className="h-3 w-3" /> Set Variantes
+              </button>
+            </div>
+          )}
+
+        {/* Component Set Controls: Add Variants & Instantiate */}
+        {node.isComponentSet && (
+          <div className="space-y-2 rounded-lg border border-[#9747FF]/40 bg-[#9747FF]/10 p-2">
+            <div className="flex items-center justify-between text-[10px] text-[#e9d5ff]">
+              <span className="font-semibold">
+                Component Set ({node.children.length} variantes)
+              </span>
+              <button
+                type="button"
+                onClick={() => onInstantiateComponent(node.docId, node.id)}
+                className="rounded bg-[#9747FF] px-1.5 py-0.5 text-[9px] font-semibold text-white hover:bg-[#a855f7]"
+              >
+                + Instanciar
+              </button>
+            </div>
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                value={newVariantLabel}
+                onChange={(e) => setNewVariantLabel(e.target.value)}
+                placeholder="variant (ex: Danger)"
+                className="min-w-0 flex-1 rounded border border-[var(--ff-border)] bg-[#0f121b] px-1.5 py-1 text-[10px] text-slate-100"
+              />
+              <select
+                value={newVariantSize}
+                onChange={(e) => setNewVariantSize(e.target.value)}
+                className="rounded border border-[var(--ff-border)] bg-[#0f121b] px-1 py-1 text-[10px] text-slate-200"
+              >
+                <option value="sm">sm</option>
+                <option value="md">md</option>
+                <option value="lg">lg</option>
+              </select>
+              <button
+                type="button"
+                onClick={() =>
+                  void onDispatchOps("Adicionar variante ao Component Set", [
+                    {
+                      op: "add_variant_to_set",
+                      setId: node.id,
+                      variantProps: {
+                        variant: newVariantLabel.trim() || "Custom",
+                        size: newVariantSize,
+                      },
+                    },
+                  ])
+                }
+                className="rounded bg-indigo-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-indigo-500"
+              >
+                + Var
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Master SYMBOL quick instantiate */}
+        {node.nodeType === "SYMBOL" && (
+          <button
+            type="button"
+            onClick={() => onInstantiateComponent(node.docId, node.id)}
+            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#9747FF]/50 bg-[#9747FF]/15 px-2.5 py-1.5 text-[10px] font-semibold text-[#e9d5ff] hover:bg-[#9747FF]/25"
+          >
+            <Plus className="h-3 w-3" /> Criar Instância deste Master no Canvas
+          </button>
+        )}
+
+        {/* INSTANCE Variant Property Switcher + Detach */}
+        {node.nodeType === "INSTANCE" && (() => {
+          const symId = node.instanceRef?.symbolId;
+          const ckey = node.componentKey ?? node.instanceRef?.componentKey;
+          const matchedSet = componentSets.find((cs) =>
+            cs.variants.some(
+              (v) =>
+                (symId && v.symbolId === symId) ||
+                (ckey && v.componentKey === ckey)
+            )
+          );
+          const currentProps = node.variantProperties ?? {};
+          return (
+            <div className="space-y-2 rounded-lg border border-[#9747FF]/35 bg-[#12101f] p-2">
+              {matchedSet ? (
+                <>
+                  <div className="text-[10px] font-semibold text-[#d8b4fe]">
+                    Variantes · {matchedSet.setName}
+                  </div>
+                  <div className="space-y-1.5">
+                    {Object.entries(matchedSet.properties).map(([propName, values]) => (
+                      <div key={propName} className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] text-slate-400">{propName}</span>
+                        <select
+                          value={currentProps[propName] ?? values[0] ?? ""}
+                          onChange={(e) =>
+                            onSwitchVariant(node.id, {
+                              ...currentProps,
+                              [propName]: e.target.value,
+                            })
+                          }
+                          className="rounded border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[10px] text-slate-100"
+                        >
+                          {values.map((v) => (
+                            <option key={v} value={v}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onDispatchOps("Criar Component Set com Variantes", [
+                      { op: "create_component_set", nodeId: node.id, name: node.name },
+                    ])
+                  }
+                  className="flex w-full items-center justify-center gap-1 rounded border border-[#9747FF]/40 bg-[#9747FF]/15 px-2 py-1 text-[10px] font-medium text-[#e9d5ff] hover:bg-[#9747FF]/25"
+                >
+                  <Plus className="h-3 w-3" /> Converter em Component Set (Variantes)
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  void onDispatchOps("Desvincular instância", [
+                    { op: "detach_instance", nodeId: node.id },
+                  ])
+                }
+                className="flex w-full items-center justify-center gap-1 rounded border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[10px] text-slate-400 hover:border-amber-500/40 hover:text-amber-300"
+              >
+                <Unlink className="h-3 w-3" /> Detach Instance
+              </button>
+            </div>
+          );
+        })()}
       </section>
 
       {/* 3. Auto Layout (Taffy Rust Engine) */}
@@ -777,6 +1024,37 @@ export function DesignEditorPanel({
           </div>
         </section>
       )}
+
+      {/* 7. Quick Export Layer (PNG @2x / SVG / PDF) */}
+      <section className="space-y-2 p-3.5">
+        <div className="flex items-center gap-1.5">
+          <Download className="h-3.5 w-3.5 text-sky-400" />
+          <h3 className="text-[11px] font-semibold text-slate-300">Exportar Camada</h3>
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={() => onExportAsset(node, "png", 2)}
+            className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] py-1.5 font-mono text-[10px] font-semibold text-slate-200 hover:border-sky-500/60 hover:text-white"
+          >
+            PNG @2x
+          </button>
+          <button
+            type="button"
+            onClick={() => onExportAsset(node, "svg", 1)}
+            className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] py-1.5 font-mono text-[10px] font-semibold text-slate-200 hover:border-sky-500/60 hover:text-white"
+          >
+            SVG
+          </button>
+          <button
+            type="button"
+            onClick={() => onExportAsset(node, "pdf", 2)}
+            className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] py-1.5 font-mono text-[10px] font-semibold text-slate-200 hover:border-sky-500/60 hover:text-white"
+          >
+            PDF
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

@@ -10,8 +10,13 @@
 
 use crate::code_connect::CodeConnectRegistry;
 use crate::design_systems::DesignSystemProfile;
+use crate::editor::components::{
+    reconcile_instances_for_mutated_symbols, switch_instance_variant,
+};
+use crate::editor::modes::apply_variable_mode_to_node;
 use crate::editor::ops::{parse_hex_color, CreateNodeSpec, EditorOp, NodePatch, TextPatch};
 use crate::editor::{create_blank_document, execute_transaction, undo_document, TransactionRequest};
+use crate::figma::exporter::render_node_to_svg_rust;
 use crate::figma::ir::build_design_ir;
 use crate::figma::parser::{
     find_node, resolve_cross_file_references, AutoLayout, DocumentRole, Paint, ParsedFigDocument,
@@ -521,6 +526,57 @@ pub fn mcp_tool_schemas() -> Value {
                 },
                 "required": ["docId", "path"]
             }
+        },
+        {
+            "name": "render_frame_svg",
+            "description": "Render any frame or node to clean standalone SVG markup so the agent can visually inspect vector layout and geometry.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string" },
+                    "nodeId": { "type": "string" }
+                },
+                "required": ["docId", "nodeId"]
+            }
+        },
+        {
+            "name": "create_component_set",
+            "description": "Promote a node into a multi-variant Figma Component Set (variant=Primary, variant=Secondary).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string" },
+                    "nodeId": { "type": "string" },
+                    "name": { "type": "string" }
+                },
+                "required": ["docId", "nodeId"]
+            }
+        },
+        {
+            "name": "switch_instance_variant",
+            "description": "Swap an INSTANCE to another variant inside its Component Set while preserving user overrides (such as custom button text).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string" },
+                    "nodeId": { "type": "string" },
+                    "variantProps": { "type": "object" }
+                },
+                "required": ["docId", "nodeId", "variantProps"]
+            }
+        },
+        {
+            "name": "set_variable_mode",
+            "description": "Switch a frame or page live between Variable Modes (dark | light | banco-laranja | white-label | custom .fig mode).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string" },
+                    "nodeId": { "type": "string" },
+                    "modeId": { "type": "string" }
+                },
+                "required": ["docId", "nodeId", "modeId"]
+            }
         }
     ])
 }
@@ -677,6 +733,9 @@ pub fn execute_mcp_tool_on_workspace(
                     color: Some(c),
                     image_hash: None,
                     bound_variable: None,
+                    gradient_stops: vec![],
+                    gradient_transform: None,
+                    image_scale_mode: None,
                 }]
             });
             let auto_layout = args.get("autoLayoutDirection").and_then(|v| v.as_str()).map(|dir| {
@@ -755,6 +814,9 @@ pub fn execute_mcp_tool_on_workspace(
                     color: Some(c),
                     image_hash: None,
                     bound_variable: None,
+                    gradient_stops: vec![],
+                    gradient_transform: None,
+                    image_scale_mode: None,
                 }]
             });
             let text = if node_type == "TEXT" {
@@ -773,6 +835,7 @@ pub fn execute_mcp_tool_on_workspace(
                     line_height: Some((font_size * 1.4).ceil()),
                     letter_spacing: Some(0.0),
                     text_align: "LEFT".into(),
+                    styled_segments: vec![],
                 })
             } else {
                 None
@@ -875,6 +938,9 @@ pub fn execute_mcp_tool_on_workspace(
                         color: Some(c),
                         image_hash: None,
                         bound_variable: None,
+                        gradient_stops: vec![],
+                        gradient_transform: None,
+                        image_scale_mode: None,
                     }]);
                 }
             }
@@ -1042,6 +1108,94 @@ pub fn execute_mcp_tool_on_workspace(
             }
         }
 
+        "render_frame_svg" => {
+            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
+            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
+            if let Some(doc) = ws.documents.iter().find(|d| d.id == doc_id) {
+                if let Some(node) = find_node(doc, node_id) {
+                    return (render_node_to_svg_rust(node), false);
+                }
+            }
+            (format!("Node '{}' in document '{}' not found.", node_id, doc_id), false)
+        }
+
+        "create_component_set" => {
+            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
+            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
+            let name = args.get("name").and_then(|v| v.as_str()).map(|s| s.to_string());
+            run_ai_ops(
+                ws,
+                doc_id,
+                "Devin: Criar Component Set".into(),
+                vec![EditorOp::CreateComponentSet {
+                    node_id: node_id.to_string(),
+                    name,
+                }],
+            )
+        }
+
+        "switch_instance_variant" => {
+            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
+            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
+            let props: std::collections::HashMap<String, String> = args
+                .get("variantProps")
+                .and_then(|v| v.as_object())
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(doc_idx) = ws.documents.iter().position(|d| d.id == doc_id) else {
+                return (format!("Document '{}' not found.", doc_id), false);
+            };
+            let before = ws.documents[doc_idx].pages.clone();
+            match switch_instance_variant(&mut ws.documents, doc_idx, node_id, &props) {
+                Ok(()) => {
+                    crate::editor::layout::recompute_document_layouts(&mut ws.documents[doc_idx]);
+                    let after = ws.documents[doc_idx].pages.clone();
+                    ws.history.get_or_create(doc_id).record(
+                        "Devin: Trocar variante".into(),
+                        "ai_mcp".into(),
+                        None,
+                        before,
+                        after,
+                        &[node_id.to_string()],
+                        &[],
+                    );
+                    (json!({ "switched": true, "nodeId": node_id, "variantProps": props }).to_string(), true)
+                }
+                Err(e) => (format!("Variant switch failed: {}", e), false),
+            }
+        }
+
+        "set_variable_mode" => {
+            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
+            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
+            let mode_id = args.get("modeId").and_then(|v| v.as_str()).unwrap_or("dark");
+            let Some(doc_idx) = ws.documents.iter().position(|d| d.id == doc_id) else {
+                return (format!("Document '{}' not found.", doc_id), false);
+            };
+            let before = ws.documents[doc_idx].pages.clone();
+            let docs_ro = ws.documents.clone();
+            match apply_variable_mode_to_node(&docs_ro, &mut ws.documents[doc_idx], node_id, mode_id) {
+                Ok(mutated) => {
+                    let after = ws.documents[doc_idx].pages.clone();
+                    ws.history.get_or_create(doc_id).record(
+                        format!("Devin: Modo {}", mode_id),
+                        "ai_mcp".into(),
+                        None,
+                        before,
+                        after,
+                        &mutated,
+                        &[],
+                    );
+                    (json!({ "modeApplied": mode_id, "updatedNodes": mutated.len() }).to_string(), true)
+                }
+                Err(e) => (format!("Mode switch failed: {}", e), false),
+            }
+        }
+
         other => (format!("Unknown MCP tool '{}'", other), false),
     }
 }
@@ -1066,10 +1220,16 @@ fn run_ai_ops(
         documents, history, ..
     } = ws;
     match execute_transaction(&mut documents[idx], history, &req) {
-        Ok(res) => (
-            serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into()),
-            true,
-        ),
+        Ok(res) => {
+            reconcile_instances_for_mutated_symbols(
+                &mut ws.documents,
+                &res.outcome.mutated_node_ids,
+            );
+            (
+                serde_json::to_string_pretty(&res).unwrap_or_else(|_| "{}".into()),
+                true,
+            )
+        }
         Err(e) => (format!("Editor op failed: {}", e), false),
     }
 }

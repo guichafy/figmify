@@ -82,6 +82,10 @@ pub struct NodePatch {
     pub clips_content: Option<bool>,
     pub layout_positioning: Option<String>,
     pub opacity: Option<f64>,
+    pub rotation: Option<f64>,
+    pub blend_mode: Option<String>,
+    pub is_mask: Option<bool>,
+    pub active_mode_id: Option<String>,
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub width: Option<f64>,
@@ -192,6 +196,32 @@ pub enum EditorOp {
         #[serde(rename = "pageId")]
         page_id: String,
         name: String,
+    },
+    CreateComponent {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        name: Option<String>,
+    },
+    CreateComponentSet {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        name: Option<String>,
+    },
+    AddVariantToSet {
+        #[serde(rename = "setId")]
+        set_id: String,
+        #[serde(rename = "variantProps")]
+        variant_props: HashMap<String, String>,
+    },
+    DetachInstance {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+    },
+    SetVariableMode {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        #[serde(rename = "modeId")]
+        mode_id: String,
     },
 }
 
@@ -425,6 +455,10 @@ pub fn apply_ops_to_document(
                     clips_content: false,
                     layout_positioning: "AUTO".into(),
                     opacity: 1.0,
+                    rotation: 0.0,
+                    blend_mode: "NORMAL".into(),
+                    is_mask: false,
+                    constraints: None,
                     x: round2(min_x),
                     y: round2(min_y),
                     width: round2((max_x - min_x).max(16.0)),
@@ -441,6 +475,10 @@ pub fn apply_ops_to_document(
                     is_component_set: false,
                     instance_ref: None,
                     bound_variables: HashMap::new(),
+                    vector_paths: vec![],
+                    vector_network: None,
+                    active_mode_id: None,
+                    variant_properties: HashMap::new(),
                     children: members,
                 };
                 insert_child_node(doc, &parent_id, Some(first_idx), group_node)?;
@@ -545,6 +583,9 @@ pub fn apply_ops_to_document(
                         })),
                         image_hash: None,
                         bound_variable: token_name.clone(),
+                        gradient_stops: vec![],
+                        gradient_transform: None,
+                        image_scale_mode: None,
                     });
                 } else {
                     target.fills[0].visible = true;
@@ -625,6 +666,10 @@ pub fn apply_ops_to_document(
                     clips_content: false,
                     layout_positioning: "AUTO".into(),
                     opacity: 1.0,
+                    rotation: 0.0,
+                    blend_mode: "NORMAL".into(),
+                    is_mask: false,
+                    constraints: None,
                     x: 0.0,
                     y: 0.0,
                     width: 0.0,
@@ -641,6 +686,10 @@ pub fn apply_ops_to_document(
                     is_component_set: false,
                     instance_ref: None,
                     bound_variables: HashMap::new(),
+                    vector_paths: vec![],
+                    vector_network: None,
+                    active_mode_id: None,
+                    variant_properties: HashMap::new(),
                     children: vec![],
                 };
                 doc.pages.push(page);
@@ -655,6 +704,60 @@ pub fn apply_ops_to_document(
                 } else {
                     return Err(AppError::NotFound(format!("Page '{}' not found", page_id)));
                 }
+            }
+
+            EditorOp::CreateComponent { node_id, name } => {
+                let cid = crate::editor::components::convert_node_to_component(
+                    doc,
+                    node_id,
+                    name.as_deref(),
+                )?;
+                outcome.mutated_node_ids.push(cid.clone());
+                outcome.primary_selected_id = Some(cid);
+            }
+
+            EditorOp::CreateComponentSet { node_id, name } => {
+                let set_id = crate::editor::components::create_component_set_from_node(
+                    doc,
+                    node_id,
+                    name.as_deref(),
+                )?;
+                outcome.created_node_ids.push(set_id.clone());
+                outcome.mutated_node_ids.push(set_id.clone());
+                outcome.primary_selected_id = Some(set_id);
+            }
+
+            EditorOp::AddVariantToSet {
+                set_id,
+                variant_props,
+            } => {
+                let vid = crate::editor::components::add_variant_to_component_set(
+                    doc,
+                    set_id,
+                    variant_props.clone(),
+                )?;
+                outcome.created_node_ids.push(vid.clone());
+                outcome.mutated_node_ids.push(set_id.clone());
+                outcome.mutated_node_ids.push(vid.clone());
+                outcome.primary_selected_id = Some(vid);
+            }
+
+            EditorOp::DetachInstance { node_id } => {
+                crate::editor::components::detach_instance(doc, node_id)?;
+                outcome.mutated_node_ids.push(node_id.clone());
+                outcome.primary_selected_id = Some(node_id.clone());
+            }
+
+            EditorOp::SetVariableMode { node_id, mode_id } => {
+                let doc_snapshot = vec![doc.clone()];
+                let mutated = crate::editor::modes::apply_variable_mode_to_node(
+                    &doc_snapshot,
+                    doc,
+                    node_id,
+                    mode_id,
+                )?;
+                outcome.mutated_node_ids.extend(mutated);
+                outcome.primary_selected_id = Some(node_id.clone());
             }
         }
     }
@@ -767,6 +870,10 @@ fn build_ds_component_instance(
         clips_content: false,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
+        rotation: 0.0,
+        blend_mode: "NORMAL".into(),
+        is_mask: false,
+        constraints: None,
         x: pad_h,
         y: pad_v,
         width: (w - pad_h * 2.0).max(24.0),
@@ -780,6 +887,9 @@ fn build_ds_component_instance(
             color: Some(text_color),
             image_hash: None,
             bound_variable: None,
+            gradient_stops: vec![],
+            gradient_transform: None,
+            image_scale_mode: None,
         }],
         strokes: vec![],
         stroke_weight: 0.0,
@@ -802,11 +912,16 @@ fn build_ds_component_instance(
             } else {
                 "CENTER".into()
             },
+            styled_segments: vec![],
         }),
         component_key: None,
         is_component_set: false,
         instance_ref: None,
         bound_variables: HashMap::new(),
+        vector_paths: vec![],
+        vector_network: None,
+        active_mode_id: None,
+        variant_properties: HashMap::new(),
         children: vec![],
     };
 
@@ -828,6 +943,10 @@ fn build_ds_component_instance(
         clips_content: true,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
+        rotation: 0.0,
+        blend_mode: "NORMAL".into(),
+        is_mask: false,
+        constraints: None,
         x: round2(x),
         y: round2(y),
         width: round2(w),
@@ -841,6 +960,9 @@ fn build_ds_component_instance(
             color: Some(bg),
             image_hash: None,
             bound_variable: token_name,
+            gradient_stops: vec![],
+            gradient_transform: None,
+            image_scale_mode: None,
         }],
         strokes: stroke_opt
             .map(|c| {
@@ -851,6 +973,9 @@ fn build_ds_component_instance(
                     color: Some(c),
                     image_hash: None,
                     bound_variable: None,
+                    gradient_stops: vec![],
+                    gradient_transform: None,
+                    image_scale_mode: None,
                 }]
             })
             .unwrap_or_default(),
@@ -881,6 +1006,10 @@ fn build_ds_component_instance(
             overrides,
         }),
         bound_variables,
+        vector_paths: vec![],
+        vector_network: None,
+        active_mode_id: None,
+        variant_properties: HashMap::new(),
         children: vec![child_text],
     }
 }
@@ -911,6 +1040,9 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
             }),
             image_hash: None,
             bound_variable: None,
+            gradient_stops: vec![],
+            gradient_transform: None,
+            image_scale_mode: None,
         }],
         "TEXT" => vec![Paint {
             paint_type: "SOLID".into(),
@@ -924,6 +1056,9 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
             }),
             image_hash: None,
             bound_variable: None,
+            gradient_stops: vec![],
+            gradient_transform: None,
+            image_scale_mode: None,
         }],
         "LINE" => vec![],
         _ => vec![Paint {
@@ -938,6 +1073,9 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
             }),
             image_hash: None,
             bound_variable: None,
+            gradient_stops: vec![],
+            gradient_transform: None,
+            image_scale_mode: None,
         }],
     });
 
@@ -955,6 +1093,9 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
                 }),
                 image_hash: None,
                 bound_variable: None,
+                gradient_stops: vec![],
+                gradient_transform: None,
+                image_scale_mode: None,
             }]
         } else {
             vec![]
@@ -975,6 +1116,7 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
             line_height: Some(22.0),
             letter_spacing: Some(0.0),
             text_align: "LEFT".into(),
+            styled_segments: vec![],
         }))
     } else {
         spec.text.clone()
@@ -1003,6 +1145,10 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
             .clone()
             .unwrap_or_else(|| "AUTO".into()),
         opacity: 1.0,
+        rotation: 0.0,
+        blend_mode: "NORMAL".into(),
+        is_mask: false,
+        constraints: None,
         x: round2(spec.x),
         y: round2(spec.y),
         width: round2(spec.width.max(1.0)),
@@ -1023,6 +1169,10 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
         is_component_set: false,
         instance_ref: spec.instance_ref.clone(),
         bound_variables: spec.bound_variables.clone().unwrap_or_default(),
+        vector_paths: vec![],
+        vector_network: None,
+        active_mode_id: None,
+        variant_properties: HashMap::new(),
         children: vec![],
     }
 }
@@ -1045,6 +1195,22 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
     }
     if let Some(opacity) = patch.opacity {
         node.opacity = opacity.clamp(0.0, 1.0);
+    }
+    if let Some(rot) = patch.rotation {
+        node.rotation = round2(rot);
+    }
+    if let Some(ref bm) = patch.blend_mode {
+        node.blend_mode = bm.clone();
+    }
+    if let Some(mask) = patch.is_mask {
+        node.is_mask = mask;
+    }
+    if let Some(ref mode_id) = patch.active_mode_id {
+        node.active_mode_id = if mode_id.is_empty() {
+            None
+        } else {
+            Some(mode_id.clone())
+        };
     }
     if let Some(x) = patch.x {
         node.x = round2(x);
@@ -1091,6 +1257,7 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
             line_height: Some(20.0),
             letter_spacing: Some(0.0),
             text_align: "LEFT".into(),
+            styled_segments: vec![],
         });
         if let Some(ref c) = tp.characters {
             ts.characters = c.clone();
@@ -1264,6 +1431,14 @@ fn find_and_clone_with_parent(
         }
     }
     None
+}
+
+pub fn next_local_counter_pub(doc: &ParsedFigDocument) -> u64 {
+    next_local_counter(doc)
+}
+
+pub fn reassign_guids_recursive_pub(node: &mut FigNode, next_local: &mut u64) {
+    reassign_guids_recursive(node, next_local);
 }
 
 fn next_local_counter(doc: &ParsedFigDocument) -> u64 {

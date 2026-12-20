@@ -7,6 +7,11 @@ export interface RgbaColor {
   a: number;
 }
 
+export interface GradientStop {
+  position: number;
+  color: RgbaColor;
+}
+
 export interface Paint {
   paintType: string;
   visible: boolean;
@@ -14,6 +19,9 @@ export interface Paint {
   color: RgbaColor | null;
   imageHash: string | null;
   boundVariable: string | null;
+  gradientStops?: GradientStop[];
+  gradientTransform?: [number, number, number, number, number, number] | null;
+  imageScaleMode?: string | null;
 }
 
 export interface Effect {
@@ -40,6 +48,15 @@ export interface AutoLayout {
   wrap: boolean;
 }
 
+export interface StyledTextSegment {
+  start: number;
+  end: number;
+  fontFamily: string | null;
+  fontWeight: number | null;
+  fontSize: number | null;
+  color: RgbaColor | null;
+}
+
 export interface TextStyle {
   characters: string;
   fontFamily: string;
@@ -49,6 +66,46 @@ export interface TextStyle {
   lineHeight: number | null;
   letterSpacing: number | null;
   textAlign: string;
+  styledSegments?: StyledTextSegment[];
+}
+
+export interface NodeConstraints {
+  horizontal: string;
+  vertical: string;
+}
+
+export interface VectorPathData {
+  data: string;
+  windingRule: "nonzero" | "evenodd" | string;
+  isStroke: boolean;
+}
+
+export interface VectorVertex {
+  x: number;
+  y: number;
+  strokeCap: string | null;
+  strokeJoin: string | null;
+  cornerRadius: number;
+}
+
+export interface VectorSegment {
+  start: number;
+  end: number;
+  tangentStartX: number;
+  tangentStartY: number;
+  tangentEndX: number;
+  tangentEndY: number;
+}
+
+export interface VectorRegion {
+  windingRule: string;
+  loops: number[][];
+}
+
+export interface VectorNetwork {
+  vertices: VectorVertex[];
+  segments: VectorSegment[];
+  regions: VectorRegion[];
 }
 
 export interface InstanceRef {
@@ -70,6 +127,10 @@ export interface FigNode {
   clipsContent?: boolean;
   layoutPositioning?: "AUTO" | "ABSOLUTE" | string;
   opacity: number;
+  rotation?: number;
+  blendMode?: string;
+  isMask?: boolean;
+  constraints?: NodeConstraints | null;
   x: number;
   y: number;
   width: number;
@@ -86,7 +147,23 @@ export interface FigNode {
   isComponentSet: boolean;
   instanceRef: InstanceRef | null;
   boundVariables: Record<string, string>;
+  vectorPaths?: VectorPathData[];
+  vectorNetwork?: VectorNetwork | null;
+  activeModeId?: string | null;
+  variantProperties?: Record<string, string>;
   children: FigNode[];
+}
+
+export interface VariableMode {
+  modeId: string;
+  name: string;
+}
+
+export interface VariableCollection {
+  id: string;
+  name: string;
+  defaultModeId: string;
+  modes: VariableMode[];
 }
 
 export interface ComponentCatalogEntry {
@@ -123,6 +200,7 @@ export interface ParsedFigDocument {
   pages: FigNode[];
   components: ComponentCatalogEntry[];
   variables: RawFigmaVariable[];
+  variableCollections?: VariableCollection[];
   images: Record<string, string>;
   thumbnailDataUri: string | null;
 }
@@ -466,6 +544,10 @@ export interface NodePatch {
   clipsContent?: boolean;
   layoutPositioning?: string;
   opacity?: number;
+  rotation?: number;
+  blendMode?: string;
+  isMask?: boolean;
+  activeModeId?: string;
   x?: number;
   y?: number;
   width?: number;
@@ -509,7 +591,33 @@ export type EditorOp =
       tokenName?: string | null;
     }
   | { op: "create_page"; name: string }
-  | { op: "rename_page"; pageId: string; name: string };
+  | { op: "rename_page"; pageId: string; name: string }
+  | { op: "create_component"; nodeId: string; name?: string | null }
+  | { op: "create_component_set"; nodeId: string; name?: string | null }
+  | { op: "add_variant_to_set"; setId: string; variantProps: Record<string, string> }
+  | { op: "detach_instance"; nodeId: string }
+  | { op: "set_variable_mode"; nodeId: string; modeId: string };
+
+export interface VariantOptionSummary {
+  symbolId: string;
+  name: string;
+  componentKey: string | null;
+  properties: Record<string, string>;
+}
+
+export interface ComponentSetInfo {
+  setId: string;
+  setName: string;
+  docId: string;
+  properties: Record<string, string[]>;
+  variants: VariantOptionSummary[];
+}
+
+export interface ExportAssetResult {
+  path: string;
+  format: string;
+  bytesWritten: number;
+}
 
 export interface TransactionRequest {
   docId: string;
@@ -556,6 +664,8 @@ export interface FigmaClipboardExport {
 export interface WorkspaceSnapshot {
   documents: ParsedFigDocument[];
   history?: Record<string, HistoryStatus>;
+  componentSets?: ComponentSetInfo[];
+  availableModes?: VariableMode[];
   targetRepoPath: string | null;
   activeDesignSystemId: string;
   designSystems: DesignSystemProfile[];

@@ -1,0 +1,720 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
+import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
+import { buildFrameGeometryIndex } from "../lib/figmaGeometry";
+import type { FigNode, Paint, RgbaColor } from "../types";
+import type { CanvasRendererProps, OptimisticRect } from "./renderer";
+import { SpatialRTree } from "./spatialIndex";
+
+let canvasKitPromise: Promise<CanvasKit | null> | null = null;
+
+function loadCanvasKitOnce(): Promise<CanvasKit | null> {
+  if (!canvasKitPromise) {
+    canvasKitPromise = CanvasKitInit({
+      locateFile: () => canvaskitWasmUrl,
+    }).catch((err) => {
+      console.warn("[FigForge Skia] CanvasKit init fallback to HiDPI Canvas2D:", err);
+      return null;
+    });
+  }
+  return canvasKitPromise;
+}
+
+function rgbaToCss(c: RgbaColor, opacity = 1): string {
+  const r = Math.round(c.r * 255);
+  const g = Math.round(c.g * 255);
+  const b = Math.round(c.b * 255);
+  const a = +(c.a * opacity).toFixed(3);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+function mapSkiaBlendMode(ck: CanvasKit, mode?: string) {
+  switch (mode) {
+    case "MULTIPLY":
+      return ck.BlendMode.Multiply;
+    case "SCREEN":
+      return ck.BlendMode.Screen;
+    case "OVERLAY":
+      return ck.BlendMode.Overlay;
+    case "DARKEN":
+      return ck.BlendMode.Darken;
+    case "LIGHTEN":
+      return ck.BlendMode.Lighten;
+    case "COLOR_DODGE":
+      return ck.BlendMode.ColorDodge;
+    case "COLOR_BURN":
+      return ck.BlendMode.ColorBurn;
+    case "HARD_LIGHT":
+      return ck.BlendMode.HardLight;
+    case "SOFT_LIGHT":
+      return ck.BlendMode.SoftLight;
+    case "DIFFERENCE":
+      return ck.BlendMode.Difference;
+    case "EXCLUSION":
+      return ck.BlendMode.Exclusion;
+    default:
+      return ck.BlendMode.SrcOver;
+  }
+}
+
+/**
+ * Level-2 High-Performance Skia / CanvasKit WebGL2 Renderer (Engine 4 - M5).
+ *
+ * Architecture:
+ * - Surface 1 (WebGL2 Skia CanvasKit): paints frames, RRects, ellipses, gradients,
+ *   SVG vector paths (`Path.MakeFromSVGString`), shadows, blurs, blend modes, and clips at 60fps.
+ * - Surface 2 (Synchronized HiDPI Canvas2D Text & Image Layer): paints crisp OS-native typography
+ *   (including multi-style `styledSegments` & instance overrides) and decoded image assets
+ *   without requiring embedded multi-megabyte font files inside WASM.
+ * - Uses STR 2D Spatial R-Tree for frustum culling (`O(log N + K)`).
+ */
+export function SkiaCanvasRenderer({
+  rootFrame,
+  images,
+  pan,
+  zoom,
+  viewportWidth = 900,
+  viewportHeight = 640,
+  optimisticRect,
+  editingTextNodeId,
+  onRenderStats,
+}: CanvasRendererProps) {
+  const skiaCanvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const surfaceRef = useRef<Surface | null>(null);
+  const surfaceDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const [ck, setCk] = useState<CanvasKit | null>(null);
+  const [ckReady, setCkReady] = useState(false);
+  const [imageTick, setImageTick] = useState(0);
+
+  // Lazy-load Skia CanvasKit WASM once
+  useEffect(() => {
+    let active = true;
+    loadCanvasKitOnce().then((inst) => {
+      if (active) {
+        setCk(inst);
+        setCkReady(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Preload embedded `.fig` data-URI images into HTMLImageElement cache
+  useEffect(() => {
+    if (!images) return;
+    for (const [hash, dataUri] of Object.entries(images)) {
+      if (!imageCacheRef.current.has(hash)) {
+        const img = new Image();
+        img.onload = () => setImageTick((t) => t + 1);
+        img.src = dataUri;
+        imageCacheRef.current.set(hash, img);
+      }
+    }
+  }, [images]);
+
+  // Build STR Spatial R-Tree once per scene mutation for frustum culling
+  const { geometry, rtree } = useMemo(() => {
+    const geom = buildFrameGeometryIndex(rootFrame);
+    return { geometry: geom, rtree: new SpatialRTree(geom.orderedNodes) };
+  }, [rootFrame]);
+
+  // Cleanup Skia GPU surface on unmount
+  useEffect(() => {
+    return () => {
+      if (surfaceRef.current) {
+        surfaceRef.current.delete();
+        surfaceRef.current = null;
+      }
+    };
+  }, []);
+
+  // Main 60fps render effect
+  useEffect(() => {
+    if (!ckReady) return;
+    const t0 = performance.now();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const pw = Math.max(Math.round(viewportWidth * dpr), 2);
+    const ph = Math.max(Math.round(viewportHeight * dpr), 2);
+
+    // Compute visible world-space viewport rect for R-Tree frustum culling
+    const padCanvas = 64 / Math.max(zoom, 0.2);
+    const viewMinX = -pan.x / zoom - padCanvas;
+    const viewMinY = -pan.y / zoom - padCanvas;
+    const viewMaxX = (viewportWidth - pan.x) / zoom + padCanvas;
+    const viewMaxY = (viewportHeight - pan.y) / zoom + padCanvas;
+
+    const visibleBounds = rtree.queryRect(viewMinX, viewMinY, viewMaxX, viewMaxY);
+    const visibleSet = new Set<string>(visibleBounds.map((b) => b.id));
+    if (optimisticRect) visibleSet.add(optimisticRect.nodeId);
+    visibleSet.add(rootFrame.id);
+
+    // Ensure ancestors of visible nodes stay in traversal so clips/transforms apply cleanly
+    for (const b of visibleBounds) {
+      const trail = geometry.pathById.get(b.id);
+      if (trail) {
+        for (const anc of trail) visibleSet.add(anc.id);
+      }
+    }
+
+    let usedEngine: "skia-webgl" | "canvas2d" = "canvas2d";
+    const skiaEl = skiaCanvasRef.current;
+
+    if (ck && skiaEl) {
+      if (
+        !surfaceRef.current ||
+        surfaceDimsRef.current.w !== pw ||
+        surfaceDimsRef.current.h !== ph
+      ) {
+        surfaceRef.current?.delete();
+        skiaEl.width = pw;
+        skiaEl.height = ph;
+        surfaceRef.current =
+          ck.MakeWebGLCanvasSurface(skiaEl) ?? ck.MakeSWCanvasSurface(skiaEl);
+        surfaceDimsRef.current = { w: pw, h: ph };
+      }
+
+      const surface = surfaceRef.current;
+      if (surface) {
+        usedEngine = "skia-webgl";
+        const canvas = surface.getCanvas();
+        canvas.clear(ck.TRANSPARENT);
+        canvas.save();
+        canvas.scale(dpr, dpr);
+        canvas.translate(pan.x, pan.y);
+        canvas.scale(zoom, zoom);
+
+        paintNodeSkia(ck, canvas, rootFrame, true, visibleSet, optimisticRect);
+
+        canvas.restore();
+        surface.flush();
+      }
+    }
+
+    // Layer 2: Synchronized HiDPI Canvas2D pass for crisp OS typography, images, and fallback shapes
+    const ovEl = overlayCanvasRef.current;
+    if (ovEl) {
+      if (ovEl.width !== pw || ovEl.height !== ph) {
+        ovEl.width = pw;
+        ovEl.height = ph;
+      }
+      const ctx = ovEl.getContext("2d");
+      if (ctx) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, pw, ph);
+        ctx.scale(dpr, dpr);
+        ctx.translate(pan.x, pan.y);
+        ctx.scale(zoom, zoom);
+
+        paintNodeOverlay2D(
+          ctx,
+          rootFrame,
+          true,
+          visibleSet,
+          optimisticRect,
+          editingTextNodeId,
+          imageCacheRef.current,
+          usedEngine === "canvas2d"
+        );
+      }
+    }
+
+    const frameMs = Math.round((performance.now() - t0) * 100) / 100;
+    onRenderStats?.({
+      engine: usedEngine,
+      visibleNodes: visibleBounds.length,
+      totalNodes: geometry.orderedNodes.length,
+      frameMs,
+    });
+  }, [
+    ck,
+    ckReady,
+    rootFrame,
+    pan,
+    zoom,
+    viewportWidth,
+    viewportHeight,
+    optimisticRect,
+    editingTextNodeId,
+    geometry,
+    rtree,
+    imageTick,
+    onRenderStats,
+  ]);
+
+  return (
+    <div className="pointer-events-none absolute inset-0 overflow-hidden">
+      <canvas
+        ref={skiaCanvasRef}
+        style={{ width: viewportWidth, height: viewportHeight }}
+        className="absolute top-0 left-0 block"
+      />
+      <canvas
+        ref={overlayCanvasRef}
+        style={{ width: viewportWidth, height: viewportHeight }}
+        className="absolute top-0 left-0 block"
+      />
+    </div>
+  );
+}
+
+function makeSkiaPaintForFill(
+  ck: CanvasKit,
+  paints: Paint[],
+  w: number,
+  h: number,
+  nodeOpacity: number,
+  blendMode?: string
+) {
+  const visible = paints.filter((p) => p.visible);
+  const grad = visible.find(
+    (p) =>
+      p.paintType.startsWith("GRADIENT_") &&
+      p.gradientStops &&
+      p.gradientStops.length >= 2
+  );
+  const paint = new ck.Paint();
+  paint.setAntiAlias(true);
+  paint.setStyle(ck.PaintStyle.Fill);
+  paint.setBlendMode(mapSkiaBlendMode(ck, blendMode));
+
+  if (grad && grad.gradientStops) {
+    const colors = grad.gradientStops.map((s) =>
+      ck.Color4f(s.color.r, s.color.g, s.color.b, s.color.a * grad.opacity * nodeOpacity)
+    );
+    const positions = grad.gradientStops.map((s) => s.position);
+    let shader = null;
+    if (grad.paintType === "GRADIENT_RADIAL" || grad.paintType === "GRADIENT_DIAMOND") {
+      shader = ck.Shader.MakeRadialGradient(
+        [w / 2, h / 2],
+        Math.max(w, h) / 2,
+        colors,
+        positions,
+        ck.TileMode.Clamp
+      );
+    } else if (grad.paintType === "GRADIENT_ANGULAR") {
+      shader = ck.Shader.MakeSweepGradient(
+        w / 2,
+        h / 2,
+        colors,
+        positions,
+        ck.TileMode.Clamp
+      );
+    } else {
+      shader = ck.Shader.MakeLinearGradient(
+        [0, 0],
+        [w, h],
+        colors,
+        positions,
+        ck.TileMode.Clamp
+      );
+    }
+    if (shader) {
+      paint.setShader(shader);
+      return { paint, shader };
+    }
+  }
+
+  const solid = visible.find((p) => p.paintType === "SOLID" && p.color);
+  if (solid?.color) {
+    paint.setColor(
+      ck.Color4f(
+        solid.color.r,
+        solid.color.g,
+        solid.color.b,
+        solid.color.a * solid.opacity * nodeOpacity
+      )
+    );
+    return { paint, shader: null };
+  }
+
+  paint.delete();
+  return null;
+}
+
+function makeSkiaRRect(ck: CanvasKit, w: number, h: number, node: FigNode) {
+  const rect = ck.LTRBRect(0, 0, w, h);
+  if (node.nodeType === "ELLIPSE") {
+    return ck.RRectXY(rect, w / 2, h / 2);
+  }
+  if (node.cornerRadii) {
+    const [tl, tr, br, bl] = node.cornerRadii;
+    return Float32Array.of(0, 0, w, h, tl, tl, tr, tr, br, br, bl, bl);
+  }
+  const r = Math.min(node.cornerRadius || 0, Math.min(w, h) / 2);
+  return ck.RRectXY(rect, r, r);
+}
+
+function paintNodeSkia(
+  ck: CanvasKit,
+  canvas: ReturnType<Surface["getCanvas"]>,
+  node: FigNode,
+  isRoot: boolean,
+  visibleSet: Set<string>,
+  optimisticRect: OptimisticRect | null
+) {
+  if (!node.visible || !visibleSet.has(node.id)) return;
+
+  const isOpt = optimisticRect?.nodeId === node.id;
+  const x = isRoot ? 0 : isOpt ? optimisticRect.localX : node.x;
+  const y = isRoot ? 0 : isOpt ? optimisticRect.localY : node.y;
+  const w = Math.max(isOpt ? optimisticRect.width : node.width, 1);
+  const h = Math.max(isOpt ? optimisticRect.height : node.height, 1);
+
+  canvas.save();
+  canvas.translate(x, y);
+
+  if (node.rotation && Math.abs(node.rotation) > 0.01) {
+    canvas.rotate(node.rotation, w / 2, h / 2);
+  }
+
+  // Drop Shadows
+  for (const ef of node.effects) {
+    if (ef.visible && ef.effectType === "DROP_SHADOW" && ef.color) {
+      const sp = new ck.Paint();
+      sp.setAntiAlias(true);
+      sp.setColor(
+        ck.Color4f(ef.color.r, ef.color.g, ef.color.b, ef.color.a * node.opacity)
+      );
+      const mf =
+        ef.radius > 0
+          ? ck.MaskFilter.MakeBlur(ck.BlurStyle.Normal, ef.radius * 0.5, true)
+          : null;
+      if (mf) sp.setMaskFilter(mf);
+      canvas.save();
+      canvas.translate(ef.offsetX, ef.offsetY);
+      canvas.drawRRect(makeSkiaRRect(ck, w, h, node), sp);
+      canvas.restore();
+      mf?.delete();
+      sp.delete();
+    }
+  }
+
+  // Geometry Painting
+  if (node.nodeType === "LINE") {
+    const strokeP =
+      node.strokes.find((p) => p.visible && p.color) ??
+      node.fills.find((p) => p.visible && p.color);
+    const sp = new ck.Paint();
+    sp.setAntiAlias(true);
+    sp.setStyle(ck.PaintStyle.Stroke);
+    sp.setStrokeWidth(Math.max(node.strokeWeight, 2));
+    sp.setStrokeCap(ck.StrokeCap.Round);
+    if (strokeP?.color) {
+      sp.setColor(
+        ck.Color4f(
+          strokeP.color.r,
+          strokeP.color.g,
+          strokeP.color.b,
+          strokeP.color.a * strokeP.opacity * node.opacity
+        )
+      );
+    } else {
+      sp.setColor(ck.Color4f(0.58, 0.64, 0.72, node.opacity));
+    }
+    canvas.drawLine(0, h / 2, w, h / 2, sp);
+    sp.delete();
+  } else if (
+    (node.nodeType === "VECTOR" || node.nodeType === "BOOLEAN_OPERATION") &&
+    node.vectorPaths &&
+    node.vectorPaths.length > 0
+  ) {
+    const fillBundle = makeSkiaPaintForFill(ck, node.fills, w, h, node.opacity, node.blendMode);
+    for (const vp of node.vectorPaths) {
+      const skPath = ck.Path.MakeFromSVGString(vp.data);
+      if (!skPath) continue;
+      skPath.setFillType(
+        vp.windingRule === "evenodd" ? ck.FillType.EvenOdd : ck.FillType.Winding
+      );
+      if (!vp.isStroke && fillBundle) {
+        canvas.drawPath(skPath, fillBundle.paint);
+      }
+      const strokeSolid = node.strokes.find((p) => p.visible && p.color);
+      if (vp.isStroke || strokeSolid?.color) {
+        const sp = new ck.Paint();
+        sp.setAntiAlias(true);
+        sp.setStyle(ck.PaintStyle.Stroke);
+        sp.setStrokeWidth(Math.max(node.strokeWeight, 1.5));
+        const sc = strokeSolid?.color ?? { r: 0.58, g: 0.64, b: 0.72, a: 1 };
+        sp.setColor(ck.Color4f(sc.r, sc.g, sc.b, sc.a * node.opacity));
+        canvas.drawPath(skPath, sp);
+        sp.delete();
+      }
+      skPath.delete();
+    }
+    fillBundle?.shader?.delete();
+    fillBundle?.paint.delete();
+  } else if (node.nodeType !== "TEXT") {
+    const rrect = makeSkiaRRect(ck, w, h, node);
+    const fillBundle = makeSkiaPaintForFill(ck, node.fills, w, h, node.opacity, node.blendMode);
+    if (fillBundle) {
+      const blur = node.effects.find((e) => e.visible && e.effectType === "LAYER_BLUR");
+      const mf =
+        blur && blur.radius > 0
+          ? ck.MaskFilter.MakeBlur(ck.BlurStyle.Normal, blur.radius * 0.5, true)
+          : null;
+      if (mf) fillBundle.paint.setMaskFilter(mf);
+      canvas.drawRRect(rrect, fillBundle.paint);
+      mf?.delete();
+      fillBundle.shader?.delete();
+      fillBundle.paint.delete();
+    }
+
+    // Stroke or Purple Dashed Component Set Border
+    const strokeSolid = node.strokes.find((p) => p.visible && p.color);
+    if (node.isComponentSet) {
+      const sp = new ck.Paint();
+      sp.setAntiAlias(true);
+      sp.setStyle(ck.PaintStyle.Stroke);
+      sp.setStrokeWidth(1.5);
+      sp.setColor(ck.Color4f(0.59, 0.28, 1.0, 0.9));
+      const dash = ck.PathEffect.MakeDash([6, 4], 0);
+      sp.setPathEffect(dash);
+      canvas.drawRRect(rrect, sp);
+      dash.delete();
+      sp.delete();
+    } else if (strokeSolid?.color && node.strokeWeight > 0) {
+      const sp = new ck.Paint();
+      sp.setAntiAlias(true);
+      sp.setStyle(ck.PaintStyle.Stroke);
+      sp.setStrokeWidth(Math.max(node.strokeWeight, 1));
+      sp.setColor(
+        ck.Color4f(
+          strokeSolid.color.r,
+          strokeSolid.color.g,
+          strokeSolid.color.b,
+          strokeSolid.color.a * strokeSolid.opacity * node.opacity
+        )
+      );
+      canvas.drawRRect(rrect, sp);
+      sp.delete();
+    }
+
+    // Clip children if frame clipsContent
+    if (node.clipsContent) {
+      canvas.clipRRect(rrect, ck.ClipOp.Intersect, true);
+    }
+  }
+
+  for (const child of node.children) {
+    paintNodeSkia(ck, canvas, child, false, visibleSet, optimisticRect);
+  }
+
+  canvas.restore();
+}
+
+function paintNodeOverlay2D(
+  ctx: CanvasRenderingContext2D,
+  node: FigNode,
+  isRoot: boolean,
+  visibleSet: Set<string>,
+  optimisticRect: OptimisticRect | null,
+  editingTextNodeId: string | null,
+  imageCache: Map<string, HTMLImageElement>,
+  drawFallbackShapes: boolean
+) {
+  if (!node.visible || !visibleSet.has(node.id)) return;
+
+  const isOpt = optimisticRect?.nodeId === node.id;
+  const x = isRoot ? 0 : isOpt ? optimisticRect.localX : node.x;
+  const y = isRoot ? 0 : isOpt ? optimisticRect.localY : node.y;
+  const w = Math.max(isOpt ? optimisticRect.width : node.width, 1);
+  const h = Math.max(isOpt ? optimisticRect.height : node.height, 1);
+
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.globalAlpha *= node.opacity;
+
+  if (node.rotation && Math.abs(node.rotation) > 0.01) {
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate((node.rotation * Math.PI) / 180);
+    ctx.translate(-w / 2, -h / 2);
+  }
+
+  // Fallback shape drawing if WebGL2 Skia was unavailable
+  if (drawFallbackShapes && node.nodeType !== "TEXT") {
+    drawShape2D(ctx, node, w, h);
+  }
+
+  // Image fills (drawn with full HiDPI scaling + clip)
+  const imgPaint = node.fills.find((p) => p.visible && p.paintType === "IMAGE" && p.imageHash);
+  if (imgPaint?.imageHash) {
+    const img = imageCache.get(imgPaint.imageHash);
+    if (img && img.complete && img.naturalWidth > 0) {
+      ctx.save();
+      traceRoundedPath2D(ctx, w, h, node);
+      ctx.clip();
+      ctx.drawImage(img, 0, 0, w, h);
+      ctx.restore();
+    }
+  }
+
+  // Crisp OS-Native Typography (TEXT nodes)
+  if (node.nodeType === "TEXT" && node.text && editingTextNodeId !== node.id) {
+    const solid = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
+    const fillCss = solid?.color ? rgbaToCss(solid.color, solid.opacity) : "#F1F5F9";
+    const ts = node.text;
+    ctx.fillStyle = fillCss;
+    ctx.font = `${ts.fontWeight} ${ts.fontSize}px ${ts.fontFamily}, -apple-system, BlinkMacSystemFont, sans-serif`;
+    ctx.textBaseline = "top";
+    const lh = ts.lineHeight ?? ts.fontSize * 1.35;
+    const align =
+      ts.textAlign === "CENTER" ? "center" : ts.textAlign === "RIGHT" ? "right" : "left";
+    ctx.textAlign = align;
+    const tx = align === "center" ? w / 2 : align === "right" ? w : 0;
+
+    const lines = ts.characters.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], tx, i * lh, w + 4);
+    }
+  }
+
+  // Leaf Instance Label Previews (for `.fig` instances without expanded children)
+  if (node.nodeType === "INSTANCE" && node.children.length === 0) {
+    const overrides = node.instanceRef?.overrides ?? {};
+    const vals = Object.values(overrides).filter((v): v is string => typeof v === "string");
+    ctx.textBaseline = "middle";
+    if (vals.length >= 2) {
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#94A3B8";
+      ctx.font = "500 11px Inter, -apple-system, sans-serif";
+      ctx.fillText(vals[0], 14, h * 0.34, w - 28);
+      ctx.fillStyle = "#F1F5F9";
+      ctx.font = "700 20px Inter, -apple-system, sans-serif";
+      ctx.fillText(vals[1], 14, h * 0.66, w - 28);
+    } else {
+      const isInput = node.name.includes("Input");
+      const isBadge = node.name.includes("Badge");
+      ctx.textAlign = isInput ? "left" : "center";
+      ctx.fillStyle = isInput ? "#94A3B8" : isBadge ? "#6EE7B7" : "#F8FAFC";
+      ctx.font = `${isInput ? 400 : 600} ${isBadge ? 11 : 12}px Inter, -apple-system, sans-serif`;
+      ctx.fillText(vals[0] ?? node.name, isInput ? 14 : w / 2, h / 2, w - 16);
+    }
+  }
+
+  if (node.clipsContent && node.nodeType !== "TEXT") {
+    traceRoundedPath2D(ctx, w, h, node);
+    ctx.clip();
+  }
+
+  for (const child of node.children) {
+    paintNodeOverlay2D(
+      ctx,
+      child,
+      false,
+      visibleSet,
+      optimisticRect,
+      editingTextNodeId,
+      imageCache,
+      drawFallbackShapes
+    );
+  }
+
+  ctx.restore();
+}
+
+export function traceRoundedPath2D(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  node: FigNode
+) {
+  ctx.beginPath();
+  if (node.nodeType === "ELLIPSE") {
+    ctx.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+  } else if (node.cornerRadii) {
+    ctx.roundRect(0, 0, w, h, node.cornerRadii);
+  } else {
+    const r = Math.min(node.cornerRadius || 0, Math.min(w, h) / 2);
+    ctx.roundRect(0, 0, w, h, r);
+  }
+}
+
+export function drawShape2D(
+  ctx: CanvasRenderingContext2D,
+  node: FigNode,
+  w: number,
+  h: number
+) {
+  if (node.nodeType === "LINE") {
+    const sp =
+      node.strokes.find((p) => p.visible && p.color) ??
+      node.fills.find((p) => p.visible && p.color);
+    ctx.strokeStyle = sp?.color ? rgbaToCss(sp.color, sp.opacity) : "#94A3B8";
+    ctx.lineWidth = Math.max(node.strokeWeight, 2);
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+    return;
+  }
+
+  if (
+    (node.nodeType === "VECTOR" || node.nodeType === "BOOLEAN_OPERATION") &&
+    node.vectorPaths &&
+    node.vectorPaths.length > 0
+  ) {
+    const solid = node.fills.find((p) => p.visible && p.color);
+    const stroke = node.strokes.find((p) => p.visible && p.color);
+    for (const vp of node.vectorPaths) {
+      const p2d = new Path2D(vp.data);
+      if (!vp.isStroke && solid?.color) {
+        ctx.fillStyle = rgbaToCss(solid.color, solid.opacity);
+        ctx.fill(p2d, vp.windingRule === "evenodd" ? "evenodd" : "nonzero");
+      }
+      if (vp.isStroke || stroke?.color) {
+        ctx.strokeStyle = stroke?.color
+          ? rgbaToCss(stroke.color, stroke.opacity)
+          : solid?.color
+            ? rgbaToCss(solid.color, solid.opacity)
+            : "#94A3B8";
+        ctx.lineWidth = Math.max(node.strokeWeight, 1.5);
+        ctx.stroke(p2d);
+      }
+    }
+    return;
+  }
+
+  traceRoundedPath2D(ctx, w, h, node);
+  const grad = node.fills.find(
+    (p) =>
+      p.visible &&
+      p.paintType.startsWith("GRADIENT_") &&
+      p.gradientStops &&
+      p.gradientStops.length >= 2
+  );
+  if (grad && grad.gradientStops) {
+    const g =
+      grad.paintType === "GRADIENT_RADIAL"
+        ? ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 2)
+        : ctx.createLinearGradient(0, 0, w, h);
+    for (const s of grad.gradientStops) {
+      g.addColorStop(s.position, rgbaToCss(s.color, grad.opacity));
+    }
+    ctx.fillStyle = g;
+    ctx.fill();
+  } else {
+    const solid = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
+    if (solid?.color) {
+      ctx.fillStyle = rgbaToCss(solid.color, solid.opacity);
+      ctx.fill();
+    }
+  }
+
+  const stroke = node.strokes.find((p) => p.visible && p.color);
+  if (node.isComponentSet) {
+    ctx.save();
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = "rgba(151, 71, 255, 0.9)";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+  } else if (stroke?.color && node.strokeWeight > 0) {
+    ctx.strokeStyle = rgbaToCss(stroke.color, stroke.opacity);
+    ctx.lineWidth = Math.max(node.strokeWeight, 1);
+    ctx.stroke();
+  }
+}

@@ -12,18 +12,30 @@ export interface OptimisticRect {
   absY: number;
 }
 
+export type CanvasRendererBackend = "skia" | "dom";
+
+export interface CanvasRenderStats {
+  engine: "skia-webgl" | "canvas2d" | "dom-svg";
+  visibleNodes: number;
+  totalNodes: number;
+  frameMs: number;
+}
+
 /**
  * Pluggable Canvas Scene Renderer contract (Engine 4).
  *
- * Level 1 implements this with `DomSvgRenderer` (HTML + SVG).
- * Level 2 (M5) drops in `CanvasKitRenderer` (Skia WebGL2) behind the exact same contract
- * without touching rulers, selection handles, smart guides, tools, Inspector, or Undo/Redo.
+ * Level 1 implements `DomSvgRenderer` (HTML + SVG).
+ * Level 2 (M5) implements `SkiaCanvasRenderer` (Skia / CanvasKit WebGL2 + STR R-Tree culling)
+ * behind the exact same contract without touching interaction overlays, handles, or Undo/Redo.
  */
 export interface CanvasRendererProps {
   rootFrame: FigNode;
   images?: Record<string, string>;
   pan: { x: number; y: number };
   zoom: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
   optimisticRect: OptimisticRect | null;
   editingTextNodeId: string | null;
+  onRenderStats?: (stats: CanvasRenderStats) => void;
 }

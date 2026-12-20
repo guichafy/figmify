@@ -1,0 +1,721 @@
+//! Component Sets (Variants), Master Components (`SYMBOL`), and Live Instance Reconciliation (M6).
+//!
+//! Enables Figma-style component authoring & variant switching:
+//! - Promote any Frame to a Master Component (`SYMBOL`)
+//! - Group variants into a purple-dashed Component Set (`is_component_set: true`)
+//! - Add new variants (`variant=Secondary`, `size=lg`, etc.)
+//! - Switch an Instance's variant while preserving user text/content overrides
+//! - Reconcile Master `SYMBOL` edits live across all linked `INSTANCE`s (including cross-file DS -> Screen!)
+
+use crate::editor::ops::{
+    allocate_next_guid, find_node_mut, next_local_counter_pub, parse_hex_color,
+    reassign_guids_recursive_pub,
+};
+use crate::error::{AppError, AppResult};
+use crate::figma::parser::{
+    AutoLayout, ComponentCatalogEntry, FigNode, InstanceRef, Paint, ParsedFigDocument, RgbaColor,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentSetInfo {
+    pub set_id: String,
+    pub set_name: String,
+    pub doc_id: String,
+    pub properties: HashMap<String, Vec<String>>,
+    pub variants: Vec<VariantOptionSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariantOptionSummary {
+    pub symbol_id: String,
+    pub name: String,
+    pub component_key: Option<String>,
+    pub properties: HashMap<String, String>,
+}
+
+/// Convert a node (typically a `FRAME`) into a Master Component (`SYMBOL`) and register it in `doc.components`.
+pub fn convert_node_to_component(
+    doc: &mut ParsedFigDocument,
+    node_id: &str,
+    custom_name: Option<&str>,
+) -> AppResult<String> {
+    let doc_id = doc.id.clone();
+    let doc_name = doc.name.clone();
+    let target = find_node_mut(doc, node_id)
+        .ok_or_else(|| AppError::NotFound(format!("Node '{}' not found", node_id)))?;
+
+    if let Some(n) = custom_name {
+        if !n.trim().is_empty() {
+            target.name = n.trim().to_string();
+        }
+    }
+    target.node_type = "SYMBOL".into();
+    target.instance_ref = None;
+    let ckey = target.component_key.clone().unwrap_or_else(|| {
+        let slug: String = target
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_alphanumeric() { c } else { '-' })
+            .collect();
+        format!("figforge:{}:{}", slug.trim_matches('-'), target.id)
+    });
+    target.component_key = Some(ckey.clone());
+
+    let entry = ComponentCatalogEntry {
+        doc_id,
+        doc_name,
+        node_id: target.id.clone(),
+        name: target.name.clone(),
+        component_key: Some(ckey),
+        is_component_set: false,
+        width: target.width,
+        height: target.height,
+        description: Some("Created in FigForge Studio".into()),
+        variant_properties: target.variant_properties.keys().cloned().collect(),
+    };
+    upsert_catalog_entry(doc, entry);
+    Ok(node_id.to_string())
+}
+
+/// Wrap a node (or convert a Frame) into a Component Set with 2 starter variants (`variant=Primary` + `variant=Secondary`).
+pub fn create_component_set_from_node(
+    doc: &mut ParsedFigDocument,
+    node_id: &str,
+    set_name: Option<&str>,
+) -> AppResult<String> {
+    // Allocate fresh GUIDs BEFORE extracting `base_node` so `set_id` never collides with `base_node.id`!
+    let set_id = allocate_next_guid(doc);
+    let mut next_local = next_local_counter_pub(doc) + 2;
+
+    let Some((parent_id, idx, mut base_node)) = extract_with_parent(doc, node_id) else {
+        return Err(AppError::NotFound(format!("Node '{}' not found", node_id)));
+    };
+
+    let clean_name = set_name
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| base_node.name.clone());
+
+    // Variant 1: Primary
+    base_node.node_type = "SYMBOL".into();
+    base_node.instance_ref = None;
+    base_node.name = "variant=Primary, size=md".into();
+    base_node.component_key = Some(format!("figforge:{}:primary", slugify(&clean_name)));
+    base_node.variant_properties = HashMap::from([
+        ("variant".into(), "Primary".into()),
+        ("size".into(), "md".into()),
+    ]);
+    base_node.x = 20.0;
+    base_node.y = 20.0;
+
+    // Variant 2: Secondary (cloned from Variant 1 with secondary styling)
+    let mut variant2 = base_node.clone();
+    reassign_guids_recursive_pub(&mut variant2, &mut next_local);
+    variant2.name = "variant=Secondary, size=md".into();
+    variant2.component_key = Some(format!("figforge:{}:secondary", slugify(&clean_name)));
+    variant2.variant_properties = HashMap::from([
+        ("variant".into(), "Secondary".into()),
+        ("size".into(), "md".into()),
+    ]);
+    let v2_props = variant2.variant_properties.clone();
+    apply_variant_visual_hint(&mut variant2, &v2_props);
+
+    let set_w = (base_node.width * 2.0 + 60.0).max(240.0);
+    let set_h = (base_node.height + 40.0).max(88.0);
+    let set_x = base_node.x;
+    let set_y = base_node.y;
+
+    let set_node = FigNode {
+        id: set_id.clone(),
+        doc_id: doc.id.clone(),
+        name: clean_name.clone(),
+        node_type: "FRAME".into(),
+        visible: true,
+        locked: false,
+        clips_content: false,
+        layout_positioning: "AUTO".into(),
+        opacity: 1.0,
+        rotation: 0.0,
+        blend_mode: "NORMAL".into(),
+        is_mask: false,
+        constraints: None,
+        x: set_x,
+        y: set_y,
+        width: set_w,
+        height: set_h,
+        corner_radius: 12.0,
+        corner_radii: None,
+        fills: vec![Paint {
+            paint_type: "SOLID".into(),
+            visible: true,
+            opacity: 1.0,
+            color: Some(RgbaColor {
+                r: 0.59,
+                g: 0.28,
+                b: 1.0,
+                a: 0.06,
+            }),
+            image_hash: None,
+            bound_variable: None,
+            gradient_stops: vec![],
+            gradient_transform: None,
+            image_scale_mode: None,
+        }],
+        strokes: vec![],
+        stroke_weight: 0.0,
+        effects: vec![],
+        auto_layout: Some(AutoLayout {
+            mode: "HORIZONTAL".into(),
+            spacing: 20.0,
+            padding_top: 20.0,
+            padding_right: 20.0,
+            padding_bottom: 20.0,
+            padding_left: 20.0,
+            primary_align: "MIN".into(),
+            counter_align: "CENTER".into(),
+            primary_sizing: "AUTO".into(),
+            counter_sizing: "AUTO".into(),
+            wrap: true,
+        }),
+        text: None,
+        component_key: Some(format!("figforge:set:{}", slugify(&clean_name))),
+        is_component_set: true,
+        instance_ref: None,
+        bound_variables: HashMap::new(),
+        vector_paths: vec![],
+        vector_network: None,
+        active_mode_id: None,
+        variant_properties: HashMap::new(),
+        children: vec![base_node.clone(), variant2.clone()],
+    };
+
+    insert_at_parent(doc, &parent_id, idx, set_node)?;
+    refresh_document_component_catalog(doc);
+    Ok(set_id)
+}
+
+/// Add a new variant `SYMBOL` inside an existing Component Set.
+pub fn add_variant_to_component_set(
+    doc: &mut ParsedFigDocument,
+    set_id: &str,
+    variant_props: HashMap<String, String>,
+) -> AppResult<String> {
+    let mut next_local = next_local_counter_pub(doc);
+    let set_node = find_node_mut(doc, set_id)
+        .ok_or_else(|| AppError::NotFound(format!("Component Set '{}' not found", set_id)))?;
+    if !set_node.is_component_set {
+        return Err(AppError::InvalidInput(
+            "Target node is not a Component Set".into(),
+        ));
+    }
+
+    let base = set_node
+        .children
+        .first()
+        .cloned()
+        .ok_or_else(|| AppError::InvalidInput("Component Set has no base variant".into()))?;
+
+    let mut next_var = base;
+    reassign_guids_recursive_pub(&mut next_var, &mut next_local);
+    next_var.node_type = "SYMBOL".into();
+
+    let mut merged = next_var.variant_properties.clone();
+    for (k, v) in variant_props {
+        if !k.trim().is_empty() && !v.trim().is_empty() {
+            merged.insert(k.trim().to_string(), v.trim().to_string());
+        }
+    }
+    if merged.is_empty() {
+        merged.insert(
+            "variant".into(),
+            format!("Variant {}", set_node.children.len() + 1),
+        );
+    }
+
+    let mut pairs: Vec<(String, String)> = merged.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    let formatted_name = pairs
+        .iter()
+        .map(|(k, v)| format!("{}={}", k, v))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    next_var.name = formatted_name.clone();
+    next_var.component_key = Some(format!(
+        "figforge:{}:{}",
+        slugify(&set_node.name),
+        slugify(&formatted_name)
+    ));
+    next_var.variant_properties = merged.clone();
+    apply_variant_visual_hint(&mut next_var, &merged);
+
+    let new_id = next_var.id.clone();
+    set_node.children.push(next_var);
+    refresh_document_component_catalog(doc);
+    Ok(new_id)
+}
+
+/// Instantiate a Master `SYMBOL` (or first variant of a Component Set) as a live `INSTANCE`.
+pub fn instantiate_symbol_in_doc(
+    doc: &mut ParsedFigDocument,
+    parent_id: &str,
+    symbol: &FigNode,
+    source_doc_id: &str,
+    x: f64,
+    y: f64,
+) -> AppResult<String> {
+    let mut next_local = next_local_counter_pub(doc);
+    let actual_sym = if symbol.is_component_set {
+        symbol.children.first().unwrap_or(symbol)
+    } else {
+        symbol
+    };
+
+    let mut inst = actual_sym.clone();
+    reassign_guids_recursive_pub(&mut inst, &mut next_local);
+    inst.doc_id = doc.id.clone();
+    inst.node_type = "INSTANCE".into();
+    inst.x = x;
+    inst.y = y;
+    inst.is_component_set = false;
+    inst.instance_ref = Some(InstanceRef {
+        symbol_id: Some(actual_sym.id.clone()),
+        component_key: actual_sym.component_key.clone(),
+        component_name: Some(actual_sym.name.clone()),
+        resolution: if source_doc_id == doc.id {
+            "local".into()
+        } else {
+            "cross_file_ds".into()
+        },
+        source_doc_id: Some(source_doc_id.to_string()),
+        overrides: extract_text_overrides(&inst),
+    });
+
+    let inst_id = inst.id.clone();
+    let parent = find_node_mut(doc, parent_id)
+        .ok_or_else(|| AppError::NotFound(format!("Parent '{}' not found", parent_id)))?;
+    parent.children.push(inst);
+    Ok(inst_id)
+}
+
+/// Switch an `INSTANCE` to another variant `SYMBOL` from the same Component Set,
+/// preserving user overrides (such as custom button label text) and canvas coordinates!
+pub fn switch_instance_variant(
+    documents: &mut [ParsedFigDocument],
+    doc_idx: usize,
+    node_id: &str,
+    target_props: &HashMap<String, String>,
+) -> AppResult<()> {
+    // 1. Inspect current instance's overrides, geometry, and linked symbol
+    let (saved_x, saved_y, saved_lp, saved_overrides, current_sym_id, current_key) = {
+        let doc = &documents[doc_idx];
+        let inst = crate::figma::parser::find_node(doc, node_id)
+            .ok_or_else(|| AppError::NotFound(format!("Instance '{}' not found", node_id)))?;
+        let mut overrides = inst
+            .instance_ref
+            .as_ref()
+            .map(|r| r.overrides.clone())
+            .unwrap_or_default();
+        // Capture any live inline text edits from the instance's children too
+        for (k, v) in extract_text_overrides(inst) {
+            overrides.insert(k, v);
+        }
+        (
+            inst.x,
+            inst.y,
+            inst.layout_positioning.clone(),
+            overrides,
+            inst.instance_ref.as_ref().and_then(|r| r.symbol_id.clone()),
+            inst.component_key
+                .clone()
+                .or_else(|| inst.instance_ref.as_ref().and_then(|r| r.component_key.clone())),
+        )
+    };
+
+    // 2. Locate the Component Set containing this symbol across all loaded documents
+    let matched_variant = find_matching_variant_across_docs(
+        documents,
+        current_sym_id.as_deref(),
+        current_key.as_deref(),
+        target_props,
+    )
+    .ok_or_else(|| {
+        AppError::NotFound("No matching variant found in Component Set for this instance".into())
+    })?;
+
+    let (source_doc_id, variant_sym) = matched_variant;
+    let doc = &mut documents[doc_idx];
+    let mut next_local = next_local_counter_pub(doc);
+
+    let mut swapped = variant_sym.clone();
+    reassign_guids_recursive_pub(&mut swapped, &mut next_local);
+    swapped.id = node_id.to_string();
+    swapped.doc_id = doc.id.clone();
+    swapped.node_type = "INSTANCE".into();
+    swapped.x = saved_x;
+    swapped.y = saved_y;
+    swapped.layout_positioning = saved_lp;
+    swapped.is_component_set = false;
+
+    // Re-apply preserved text overrides!
+    apply_text_overrides(&mut swapped, &saved_overrides);
+
+    swapped.instance_ref = Some(InstanceRef {
+        symbol_id: Some(variant_sym.id.clone()),
+        component_key: variant_sym.component_key.clone(),
+        component_name: Some(variant_sym.name.clone()),
+        resolution: if source_doc_id == doc.id {
+            "local".into()
+        } else {
+            "cross_file_ds".into()
+        },
+        source_doc_id: Some(source_doc_id),
+        overrides: saved_overrides,
+    });
+
+    if let Some(target) = find_node_mut(doc, node_id) {
+        *target = swapped;
+    }
+    Ok(())
+}
+
+/// Detach an `INSTANCE` into an independent editable `FRAME`.
+pub fn detach_instance(doc: &mut ParsedFigDocument, node_id: &str) -> AppResult<()> {
+    let target = find_node_mut(doc, node_id)
+        .ok_or_else(|| AppError::NotFound(format!("Node '{}' not found", node_id)))?;
+    target.node_type = "FRAME".into();
+    target.instance_ref = None;
+    target.component_key = None;
+    Ok(())
+}
+
+/// Propagate edits made to Master `SYMBOL` nodes to all linked `INSTANCE` nodes across all documents,
+/// preserving each instance's coordinates, `layout_positioning`, and text overrides!
+pub fn reconcile_instances_for_mutated_symbols(
+    documents: &mut [ParsedFigDocument],
+    mutated_ids: &[String],
+) {
+    let mut updated_symbols: Vec<(String, FigNode)> = Vec::new();
+    let mutated_set: HashSet<&str> = mutated_ids.iter().map(|s| s.as_str()).collect();
+
+    fn collect_symbols(node: &FigNode, doc_id: &str, mutated: &HashSet<&str>, out: &mut Vec<(String, FigNode)>) {
+        if node.node_type == "SYMBOL" {
+            let touched = mutated.contains(node.id.as_str())
+                || node.children.iter().any(|c| mutated.contains(c.id.as_str()));
+            if touched {
+                out.push((doc_id.to_string(), node.clone()));
+            }
+        }
+        for c in &node.children {
+            collect_symbols(c, doc_id, mutated, out);
+        }
+    }
+
+    for doc in documents.iter() {
+        for page in &doc.pages {
+            collect_symbols(page, &doc.id, &mutated_set, &mut updated_symbols);
+        }
+    }
+    if updated_symbols.is_empty() {
+        return;
+    }
+
+    fn sync_instances(node: &mut FigNode, symbols: &[(String, FigNode)]) {
+        if node.node_type == "INSTANCE" {
+            let sym_id = node.instance_ref.as_ref().and_then(|r| r.symbol_id.as_deref());
+            let ckey = node
+                .component_key
+                .as_deref()
+                .or_else(|| node.instance_ref.as_ref().and_then(|r| r.component_key.as_deref()));
+
+            if let Some((_, master)) = symbols.iter().find(|(_, s)| {
+                (sym_id.is_some() && sym_id == Some(s.id.as_str()))
+                    || (ckey.is_some() && ckey == s.component_key.as_deref())
+            }) {
+                // Propagate visual master styling while preserving instance position & text overrides
+                node.fills = master.fills.clone();
+                node.strokes = master.strokes.clone();
+                node.stroke_weight = master.stroke_weight;
+                node.corner_radius = master.corner_radius;
+                node.corner_radii = master.corner_radii;
+                node.effects = master.effects.clone();
+                node.auto_layout = master.auto_layout.clone();
+                node.variant_properties = master.variant_properties.clone();
+            }
+        }
+        for child in &mut node.children {
+            sync_instances(child, symbols);
+        }
+    }
+
+    for doc in documents.iter_mut() {
+        for page in &mut doc.pages {
+            sync_instances(page, &updated_symbols);
+        }
+    }
+}
+
+/// Inspect all Component Sets across all loaded documents (for the Design Inspector Variant Switcher!).
+pub fn list_component_sets(documents: &[ParsedFigDocument]) -> Vec<ComponentSetInfo> {
+    let mut out = Vec::new();
+    fn walk(node: &FigNode, doc_id: &str, out: &mut Vec<ComponentSetInfo>) {
+        if node.is_component_set {
+            let mut props: HashMap<String, Vec<String>> = HashMap::new();
+            let mut variants = Vec::new();
+            for ch in &node.children {
+                if ch.node_type == "SYMBOL" {
+                    for (k, v) in &ch.variant_properties {
+                        let list = props.entry(k.clone()).or_default();
+                        if !list.contains(v) {
+                            list.push(v.clone());
+                        }
+                    }
+                    variants.push(VariantOptionSummary {
+                        symbol_id: ch.id.clone(),
+                        name: ch.name.clone(),
+                        component_key: ch.component_key.clone(),
+                        properties: ch.variant_properties.clone(),
+                    });
+                }
+            }
+            out.push(ComponentSetInfo {
+                set_id: node.id.clone(),
+                set_name: node.name.clone(),
+                doc_id: doc_id.to_string(),
+                properties: props,
+                variants,
+            });
+        }
+        for c in &node.children {
+            walk(c, doc_id, out);
+        }
+    }
+    for doc in documents {
+        for p in &doc.pages {
+            walk(p, &doc.id, &mut out);
+        }
+    }
+    out
+}
+
+fn find_matching_variant_across_docs(
+    documents: &[ParsedFigDocument],
+    current_sym_id: Option<&str>,
+    current_key: Option<&str>,
+    target_props: &HashMap<String, String>,
+) -> Option<(String, FigNode)> {
+    fn search_node(
+        node: &FigNode,
+        doc_id: &str,
+        current_sym_id: Option<&str>,
+        current_key: Option<&str>,
+        target_props: &HashMap<String, String>,
+    ) -> Option<(String, FigNode)> {
+        if node.is_component_set {
+            let contains_current = node.children.iter().any(|c| {
+                (current_sym_id.is_some() && current_sym_id == Some(c.id.as_str()))
+                    || (current_key.is_some() && current_key == c.component_key.as_deref())
+            });
+            if contains_current {
+                // Score variants by matching properties
+                let best = node
+                    .children
+                    .iter()
+                    .filter(|c| c.node_type == "SYMBOL")
+                    .max_by_key(|c| {
+                        target_props
+                            .iter()
+                            .filter(|(k, v)| c.variant_properties.get(*k) == Some(*v))
+                            .count()
+                    })
+                    .cloned();
+                if let Some(v) = best {
+                    return Some((doc_id.to_string(), v));
+                }
+            }
+        }
+        for c in &node.children {
+            if let Some(found) = search_node(c, doc_id, current_sym_id, current_key, target_props) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    for doc in documents {
+        for p in &doc.pages {
+            if let Some(found) = search_node(p, &doc.id, current_sym_id, current_key, target_props) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn apply_variant_visual_hint(node: &mut FigNode, props: &HashMap<String, String>) {
+    let variant_val = props
+        .get("variant")
+        .or_else(|| props.get("type"))
+        .map(|s| s.to_lowercase())
+        .unwrap_or_default();
+    let size_val = props.get("size").map(|s| s.to_lowercase()).unwrap_or_default();
+
+    if variant_val.contains("secondary") || variant_val.contains("outline") {
+        if let Some(fill) = node.fills.first_mut() {
+            fill.color = parse_hex_color("#1E2230");
+            fill.bound_variable = Some("color/surface/card".into());
+        }
+        node.strokes = vec![Paint {
+            paint_type: "SOLID".into(),
+            visible: true,
+            opacity: 1.0,
+            color: parse_hex_color("#475569"),
+            image_hash: None,
+            bound_variable: None,
+            gradient_stops: vec![],
+            gradient_transform: None,
+            image_scale_mode: None,
+        }];
+        node.stroke_weight = 1.0;
+    } else if variant_val.contains("danger") || variant_val.contains("destructive") {
+        if let Some(fill) = node.fills.first_mut() {
+            fill.color = parse_hex_color("#E11D48");
+        }
+    } else if variant_val.contains("ghost") {
+        node.fills.clear();
+    }
+
+    if size_val == "sm" {
+        node.height = 34.0;
+        if let Some(ref mut al) = node.auto_layout {
+            al.padding_top = 6.0;
+            al.padding_bottom = 6.0;
+            al.padding_left = 12.0;
+            al.padding_right = 12.0;
+        }
+    } else if size_val == "lg" {
+        node.height = 50.0;
+        if let Some(ref mut al) = node.auto_layout {
+            al.padding_top = 14.0;
+            al.padding_bottom = 14.0;
+            al.padding_left = 24.0;
+            al.padding_right = 24.0;
+        }
+    }
+}
+
+fn extract_text_overrides(node: &FigNode) -> HashMap<String, Value> {
+    let mut out = HashMap::new();
+    fn walk(n: &FigNode, out: &mut HashMap<String, Value>) {
+        if n.node_type == "TEXT" {
+            if let Some(ref ts) = n.text {
+                out.insert(n.name.clone(), Value::String(ts.characters.clone()));
+            }
+        }
+        for c in &n.children {
+            walk(c, out);
+        }
+    }
+    walk(node, &mut out);
+    out
+}
+
+fn apply_text_overrides(node: &mut FigNode, overrides: &HashMap<String, Value>) {
+    fn walk(n: &mut FigNode, overrides: &HashMap<String, Value>) {
+        if n.node_type == "TEXT" {
+            if let Some(Value::String(s)) = overrides.get(&n.name) {
+                if let Some(ref mut ts) = n.text {
+                    ts.characters = s.clone();
+                }
+            }
+        }
+        for c in &mut n.children {
+            walk(c, overrides);
+        }
+    }
+    walk(node, overrides);
+}
+
+fn upsert_catalog_entry(doc: &mut ParsedFigDocument, entry: ComponentCatalogEntry) {
+    if let Some(existing) = doc.components.iter_mut().find(|c| c.node_id == entry.node_id) {
+        *existing = entry;
+    } else {
+        doc.components.push(entry);
+    }
+}
+
+pub fn refresh_document_component_catalog(doc: &mut ParsedFigDocument) {
+    let mut entries = Vec::new();
+    fn walk(node: &FigNode, doc_id: &str, doc_name: &str, out: &mut Vec<ComponentCatalogEntry>) {
+        if node.node_type == "SYMBOL" || node.is_component_set {
+            out.push(ComponentCatalogEntry {
+                doc_id: doc_id.to_string(),
+                doc_name: doc_name.to_string(),
+                node_id: node.id.clone(),
+                name: node.name.clone(),
+                component_key: node.component_key.clone(),
+                is_component_set: node.is_component_set,
+                width: node.width,
+                height: node.height,
+                description: None,
+                variant_properties: node.variant_properties.keys().cloned().collect(),
+            });
+        }
+        for c in &node.children {
+            walk(c, doc_id, doc_name, out);
+        }
+    }
+    for p in &doc.pages {
+        walk(p, &doc.id, &doc.name, &mut entries);
+    }
+    doc.components = entries;
+}
+
+fn extract_with_parent(doc: &mut ParsedFigDocument, node_id: &str) -> Option<(String, usize, FigNode)> {
+    fn walk(parent: &mut FigNode, target: &str) -> Option<(String, usize, FigNode)> {
+        if let Some(pos) = parent.children.iter().position(|c| c.id == target) {
+            let removed = parent.children.remove(pos);
+            return Some((parent.id.clone(), pos, removed));
+        }
+        for ch in &mut parent.children {
+            if let Some(found) = walk(ch, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for p in &mut doc.pages {
+        if let Some(found) = walk(p, node_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn insert_at_parent(
+    doc: &mut ParsedFigDocument,
+    parent_id: &str,
+    idx: usize,
+    node: FigNode,
+) -> AppResult<()> {
+    let parent = find_node_mut(doc, parent_id)
+        .ok_or_else(|| AppError::NotFound(format!("Parent '{}' not found", parent_id)))?;
+    let clamped = idx.min(parent.children.len());
+    parent.children.insert(clamped, node);
+    Ok(())
+}
+
+fn slugify(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string()
+}

@@ -6,11 +6,13 @@ use crate::acp::protocol::AcpHarnessConfig;
 use crate::code_connect::CodeConnectRegistry;
 use crate::design_systems::registry::{detect_shadcn_components_json, DetectedShadcnConfig};
 use crate::design_systems::{DesignSystemProfile, DesignSystemStore};
+use crate::editor::components::{list_component_sets, ComponentSetInfo};
 use crate::editor::history::{EditorHistoryStore, HistoryStatus};
+use crate::editor::modes::builtin_theme_modes;
 use crate::error::AppResult;
 use crate::figma::parser::{
     parse_fig_bytes_with_archive, resolve_cross_file_references, DocumentRole, ParsedFigDocument,
-    RawFigArchive,
+    RawFigArchive, VariableMode,
 };
 use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
 use crate::mcp_server::McpWorkspaceSnapshot;
@@ -24,6 +26,8 @@ use std::path::PathBuf;
 pub struct WorkspaceSnapshot {
     pub documents: Vec<ParsedFigDocument>,
     pub history: HashMap<String, HistoryStatus>,
+    pub component_sets: Vec<ComponentSetInfo>,
+    pub available_modes: Vec<VariableMode>,
     pub target_repo_path: Option<String>,
     pub active_design_system_id: String,
     pub design_systems: Vec<DesignSystemProfile>,
@@ -143,9 +147,21 @@ impl WorkspaceState {
 
     pub fn to_snapshot(&self) -> WorkspaceSnapshot {
         let active = self.active_ds();
+        let mut modes = builtin_theme_modes();
+        for doc in &self.documents {
+            for col in &doc.variable_collections {
+                for m in &col.modes {
+                    if !modes.iter().any(|x| x.mode_id == m.mode_id) {
+                        modes.push(m.clone());
+                    }
+                }
+            }
+        }
         WorkspaceSnapshot {
             documents: self.documents.clone(),
             history: self.history.status_map(),
+            component_sets: list_component_sets(&self.documents),
+            available_modes: modes,
             target_repo_path: self
                 .target_repo_path
                 .as_ref()
