@@ -69,6 +69,7 @@ impl AcpClientManager {
         config: AcpHarnessConfig,
         cwd: PathBuf,
         mcp_snapshot_path: Option<PathBuf>,
+        mcp_bridge: Option<(String, String)>,
         emitter: EventEmitter,
     ) -> AppResult<AcpSessionInfo> {
         self.disconnect().await;
@@ -214,10 +215,21 @@ impl AcpClientManager {
         let mut mcp_attached = false;
         if config.attach_mcp_server {
             if let Some(snap_path) = mcp_snapshot_path {
+                let mut mcp_args = vec![
+                    "--mcp-server".to_string(),
+                    "--snapshot".to_string(),
+                    snap_path.to_string_lossy().into_owned(),
+                ];
+                if let Some((addr, token)) = mcp_bridge {
+                    mcp_args.push("--bridge-addr".into());
+                    mcp_args.push(addr);
+                    mcp_args.push("--bridge-token".into());
+                    mcp_args.push(token);
+                }
                 mcp_servers.push(json!({
-                    "name": "figforge-design-context",
+                    "name": "figforge-design-studio",
                     "command": current_exe.to_string_lossy(),
-                    "args": ["--mcp-server", "--snapshot", snap_path.to_string_lossy()],
+                    "args": mcp_args,
                     "env": []
                 }));
                 mcp_attached = true;

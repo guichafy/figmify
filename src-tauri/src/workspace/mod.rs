@@ -6,20 +6,24 @@ use crate::acp::protocol::AcpHarnessConfig;
 use crate::code_connect::CodeConnectRegistry;
 use crate::design_systems::registry::{detect_shadcn_components_json, DetectedShadcnConfig};
 use crate::design_systems::{DesignSystemProfile, DesignSystemStore};
+use crate::editor::history::{EditorHistoryStore, HistoryStatus};
 use crate::error::AppResult;
 use crate::figma::parser::{
-    parse_fig_bytes, resolve_cross_file_references, DocumentRole, ParsedFigDocument,
+    parse_fig_bytes_with_archive, resolve_cross_file_references, DocumentRole, ParsedFigDocument,
+    RawFigArchive,
 };
 use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
 use crate::mcp_server::McpWorkspaceSnapshot;
 use crate::storybook::{ScannedComponent, StorybookCatalog};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceSnapshot {
     pub documents: Vec<ParsedFigDocument>,
+    pub history: HashMap<String, HistoryStatus>,
     pub target_repo_path: Option<String>,
     pub active_design_system_id: String,
     pub design_systems: Vec<DesignSystemProfile>,
@@ -33,6 +37,10 @@ pub struct WorkspaceSnapshot {
 
 pub struct WorkspaceState {
     pub documents: Vec<ParsedFigDocument>,
+    /// Preserved original `.fig` Kiwi archives kept purely in Rust memory for lossless round-trip saves.
+    pub raw_archives: HashMap<String, RawFigArchive>,
+    /// Per-document Undo/Redo stack + dirty tracking + AI batch highlights.
+    pub history: EditorHistoryStore,
     pub target_repo_path: Option<PathBuf>,
     pub design_systems: DesignSystemStore,
     pub detected_shadcn: Option<DetectedShadcnConfig>,
@@ -49,23 +57,26 @@ impl WorkspaceState {
     pub fn initialize_with_sample() -> Self {
         let (devin_detected, devin_path) = detect_devin_binary();
         let mut docs = Vec::new();
+        let mut raw_archives = HashMap::new();
         if let Ok(ds_bytes) = generate_sample_design_system_fig() {
-            if let Ok(ds_doc) = parse_fig_bytes(
+            if let Ok((ds_doc, archive)) = parse_fig_bytes_with_archive(
                 &ds_bytes,
                 None,
                 "AcmeDesignSystem.fig".into(),
                 DocumentRole::DesignSystem,
             ) {
+                raw_archives.insert(ds_doc.id.clone(), archive);
                 docs.push(ds_doc);
             }
         }
         if let Ok(screen_bytes) = generate_sample_screen_fig() {
-            if let Ok(screen_doc) = parse_fig_bytes(
+            if let Ok((screen_doc, archive)) = parse_fig_bytes_with_archive(
                 &screen_bytes,
                 None,
                 "CheckoutDashboard.fig".into(),
                 DocumentRole::Screen,
             ) {
+                raw_archives.insert(screen_doc.id.clone(), archive);
                 docs.push(screen_doc);
             }
         }
@@ -87,6 +98,8 @@ impl WorkspaceState {
 
         Self {
             documents: docs,
+            raw_archives,
+            history: EditorHistoryStore::default(),
             target_repo_path: cwd,
             design_systems,
             detected_shadcn,
@@ -132,6 +145,7 @@ impl WorkspaceState {
         let active = self.active_ds();
         WorkspaceSnapshot {
             documents: self.documents.clone(),
+            history: self.history.status_map(),
             target_repo_path: self
                 .target_repo_path
                 .as_ref()

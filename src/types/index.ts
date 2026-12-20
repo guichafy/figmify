@@ -66,6 +66,8 @@ export interface FigNode {
   name: string;
   nodeType: string;
   visible: boolean;
+  locked?: boolean;
+  clipsContent?: boolean;
   opacity: number;
   x: number;
   y: number;
@@ -406,8 +408,150 @@ export interface ImportRegistryResponse {
   detectedPrimitives: string | null;
 }
 
+export interface HistoryStatus {
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel: string | null;
+  redoLabel: string | null;
+  undoCount: number;
+  redoCount: number;
+  dirty: boolean;
+  lastAiNodeIds: string[];
+}
+
+export interface NodePositionDelta {
+  nodeId: string;
+  x: number;
+  y: number;
+}
+
+export interface CreateNodeSpec {
+  name?: string | null;
+  nodeType: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  cornerRadius?: number;
+  fills?: Paint[] | null;
+  strokes?: Paint[] | null;
+  strokeWeight?: number | null;
+  effects?: Effect[] | null;
+  autoLayout?: AutoLayout | null;
+  text?: TextStyle | null;
+  clipsContent?: boolean | null;
+  componentKey?: string | null;
+  instanceRef?: InstanceRef | null;
+  boundVariables?: Record<string, string> | null;
+}
+
+export interface TextPatch {
+  characters?: string;
+  fontFamily?: string;
+  fontStyle?: string;
+  fontWeight?: number;
+  fontSize?: number;
+  lineHeight?: number;
+  letterSpacing?: number;
+  textAlign?: string;
+}
+
+export interface NodePatch {
+  name?: string;
+  visible?: boolean;
+  locked?: boolean;
+  clipsContent?: boolean;
+  opacity?: number;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  cornerRadius?: number;
+  cornerRadii?: [number, number, number, number];
+  fills?: Paint[];
+  strokes?: Paint[];
+  strokeWeight?: number;
+  effects?: Effect[];
+  autoLayout?: AutoLayout;
+  clearAutoLayout?: boolean;
+  text?: TextPatch;
+  boundVariables?: Record<string, string>;
+}
+
+export type EditorOp =
+  | { op: "create_node"; parentId: string; index?: number | null; spec: CreateNodeSpec }
+  | { op: "update_node"; nodeId: string; patch: NodePatch }
+  | { op: "move_nodes"; moves: NodePositionDelta[] }
+  | { op: "resize_node"; nodeId: string; x: number; y: number; width: number; height: number }
+  | { op: "delete_nodes"; nodeIds: string[] }
+  | { op: "duplicate_nodes"; nodeIds: string[]; offsetX?: number | null; offsetY?: number | null }
+  | { op: "reparent_node"; nodeId: string; newParentId: string; index?: number | null }
+  | { op: "group_nodes"; nodeIds: string[]; name?: string | null }
+  | { op: "ungroup_node"; nodeId: string }
+  | { op: "toggle_auto_layout"; nodeId: string; enabled: boolean; direction?: string | null }
+  | { op: "bind_fill_token"; nodeId: string; tokenName?: string | null; color?: RgbaColor | null }
+  | {
+      op: "insert_ds_component";
+      parentId: string;
+      componentName: string;
+      figmaName: string;
+      componentKey?: string | null;
+      x: number;
+      y: number;
+      width?: number | null;
+      height?: number | null;
+      primaryHex?: string | null;
+      labelText?: string | null;
+      tokenName?: string | null;
+    }
+  | { op: "create_page"; name: string }
+  | { op: "rename_page"; pageId: string; name: string };
+
+export interface TransactionRequest {
+  docId: string;
+  label: string;
+  source?: "user" | "ai_mcp" | "system";
+  coalesceKey?: string | null;
+  ops: EditorOp[];
+}
+
+export interface ApplyOpsOutcome {
+  createdNodeIds: string[];
+  mutatedNodeIds: string[];
+  deletedNodeIds: string[];
+  primarySelectedId: string | null;
+}
+
+export interface TransactionResponse {
+  outcome: ApplyOpsOutcome;
+  history: HistoryStatus;
+}
+
+export interface EditorDispatchResult {
+  workspace: WorkspaceSnapshot;
+  transaction: TransactionResponse;
+}
+
+export interface SaveFigResult {
+  path: string;
+  bytesWritten: number;
+  roundtripPreserved: boolean;
+}
+
+export interface SaveFigResponse {
+  result: SaveFigResult;
+  workspace: WorkspaceSnapshot;
+}
+
+export interface FigmaClipboardExport {
+  html: string;
+  plainText: string;
+  nodeCount: number;
+}
+
 export interface WorkspaceSnapshot {
   documents: ParsedFigDocument[];
+  history?: Record<string, HistoryStatus>;
   targetRepoPath: string | null;
   activeDesignSystemId: string;
   designSystems: DesignSystemProfile[];

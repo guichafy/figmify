@@ -20,6 +20,7 @@ import {
   isTauriRuntime,
   pickDirectoryDialog,
   pickFigFileDialog,
+  pickSaveFigDialog,
 } from "./lib/tauri";
 import type {
   AcpHarnessConfig,
@@ -27,6 +28,7 @@ import type {
   AcpUiEvent,
   CodeConnectEntry,
   DesignIRDocument,
+  EditorOp,
   FigNode,
   ParsedFigDocument,
   StudioTab,
@@ -153,6 +155,22 @@ export default function App() {
       }
     })();
   }, [notify, refreshTokens]);
+
+  // Subscribe to real-time workspace updates pushed by Rust (e.g., Devin live MCP canvas writes!)
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    api
+      .listenWorkspaceUpdates((snap) => {
+        setWorkspace(snap);
+        void refreshTokens();
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      unlisten?.();
+    };
+  }, [refreshTokens]);
 
   // Refresh Semantic Design IR whenever selected frame or Code Connect registry changes
   useEffect(() => {
@@ -449,6 +467,119 @@ export default function App() {
     await refreshTokens();
   };
 
+  const handleCreateNewDocument = async (preset: "desktop" | "mobile" = "desktop") => {
+    try {
+      const count = (workspace?.documents.length ?? 0) + 1;
+      const snap = await api.createNewDocument(`NewScreen_${count}.fig`, "screen", preset);
+      setWorkspace(snap);
+      const created = snap.documents[snap.documents.length - 1];
+      const firstFrame = created?.pages.flatMap((p) => p.children)[0];
+      if (created && firstFrame) {
+        setSelectedDocId(created.id);
+        setSelectedFrameId(firstFrame.id);
+        setSelectedNodeId(firstFrame.id);
+      }
+      notify(`Documento "${created?.name}" criado!`);
+    } catch (err) {
+      notify(`Erro ao criar documento: ${String(err)}`);
+    }
+  };
+
+  const handleDispatchOps = useCallback(
+    async (
+      label: string,
+      ops: EditorOp[],
+      coalesceKey?: string
+    ): Promise<string | null> => {
+      if (!selectedDocId) return null;
+      try {
+        const res = await api.dispatchEditorOps({
+          docId: selectedDocId,
+          label,
+          source: "user",
+          coalesceKey: coalesceKey ?? null,
+          ops,
+        });
+        setWorkspace(res.workspace);
+        const primary = res.transaction.outcome.primarySelectedId;
+        if (primary && res.transaction.outcome.createdNodeIds.length > 0) {
+          setSelectedNodeId(primary);
+        }
+        return primary ?? null;
+      } catch (err) {
+        notify(`Erro ao editar layout: ${String(err)}`);
+        return null;
+      }
+    },
+    [selectedDocId, notify]
+  );
+
+  const handleUndo = useCallback(async () => {
+    if (!selectedDocId) return;
+    try {
+      const snap = await api.undoDocumentEdit(selectedDocId);
+      setWorkspace(snap);
+    } catch {
+      // nothing to undo
+    }
+  }, [selectedDocId]);
+
+  const handleRedo = useCallback(async () => {
+    if (!selectedDocId) return;
+    try {
+      const snap = await api.redoDocumentEdit(selectedDocId);
+      setWorkspace(snap);
+    } catch {
+      // nothing to redo
+    }
+  }, [selectedDocId]);
+
+  const handleSaveFig = useCallback(async () => {
+    if (!selectedDocId) return;
+    const currDoc = workspace?.documents.find((d) => d.id === selectedDocId);
+    if (!currDoc) return;
+    try {
+      let targetPath = currDoc.filePath;
+      if (!targetPath) {
+        targetPath = await pickSaveFigDialog(currDoc.name);
+        if (!targetPath) return;
+      }
+      const res = await api.saveFigFile(selectedDocId, targetPath);
+      setWorkspace(res.workspace);
+      notify(
+        `Salvo em ${res.result.path} (${(res.result.bytesWritten / 1024).toFixed(1)} KB${
+          res.result.roundtripPreserved ? " · Round-Trip Kiwi" : ""
+        })`
+      );
+    } catch (err) {
+      notify(`Erro ao salvar .fig: ${String(err)}`);
+    }
+  }, [selectedDocId, workspace?.documents, notify]);
+
+  const handleCopyAsFigma = useCallback(
+    async (nodeId: string) => {
+      if (!selectedDocId) return;
+      try {
+        const exp = await api.exportFigmaClipboard(selectedDocId, [nodeId]);
+        if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+          const item = new ClipboardItem({
+            "text/html": new Blob([exp.html], { type: "text/html" }),
+            "text/plain": new Blob([exp.html], { type: "text/plain" }),
+          });
+          await navigator.clipboard.write([item]);
+        } else {
+          await navigator.clipboard.writeText(exp.html);
+        }
+        notify(
+          `Copiado no formato Figma (${exp.nodeCount} nó${exp.nodeCount > 1 ? "s" : ""}) — cole com Cmd+V no Figma ou FigForge!`
+        );
+      } catch (err) {
+        notify(`Erro ao copiar como Figma: ${String(err)}`);
+      }
+    },
+    [selectedDocId, notify]
+  );
+
   const handleSelectRepo = async () => {
     const dir = await pickDirectoryDialog("Selecionar repositório React / Design System");
     if (!dir) return;
@@ -596,8 +727,12 @@ export default function App() {
           <>
             <LayerTree
               documents={workspace.documents}
+              historyByDoc={workspace.history ?? {}}
               codeConnect={workspace.codeConnect}
+              activeDesignSystem={activeDesignSystem}
+              storybook={workspace.storybook}
               selectedDocId={selectedDocId}
+              selectedFrameId={selectedFrameId}
               selectedNodeId={selectedNodeId}
               hoveredNodeId={hoveredNodeId}
               onSelectNode={(docId, nodeId, rootId) => {
@@ -608,20 +743,34 @@ export default function App() {
               }}
               onHoverNode={setHoveredNodeId}
               onRemoveDocument={handleRemoveDoc}
+              onCreateNewDocument={(preset) => void handleCreateNewDocument(preset)}
+              onDispatchOps={handleDispatchOps}
             />
             <CanvasViewport
+              docId={selectedDocId}
               docName={selectedDoc?.name ?? null}
+              docImages={selectedDoc?.images}
               rootFrame={rootFrame}
               selectedNodeId={selectedNodeId}
               hoveredNodeId={hoveredNodeId}
               codeConnect={workspace.codeConnect}
+              activeDesignSystem={activeDesignSystem}
               frameIr={frameIr}
+              historyStatus={selectedDocId ? workspace.history?.[selectedDocId] ?? null : null}
               onSelectNode={(nid) => setSelectedNodeId(nid)}
               onHoverNode={setHoveredNodeId}
+              onDispatchOps={handleDispatchOps}
+              onUndo={() => void handleUndo()}
+              onRedo={() => void handleRedo()}
+              onSaveFig={() => void handleSaveFig()}
+              onCopyAsFigma={(nid) => void handleCopyAsFigma(nid)}
+              onCreateNewDocument={() => void handleCreateNewDocument("desktop")}
             />
             <InspectorPanel
               activeDesignSystem={activeDesignSystem}
               selectedNode={selectedNode}
+              isRootFrame={!!selectedNode && selectedNode.id === rootFrame?.id}
+              tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
               frameIr={frameIr}
               codeConnect={workspace.codeConnect}
               onSelectNode={(nid) => setSelectedNodeId(nid)}
@@ -632,6 +781,7 @@ export default function App() {
                 setSelectedCodeConnectId(entryId ?? null);
                 setActiveTab("code-connect");
               }}
+              onDispatchOps={handleDispatchOps}
             />
           </>
         )}

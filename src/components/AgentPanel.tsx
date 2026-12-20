@@ -370,6 +370,17 @@ export function AgentPanel({
                   type="button"
                   onClick={() =>
                     applyPreset(
+                      `Use as ferramentas MCP de escrita (create_document, apply_auto_layout, create_frame, create_element, insert_ds_component, bind_design_token) para desenhar uma nova tela completa no Canvas usando rigorosamente os componentes e tokens do Design System "${activeDesignSystem?.name ?? "ativo"}".`
+                    )
+                  }
+                  className="rounded-md border border-violet-500/40 bg-violet-500/15 px-2 py-1 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25"
+                >
+                  ✦ Desenhar tela no Canvas (MCP)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    applyPreset(
                       "Analise os componentes não mapeados no Design IR e proponha entradas de figforge.connect.json compatíveis com o repositório."
                     )
                   }

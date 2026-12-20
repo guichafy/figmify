@@ -1,6 +1,7 @@
 pub mod acp;
 pub mod code_connect;
 pub mod design_systems;
+pub mod editor;
 pub mod error;
 pub mod figma;
 pub mod mcp_server;
@@ -14,26 +15,51 @@ use crate::design_systems::registry::{
     detect_shadcn_components_json, load_shadcn_registry_source,
 };
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput};
+use crate::editor::{
+    create_blank_document, execute_transaction, redo_document, undo_document, TransactionRequest,
+    TransactionResponse,
+};
 use crate::error::{AppError, AppResult};
 use crate::figma::ir::{build_design_ir, DesignIRDocument};
 use crate::figma::parser::{
-    find_node, parse_fig_file, parse_figma_clipboard, resolve_cross_file_references, DocumentRole,
-    ParsedFigDocument,
+    find_node, parse_fig_file_with_archive, parse_figma_clipboard_with_archive,
+    resolve_cross_file_references, DocumentRole,
+};
+use crate::figma::roundtrip::{
+    export_nodes_to_figma_clipboard, save_document_to_fig_file, FigmaClipboardExport, SaveFigResult,
 };
 use crate::figma::tokens::{extract_design_tokens_with_profile, TokenExportBundle};
+use crate::mcp_server::{start_live_mcp_bridge, LiveBridgeEndpoint};
 use crate::storybook::{
     fetch_storybook_index, scan_repository_components, ScannedComponent, StorybookCatalog,
 };
 use crate::workspace::{WorkspaceSnapshot, WorkspaceState};
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorDispatchResult {
+    pub workspace: WorkspaceSnapshot,
+    pub transaction: TransactionResponse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveFigResponse {
+    pub result: SaveFigResult,
+    pub workspace: WorkspaceSnapshot,
+}
+
 pub struct ManagedAppState {
-    pub workspace: Mutex<WorkspaceState>,
+    pub workspace: Arc<Mutex<WorkspaceState>>,
     pub acp: Arc<AcpClientManager>,
+    pub mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
 }
 
 #[tauri::command]
@@ -55,14 +81,18 @@ fn open_fig_file(
     role: DocumentRole,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
-    let parsed = parse_fig_file(&PathBuf::from(&path), role)?;
+    let (parsed, archive) = parse_fig_file_with_archive(&PathBuf::from(&path), role)?;
     let mut ws = state.workspace.lock();
-    if let Some(existing) = ws
+    ws.raw_archives.insert(parsed.id.clone(), archive);
+    if let Some(pos) = ws
         .documents
-        .iter_mut()
-        .find(|d| d.file_path.as_deref() == Some(path.as_str()))
+        .iter()
+        .position(|d| d.file_path.as_deref() == Some(path.as_str()))
     {
-        *existing = parsed;
+        let old_id = ws.documents[pos].id.clone();
+        ws.raw_archives.remove(&old_id);
+        ws.history.by_doc.remove(&old_id);
+        ws.documents[pos] = parsed;
     } else {
         ws.documents.push(parsed);
     }
@@ -76,8 +106,9 @@ fn import_figma_clipboard(
     name: Option<String>,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
-    let parsed: ParsedFigDocument = parse_figma_clipboard(&payload, name)?;
+    let (parsed, archive) = parse_figma_clipboard_with_archive(&payload, name)?;
     let mut ws = state.workspace.lock();
+    ws.raw_archives.insert(parsed.id.clone(), archive);
     ws.documents.push(parsed);
     resolve_cross_file_references(&mut ws.documents);
     Ok(ws.to_snapshot())
@@ -90,8 +121,150 @@ fn remove_fig_document(
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
     ws.documents.retain(|d| d.id != doc_id);
+    ws.raw_archives.remove(&doc_id);
+    ws.history.by_doc.remove(&doc_id);
     resolve_cross_file_references(&mut ws.documents);
     Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn create_new_document(
+    name: String,
+    role: DocumentRole,
+    preset: Option<String>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let doc = create_blank_document(name, role, preset.as_deref());
+    let mut ws = state.workspace.lock();
+    ws.documents.push(doc);
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn dispatch_editor_ops(
+    req: TransactionRequest,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<EditorDispatchResult> {
+    let mut ws = state.workspace.lock();
+    let doc_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == req.doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", req.doc_id)))?;
+    let WorkspaceState {
+        documents, history, ..
+    } = &mut *ws;
+    let tx = execute_transaction(&mut documents[doc_idx], history, &req)?;
+    resolve_cross_file_references(&mut ws.documents);
+    let snapshot = ws.to_snapshot();
+    Ok(EditorDispatchResult {
+        workspace: snapshot,
+        transaction: tx,
+    })
+}
+
+#[tauri::command]
+fn undo_document_edit(
+    doc_id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let mut ws = state.workspace.lock();
+    let doc_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
+    let WorkspaceState {
+        documents, history, ..
+    } = &mut *ws;
+    undo_document(&mut documents[doc_idx], history)?;
+    resolve_cross_file_references(&mut ws.documents);
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn redo_document_edit(
+    doc_id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let mut ws = state.workspace.lock();
+    let doc_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
+    let WorkspaceState {
+        documents, history, ..
+    } = &mut *ws;
+    redo_document(&mut documents[doc_idx], history)?;
+    resolve_cross_file_references(&mut ws.documents);
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn save_fig_file(
+    doc_id: String,
+    path: Option<String>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<SaveFigResponse> {
+    let mut ws = state.workspace.lock();
+    let doc_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
+
+    let target_path = path
+        .or_else(|| ws.documents[doc_idx].file_path.clone())
+        .ok_or_else(|| {
+            AppError::InvalidInput("Choose a destination .fig file path to save".into())
+        })?;
+
+    let archive = ws.raw_archives.get(&doc_id).cloned();
+    let (mutated, deleted) = ws
+        .history
+        .by_doc
+        .get(&doc_id)
+        .map(|st| (st.mutated_node_ids.clone(), st.deleted_node_ids.clone()))
+        .unwrap_or_else(|| (HashSet::new(), HashSet::new()));
+
+    let res = save_document_to_fig_file(
+        &ws.documents[doc_idx],
+        &PathBuf::from(&target_path),
+        archive.as_ref(),
+        &mutated,
+        &deleted,
+    )?;
+
+    ws.documents[doc_idx].file_path = Some(target_path.clone());
+    if let Some(stem) = PathBuf::from(&target_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+    {
+        ws.documents[doc_idx].name = stem.to_string();
+    }
+    ws.history.get_or_create(&doc_id).mark_saved();
+
+    Ok(SaveFigResponse {
+        result: res,
+        workspace: ws.to_snapshot(),
+    })
+}
+
+#[tauri::command]
+fn export_figma_clipboard(
+    doc_id: String,
+    node_ids: Vec<String>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<FigmaClipboardExport> {
+    let ws = state.workspace.lock();
+    let doc = ws
+        .documents
+        .iter()
+        .find(|d| d.id == doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
+    let archive = ws.raw_archives.get(&doc_id);
+    export_nodes_to_figma_clipboard(doc, &node_ids, archive)
 }
 
 #[tauri::command]
@@ -366,11 +539,20 @@ async fn acp_connect(
         (ws.acp_config.clone(), cwd, snap)
     };
 
+    let bridge_tuple = state
+        .mcp_bridge
+        .lock()
+        .as_ref()
+        .map(|b| (b.addr.clone(), b.token.clone()));
+
     let emitter: EventEmitter = Arc::new(move |evt: AcpUiEvent| {
         let _ = app.emit("acp:event", evt);
     });
 
-    state.acp.connect(config, cwd, snapshot_path, emitter).await
+    state
+        .acp
+        .connect(config, cwd, snapshot_path, bridge_tuple, emitter)
+        .await
 }
 
 #[tauri::command]
@@ -469,14 +651,34 @@ fn write_generated_file(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let workspace = Arc::new(Mutex::new(WorkspaceState::initialize_with_sample()));
+    let mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>> = Arc::new(Mutex::new(None));
+
     let managed = ManagedAppState {
-        workspace: Mutex::new(WorkspaceState::initialize_with_sample()),
+        workspace: workspace.clone(),
         acp: Arc::new(AcpClientManager::default()),
+        mcp_bridge: mcp_bridge.clone(),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let ws_clone = workspace.clone();
+            let bridge_slot = mcp_bridge.clone();
+            tauri::async_runtime::spawn(async move {
+                let handle_emit = handle.clone();
+                if let Ok(endpoint) = start_live_mcp_bridge(ws_clone, move |ws| {
+                    let _ = handle_emit.emit("workspace:updated", ws.to_snapshot());
+                })
+                .await
+                {
+                    *bridge_slot.lock() = Some(endpoint);
+                }
+            });
+            Ok(())
+        })
         .manage(managed)
         .invoke_handler(tauri::generate_handler![
             get_workspace_state,
@@ -484,6 +686,12 @@ pub fn run() {
             open_fig_file,
             import_figma_clipboard,
             remove_fig_document,
+            create_new_document,
+            dispatch_editor_ops,
+            undo_document_edit,
+            redo_document_edit,
+            save_fig_file,
+            export_figma_clipboard,
             get_frame_ir,
             get_design_tokens,
             set_active_design_system,

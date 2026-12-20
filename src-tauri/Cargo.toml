@@ -30,3 +30,4 @@ regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 chrono = { version = "0.4", features = ["serde"] }
 parking_lot = "0.12"
+taffy = "0.7"

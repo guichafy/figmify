@@ -1,0 +1,1257 @@
+//! Canonical `EditorOp` command schema and scene graph mutation engine.
+//!
+//! Every visual edit — canvas drag/resize, inspector tweak, keyboard shortcut,
+//! Devin MCP write tool, or future Level-3 CRDT peer op — executes through these
+//! structured operations so Undo/Redo, Auto Layout (`taffy`), and `.fig` Round-Trip
+//! patching stay 100% consistent.
+
+use crate::editor::layout::recompute_document_layouts;
+use crate::error::{AppError, AppResult};
+use crate::figma::parser::{
+    AutoLayout, Effect, FigNode, InstanceRef, Paint, ParsedFigDocument, RgbaColor, TextStyle,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodePositionDelta {
+    pub node_id: String,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateNodeSpec {
+    pub name: Option<String>,
+    /// FRAME | RECTANGLE | ELLIPSE | TEXT | LINE | GROUP | INSTANCE | VECTOR
+    pub node_type: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub corner_radius: f64,
+    #[serde(default)]
+    pub fills: Option<Vec<Paint>>,
+    #[serde(default)]
+    pub strokes: Option<Vec<Paint>>,
+    #[serde(default)]
+    pub stroke_weight: Option<f64>,
+    #[serde(default)]
+    pub effects: Option<Vec<Effect>>,
+    #[serde(default)]
+    pub auto_layout: Option<AutoLayout>,
+    #[serde(default)]
+    pub text: Option<TextStyle>,
+    #[serde(default)]
+    pub clips_content: Option<bool>,
+    #[serde(default)]
+    pub component_key: Option<String>,
+    #[serde(default)]
+    pub instance_ref: Option<InstanceRef>,
+    #[serde(default)]
+    pub bound_variables: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPatch {
+    pub characters: Option<String>,
+    pub font_family: Option<String>,
+    pub font_style: Option<String>,
+    pub font_weight: Option<u32>,
+    pub font_size: Option<f64>,
+    pub line_height: Option<f64>,
+    pub letter_spacing: Option<f64>,
+    pub text_align: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodePatch {
+    pub name: Option<String>,
+    pub visible: Option<bool>,
+    pub locked: Option<bool>,
+    pub clips_content: Option<bool>,
+    pub opacity: Option<f64>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub corner_radius: Option<f64>,
+    pub corner_radii: Option<[f64; 4]>,
+    pub fills: Option<Vec<Paint>>,
+    pub strokes: Option<Vec<Paint>>,
+    pub stroke_weight: Option<f64>,
+    pub effects: Option<Vec<Effect>>,
+    pub auto_layout: Option<AutoLayout>,
+    #[serde(default)]
+    pub clear_auto_layout: bool,
+    pub text: Option<TextPatch>,
+    pub bound_variables: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum EditorOp {
+    CreateNode {
+        #[serde(rename = "parentId")]
+        parent_id: String,
+        index: Option<usize>,
+        spec: CreateNodeSpec,
+    },
+    UpdateNode {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        patch: NodePatch,
+    },
+    MoveNodes {
+        moves: Vec<NodePositionDelta>,
+    },
+    ResizeNode {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    DeleteNodes {
+        #[serde(rename = "nodeIds")]
+        node_ids: Vec<String>,
+    },
+    DuplicateNodes {
+        #[serde(rename = "nodeIds")]
+        node_ids: Vec<String>,
+        #[serde(rename = "offsetX")]
+        offset_x: Option<f64>,
+        #[serde(rename = "offsetY")]
+        offset_y: Option<f64>,
+    },
+    ReparentNode {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        #[serde(rename = "newParentId")]
+        new_parent_id: String,
+        index: Option<usize>,
+    },
+    GroupNodes {
+        #[serde(rename = "nodeIds")]
+        node_ids: Vec<String>,
+        name: Option<String>,
+    },
+    UngroupNode {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+    },
+    ToggleAutoLayout {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        enabled: bool,
+        direction: Option<String>,
+    },
+    BindFillToken {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        #[serde(rename = "tokenName")]
+        token_name: Option<String>,
+        color: Option<RgbaColor>,
+    },
+    InsertDsComponent {
+        #[serde(rename = "parentId")]
+        parent_id: String,
+        #[serde(rename = "componentName")]
+        component_name: String,
+        #[serde(rename = "figmaName")]
+        figma_name: String,
+        #[serde(rename = "componentKey")]
+        component_key: Option<String>,
+        x: f64,
+        y: f64,
+        width: Option<f64>,
+        height: Option<f64>,
+        #[serde(rename = "primaryHex")]
+        primary_hex: Option<String>,
+        #[serde(rename = "labelText")]
+        label_text: Option<String>,
+        #[serde(rename = "tokenName")]
+        token_name: Option<String>,
+    },
+    CreatePage {
+        name: String,
+    },
+    RenamePage {
+        #[serde(rename = "pageId")]
+        page_id: String,
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyOpsOutcome {
+    pub created_node_ids: Vec<String>,
+    pub mutated_node_ids: Vec<String>,
+    pub deleted_node_ids: Vec<String>,
+    pub primary_selected_id: Option<String>,
+}
+
+/// Allocate the next unique Figma-style `session:local` GUID inside `doc`.
+pub fn allocate_next_guid(doc: &ParsedFigDocument) -> String {
+    let mut max_local: u64 = 100;
+    fn walk(n: &FigNode, max_local: &mut u64) {
+        if let Some((_, local_s)) = n.id.split_once(':') {
+            if let Ok(local) = local_s.parse::<u64>() {
+                if local > *max_local {
+                    *max_local = local;
+                }
+            }
+        }
+        for c in &n.children {
+            walk(c, max_local);
+        }
+    }
+    for p in &doc.pages {
+        walk(p, &mut max_local);
+    }
+    format!("1:{}", max_local + 1)
+}
+
+/// Parse a `#RRGGBB` or `#RRGGBBAA` hex string into `RgbaColor`.
+pub fn parse_hex_color(hex: &str) -> Option<RgbaColor> {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        let r = u8::from_str_radix(&clean[0..2], 16).ok()? as f64 / 255.0;
+        let g = u8::from_str_radix(&clean[2..4], 16).ok()? as f64 / 255.0;
+        let b = u8::from_str_radix(&clean[4..6], 16).ok()? as f64 / 255.0;
+        Some(RgbaColor { r, g, b, a: 1.0 })
+    } else if clean.len() == 8 {
+        let r = u8::from_str_radix(&clean[0..2], 16).ok()? as f64 / 255.0;
+        let g = u8::from_str_radix(&clean[2..4], 16).ok()? as f64 / 255.0;
+        let b = u8::from_str_radix(&clean[4..6], 16).ok()? as f64 / 255.0;
+        let a = u8::from_str_radix(&clean[6..8], 16).ok()? as f64 / 255.0;
+        Some(RgbaColor { r, g, b, a })
+    } else {
+        None
+    }
+}
+
+/// Apply a list of `EditorOp`s to `doc`, recompute `taffy` Auto Layouts, and refresh `node_count`.
+pub fn apply_ops_to_document(
+    doc: &mut ParsedFigDocument,
+    ops: &[EditorOp],
+) -> AppResult<ApplyOpsOutcome> {
+    let mut outcome = ApplyOpsOutcome::default();
+
+    for op in ops {
+        match op {
+            EditorOp::CreateNode {
+                parent_id,
+                index,
+                spec,
+            } => {
+                let new_id = allocate_next_guid(doc);
+                let node = build_node_from_spec(new_id.clone(), doc.id.clone(), spec);
+                insert_child_node(doc, parent_id, *index, node)?;
+                outcome.created_node_ids.push(new_id.clone());
+                outcome.mutated_node_ids.push(new_id.clone());
+                outcome.primary_selected_id = Some(new_id);
+            }
+
+            EditorOp::UpdateNode { node_id, patch } => {
+                let target = find_node_mut(doc, node_id).ok_or_else(|| {
+                    AppError::NotFound(format!("Node '{}' not found", node_id))
+                })?;
+                apply_node_patch(target, patch);
+                outcome.mutated_node_ids.push(node_id.clone());
+                outcome.primary_selected_id = Some(node_id.clone());
+            }
+
+            EditorOp::MoveNodes { moves } => {
+                for m in moves {
+                    if let Some(target) = find_node_mut(doc, &m.node_id) {
+                        if !target.locked {
+                            target.x = round2(m.x);
+                            target.y = round2(m.y);
+                            outcome.mutated_node_ids.push(m.node_id.clone());
+                            outcome.primary_selected_id = Some(m.node_id.clone());
+                        }
+                    }
+                }
+            }
+
+            EditorOp::ResizeNode {
+                node_id,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let target = find_node_mut(doc, node_id).ok_or_else(|| {
+                    AppError::NotFound(format!("Node '{}' not found", node_id))
+                })?;
+                if !target.locked {
+                    target.x = round2(*x);
+                    target.y = round2(*y);
+                    target.width = round2(width.max(1.0));
+                    target.height = round2(height.max(1.0));
+                    // If user manually resized an Auto Layout container, switch axes to FIXED
+                    if let Some(ref mut al) = target.auto_layout {
+                        al.primary_sizing = "FIXED".into();
+                        al.counter_sizing = "FIXED".into();
+                    }
+                    outcome.mutated_node_ids.push(node_id.clone());
+                    outcome.primary_selected_id = Some(node_id.clone());
+                }
+            }
+
+            EditorOp::DeleteNodes { node_ids } => {
+                let to_delete: HashSet<&str> = node_ids.iter().map(|s| s.as_str()).collect();
+                for page in &mut doc.pages {
+                    remove_nodes_recursive(&mut page.children, &to_delete, &mut outcome.deleted_node_ids);
+                }
+            }
+
+            EditorOp::DuplicateNodes {
+                node_ids,
+                offset_x,
+                offset_y,
+            } => {
+                let dx = offset_x.unwrap_or(24.0);
+                let dy = offset_y.unwrap_or(24.0);
+                let mut next_local = next_local_counter(doc);
+
+                for id in node_ids {
+                    if let Some((parent_id, idx, cloned)) = find_and_clone_with_parent(doc, id) {
+                        let mut dup = cloned;
+                        reassign_guids_recursive(&mut dup, &mut next_local);
+                        dup.name = format!("{} Copy", dup.name);
+                        dup.x = round2(dup.x + dx);
+                        dup.y = round2(dup.y + dy);
+                        let dup_id = dup.id.clone();
+                        insert_child_node(doc, &parent_id, Some(idx + 1), dup)?;
+                        outcome.created_node_ids.push(dup_id.clone());
+                        outcome.mutated_node_ids.push(dup_id.clone());
+                        outcome.primary_selected_id = Some(dup_id);
+                    }
+                }
+            }
+
+            EditorOp::ReparentNode {
+                node_id,
+                new_parent_id,
+                index,
+            } => {
+                if node_id == new_parent_id {
+                    return Err(AppError::InvalidInput("Cannot reparent a node into itself".into()));
+                }
+                // Guard against cycles (reparenting an ancestor into its own descendant)
+                if let Some(node_ref) = find_node_ref(doc, node_id) {
+                    if subtree_contains(node_ref, new_parent_id) {
+                        return Err(AppError::InvalidInput(
+                            "Cannot move a container inside one of its own descendants".into(),
+                        ));
+                    }
+                }
+                let extracted = extract_node(doc, node_id).ok_or_else(|| {
+                    AppError::NotFound(format!("Node '{}' not found", node_id))
+                })?;
+                insert_child_node(doc, new_parent_id, *index, extracted)?;
+                outcome.mutated_node_ids.push(node_id.clone());
+                outcome.mutated_node_ids.push(new_parent_id.clone());
+                outcome.primary_selected_id = Some(node_id.clone());
+            }
+
+            EditorOp::GroupNodes { node_ids, name } => {
+                if node_ids.is_empty() {
+                    continue;
+                }
+                let first_id = &node_ids[0];
+                let Some((parent_id, first_idx, _)) = find_and_clone_with_parent(doc, first_id) else {
+                    continue;
+                };
+                let mut members = Vec::new();
+                for nid in node_ids {
+                    if let Some(m) = extract_node(doc, nid) {
+                        members.push(m);
+                    }
+                }
+                if members.is_empty() {
+                    continue;
+                }
+                let min_x = members.iter().map(|m| m.x).fold(f64::INFINITY, f64::min);
+                let min_y = members.iter().map(|m| m.y).fold(f64::INFINITY, f64::min);
+                let max_x = members
+                    .iter()
+                    .map(|m| m.x + m.width)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let max_y = members
+                    .iter()
+                    .map(|m| m.y + m.height)
+                    .fold(f64::NEG_INFINITY, f64::max);
+                for m in &mut members {
+                    m.x = round2(m.x - min_x);
+                    m.y = round2(m.y - min_y);
+                }
+                let group_id = allocate_next_guid(doc);
+                let group_node = FigNode {
+                    id: group_id.clone(),
+                    doc_id: doc.id.clone(),
+                    name: name.clone().unwrap_or_else(|| "Group".into()),
+                    node_type: "FRAME".into(),
+                    visible: true,
+                    locked: false,
+                    clips_content: false,
+                    opacity: 1.0,
+                    x: round2(min_x),
+                    y: round2(min_y),
+                    width: round2((max_x - min_x).max(16.0)),
+                    height: round2((max_y - min_y).max(16.0)),
+                    corner_radius: 0.0,
+                    corner_radii: None,
+                    fills: vec![],
+                    strokes: vec![],
+                    stroke_weight: 0.0,
+                    effects: vec![],
+                    auto_layout: None,
+                    text: None,
+                    component_key: None,
+                    is_component_set: false,
+                    instance_ref: None,
+                    bound_variables: HashMap::new(),
+                    children: members,
+                };
+                insert_child_node(doc, &parent_id, Some(first_idx), group_node)?;
+                outcome.created_node_ids.push(group_id.clone());
+                outcome.mutated_node_ids.push(group_id.clone());
+                outcome.primary_selected_id = Some(group_id);
+            }
+
+            EditorOp::UngroupNode { node_id } => {
+                let Some((parent_id, idx, _)) = find_and_clone_with_parent(doc, node_id) else {
+                    continue;
+                };
+                let Some(group) = extract_node(doc, node_id) else {
+                    continue;
+                };
+                if group.children.is_empty() {
+                    insert_child_node(doc, &parent_id, Some(idx), group)?;
+                    continue;
+                }
+                let gx = group.x;
+                let gy = group.y;
+                let mut offset = 0usize;
+                for mut child in group.children {
+                    child.x = round2(child.x + gx);
+                    child.y = round2(child.y + gy);
+                    let cid = child.id.clone();
+                    insert_child_node(doc, &parent_id, Some(idx + offset), child)?;
+                    outcome.mutated_node_ids.push(cid.clone());
+                    outcome.primary_selected_id = Some(cid);
+                    offset += 1;
+                }
+                outcome.deleted_node_ids.push(node_id.clone());
+            }
+
+            EditorOp::ToggleAutoLayout {
+                node_id,
+                enabled,
+                direction,
+            } => {
+                let target = find_node_mut(doc, node_id).ok_or_else(|| {
+                    AppError::NotFound(format!("Node '{}' not found", node_id))
+                })?;
+                if *enabled {
+                    let mode = direction.clone().unwrap_or_else(|| {
+                        // Auto-detect orientation from existing children layout
+                        if target.children.len() >= 2 {
+                            let dx = (target.children[1].x - target.children[0].x).abs();
+                            let dy = (target.children[1].y - target.children[0].y).abs();
+                            if dx > dy {
+                                "HORIZONTAL".into()
+                            } else {
+                                "VERTICAL".into()
+                            }
+                        } else {
+                            "VERTICAL".into()
+                        }
+                    });
+                    if target.auto_layout.is_none() {
+                        target.auto_layout = Some(AutoLayout {
+                            mode,
+                            spacing: 12.0,
+                            padding_top: 16.0,
+                            padding_right: 16.0,
+                            padding_bottom: 16.0,
+                            padding_left: 16.0,
+                            primary_align: "MIN".into(),
+                            counter_align: "MIN".into(),
+                            primary_sizing: "AUTO".into(),
+                            counter_sizing: "FIXED".into(),
+                            wrap: false,
+                        });
+                    } else if let Some(ref mut al) = target.auto_layout {
+                        if let Some(dir) = direction {
+                            al.mode = dir.clone();
+                        }
+                    }
+                } else {
+                    target.auto_layout = None;
+                }
+                outcome.mutated_node_ids.push(node_id.clone());
+                outcome.primary_selected_id = Some(node_id.clone());
+            }
+
+            EditorOp::BindFillToken {
+                node_id,
+                token_name,
+                color,
+            } => {
+                let target = find_node_mut(doc, node_id).ok_or_else(|| {
+                    AppError::NotFound(format!("Node '{}' not found", node_id))
+                })?;
+                if target.fills.is_empty() {
+                    target.fills.push(Paint {
+                        paint_type: "SOLID".into(),
+                        visible: true,
+                        opacity: 1.0,
+                        color: color.clone().or(Some(RgbaColor {
+                            r: 0.39,
+                            g: 0.4,
+                            b: 0.95,
+                            a: 1.0,
+                        })),
+                        image_hash: None,
+                        bound_variable: token_name.clone(),
+                    });
+                } else {
+                    target.fills[0].visible = true;
+                    target.fills[0].bound_variable = token_name.clone();
+                    if let Some(c) = color {
+                        target.fills[0].color = Some(c.clone());
+                    }
+                }
+                if let Some(t) = token_name {
+                    target.bound_variables.insert("fill".into(), t.clone());
+                } else {
+                    target.bound_variables.remove("fill");
+                }
+                outcome.mutated_node_ids.push(node_id.clone());
+                outcome.primary_selected_id = Some(node_id.clone());
+            }
+
+            EditorOp::InsertDsComponent {
+                parent_id,
+                component_name,
+                figma_name,
+                component_key,
+                x,
+                y,
+                width,
+                height,
+                primary_hex,
+                label_text,
+                token_name,
+            } => {
+                let mut next_local = next_local_counter(doc);
+                let inst_id = format!("1:{}", next_local);
+                next_local += 1;
+                let label_id = format!("1:{}", next_local);
+
+                let comp_lower = component_name.to_lowercase();
+                let brand_color = primary_hex
+                    .as_deref()
+                    .and_then(parse_hex_color)
+                    .unwrap_or(RgbaColor {
+                        r: 0.39,
+                        g: 0.4,
+                        b: 0.95,
+                        a: 1.0,
+                    });
+
+                let node = build_ds_component_instance(
+                    inst_id.clone(),
+                    label_id,
+                    doc.id.clone(),
+                    component_name,
+                    figma_name,
+                    component_key.clone(),
+                    &comp_lower,
+                    *x,
+                    *y,
+                    *width,
+                    *height,
+                    brand_color,
+                    label_text.as_deref(),
+                    token_name.clone(),
+                );
+                insert_child_node(doc, parent_id, None, node)?;
+                outcome.created_node_ids.push(inst_id.clone());
+                outcome.mutated_node_ids.push(inst_id.clone());
+                outcome.primary_selected_id = Some(inst_id);
+            }
+
+            EditorOp::CreatePage { name } => {
+                let page_id = allocate_next_guid(doc);
+                let page = FigNode {
+                    id: page_id.clone(),
+                    doc_id: doc.id.clone(),
+                    name: name.clone(),
+                    node_type: "CANVAS".into(),
+                    visible: true,
+                    locked: false,
+                    clips_content: false,
+                    opacity: 1.0,
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                    corner_radius: 0.0,
+                    corner_radii: None,
+                    fills: vec![],
+                    strokes: vec![],
+                    stroke_weight: 0.0,
+                    effects: vec![],
+                    auto_layout: None,
+                    text: None,
+                    component_key: None,
+                    is_component_set: false,
+                    instance_ref: None,
+                    bound_variables: HashMap::new(),
+                    children: vec![],
+                };
+                doc.pages.push(page);
+                outcome.created_node_ids.push(page_id.clone());
+                outcome.mutated_node_ids.push(page_id);
+            }
+
+            EditorOp::RenamePage { page_id, name } => {
+                if let Some(p) = doc.pages.iter_mut().find(|p| p.id == *page_id) {
+                    p.name = name.clone();
+                    outcome.mutated_node_ids.push(page_id.clone());
+                } else {
+                    return Err(AppError::NotFound(format!("Page '{}' not found", page_id)));
+                }
+            }
+        }
+    }
+
+    // Recompute deterministic Auto Layout geometry across all affected containers
+    recompute_document_layouts(doc);
+    doc.node_count = count_all_nodes(doc);
+
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_ds_component_instance(
+    inst_id: String,
+    label_id: String,
+    doc_id: String,
+    component_name: &str,
+    figma_name: &str,
+    component_key: Option<String>,
+    comp_lower: &str,
+    x: f64,
+    y: f64,
+    width: Option<f64>,
+    height: Option<f64>,
+    brand_color: RgbaColor,
+    label_text: Option<&str>,
+    token_name: Option<String>,
+) -> FigNode {
+    let is_input = comp_lower.contains("input") || comp_lower.contains("textfield") || comp_lower.contains("field");
+    let is_card = comp_lower.contains("card") || comp_lower.contains("panel") || comp_lower.contains("dialog");
+    let is_badge = comp_lower.contains("badge") || comp_lower.contains("chip") || comp_lower.contains("tag");
+    let is_button = comp_lower.contains("button") || comp_lower.contains("btn") || comp_lower.contains("cta");
+
+    let (def_w, def_h, radius, bg, stroke_opt, text_color, font_size, font_weight, pad_h, pad_v, default_label): (f64, f64, f64, RgbaColor, Option<RgbaColor>, RgbaColor, f64, u32, f64, f64, &str) =
+        if is_input {
+            (
+                280.0,
+                42.0,
+                8.0,
+                RgbaColor { r: 0.09, g: 0.1, b: 0.14, a: 1.0 },
+                Some(RgbaColor { r: 0.25, g: 0.28, b: 0.36, a: 1.0 }),
+                RgbaColor { r: 0.62, g: 0.66, b: 0.74, a: 1.0 },
+                14.0,
+                400,
+                14.0,
+                10.0,
+                "Digite aqui...",
+            )
+        } else if is_card {
+            (
+                320.0,
+                160.0,
+                14.0,
+                RgbaColor { r: 0.1, g: 0.11, b: 0.16, a: 1.0 },
+                Some(RgbaColor { r: 0.2, g: 0.23, b: 0.31, a: 1.0 }),
+                RgbaColor { r: 0.94, g: 0.96, b: 0.98, a: 1.0 },
+                15.0,
+                600,
+                20.0,
+                18.0,
+                component_name,
+            )
+        } else if is_badge {
+            (
+                108.0,
+                26.0,
+                999.0,
+                RgbaColor {
+                    r: brand_color.r,
+                    g: brand_color.g,
+                    b: brand_color.b,
+                    a: 0.2,
+                },
+                Some(brand_color.clone()),
+                RgbaColor { r: 0.96, g: 0.97, b: 0.99, a: 1.0 },
+                12.0,
+                600,
+                12.0,
+                4.0,
+                "Ativo",
+            )
+        } else {
+            // Default / Button styling
+            (
+                168.0,
+                42.0,
+                10.0,
+                brand_color.clone(),
+                None,
+                RgbaColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+                14.0,
+                600,
+                18.0,
+                10.0,
+                if is_button { "Continuar" } else { component_name },
+            )
+        };
+
+    let text_str = label_text.unwrap_or(default_label).to_string();
+    let w = width.unwrap_or(def_w);
+    let h = height.unwrap_or(def_h);
+
+    let child_text = FigNode {
+        id: label_id,
+        doc_id: doc_id.clone(),
+        name: "Label".into(),
+        node_type: "TEXT".into(),
+        visible: true,
+        locked: false,
+        clips_content: false,
+        opacity: 1.0,
+        x: pad_h,
+        y: pad_v,
+        width: (w - pad_h * 2.0).max(24.0),
+        height: (font_size * 1.4).ceil(),
+        corner_radius: 0.0,
+        corner_radii: None,
+        fills: vec![Paint {
+            paint_type: "SOLID".into(),
+            visible: true,
+            opacity: 1.0,
+            color: Some(text_color),
+            image_hash: None,
+            bound_variable: None,
+        }],
+        strokes: vec![],
+        stroke_weight: 0.0,
+        effects: vec![],
+        auto_layout: None,
+        text: Some(TextStyle {
+            characters: text_str.clone(),
+            font_family: "Inter".into(),
+            font_style: if font_weight >= 600 {
+                "SemiBold".into()
+            } else {
+                "Regular".into()
+            },
+            font_weight,
+            font_size,
+            line_height: Some((font_size * 1.4).ceil()),
+            letter_spacing: Some(0.0),
+            text_align: if is_input || is_card {
+                "LEFT".into()
+            } else {
+                "CENTER".into()
+            },
+        }),
+        component_key: None,
+        is_component_set: false,
+        instance_ref: None,
+        bound_variables: HashMap::new(),
+        children: vec![],
+    };
+
+    let mut overrides = HashMap::new();
+    overrides.insert("Label".into(), Value::String(text_str));
+
+    let mut bound_variables = HashMap::new();
+    if let Some(ref tk) = token_name {
+        bound_variables.insert("fill".into(), tk.clone());
+    }
+
+    FigNode {
+        id: inst_id,
+        doc_id,
+        name: figma_name.to_string(),
+        node_type: "INSTANCE".into(),
+        visible: true,
+        locked: false,
+        clips_content: true,
+        opacity: 1.0,
+        x: round2(x),
+        y: round2(y),
+        width: round2(w),
+        height: round2(h),
+        corner_radius: radius,
+        corner_radii: None,
+        fills: vec![Paint {
+            paint_type: "SOLID".into(),
+            visible: true,
+            opacity: 1.0,
+            color: Some(bg),
+            image_hash: None,
+            bound_variable: token_name,
+        }],
+        strokes: stroke_opt
+            .map(|c| {
+                vec![Paint {
+                    paint_type: "SOLID".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    color: Some(c),
+                    image_hash: None,
+                    bound_variable: None,
+                }]
+            })
+            .unwrap_or_default(),
+        stroke_weight: if is_input || is_card || is_badge { 1.0 } else { 0.0 },
+        effects: vec![],
+        auto_layout: Some(AutoLayout {
+            mode: if is_card { "VERTICAL".into() } else { "HORIZONTAL".into() },
+            spacing: 8.0,
+            padding_top: pad_v,
+            padding_right: pad_h,
+            padding_bottom: pad_v,
+            padding_left: pad_h,
+            primary_align: if is_input || is_card { "MIN".into() } else { "CENTER".into() },
+            counter_align: if is_card { "MIN".into() } else { "CENTER".into() },
+            primary_sizing: "FIXED".into(),
+            counter_sizing: "FIXED".into(),
+            wrap: false,
+        }),
+        text: None,
+        component_key: component_key.clone(),
+        is_component_set: false,
+        instance_ref: Some(InstanceRef {
+            symbol_id: None,
+            component_key,
+            component_name: Some(figma_name.to_string()),
+            resolution: "code_connect_only".into(),
+            source_doc_id: None,
+            overrides,
+        }),
+        bound_variables,
+        children: vec![child_text],
+    }
+}
+
+fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> FigNode {
+    let ntype = spec.node_type.to_uppercase();
+    let default_name = match ntype.as_str() {
+        "FRAME" => "Frame",
+        "RECTANGLE" => "Rectangle",
+        "ELLIPSE" => "Ellipse",
+        "TEXT" => "Text",
+        "LINE" => "Line",
+        "GROUP" => "Group",
+        "INSTANCE" => "Instance",
+        _ => "Layer",
+    };
+
+    let fills = spec.fills.clone().unwrap_or_else(|| match ntype.as_str() {
+        "FRAME" => vec![Paint {
+            paint_type: "SOLID".into(),
+            visible: true,
+            opacity: 1.0,
+            color: Some(RgbaColor {
+                r: 0.09,
+                g: 0.1,
+                b: 0.14,
+                a: 1.0,
+            }),
+            image_hash: None,
+            bound_variable: None,
+        }],
+        "TEXT" => vec![Paint {
+            paint_type: "SOLID".into(),
+            visible: true,
+            opacity: 1.0,
+            color: Some(RgbaColor {
+                r: 0.94,
+                g: 0.96,
+                b: 0.98,
+                a: 1.0,
+            }),
+            image_hash: None,
+            bound_variable: None,
+        }],
+        "LINE" => vec![],
+        _ => vec![Paint {
+            paint_type: "SOLID".into(),
+            visible: true,
+            opacity: 1.0,
+            color: Some(RgbaColor {
+                r: 0.39,
+                g: 0.4,
+                b: 0.95,
+                a: 1.0,
+            }),
+            image_hash: None,
+            bound_variable: None,
+        }],
+    });
+
+    let strokes = spec.strokes.clone().unwrap_or_else(|| {
+        if ntype == "LINE" {
+            vec![Paint {
+                paint_type: "SOLID".into(),
+                visible: true,
+                opacity: 1.0,
+                color: Some(RgbaColor {
+                    r: 0.58,
+                    g: 0.64,
+                    b: 0.72,
+                    a: 1.0,
+                }),
+                image_hash: None,
+                bound_variable: None,
+            }]
+        } else {
+            vec![]
+        }
+    });
+
+    let stroke_weight = spec
+        .stroke_weight
+        .unwrap_or_else(|| if ntype == "LINE" { 2.0 } else { 0.0 });
+
+    let text = if ntype == "TEXT" {
+        Some(spec.text.clone().unwrap_or(TextStyle {
+            characters: "Double-click to edit".into(),
+            font_family: "Inter".into(),
+            font_style: "Regular".into(),
+            font_weight: 400,
+            font_size: 16.0,
+            line_height: Some(22.0),
+            letter_spacing: Some(0.0),
+            text_align: "LEFT".into(),
+        }))
+    } else {
+        spec.text.clone()
+    };
+
+    let corner_radius = if ntype == "ELLIPSE" && spec.corner_radius == 0.0 {
+        9999.0
+    } else {
+        spec.corner_radius
+    };
+
+    FigNode {
+        id,
+        doc_id,
+        name: spec
+            .name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_name.into()),
+        node_type: ntype.clone(),
+        visible: true,
+        locked: false,
+        clips_content: spec.clips_content.unwrap_or(ntype == "FRAME"),
+        opacity: 1.0,
+        x: round2(spec.x),
+        y: round2(spec.y),
+        width: round2(spec.width.max(1.0)),
+        height: round2(if ntype == "LINE" {
+            spec.height.max(2.0)
+        } else {
+            spec.height.max(1.0)
+        }),
+        corner_radius,
+        corner_radii: None,
+        fills,
+        strokes,
+        stroke_weight,
+        effects: spec.effects.clone().unwrap_or_default(),
+        auto_layout: spec.auto_layout.clone(),
+        text,
+        component_key: spec.component_key.clone(),
+        is_component_set: false,
+        instance_ref: spec.instance_ref.clone(),
+        bound_variables: spec.bound_variables.clone().unwrap_or_default(),
+        children: vec![],
+    }
+}
+
+fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
+    if let Some(ref name) = patch.name {
+        node.name = name.clone();
+    }
+    if let Some(visible) = patch.visible {
+        node.visible = visible;
+    }
+    if let Some(locked) = patch.locked {
+        node.locked = locked;
+    }
+    if let Some(clips) = patch.clips_content {
+        node.clips_content = clips;
+    }
+    if let Some(opacity) = patch.opacity {
+        node.opacity = opacity.clamp(0.0, 1.0);
+    }
+    if let Some(x) = patch.x {
+        node.x = round2(x);
+    }
+    if let Some(y) = patch.y {
+        node.y = round2(y);
+    }
+    if let Some(w) = patch.width {
+        node.width = round2(w.max(1.0));
+    }
+    if let Some(h) = patch.height {
+        node.height = round2(h.max(1.0));
+    }
+    if let Some(r) = patch.corner_radius {
+        node.corner_radius = r.max(0.0);
+    }
+    if let Some(radii) = patch.corner_radii {
+        node.corner_radii = Some(radii);
+    }
+    if let Some(ref fills) = patch.fills {
+        node.fills = fills.clone();
+    }
+    if let Some(ref strokes) = patch.strokes {
+        node.strokes = strokes.clone();
+    }
+    if let Some(sw) = patch.stroke_weight {
+        node.stroke_weight = sw.max(0.0);
+    }
+    if let Some(ref effects) = patch.effects {
+        node.effects = effects.clone();
+    }
+    if patch.clear_auto_layout {
+        node.auto_layout = None;
+    } else if let Some(ref al) = patch.auto_layout {
+        node.auto_layout = Some(al.clone());
+    }
+    if let Some(ref tp) = patch.text {
+        let ts = node.text.get_or_insert(TextStyle {
+            characters: String::new(),
+            font_family: "Inter".into(),
+            font_style: "Regular".into(),
+            font_weight: 400,
+            font_size: 14.0,
+            line_height: Some(20.0),
+            letter_spacing: Some(0.0),
+            text_align: "LEFT".into(),
+        });
+        if let Some(ref c) = tp.characters {
+            ts.characters = c.clone();
+        }
+        if let Some(ref ff) = tp.font_family {
+            ts.font_family = ff.clone();
+        }
+        if let Some(ref fs) = tp.font_style {
+            ts.font_style = fs.clone();
+        }
+        if let Some(fw) = tp.font_weight {
+            ts.font_weight = fw;
+        }
+        if let Some(size) = tp.font_size {
+            ts.font_size = size.max(6.0);
+        }
+        if let Some(lh) = tp.line_height {
+            ts.line_height = Some(lh.max(6.0));
+        }
+        if let Some(ls) = tp.letter_spacing {
+            ts.letter_spacing = Some(ls);
+        }
+        if let Some(ref ta) = tp.text_align {
+            ts.text_align = ta.clone();
+        }
+    }
+    if let Some(ref bv) = patch.bound_variables {
+        node.bound_variables = bv.clone();
+    }
+}
+
+pub fn find_node_mut<'a>(doc: &'a mut ParsedFigDocument, node_id: &str) -> Option<&'a mut FigNode> {
+    fn walk<'a>(node: &'a mut FigNode, target: &str) -> Option<&'a mut FigNode> {
+        if node.id == target {
+            return Some(node);
+        }
+        for child in &mut node.children {
+            if let Some(found) = walk(child, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for page in &mut doc.pages {
+        if let Some(found) = walk(page, node_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_node_ref<'a>(doc: &'a ParsedFigDocument, node_id: &str) -> Option<&'a FigNode> {
+    fn walk<'a>(node: &'a FigNode, target: &str) -> Option<&'a FigNode> {
+        if node.id == target {
+            return Some(node);
+        }
+        for child in &node.children {
+            if let Some(found) = walk(child, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for page in &doc.pages {
+        if let Some(found) = walk(page, node_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn subtree_contains(root: &FigNode, target_id: &str) -> bool {
+    if root.id == target_id {
+        return true;
+    }
+    root.children.iter().any(|c| subtree_contains(c, target_id))
+}
+
+fn insert_child_node(
+    doc: &mut ParsedFigDocument,
+    parent_id: &str,
+    index: Option<usize>,
+    child: FigNode,
+) -> AppResult<()> {
+    let parent = find_node_mut(doc, parent_id).ok_or_else(|| {
+        AppError::NotFound(format!("Parent node '{}' not found", parent_id))
+    })?;
+    if let Some(idx) = index {
+        let clamped = idx.min(parent.children.len());
+        parent.children.insert(clamped, child);
+    } else {
+        parent.children.push(child);
+    }
+    Ok(())
+}
+
+fn remove_nodes_recursive(
+    children: &mut Vec<FigNode>,
+    to_delete: &HashSet<&str>,
+    deleted: &mut Vec<String>,
+) {
+    children.retain_mut(|c| {
+        if to_delete.contains(c.id.as_str()) {
+            deleted.push(c.id.clone());
+            false
+        } else {
+            remove_nodes_recursive(&mut c.children, to_delete, deleted);
+            true
+        }
+    });
+}
+
+fn extract_node(doc: &mut ParsedFigDocument, node_id: &str) -> Option<FigNode> {
+    fn walk(children: &mut Vec<FigNode>, target: &str) -> Option<FigNode> {
+        if let Some(pos) = children.iter().position(|c| c.id == target) {
+            return Some(children.remove(pos));
+        }
+        for child in children.iter_mut() {
+            if let Some(found) = walk(&mut child.children, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for page in &mut doc.pages {
+        if let Some(found) = walk(&mut page.children, node_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_and_clone_with_parent(
+    doc: &ParsedFigDocument,
+    node_id: &str,
+) -> Option<(String, usize, FigNode)> {
+    fn walk(parent: &FigNode, target: &str) -> Option<(String, usize, FigNode)> {
+        for (idx, child) in parent.children.iter().enumerate() {
+            if child.id == target {
+                return Some((parent.id.clone(), idx, child.clone()));
+            }
+            if let Some(found) = walk(child, target) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for page in &doc.pages {
+        if let Some(found) = walk(page, node_id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn next_local_counter(doc: &ParsedFigDocument) -> u64 {
+    let mut max_local = 100u64;
+    fn walk(n: &FigNode, max_local: &mut u64) {
+        if let Some((_, local_s)) = n.id.split_once(':') {
+            if let Ok(local) = local_s.parse::<u64>() {
+                if local > *max_local {
+                    *max_local = local;
+                }
+            }
+        }
+        for c in &n.children {
+            walk(c, max_local);
+        }
+    }
+    for p in &doc.pages {
+        walk(p, &mut max_local);
+    }
+    max_local + 1
+}
+
+fn reassign_guids_recursive(node: &mut FigNode, next_local: &mut u64) {
+    node.id = format!("1:{}", *next_local);
+    *next_local += 1;
+    for child in &mut node.children {
+        reassign_guids_recursive(child, next_local);
+    }
+}
+
+pub fn count_all_nodes(doc: &ParsedFigDocument) -> usize {
+    fn count_node(n: &FigNode) -> usize {
+        1 + n.children.iter().map(count_node).sum::<usize>()
+    }
+    1 + doc.pages.iter().map(count_node).sum::<usize>()
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}

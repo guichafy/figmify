@@ -2,7 +2,9 @@
 //! cross-file Design System resolution.
 
 use crate::error::{AppError, AppResult};
-use crate::figma::kiwi::{decode_binary_schema, decode_message, extract_figma_clipboard_bytes};
+use crate::figma::kiwi::{
+    decode_binary_schema, decode_message, extract_figma_clipboard_bytes, KiwiSchema,
+};
 use base64::Engine;
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use serde::{Deserialize, Serialize};
@@ -131,6 +133,10 @@ pub struct FigNode {
     pub name: String,
     pub node_type: String,
     pub visible: bool,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub clips_content: bool,
     pub opacity: f64,
     pub x: f64,
     pub y: f64,
@@ -197,19 +203,54 @@ pub struct ParsedFigDocument {
     pub thumbnail_data_uri: Option<String>,
 }
 
+/// Preserved original `.fig` archive data kept in Rust memory (never sent over IPC)
+/// so saving edited files performs lossless Round-Trip Patching using the original Kiwi schema.
+#[derive(Debug, Clone)]
+pub struct RawFigArchive {
+    pub magic: String,
+    pub figma_version: u32,
+    pub schema: KiwiSchema,
+    pub root_name: String,
+    pub raw_message: Value,
+    pub extra_zip_files: Vec<(String, Vec<u8>)>,
+}
+
 /// Parse a `.fig` file from disk (ZIP archive or raw `canvas.fig`).
 pub fn parse_fig_file(path: &Path, role: DocumentRole) -> AppResult<ParsedFigDocument> {
+    let (doc, _) = parse_fig_file_with_archive(path, role)?;
+    Ok(doc)
+}
+
+/// Parse a `.fig` file from disk and preserve its `RawFigArchive` for lossless round-trip saves.
+pub fn parse_fig_file_with_archive(
+    path: &Path,
+    role: DocumentRole,
+) -> AppResult<(ParsedFigDocument, RawFigArchive)> {
     let bytes = std::fs::read(path)?;
     let default_name = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled")
         .to_string();
-    parse_fig_bytes(&bytes, Some(path.to_string_lossy().into_owned()), default_name, role)
+    parse_fig_bytes_with_archive(
+        &bytes,
+        Some(path.to_string_lossy().into_owned()),
+        default_name,
+        role,
+    )
 }
 
 /// Parse a Figma clipboard string (`<!--(figma)...(/figma)-->` HTML or base64).
 pub fn parse_figma_clipboard(payload: &str, name: Option<String>) -> AppResult<ParsedFigDocument> {
+    let (doc, _) = parse_figma_clipboard_with_archive(payload, name)?;
+    Ok(doc)
+}
+
+/// Parse a Figma clipboard string and preserve its `RawFigArchive`.
+pub fn parse_figma_clipboard_with_archive(
+    payload: &str,
+    name: Option<String>,
+) -> AppResult<(ParsedFigDocument, RawFigArchive)> {
     let (meta, bytes) = extract_figma_clipboard_bytes(payload)?;
     let doc_name = name.unwrap_or_else(|| {
         meta.as_ref()
@@ -217,7 +258,7 @@ pub fn parse_figma_clipboard(payload: &str, name: Option<String>) -> AppResult<P
             .map(|k| format!("Clipboard ({})", &k[..k.len().min(8)]))
             .unwrap_or_else(|| "Figma Clipboard Paste".to_string())
     });
-    parse_fig_bytes(&bytes, None, doc_name, DocumentRole::Clipboard)
+    parse_fig_bytes_with_archive(&bytes, None, doc_name, DocumentRole::Clipboard)
 }
 
 /// Parse raw `.fig` bytes (auto-detects ZIP archive vs raw `fig-kiwi` / `fig-jam.`).
@@ -227,9 +268,21 @@ pub fn parse_fig_bytes(
     default_name: String,
     role: DocumentRole,
 ) -> AppResult<ParsedFigDocument> {
+    let (doc, _) = parse_fig_bytes_with_archive(bytes, file_path, default_name, role)?;
+    Ok(doc)
+}
+
+/// Parse raw `.fig` bytes and return both `ParsedFigDocument` and `RawFigArchive`.
+pub fn parse_fig_bytes_with_archive(
+    bytes: &[u8],
+    file_path: Option<String>,
+    default_name: String,
+    role: DocumentRole,
+) -> AppResult<(ParsedFigDocument, RawFigArchive)> {
     let mut images: HashMap<String, String> = HashMap::new();
     let mut thumbnail_data_uri: Option<String> = None;
     let mut doc_name = default_name;
+    let mut extra_zip_files: Vec<(String, Vec<u8>)> = Vec::new();
 
     let canvas_bytes = if bytes.len() >= 2 && &bytes[0..2] == b"PK" {
         let cursor = Cursor::new(bytes);
@@ -245,21 +298,25 @@ pub fn parse_fig_bytes(
                 file.read_to_end(&mut buf)?;
                 canvas_data = Some(buf);
             } else if entry_name == "meta.json" {
-                let mut text = String::new();
-                if file.read_to_string(&mut text).is_ok() {
-                    if let Ok(meta) = serde_json::from_str::<Value>(&text) {
-                        if let Some(n) = meta.get("file_name").and_then(|v| v.as_str()) {
-                            if !n.is_empty() {
-                                doc_name = n.to_string();
+                let mut buf = Vec::new();
+                if file.read_to_end(&mut buf).is_ok() {
+                    if let Ok(text) = std::str::from_utf8(&buf) {
+                        if let Ok(meta) = serde_json::from_str::<Value>(text) {
+                            if let Some(n) = meta.get("file_name").and_then(|v| v.as_str()) {
+                                if !n.is_empty() {
+                                    doc_name = n.to_string();
+                                }
                             }
                         }
                     }
+                    extra_zip_files.push((entry_name, buf));
                 }
             } else if entry_name == "thumbnail.png" {
                 let mut buf = Vec::new();
                 if file.read_to_end(&mut buf).is_ok() {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
                     thumbnail_data_uri = Some(format!("data:image/png;base64,{}", b64));
+                    extra_zip_files.push((entry_name, buf));
                 }
             } else if entry_name.starts_with("images/") && !file.is_dir() {
                 let hash = entry_name.trim_start_matches("images/").to_string();
@@ -268,6 +325,12 @@ pub fn parse_fig_bytes(
                     let mime = detect_image_mime(&buf);
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
                     images.insert(hash, format!("data:{};base64,{}", mime, b64));
+                    extra_zip_files.push((entry_name, buf));
+                }
+            } else if !file.is_dir() {
+                let mut buf = Vec::new();
+                if file.read_to_end(&mut buf).is_ok() {
+                    extra_zip_files.push((entry_name, buf));
                 }
             }
         }
@@ -279,7 +342,15 @@ pub fn parse_fig_bytes(
         bytes.to_vec()
     };
 
-    parse_canvas_kiwi(&canvas_bytes, doc_name, file_path, role, images, thumbnail_data_uri)
+    parse_canvas_kiwi(
+        &canvas_bytes,
+        doc_name,
+        file_path,
+        role,
+        images,
+        thumbnail_data_uri,
+        extra_zip_files,
+    )
 }
 
 fn detect_image_mime(bytes: &[u8]) -> &'static str {
@@ -332,7 +403,8 @@ fn parse_canvas_kiwi(
     role: DocumentRole,
     images: HashMap<String, String>,
     thumbnail_data_uri: Option<String>,
-) -> AppResult<ParsedFigDocument> {
+    extra_zip_files: Vec<(String, Vec<u8>)>,
+) -> AppResult<(ParsedFigDocument, RawFigArchive)> {
     if data.len() < 16 {
         return Err(AppError::FigmaParse(
             "File too small to be a valid Figma Kiwi payload".into(),
@@ -374,28 +446,37 @@ fn parse_canvas_kiwi(
 
     let schema = decode_binary_schema(&chunks[0])?;
     let root_name = if schema.find_definition_index("Message").is_some() {
-        "Message"
+        "Message".to_string()
     } else {
         schema
             .definitions
             .last()
-            .map(|d| d.name.as_str())
+            .map(|d| d.name.clone())
             .ok_or_else(|| AppError::FigmaParse("Empty Kiwi schema".into()))?
     };
 
-    let message = decode_message(&schema, root_name, &chunks[1])?;
+    let message = decode_message(&schema, &root_name, &chunks[1])?;
     let doc_id = Uuid::new_v4().to_string();
-    build_document_from_message(
+    let doc = build_document_from_message(
         doc_id,
         doc_name,
         file_path,
         role,
         version,
-        magic,
+        magic.clone(),
         &message,
         images,
         thumbnail_data_uri,
-    )
+    )?;
+    let archive = RawFigArchive {
+        magic,
+        figma_version: version,
+        schema,
+        root_name,
+        raw_message: message,
+        extra_zip_files,
+    };
+    Ok((doc, archive))
 }
 
 fn guid_to_string(v: &Value) -> Option<String> {
@@ -714,6 +795,8 @@ fn build_document_from_message(
             name: "Clipboard Canvas".into(),
             node_type: "CANVAS".into(),
             visible: true,
+            locked: false,
+            clips_content: false,
             opacity: 1.0,
             x: 0.0,
             y: 0.0,
@@ -842,6 +925,12 @@ fn reconstruct_node(
         .unwrap_or("Layer")
         .to_string();
     let visible = nc.get("visible").and_then(|v| v.as_bool()).unwrap_or(true);
+    let locked = nc.get("locked").and_then(|v| v.as_bool()).unwrap_or(false);
+    let clips_content = nc
+        .get("frameMaskDisabled")
+        .and_then(|v| v.as_bool())
+        .map(|disabled| !disabled)
+        .unwrap_or(node_type == "FRAME");
     let opacity = nc.get("opacity").and_then(|v| v.as_f64()).unwrap_or(1.0);
     let width = nc
         .get("size")
@@ -1141,6 +1230,8 @@ fn reconstruct_node(
         name,
         node_type,
         visible,
+        locked,
+        clips_content,
         opacity,
         x,
         y,

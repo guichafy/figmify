@@ -11,14 +11,22 @@ fn main() {
         figforge_lib::acp::mock_agent::run_mock_acp_agent_stdio();
     }
 
-    // Headless stdio mode 2: Embedded MCP Context Server (`--mcp-server --snapshot <path>`)
+    // Headless stdio mode 2: Embedded MCP Context & Canvas Write Server (`--mcp-server`)
     if args.iter().any(|a| a == "--mcp-server") {
         let snapshot_path = args
             .windows(2)
             .find(|w| w[0] == "--snapshot")
             .map(|w| PathBuf::from(&w[1]))
             .unwrap_or_else(|| std::env::temp_dir().join("figforge-mcp-snapshot.json"));
-        figforge_lib::mcp_server::run_mcp_server_stdio(&snapshot_path);
+        let bridge_addr = args
+            .windows(2)
+            .find(|w| w[0] == "--bridge-addr")
+            .map(|w| w[1].clone());
+        let bridge_token = args
+            .windows(2)
+            .find(|w| w[0] == "--bridge-token")
+            .map(|w| w[1].clone());
+        figforge_lib::mcp_server::run_mcp_server_stdio(&snapshot_path, bridge_addr, bridge_token);
     }
 
     // Standard Desktop GUI mode

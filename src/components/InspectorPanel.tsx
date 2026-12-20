@@ -24,12 +24,15 @@ import {
   paintToHex,
   tokenToCssVar,
 } from "../lib/figmaGeometry";
+import { DesignEditorPanel } from "./DesignEditorPanel";
 import { DesignSystemPreview } from "./DesignSystemPreview";
 import type {
   AutoLayout,
   CodeConnectRegistry,
   DesignIRDocument,
   DesignSystemProfile,
+  DesignToken,
+  EditorOp,
   FigNode,
   Paint,
 } from "../types";
@@ -37,12 +40,19 @@ import type {
 interface InspectorPanelProps {
   activeDesignSystem: DesignSystemProfile | null;
   selectedNode: FigNode | null;
+  isRootFrame: boolean;
+  tokens: DesignToken[];
   frameIr: DesignIRDocument | null;
   codeConnect: CodeConnectRegistry;
   onSelectNode: (nodeId: string) => void;
   onCreateMappingForNode: (node: FigNode) => void;
   onGenerateWithDevin: () => void;
   onJumpToCodeConnect: (entryId?: string) => void;
+  onDispatchOps: (
+    label: string,
+    ops: EditorOp[],
+    coalesceKey?: string
+  ) => Promise<string | null>;
 }
 
 type InspectorTab = "inspect" | "design" | "ir";
@@ -51,14 +61,17 @@ type CodeFormat = "tailwind" | "css" | "tsx";
 export function InspectorPanel({
   activeDesignSystem,
   selectedNode,
+  isRootFrame,
+  tokens,
   frameIr,
   codeConnect,
   onSelectNode,
   onCreateMappingForNode,
   onGenerateWithDevin,
   onJumpToCodeConnect,
+  onDispatchOps,
 }: InspectorPanelProps) {
-  const [tab, setTab] = useState<InspectorTab>("inspect");
+  const [tab, setTab] = useState<InspectorTab>("design");
   const [codeFormat, setCodeFormat] = useState<CodeFormat>("tailwind");
   const [irView, setIrView] = useState<"markdown" | "json">("markdown");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -122,8 +135,8 @@ export function InspectorPanel({
         <div role="tablist" aria-label="Modo do inspetor" className="flex items-center gap-1">
           {(
             [
-              ["inspect", "Inspect"],
               ["design", "Design"],
+              ["inspect", "Inspect"],
               ["ir", "IR & Audit"],
             ] as const
           ).map(([id, label]) => {
@@ -152,8 +165,14 @@ export function InspectorPanel({
           })}
         </div>
 
-        <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-          &lt;/&gt; Dev
+        <span
+          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+            tab === "design"
+              ? "bg-[#0D99FF]/20 text-[#7dd3fc]"
+              : "bg-emerald-500/15 text-emerald-300"
+          }`}
+        >
+          {tab === "design" ? "Edit" : "</> Dev"}
         </span>
       </div>
 
@@ -487,78 +506,14 @@ export function InspectorPanel({
             </section>
           </div>
         ) : tab === "design" ? (
-          /* Full Design Properties Tab */
-          <div className="divide-y divide-[var(--ff-border)] text-xs">
-            <section className="p-3.5">
-              <h3 className="mb-2 text-[11px] font-semibold text-slate-300">
-                Frame &amp; Constraints
-              </h3>
-              <dl className="space-y-1.5 text-[11px]">
-                <PropLine k="Tipo" v={selectedNode.nodeType} />
-                <PropLine
-                  k="Posição"
-                  v={`x: ${Math.round(selectedNode.x)}px, y: ${Math.round(selectedNode.y)}px`}
-                />
-                <PropLine
-                  k="Dimensões"
-                  v={`${Math.round(selectedNode.width)} × ${Math.round(selectedNode.height)}px`}
-                />
-                <PropLine k="Corner Radius" v={`${Math.round(selectedNode.cornerRadius)}px`} />
-                <PropLine k="Opacity" v={`${Math.round(selectedNode.opacity * 100)}%`} />
-                {selectedNode.componentKey && (
-                  <PropLine k="Component Key" v={selectedNode.componentKey} mono />
-                )}
-              </dl>
-            </section>
-
-            {selectedNode.autoLayout && (
-              <section className="p-3.5">
-                <h3 className="mb-2 text-[11px] font-semibold text-slate-300">
-                  Auto Layout Details
-                </h3>
-                <dl className="space-y-1.5 text-[11px]">
-                  <PropLine k="Direction" v={selectedNode.autoLayout.mode} />
-                  <PropLine k="Gap" v={`${Math.round(selectedNode.autoLayout.spacing)}px`} />
-                  <PropLine
-                    k="Padding (T/R/B/L)"
-                    v={`${selectedNode.autoLayout.paddingTop} / ${selectedNode.autoLayout.paddingRight} / ${selectedNode.autoLayout.paddingBottom} / ${selectedNode.autoLayout.paddingLeft}`}
-                  />
-                  <PropLine k="Primary Align" v={selectedNode.autoLayout.primaryAlign} />
-                  <PropLine k="Counter Align" v={selectedNode.autoLayout.counterAlign} />
-                  <PropLine k="Sizing" v={`${selectedNode.autoLayout.primarySizing} · ${selectedNode.autoLayout.counterSizing}`} />
-                </dl>
-              </section>
-            )}
-
-            {selectedNode.instanceRef &&
-              Object.keys(selectedNode.instanceRef.overrides).length > 0 && (
-                <section className="p-3.5">
-                  <h3 className="mb-2 text-[11px] font-semibold text-slate-300">
-                    Instance Overrides
-                  </h3>
-                  <dl className="space-y-1.5 text-[11px]">
-                    {Object.entries(selectedNode.instanceRef.overrides).map(([k, v]) => (
-                      <PropLine key={k} k={k} v={String(v)} mono />
-                    ))}
-                  </dl>
-                </section>
-              )}
-
-            {selectedNode.effects.length > 0 && (
-              <section className="p-3.5">
-                <h3 className="mb-2 text-[11px] font-semibold text-slate-300">
-                  Effects ({selectedNode.effects.length})
-                </h3>
-                <ul className="space-y-1.5 font-mono text-[11px] text-slate-300">
-                  {selectedNode.effects.map((ef, idx) => (
-                    <li key={idx} className="rounded bg-[#0f121b] px-2 py-1.5">
-                      {ef.effectType} · blur {ef.radius}px ({ef.offsetX}, {ef.offsetY})
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-          </div>
+          /* Live Editable Figma Design Properties Tab */
+          <DesignEditorPanel
+            node={selectedNode}
+            isRootFrame={isRootFrame}
+            activeDesignSystem={activeDesignSystem}
+            tokens={tokens}
+            onDispatchOps={onDispatchOps}
+          />
         ) : (
           /* IR & Design System Audit Tab */
           <div className="divide-y divide-[var(--ff-border)]">
@@ -895,26 +850,5 @@ function ColorSwatchRow({
       </div>
       <Copy className="h-3 w-3 shrink-0 text-slate-500" aria-hidden="true" />
     </button>
-  );
-}
-
-function PropLine({
-  k,
-  v,
-  mono,
-}: {
-  k: string;
-  v: string;
-  mono?: boolean;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-2 rounded bg-[#0f121b] px-2 py-1">
-      <dt className="text-slate-400">{k}</dt>
-      <dd
-        className={`truncate text-slate-100 ${mono ? "font-mono text-[10px]" : ""}`}
-      >
-        {v}
-      </dd>
-    </div>
   );
 }

@@ -2,18 +2,29 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  Circle,
+  ClipboardCopy,
   Component,
   Eye,
   Frame,
   Hand,
   Layers,
   Maximize2,
+  Minus,
   MousePointer2,
+  Redo2,
   Ruler,
+  Save,
   Search,
   ShieldCheck,
+  Sparkles,
+  Square,
   Type,
+  Undo2,
 } from "lucide-react";
+import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
+import type { OptimisticRect } from "../canvas/renderer";
+import { computeMoveSmartGuides, type SmartGuideLine } from "../canvas/smartGuides";
 import {
   buildFrameGeometryIndex,
   computeRedlineMeasurements,
@@ -24,36 +35,70 @@ import {
 import type {
   CodeConnectRegistry,
   DesignIRDocument,
+  DesignSystemProfile,
+  EditorOp,
   FigNode,
-  Paint,
+  HistoryStatus,
 } from "../types";
 
-export type CanvasTool = "select" | "hand" | "measure" | "zoom";
+export type CanvasTool =
+  | "select"
+  | "frame"
+  | "rectangle"
+  | "ellipse"
+  | "line"
+  | "text"
+  | "hand"
+  | "measure"
+  | "zoom";
+
+type ResizeHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+export interface DroppedDsComponentPayload {
+  componentName: string;
+  figmaName: string;
+  componentKey?: string | null;
+  primaryHex?: string | null;
+  labelText?: string | null;
+  tokenName?: string | null;
+}
 
 interface CanvasViewportProps {
+  docId: string | null;
   docName: string | null;
+  docImages?: Record<string, string>;
   rootFrame: FigNode | null;
   selectedNodeId: string | null;
   hoveredNodeId: string | null;
   codeConnect: CodeConnectRegistry;
+  activeDesignSystem: DesignSystemProfile | null;
   frameIr: DesignIRDocument | null;
+  historyStatus: HistoryStatus | null;
   onSelectNode: (nodeId: string) => void;
   onHoverNode: (nodeId: string | null) => void;
+  onDispatchOps: (
+    label: string,
+    ops: EditorOp[],
+    coalesceKey?: string
+  ) => Promise<string | null>;
+  onUndo: () => void;
+  onRedo: () => void;
+  onSaveFig: () => void;
+  onCopyAsFigma: (nodeId: string) => void;
+  onCreateNewDocument: () => void;
 }
 
 const RULER_SIZE = 20;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4.0;
 
-function paintToCss(paints: Paint[]): string | undefined {
-  const solid = paints.find((p) => p.visible && p.paintType === "SOLID" && p.color);
-  if (!solid?.color) return undefined;
-  const r = Math.round(solid.color.r * 255);
-  const g = Math.round(solid.color.g * 255);
-  const b = Math.round(solid.color.b * 255);
-  const a = +(solid.color.a * solid.opacity).toFixed(3);
-  return `rgba(${r}, ${g}, ${b}, ${a})`;
-}
+const CREATION_TOOLS: Set<CanvasTool> = new Set([
+  "frame",
+  "rectangle",
+  "ellipse",
+  "line",
+  "text",
+]);
 
 function pickRulerStep(zoom: number): number {
   const minScreenPx = 56;
@@ -64,15 +109,34 @@ function pickRulerStep(zoom: number): number {
   return 1000;
 }
 
+function isContainerNode(node: FigNode): boolean {
+  return (
+    node.nodeType === "FRAME" ||
+    node.nodeType === "GROUP" ||
+    node.nodeType === "SECTION" ||
+    node.nodeType === "CANVAS"
+  );
+}
+
 export function CanvasViewport({
+  docId,
   docName,
+  docImages,
   rootFrame,
   selectedNodeId,
   hoveredNodeId,
   codeConnect,
+  activeDesignSystem,
   frameIr,
+  historyStatus,
   onSelectNode,
   onHoverNode,
+  onDispatchOps,
+  onUndo,
+  onRedo,
+  onSaveFig,
+  onCopyAsFigma,
+  onCreateNewDocument,
 }: CanvasViewportProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 900, height: 640 });
@@ -90,6 +154,23 @@ export function CanvasViewport({
     null
   );
 
+  // Direct manipulation 60fps state
+  const [optimisticRect, setOptimisticRect] = useState<OptimisticRect | null>(null);
+  const [smartGuides, setSmartGuides] = useState<SmartGuideLine[]>([]);
+  const [drawDraft, setDrawDraft] = useState<{
+    tool: CanvasTool;
+    parentId: string;
+    parentAbsX: number;
+    parentAbsY: number;
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+  } | null>(null);
+  const [editingTextNodeId, setEditingTextNodeId] = useState<string | null>(null);
+  const [editingTextDraft, setEditingTextDraft] = useState("");
+  const [isDragOverAsset, setIsDragOverAsset] = useState(false);
+
   const panDragRef = useRef<{
     startX: number;
     startY: number;
@@ -97,15 +178,82 @@ export function CanvasViewport({
     origPanY: number;
   } | null>(null);
 
+  const moveDragRef = useRef<{
+    nodeId: string;
+    parentBounds: NodeBounds | null;
+    siblings: NodeBounds[];
+    startCanvasX: number;
+    startCanvasY: number;
+    origLocalX: number;
+    origLocalY: number;
+    origAbsX: number;
+    origAbsY: number;
+    width: number;
+    height: number;
+    moved: boolean;
+  } | null>(null);
+
+  const resizeDragRef = useRef<{
+    nodeId: string;
+    handle: ResizeHandle;
+    startCanvasX: number;
+    startCanvasY: number;
+    origLocalX: number;
+    origLocalY: number;
+    origAbsX: number;
+    origAbsY: number;
+    origW: number;
+    origH: number;
+    isRoot: boolean;
+  } | null>(null);
+
   const geometry = useMemo(() => buildFrameGeometryIndex(rootFrame), [rootFrame]);
 
   const effectiveTool: CanvasTool = spacePressed
     ? "hand"
-    : altPressed && tool !== "zoom"
+    : altPressed && tool !== "zoom" && !CREATION_TOOLS.has(tool)
       ? "measure"
       : tool;
 
-  // Measure canvas stage container cleanly via ResizeObserver
+  const selectedBounds = useMemo(() => {
+    const raw = selectedNodeId ? geometry.boundsById.get(selectedNodeId) ?? null : null;
+    if (!raw) return null;
+    if (optimisticRect && optimisticRect.nodeId === raw.id) {
+      return {
+        ...raw,
+        x: optimisticRect.absX,
+        y: optimisticRect.absY,
+        width: optimisticRect.width,
+        height: optimisticRect.height,
+        right: optimisticRect.absX + optimisticRect.width,
+        bottom: optimisticRect.absY + optimisticRect.height,
+      };
+    }
+    return raw;
+  }, [selectedNodeId, geometry.boundsById, optimisticRect]);
+
+  const hoveredBounds = hoveredNodeId
+    ? geometry.boundsById.get(hoveredNodeId) ?? null
+    : null;
+
+  const redlines = useMemo(() => {
+    if (effectiveTool !== "measure" || !selectedBounds) return null;
+    const target =
+      hoveredBounds && hoveredBounds.id !== selectedBounds.id
+        ? hoveredBounds
+        : selectedBounds.parentId
+          ? geometry.boundsById.get(selectedBounds.parentId) ?? null
+          : null;
+    if (!target) return null;
+    return computeRedlineMeasurements(selectedBounds, target);
+  }, [effectiveTool, selectedBounds, hoveredBounds, geometry.boundsById]);
+
+  const aiHighlightSet = useMemo(
+    () => new Set(historyStatus?.lastAiNodeIds ?? []),
+    [historyStatus?.lastAiNodeIds]
+  );
+
+  // Measure stage dimensions
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -119,7 +267,7 @@ export function CanvasViewport({
     return () => obs.disconnect();
   }, [rootFrame?.id]);
 
-  // Fit frame neatly inside canvas viewport
+  // Fit frame neatly inside viewport
   const fitToScreen = useCallback(() => {
     if (!rootFrame) return;
     const availW = Math.max(stageSize.width - (showRulers ? RULER_SIZE : 0) - 96, 200);
@@ -133,13 +281,19 @@ export function CanvasViewport({
     setPan({ x: nextPanX, y: nextPanY });
   }, [rootFrame, stageSize, showRulers]);
 
-  // Auto-fit when switching root frames
   useEffect(() => {
     if (rootFrame) {
       fitToScreen();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rootFrame?.id]);
+
+  // Clear inline text edit when selection switches
+  useEffect(() => {
+    if (editingTextNodeId && editingTextNodeId !== selectedNodeId) {
+      setEditingTextNodeId(null);
+    }
+  }, [selectedNodeId, editingTextNodeId]);
 
   const zoomAtPoint = useCallback(
     (nextZoomRaw: number, stageLocalX: number, stageLocalY: number) => {
@@ -169,7 +323,21 @@ export function CanvasViewport({
     [stageSize, showRulers, zoomAtPoint]
   );
 
-  // Figma keyboard shortcuts: V, H, M, Z, Space (hold), Alt (hold), Shift+1, Shift+0, Shift+R, +, -, Esc
+  const commitInlineTextEdit = useCallback(async () => {
+    if (!editingTextNodeId) return;
+    const targetId = editingTextNodeId;
+    const chars = editingTextDraft;
+    setEditingTextNodeId(null);
+    await onDispatchOps("Editar texto", [
+      {
+        op: "update_node",
+        nodeId: targetId,
+        patch: { text: { characters: chars } },
+      },
+    ]);
+  }, [editingTextNodeId, editingTextDraft, onDispatchOps]);
+
+  // Full Figma keyboard shortcuts: Tools, Undo/Redo, Duplicate, Delete, Auto Layout, Group, Nudge, Copy/Save
   useEffect(() => {
     const isTypingTarget = (target: EventTarget | null) => {
       const el = target as HTMLElement | null;
@@ -194,43 +362,151 @@ export function CanvasViewport({
         setSpacePressed(true);
         return;
       }
-      if (e.metaKey || e.ctrlKey) {
+
+      const mod = e.metaKey || e.ctrlKey;
+      const lower = e.key.toLowerCase();
+
+      if (mod) {
+        if (lower === "z" && !e.shiftKey) {
+          e.preventDefault();
+          onUndo();
+          return;
+        }
+        if ((lower === "z" && e.shiftKey) || lower === "y") {
+          e.preventDefault();
+          onRedo();
+          return;
+        }
+        if (lower === "s") {
+          e.preventDefault();
+          onSaveFig();
+          return;
+        }
+        if (lower === "d" && selectedNodeId && rootFrame && selectedNodeId !== rootFrame.id) {
+          e.preventDefault();
+          void onDispatchOps("Duplicar camada", [
+            { op: "duplicate_nodes", nodeIds: [selectedNodeId], offsetX: 24, offsetY: 24 },
+          ]);
+          return;
+        }
+        if (lower === "g" && selectedNodeId && rootFrame && selectedNodeId !== rootFrame.id) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            void onDispatchOps("Desagrupar", [{ op: "ungroup_node", nodeId: selectedNodeId }]);
+          } else {
+            void onDispatchOps("Agrupar seleção", [
+              { op: "group_nodes", nodeIds: [selectedNodeId], name: "Group" },
+            ]);
+          }
+          return;
+        }
+        if (lower === "c" && selectedNodeId) {
+          e.preventDefault();
+          onCopyAsFigma(selectedNodeId);
+          return;
+        }
         if (e.key === "=" || e.key === "+") {
           e.preventDefault();
           zoomAtCenter(zoom * 1.2);
-        } else if (e.key === "-") {
+          return;
+        }
+        if (e.key === "-") {
           e.preventDefault();
           zoomAtCenter(zoom / 1.2);
-        } else if (e.key === "0") {
+          return;
+        }
+        if (e.key === "0") {
           e.preventDefault();
           zoomAtCenter(1);
+          return;
         }
         return;
       }
 
-      const lower = e.key.toLowerCase();
-      if (lower === "v") setTool("select");
-      else if (lower === "h") setTool("hand");
-      else if (lower === "m") setTool((t) => (t === "measure" ? "select" : "measure"));
-      else if (lower === "z") setTool("zoom");
-      else if (lower === "o") setShowOverlay((v) => !v);
-      else if (e.shiftKey && lower === "r") {
+      // Delete selected non-root node
+      if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        selectedNodeId &&
+        rootFrame &&
+        selectedNodeId !== rootFrame.id
+      ) {
+        e.preventDefault();
+        const parentId = geometry.boundsById.get(selectedNodeId)?.parentId ?? rootFrame.id;
+        void onDispatchOps("Excluir camada", [
+          { op: "delete_nodes", nodeIds: [selectedNodeId] },
+        ]).then(() => onSelectNode(parentId));
+        return;
+      }
+
+      // Arrow keys nudge (1px, Shift = 10px)
+      if (
+        ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key) &&
+        selectedNodeId &&
+        rootFrame &&
+        selectedNodeId !== rootFrame.id
+      ) {
+        const b = geometry.boundsById.get(selectedNodeId);
+        if (b && !b.node.locked) {
+          e.preventDefault();
+          const step = e.shiftKey ? 10 : 1;
+          const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+          const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+          void onDispatchOps(
+            "Mover com setas",
+            [
+              {
+                op: "move_nodes",
+                moves: [{ nodeId: b.id, x: b.node.x + dx, y: b.node.y + dy }],
+              },
+            ],
+            `nudge:${b.id}`
+          );
+          return;
+        }
+      }
+
+      // Shift+A: Toggle Auto Layout
+      if (e.shiftKey && lower === "a" && selectedNodeId) {
+        const b = geometry.boundsById.get(selectedNodeId);
+        if (b) {
+          e.preventDefault();
+          const enable = !b.node.autoLayout;
+          void onDispatchOps(enable ? "Ativar Auto Layout" : "Remover Auto Layout", [
+            { op: "toggle_auto_layout", nodeId: b.id, enabled: enable },
+          ]);
+          return;
+        }
+      }
+
+      if (e.shiftKey && lower === "r") {
         e.preventDefault();
         setShowRulers((v) => !v);
+      } else if (e.shiftKey && lower === "o") {
+        e.preventDefault();
+        setShowOverlay((v) => !v);
       } else if (e.shiftKey && (e.key === "!" || e.code === "Digit1")) {
         e.preventDefault();
         fitToScreen();
       } else if (e.shiftKey && (e.key === ")" || e.code === "Digit0")) {
         e.preventDefault();
         zoomAtCenter(1);
-      } else if (e.key === "=" || e.key === "+") {
-        zoomAtCenter(zoom * 1.2);
-      } else if (e.key === "-") {
-        zoomAtCenter(zoom / 1.2);
-      } else if (e.key === "Escape" && selectedNodeId) {
-        const curr = geometry.boundsById.get(selectedNodeId);
-        if (curr?.parentId) {
-          onSelectNode(curr.parentId);
+      } else if (lower === "v") setTool("select");
+      else if (lower === "f") setTool("frame");
+      else if (lower === "r") setTool("rectangle");
+      else if (lower === "o") setTool("ellipse");
+      else if (lower === "l") setTool("line");
+      else if (lower === "t") setTool("text");
+      else if (lower === "h") setTool("hand");
+      else if (lower === "m") setTool((t) => (t === "measure" ? "select" : "measure"));
+      else if (lower === "z") setTool("zoom");
+      else if (e.key === "=" || e.key === "+") zoomAtCenter(zoom * 1.2);
+      else if (e.key === "-") zoomAtCenter(zoom / 1.2);
+      else if (e.key === "Escape") {
+        if (tool !== "select") {
+          setTool("select");
+        } else if (selectedNodeId) {
+          const curr = geometry.boundsById.get(selectedNodeId);
+          if (curr?.parentId) onSelectNode(curr.parentId);
         }
       }
     };
@@ -245,6 +521,10 @@ export function CanvasViewport({
       setAltPressed(false);
       setIsPanning(false);
       panDragRef.current = null;
+      moveDragRef.current = null;
+      resizeDragRef.current = null;
+      setOptimisticRect(null);
+      setSmartGuides([]);
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -255,9 +535,23 @@ export function CanvasViewport({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [fitToScreen, geometry.boundsById, onSelectNode, selectedNodeId, zoom, zoomAtCenter]);
+  }, [
+    fitToScreen,
+    geometry.boundsById,
+    onCopyAsFigma,
+    onDispatchOps,
+    onRedo,
+    onSaveFig,
+    onSelectNode,
+    onUndo,
+    rootFrame,
+    selectedNodeId,
+    tool,
+    zoom,
+    zoomAtCenter,
+  ]);
 
-  // Native non-passive wheel listener for silky Figma pinch-zoom + 2D trackpad panning
+  // Native non-passive wheel listener for pinch-zoom + 2D trackpad pan
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -294,7 +588,6 @@ export function CanvasViewport({
           canvasY >= b.y &&
           canvasY <= b.bottom
         ) {
-          // Prefer deeper child; for equal depth, later sibling wins (topmost z-order)
           if (!best || b.depth >= best.depth) {
             best = b;
           }
@@ -305,7 +598,27 @@ export function CanvasViewport({
     [geometry.orderedNodes]
   );
 
-  // Smart Figma selection: single-click selects top-level child or peer unless deepSelect (Cmd/Ctrl or double-click)
+  const hitTestContainerAt = useCallback(
+    (canvasX: number, canvasY: number): NodeBounds | null => {
+      let best: NodeBounds | null = null;
+      for (const b of geometry.orderedNodes) {
+        if (
+          isContainerNode(b.node) &&
+          canvasX >= b.x &&
+          canvasX <= b.right &&
+          canvasY >= b.y &&
+          canvasY <= b.bottom
+        ) {
+          if (!best || b.depth >= best.depth) {
+            best = b;
+          }
+        }
+      }
+      return best ?? (rootFrame ? geometry.boundsById.get(rootFrame.id) ?? null : null);
+    },
+    [geometry.orderedNodes, geometry.boundsById, rootFrame]
+  );
+
   const resolveSmartTarget = useCallback(
     (deepest: NodeBounds | null, deepSelect: boolean): NodeBounds | null => {
       if (!deepest) return null;
@@ -314,18 +627,15 @@ export function CanvasViewport({
       const trail = geometry.pathById.get(deepest.id) ?? [];
       if (trail.length <= 2) return deepest;
 
-      // If user already has an ancestor or sibling inside this subtree selected, allow selecting one level deeper
       if (selectedNodeId) {
         const selBounds = geometry.boundsById.get(selectedNodeId);
         if (selBounds) {
           const selTrail = geometry.pathById.get(selectedNodeId) ?? [];
-          // Clicking inside currently selected container drills 1 level down
           if (trail.some((n) => n.id === selectedNodeId)) {
             const idx = trail.findIndex((n) => n.id === selectedNodeId);
             const nextChild = trail[Math.min(idx + 1, trail.length - 1)];
             return geometry.boundsById.get(nextChild.id) ?? deepest;
           }
-          // Clicking a peer at the same parent depth selects that peer directly
           const sameParentTarget = trail.find((n) => {
             const nb = geometry.boundsById.get(n.id);
             return nb?.parentId === selBounds.parentId;
@@ -333,7 +643,6 @@ export function CanvasViewport({
           if (sameParentTarget) {
             return geometry.boundsById.get(sameParentTarget.id) ?? deepest;
           }
-          // Or if same shared container branch, select direct child of LCA
           let common = 0;
           while (
             common < selTrail.length &&
@@ -348,7 +657,6 @@ export function CanvasViewport({
         }
       }
 
-      // Default: select top-level child inside root frame (or instance leaf directly if it's an INSTANCE)
       const instanceInTrail = trail.find((n) => n.nodeType === "INSTANCE");
       if (instanceInTrail) {
         return geometry.boundsById.get(instanceInTrail.id) ?? deepest;
@@ -376,8 +684,32 @@ export function CanvasViewport({
     [pan, zoom, showRulers]
   );
 
+  const startResizeHandle = (handle: ResizeHandle, e: React.PointerEvent) => {
+    e.stopPropagation();
+    if (!selectedBounds || !rootFrame || selectedBounds.node.locked) return;
+    const { canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
+    resizeDragRef.current = {
+      nodeId: selectedBounds.id,
+      handle,
+      startCanvasX: canvasX,
+      startCanvasY: canvasY,
+      origLocalX: selectedBounds.node.x,
+      origLocalY: selectedBounds.node.y,
+      origAbsX: selectedBounds.x,
+      origAbsY: selectedBounds.y,
+      origW: selectedBounds.width,
+      origH: selectedBounds.height,
+      isRoot: selectedBounds.id === rootFrame.id,
+    };
+    (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     setZoomMenuOpen(false);
+    if (editingTextNodeId) {
+      void commitInlineTextEdit();
+    }
+
     const { localX, localY, canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
 
     // Middle-click or Hand tool / Space pan
@@ -394,7 +726,7 @@ export function CanvasViewport({
       return;
     }
 
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !rootFrame) return;
 
     if (effectiveTool === "zoom") {
       const next = e.altKey ? zoom / 1.35 : zoom * 1.35;
@@ -402,25 +734,87 @@ export function CanvasViewport({
       return;
     }
 
+    // Creation tools: Frame, Rectangle, Ellipse, Line, Text
+    if (CREATION_TOOLS.has(effectiveTool)) {
+      const container = hitTestContainerAt(canvasX, canvasY);
+      const parentId = container?.id ?? rootFrame.id;
+      const parentAbsX = container?.x ?? 0;
+      const parentAbsY = container?.y ?? 0;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDrawDraft({
+        tool: effectiveTool,
+        parentId,
+        parentAbsX,
+        parentAbsY,
+        startX: Math.round(canvasX),
+        startY: Math.round(canvasY),
+        currX: Math.round(canvasX),
+        currY: Math.round(canvasY),
+      });
+      return;
+    }
+
     const deepest = hitTestDeepestNode(canvasX, canvasY);
     if (!deepest) {
-      if (rootFrame) onSelectNode(rootFrame.id);
+      onSelectNode(rootFrame.id);
       return;
     }
 
     const deepSelect = e.metaKey || e.ctrlKey || effectiveTool === "measure";
     const target = resolveSmartTarget(deepest, deepSelect);
-    if (target) {
-      onSelectNode(target.id);
+    if (!target) return;
+
+    onSelectNode(target.id);
+
+    // In Select tool, start direct drag-to-move for unlocked non-root nodes
+    if (
+      effectiveTool === "select" &&
+      target.id !== rootFrame.id &&
+      !target.node.locked
+    ) {
+      const parentBounds = target.parentId
+        ? geometry.boundsById.get(target.parentId) ?? null
+        : null;
+      const siblings = geometry.orderedNodes.filter(
+        (b) => b.parentId === target.parentId && b.id !== target.id
+      );
+      e.currentTarget.setPointerCapture(e.pointerId);
+      moveDragRef.current = {
+        nodeId: target.id,
+        parentBounds,
+        siblings,
+        startCanvasX: canvasX,
+        startCanvasY: canvasY,
+        origLocalX: target.node.x,
+        origLocalY: target.node.y,
+        origAbsX: target.x,
+        origAbsY: target.y,
+        width: target.width,
+        height: target.height,
+        moved: false,
+      };
     }
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (effectiveTool === "hand" || effectiveTool === "zoom") return;
+    if (effectiveTool === "hand" || effectiveTool === "zoom" || !rootFrame) return;
     const { canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
     const deepest = hitTestDeepestNode(canvasX, canvasY);
-    if (deepest) {
-      onSelectNode(deepest.id);
+    if (!deepest) return;
+
+    onSelectNode(deepest.id);
+
+    // Enter inline text editing if double-clicking a TEXT node or an INSTANCE with a TEXT child
+    if (deepest.node.nodeType === "TEXT" && deepest.node.text && !deepest.node.locked) {
+      setEditingTextNodeId(deepest.id);
+      setEditingTextDraft(deepest.node.text.characters);
+      return;
+    }
+    const textChild = deepest.node.children.find((c) => c.nodeType === "TEXT" && c.text);
+    if (textChild && textChild.text && !textChild.locked) {
+      onSelectNode(textChild.id);
+      setEditingTextNodeId(textChild.id);
+      setEditingTextDraft(textChild.text.characters);
     }
   };
 
@@ -438,7 +832,117 @@ export function CanvasViewport({
     const { canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
     setCursorCanvasPos({ x: Math.round(canvasX), y: Math.round(canvasY) });
 
-    if (effectiveTool === "hand" || effectiveTool === "zoom") {
+    // Live creation drag preview
+    if (drawDraft) {
+      setDrawDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              currX: Math.round(canvasX),
+              currY: Math.round(canvasY),
+            }
+          : null
+      );
+      return;
+    }
+
+    // Live 8-point resize drag
+    if (resizeDragRef.current) {
+      const r = resizeDragRef.current;
+      const dx = canvasX - r.startCanvasX;
+      const dy = canvasY - r.startCanvasY;
+      let nextW = r.origW;
+      let nextH = r.origH;
+      let nextLocalX = r.origLocalX;
+      let nextLocalY = r.origLocalY;
+      let nextAbsX = r.origAbsX;
+      let nextAbsY = r.origAbsY;
+
+      if (r.handle.includes("e")) nextW = Math.max(8, r.origW + dx);
+      if (r.handle.includes("s")) nextH = Math.max(8, r.origH + dy);
+      if (r.handle.includes("w") && !r.isRoot) {
+        const clampedDx = Math.min(dx, r.origW - 8);
+        nextW = Math.max(8, r.origW - clampedDx);
+        nextLocalX = r.origLocalX + clampedDx;
+        nextAbsX = r.origAbsX + clampedDx;
+      }
+      if (r.handle.includes("n") && !r.isRoot) {
+        const clampedDy = Math.min(dy, r.origH - 8);
+        nextH = Math.max(8, r.origH - clampedDy);
+        nextLocalY = r.origLocalY + clampedDy;
+        nextAbsY = r.origAbsY + clampedDy;
+      }
+
+      if (e.shiftKey && r.origH > 0) {
+        const ratio = r.origW / r.origH;
+        nextH = Math.max(8, nextW / ratio);
+      }
+
+      setOptimisticRect({
+        nodeId: r.nodeId,
+        localX: Math.round(nextLocalX),
+        localY: Math.round(nextLocalY),
+        width: Math.round(nextW),
+        height: Math.round(nextH),
+        absX: Math.round(nextAbsX),
+        absY: Math.round(nextAbsY),
+      });
+      return;
+    }
+
+    // Live drag-to-move with Smart Guides magnetic snap
+    if (moveDragRef.current) {
+      const m = moveDragRef.current;
+      const dx = canvasX - m.startCanvasX;
+      const dy = canvasY - m.startCanvasY;
+      if (!m.moved && Math.hypot(dx, dy) < 2.5 / zoom) {
+        return;
+      }
+      m.moved = true;
+
+      const rawAbsX = m.origAbsX + dx;
+      const rawAbsY = m.origAbsY + dy;
+
+      if (e.metaKey || e.ctrlKey) {
+        // Hold Cmd/Ctrl to bypass snapping just like Figma
+        setSmartGuides([]);
+        setOptimisticRect({
+          nodeId: m.nodeId,
+          localX: Math.round(m.origLocalX + dx),
+          localY: Math.round(m.origLocalY + dy),
+          width: m.width,
+          height: m.height,
+          absX: Math.round(rawAbsX),
+          absY: Math.round(rawAbsY),
+        });
+      } else {
+        const snap = computeMoveSmartGuides(
+          rawAbsX,
+          rawAbsY,
+          m.width,
+          m.height,
+          m.nodeId,
+          m.siblings,
+          m.parentBounds,
+          zoom
+        );
+        const snapDeltaX = snap.x - m.origAbsX;
+        const snapDeltaY = snap.y - m.origAbsY;
+        setSmartGuides(snap.guides);
+        setOptimisticRect({
+          nodeId: m.nodeId,
+          localX: Math.round(m.origLocalX + snapDeltaX),
+          localY: Math.round(m.origLocalY + snapDeltaY),
+          width: m.width,
+          height: m.height,
+          absX: snap.x,
+          absY: snap.y,
+        });
+      }
+      return;
+    }
+
+    if (effectiveTool === "hand" || effectiveTool === "zoom" || CREATION_TOOLS.has(effectiveTool)) {
       if (hoveredNodeId) onHoverNode(null);
       return;
     }
@@ -459,12 +963,115 @@ export function CanvasViewport({
     }
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+  const handlePointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
     if (panDragRef.current) {
       panDragRef.current = null;
       setIsPanning(false);
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
+      return;
+    }
+
+    // Commit Creation Draw
+    if (drawDraft) {
+      const d = drawDraft;
+      setDrawDraft(null);
+      const minX = Math.min(d.startX, d.currX);
+      const minY = Math.min(d.startY, d.currY);
+      const rawW = Math.abs(d.currX - d.startX);
+      const rawH = Math.abs(d.currY - d.startY);
+      const isClick = rawW < 6 && rawH < 6;
+
+      const defaults: Record<string, { w: number; h: number; nodeType: string; name: string }> = {
+        frame: { w: 320, h: 200, nodeType: "FRAME", name: "Frame" },
+        rectangle: { w: 180, h: 100, nodeType: "RECTANGLE", name: "Rectangle" },
+        ellipse: { w: 100, h: 100, nodeType: "ELLIPSE", name: "Ellipse" },
+        line: { w: 200, h: 2, nodeType: "LINE", name: "Line" },
+        text: { w: 220, h: 32, nodeType: "TEXT", name: "Text" },
+      };
+      const cfg = defaults[d.tool] ?? defaults.rectangle;
+      const width = isClick ? cfg.w : Math.max(rawW, 12);
+      const height = d.tool === "line" ? 2 : isClick ? cfg.h : Math.max(rawH, 12);
+      const localX = Math.round(minX - d.parentAbsX);
+      const localY = Math.round(minY - d.parentAbsY);
+
+      const brandHex = activeDesignSystem?.brandColor;
+      const brandColor = brandHex ? hexToRgba(brandHex) : null;
+
+      const createdId = await onDispatchOps(`Criar ${cfg.name}`, [
+        {
+          op: "create_node",
+          parentId: d.parentId,
+          spec: {
+            name: cfg.name,
+            nodeType: cfg.nodeType,
+            x: localX,
+            y: localY,
+            width,
+            height,
+            cornerRadius: cfg.nodeType === "FRAME" ? 12 : cfg.nodeType === "RECTANGLE" ? 8 : 0,
+            fills:
+              cfg.nodeType === "RECTANGLE" || cfg.nodeType === "ELLIPSE"
+                ? [
+                    {
+                      paintType: "SOLID",
+                      visible: true,
+                      opacity: 1,
+                      color: brandColor ?? { r: 0.39, g: 0.4, b: 0.95, a: 1 },
+                      imageHash: null,
+                      boundVariable: null,
+                    },
+                  ]
+                : undefined,
+          },
+        },
+      ]);
+
+      setTool("select");
+      if (createdId && d.tool === "text") {
+        setEditingTextNodeId(createdId);
+        setEditingTextDraft("Double-click to edit");
+      }
+      return;
+    }
+
+    // Commit Resize
+    if (resizeDragRef.current) {
+      const r = resizeDragRef.current;
+      resizeDragRef.current = null;
+      const rect = optimisticRect;
+      setOptimisticRect(null);
+      if (rect && rect.nodeId === r.nodeId) {
+        await onDispatchOps("Redimensionar camada", [
+          {
+            op: "resize_node",
+            nodeId: r.nodeId,
+            x: rect.localX,
+            y: rect.localY,
+            width: rect.width,
+            height: rect.height,
+          },
+        ]);
+      }
+      return;
+    }
+
+    // Commit Move
+    if (moveDragRef.current) {
+      const m = moveDragRef.current;
+      moveDragRef.current = null;
+      const rect = optimisticRect;
+      setOptimisticRect(null);
+      setSmartGuides([]);
+      if (m.moved && rect && rect.nodeId === m.nodeId) {
+        await onDispatchOps("Mover camada", [
+          {
+            op: "move_nodes",
+            moves: [{ nodeId: m.nodeId, x: rect.localX, y: rect.localY }],
+          },
+        ]);
       }
     }
   };
@@ -474,25 +1081,38 @@ export function CanvasViewport({
     if (hoveredNodeId) onHoverNode(null);
   };
 
-  const selectedBounds = selectedNodeId
-    ? geometry.boundsById.get(selectedNodeId) ?? null
-    : null;
-  const hoveredBounds = hoveredNodeId
-    ? geometry.boundsById.get(hoveredNodeId) ?? null
-    : null;
-
-  // Redline measurements: active when holding Alt or in Measure mode
-  const redlines = useMemo(() => {
-    if (effectiveTool !== "measure" || !selectedBounds) return null;
-    const target =
-      hoveredBounds && hoveredBounds.id !== selectedBounds.id
-        ? hoveredBounds
-        : selectedBounds.parentId
-          ? geometry.boundsById.get(selectedBounds.parentId) ?? null
-          : null;
-    if (!target) return null;
-    return computeRedlineMeasurements(selectedBounds, target);
-  }, [effectiveTool, selectedBounds, hoveredBounds, geometry.boundsById]);
+  // Drag-and-drop DS Component from Left Panel "Assets" directly onto Canvas
+  const handleAssetDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setIsDragOverAsset(false);
+    if (!rootFrame) return;
+    const raw = e.dataTransfer.getData("application/x-figforge-ds-component");
+    if (!raw) return;
+    try {
+      const payload = JSON.parse(raw) as DroppedDsComponentPayload;
+      const { canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
+      const container = hitTestContainerAt(canvasX, canvasY);
+      const parentId = container?.id ?? rootFrame.id;
+      const localX = Math.round(canvasX - (container?.x ?? 0) - 80);
+      const localY = Math.round(canvasY - (container?.y ?? 0) - 20);
+      await onDispatchOps(`Inserir <${payload.componentName} />`, [
+        {
+          op: "insert_ds_component",
+          parentId,
+          componentName: payload.componentName,
+          figmaName: payload.figmaName,
+          componentKey: payload.componentKey ?? null,
+          x: Math.max(0, localX),
+          y: Math.max(0, localY),
+          primaryHex: payload.primaryHex ?? activeDesignSystem?.brandColor ?? "#6366F1",
+          labelText: payload.labelText ?? null,
+          tokenName: payload.tokenName ?? null,
+        },
+      ]);
+    } catch {
+      // ignore invalid drag payload
+    }
+  };
 
   if (!rootFrame) {
     return (
@@ -502,9 +1122,17 @@ export function CanvasViewport({
           Nenhum frame selecionado
         </h1>
         <p className="mt-1 max-w-md text-xs text-slate-400">
-          Selecione um frame ou componente na barra lateral, abra um arquivo{" "}
-          <code>.fig</code> local ou cole direto do Figma com <code>Cmd+V</code>.
+          Selecione um frame na barra lateral, crie um novo arquivo{" "}
+          <code>.fig</code> do zero ou cole direto do Figma com <code>Cmd+V</code>.
         </p>
+        <button
+          type="button"
+          onClick={onCreateNewDocument}
+          className="mt-4 flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+        >
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+          Criar novo documento .fig
+        </button>
       </section>
     );
   }
@@ -523,7 +1151,9 @@ export function CanvasViewport({
           ? altPressed
             ? "ff-cursor-zoom-out"
             : "ff-cursor-zoom-in"
-          : "ff-cursor-select";
+          : CREATION_TOOLS.has(effectiveTool)
+            ? "cursor-crosshair"
+            : "ff-cursor-select";
 
   const coverage = frameIr?.audit.coveragePercent ?? 100;
   const rulerOffset = showRulers ? RULER_SIZE : 0;
@@ -531,49 +1161,49 @@ export function CanvasViewport({
   const viewportH = Math.max(stageSize.height - rulerOffset, 100);
   const rulerStep = pickRulerStep(zoom);
 
-  // Compute visible ruler ticks
   const xTicks: number[] = [];
   if (showRulers) {
     const startX = Math.floor(-pan.x / zoom / rulerStep) * rulerStep;
     const endX = Math.ceil((viewportW - pan.x) / zoom / rulerStep) * rulerStep;
-    for (let x = startX; x <= endX; x += rulerStep) {
-      xTicks.push(x);
-    }
+    for (let x = startX; x <= endX; x += rulerStep) xTicks.push(x);
   }
   const yTicks: number[] = [];
   if (showRulers) {
     const startY = Math.floor(-pan.y / zoom / rulerStep) * rulerStep;
     const endY = Math.ceil((viewportH - pan.y) / zoom / rulerStep) * rulerStep;
-    for (let y = startY; y <= endY; y += rulerStep) {
-      yTicks.push(y);
-    }
+    for (let y = startY; y <= endY; y += rulerStep) yTicks.push(y);
   }
 
   const selColor =
-    selectedBounds && isComponentLike(selectedBounds.node)
-      ? "#9747FF"
-      : "#0D99FF";
+    selectedBounds && isComponentLike(selectedBounds.node) ? "#9747FF" : "#0D99FF";
   const hoverColor =
-    hoveredBounds && isComponentLike(hoveredBounds.node)
-      ? "#9747FF"
-      : "#0D99FF";
+    hoveredBounds && isComponentLike(hoveredBounds.node) ? "#9747FF" : "#0D99FF";
+
+  const editingTextBounds = editingTextNodeId
+    ? geometry.boundsById.get(editingTextNodeId) ?? null
+    : null;
 
   return (
     <section
-      aria-label="Canvas interativo estilo Figma"
+      aria-label="Canvas editor interativo estilo Figma"
       className="relative flex flex-1 flex-col overflow-hidden bg-[#111319]"
     >
-      {/* Top Figma-style Info & Breadcrumb Bar */}
-      <div className="z-20 flex h-9 shrink-0 items-center justify-between gap-3 border-b border-[var(--ff-border)] bg-[#161925] px-3 text-xs">
-        {/* Clickable Layer Breadcrumb */}
+      {/* Top Info, Breadcrumb, Undo/Redo & Export Bar */}
+      <div className="z-20 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--ff-border)] bg-[#161925] px-3 text-xs">
         <nav
           aria-label="Caminho da camada selecionada"
           className="flex min-w-0 items-center gap-1 overflow-hidden"
         >
           {docName && (
             <>
-              <span className="shrink-0 truncate text-[11px] text-slate-500">
-                {docName}
+              <span className="flex shrink-0 items-center gap-1 truncate text-[11px] text-slate-400">
+                <span>{docName}</span>
+                {historyStatus?.dirty && (
+                  <span
+                    title="Alterações não salvas"
+                    className="h-1.5 w-1.5 rounded-full bg-amber-400"
+                  />
+                )}
               </span>
               <ChevronRight className="h-3 w-3 shrink-0 text-slate-600" aria-hidden="true" />
             </>
@@ -584,10 +1214,7 @@ export function CanvasViewport({
             return (
               <div key={crumb.id} className="flex min-w-0 items-center gap-1">
                 {idx > 0 && (
-                  <ChevronRight
-                    className="h-3 w-3 shrink-0 text-slate-600"
-                    aria-hidden="true"
-                  />
+                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-600" aria-hidden="true" />
                 )}
                 <button
                   type="button"
@@ -609,39 +1236,92 @@ export function CanvasViewport({
                   ) : (
                     <Frame className="h-3 w-3 shrink-0" aria-hidden="true" />
                   )}
-                  <span className="max-w-36 truncate">{crumb.name}</span>
+                  <span className="max-w-32 truncate">{crumb.name}</span>
                 </button>
               </div>
             );
           })}
         </nav>
 
-        {/* Right Info Status: Cursor Coords, Alt Measure Indicator, DS Coverage, Zoom Dropdown */}
-        <div className="flex shrink-0 items-center gap-2.5">
+        {/* Right Controls: Undo/Redo, Copy as Figma, Save .fig, Coords, DS Coverage, Zoom */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex items-center gap-0.5 rounded-md border border-[var(--ff-border)] bg-[#0f121b] p-0.5">
+            <button
+              type="button"
+              disabled={!historyStatus?.canUndo}
+              onClick={onUndo}
+              title={
+                historyStatus?.undoLabel
+                  ? `Desfazer: ${historyStatus.undoLabel} (⌘Z)`
+                  : "Desfazer (⌘Z)"
+              }
+              aria-label="Desfazer"
+              className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={!historyStatus?.canRedo}
+              onClick={onRedo}
+              title={
+                historyStatus?.redoLabel
+                  ? `Refazer: ${historyStatus.redoLabel} (⇧⌘Z)`
+                  : "Refazer (⇧⌘Z)"
+              }
+              aria-label="Refazer"
+              className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          {selectedNodeId && docId && (
+            <button
+              type="button"
+              onClick={() => onCopyAsFigma(selectedNodeId)}
+              title="Copiar camada no formato Figma Clipboard (cole direto no Figma com Cmd+V)"
+              className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[11px] text-slate-300 hover:border-indigo-500/60 hover:text-white"
+            >
+              <ClipboardCopy className="h-3 w-3 text-indigo-400" aria-hidden="true" />
+              <span className="hidden xl:inline">Copiar p/ Figma</span>
+            </button>
+          )}
+
+          {docId && (
+            <button
+              type="button"
+              onClick={onSaveFig}
+              title="Salvar arquivo .fig (Round-Trip Kiwi — Cmd+S)"
+              className={`flex min-h-6 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                historyStatus?.dirty
+                  ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                  : "border-[var(--ff-border)] bg-[#0f121b] text-slate-300 hover:border-slate-500 hover:text-white"
+              }`}
+            >
+              <Save className="h-3 w-3" aria-hidden="true" />
+              <span className="hidden lg:inline">Salvar .fig</span>
+            </button>
+          )}
+
           {effectiveTool === "measure" && (
             <span className="rounded bg-[#FF3366]/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#ff6b8f]">
-              MEDINDO (ALT)
+              MEDINDO
             </span>
           )}
 
-          <div className="hidden items-center gap-2 font-mono text-[11px] text-slate-400 lg:flex">
+          <div className="hidden items-center gap-1.5 font-mono text-[10px] text-slate-400 2xl:flex">
             <span>
-              X{" "}
-              <strong className="font-normal text-slate-200">
-                {cursorCanvasPos ? cursorCanvasPos.x : "—"}
-              </strong>
+              X <strong className="font-normal text-slate-200">{cursorCanvasPos ? cursorCanvasPos.x : "—"}</strong>
             </span>
             <span>
-              Y{" "}
-              <strong className="font-normal text-slate-200">
-                {cursorCanvasPos ? cursorCanvasPos.y : "—"}
-              </strong>
+              Y <strong className="font-normal text-slate-200">{cursorCanvasPos ? cursorCanvasPos.y : "—"}</strong>
             </span>
           </div>
 
           {frameIr && (
             <span
-              className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
                 coverage >= 80
                   ? "bg-emerald-500/15 text-emerald-300"
                   : "bg-amber-500/15 text-amber-300"
@@ -652,7 +1332,7 @@ export function CanvasViewport({
             </span>
           )}
 
-          {/* Figma-style Zoom Dropdown */}
+          {/* Zoom Dropdown */}
           <div className="relative">
             <button
               type="button"
@@ -685,9 +1365,7 @@ export function CanvasViewport({
                   >
                     <span>{item.label}</span>
                     {item.shortcut && (
-                      <span className="font-mono text-[10px] opacity-70">
-                        {item.shortcut}
-                      </span>
+                      <span className="font-mono text-[10px] opacity-70">{item.shortcut}</span>
                     )}
                   </button>
                 ))}
@@ -721,7 +1399,6 @@ export function CanvasViewport({
 
       {/* Main Infinite Canvas Stage + Rulers */}
       <div ref={stageRef} className="relative flex-1 overflow-hidden">
-        {/* Corner box between top & left rulers */}
         {showRulers && (
           <div
             aria-hidden="true"
@@ -730,7 +1407,6 @@ export function CanvasViewport({
           />
         )}
 
-        {/* Top Horizontal Pixel Ruler */}
         {showRulers && (
           <div
             aria-hidden="true"
@@ -747,20 +1423,17 @@ export function CanvasViewport({
                 className="absolute top-0 bottom-0"
               />
             )}
-            {xTicks.map((x) => {
-              const sx = pan.x + x * zoom;
-              return (
-                <div
-                  key={x}
-                  style={{ left: sx }}
-                  className="absolute top-0 bottom-0 border-l border-slate-700/80"
-                >
-                  <span className="ml-1 font-mono text-[9px] leading-[18px] text-slate-500">
-                    {x}
-                  </span>
-                </div>
-              );
-            })}
+            {xTicks.map((x) => (
+              <div
+                key={x}
+                style={{ left: pan.x + x * zoom }}
+                className="absolute top-0 bottom-0 border-l border-slate-700/80"
+              >
+                <span className="ml-1 font-mono text-[9px] leading-[18px] text-slate-500">
+                  {x}
+                </span>
+              </div>
+            ))}
             {cursorCanvasPos && (
               <div
                 style={{ left: pan.x + cursorCanvasPos.x * zoom }}
@@ -770,7 +1443,6 @@ export function CanvasViewport({
           </div>
         )}
 
-        {/* Left Vertical Pixel Ruler */}
         {showRulers && (
           <div
             aria-hidden="true"
@@ -787,23 +1459,20 @@ export function CanvasViewport({
                 className="absolute right-0 left-0"
               />
             )}
-            {yTicks.map((y) => {
-              const sy = pan.y + y * zoom;
-              return (
-                <div
-                  key={y}
-                  style={{ top: sy }}
-                  className="absolute right-0 left-0 border-t border-slate-700/80"
+            {yTicks.map((y) => (
+              <div
+                key={y}
+                style={{ top: pan.y + y * zoom }}
+                className="absolute right-0 left-0 border-t border-slate-700/80"
+              >
+                <span
+                  style={{ writingMode: "vertical-rl" }}
+                  className="mt-0.5 block rotate-180 font-mono text-[9px] text-slate-500"
                 >
-                  <span
-                    style={{ writingMode: "vertical-rl" }}
-                    className="mt-0.5 block rotate-180 font-mono text-[9px] text-slate-500"
-                  >
-                    {y}
-                  </span>
-                </div>
-              );
-            })}
+                  {y}
+                </span>
+              </div>
+            ))}
             {cursorCanvasPos && (
               <div
                 style={{ top: pan.y + cursorCanvasPos.y * zoom }}
@@ -825,36 +1494,39 @@ export function CanvasViewport({
           onPointerUp={handlePointerUp}
           onPointerLeave={handlePointerLeave}
           onDoubleClick={handleDoubleClick}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("application/x-figforge-ds-component")) {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = "copy";
+              setIsDragOverAsset(true);
+            }
+          }}
+          onDragLeave={() => setIsDragOverAsset(false)}
+          onDrop={handleAssetDrop}
           className={`absolute right-0 bottom-0 overflow-hidden select-none ${
             showGrid ? "ff-canvas-grid" : "bg-[#111319]"
-          } ${cursorClass}`}
+          } ${cursorClass} ${isDragOverAsset ? "ring-2 ring-inset ring-indigo-500/80" : ""}`}
         >
-          {/* Transformed Figma Artboard Layer */}
-          <div
-            style={{
-              transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-              transformOrigin: "0 0",
-              width: Math.max(rootFrame.width, 320),
-              height: Math.max(rootFrame.height, 180),
-            }}
-            className="pointer-events-none absolute top-0 left-0 will-change-transform"
-          >
-            <FigNodeSurface node={rootFrame} isRoot />
-          </div>
+          {/* Pluggable Scene Painting Surface (Level 1: DOM/SVG -> Level 2: Skia/CanvasKit) */}
+          <DomSvgRenderer
+            rootFrame={rootFrame}
+            images={docImages}
+            pan={pan}
+            zoom={zoom}
+            optimisticRect={optimisticRect}
+            editingTextNodeId={editingTextNodeId}
+          />
 
-          {/* Crisp Screen-Space Vector Overlay (Selection handles, Hover outline, DS Overlay, Redlines) */}
+          {/* Crisp Screen-Space Interaction Overlay */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
-            {/* Root Frame Figma Label above top-left */}
+            {/* Root Frame Title */}
             <button
               type="button"
               onPointerDown={(e) => {
                 e.stopPropagation();
                 onSelectNode(rootFrame.id);
               }}
-              style={{
-                left: pan.x,
-                top: pan.y - 22,
-              }}
+              style={{ left: pan.x, top: pan.y - 22 }}
               className={`pointer-events-auto absolute flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium transition-colors ${
                 selectedNodeId === rootFrame.id
                   ? "text-[#38bdf8]"
@@ -862,9 +1534,35 @@ export function CanvasViewport({
               }`}
             >
               <span>{rootFrame.name}</span>
+              {rootFrame.autoLayout && (
+                <span className="rounded bg-indigo-500/20 px-1 py-px font-mono text-[9px] text-indigo-300">
+                  AL
+                </span>
+              )}
             </button>
 
-            {/* Design System Code Connect Coverage Badges Overlay */}
+            {/* AI Created/Edited Node Highlight Badges */}
+            {aiHighlightSet.size > 0 &&
+              geometry.orderedNodes
+                .filter((b) => aiHighlightSet.has(b.id) && b.id !== rootFrame.id)
+                .map((b) => (
+                  <div
+                    key={`ai-${b.id}`}
+                    style={{
+                      left: pan.x + b.x * zoom,
+                      top: pan.y + b.y * zoom,
+                      width: b.width * zoom,
+                      height: b.height * zoom,
+                    }}
+                    className="absolute rounded-sm border border-violet-400/80 shadow-[0_0_0_2px_rgba(139,92,246,0.2)]"
+                  >
+                    <span className="absolute -top-4 right-0 rounded bg-violet-500 px-1 py-px font-mono text-[9px] font-semibold text-white shadow">
+                      ✦ Devin
+                    </span>
+                  </div>
+                ))}
+
+            {/* Design System Code Connect Coverage Overlay */}
             {showOverlay &&
               geometry.orderedNodes
                 .filter((b) => b.node.nodeType === "INSTANCE")
@@ -878,12 +1576,7 @@ export function CanvasViewport({
                   return (
                     <div
                       key={`ov-${b.id}`}
-                      style={{
-                        left: sx,
-                        top: sy,
-                        width: sw,
-                        height: sh,
-                      }}
+                      style={{ left: sx, top: sy, width: sw, height: sh }}
                       className={`absolute ${
                         isSel
                           ? ""
@@ -900,30 +1593,28 @@ export function CanvasViewport({
                               : "bg-amber-400/95 text-slate-950"
                           }`}
                         >
-                          {entry ? `<${entry.componentName} />` : `⚠ Unmapped`}
+                          {entry ? `<${entry.componentName} />` : "⚠ Unmapped"}
                         </span>
                       )}
                     </div>
                   );
                 })}
 
-            {/* Hovered Layer Outline (Figma Blue or Component Purple) */}
-            {hoveredBounds && hoveredBounds.id !== selectedNodeId && (
+            {/* Hovered Layer Outline */}
+            {hoveredBounds && hoveredBounds.id !== selectedNodeId && !optimisticRect && (
               <div
                 style={{
                   left: pan.x + hoveredBounds.x * zoom,
                   top: pan.y + hoveredBounds.y * zoom,
                   width: hoveredBounds.width * zoom,
                   height: hoveredBounds.height * zoom,
-                  borderColor:
-                    effectiveTool === "measure" ? "#FF3366" : hoverColor,
+                  borderColor: effectiveTool === "measure" ? "#FF3366" : hoverColor,
                 }}
                 className="absolute border-[1.5px]"
               >
                 <span
                   style={{
-                    backgroundColor:
-                      effectiveTool === "measure" ? "#FF3366" : hoverColor,
+                    backgroundColor: effectiveTool === "measure" ? "#FF3366" : hoverColor,
                   }}
                   className="absolute -top-5 right-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] font-medium text-white shadow"
                 >
@@ -933,8 +1624,8 @@ export function CanvasViewport({
               </div>
             )}
 
-            {/* Selected Layer Figma Bounding Box + Corner Handles + Dimension Pill */}
-            {selectedBounds && (
+            {/* Selected Layer Bounding Box + 8 Interactive Resize Handles */}
+            {selectedBounds && !editingTextNodeId && (
               <div
                 style={{
                   left: pan.x + selectedBounds.x * zoom,
@@ -945,32 +1636,130 @@ export function CanvasViewport({
                 }}
                 className="absolute border-[1.5px]"
               >
-                {/* 4 Crisp Figma Resize Handles */}
-                {[
-                  "-top-1 -left-1",
-                  "-top-1 -right-1",
-                  "-bottom-1 -left-1",
-                  "-bottom-1 -right-1",
-                ].map((pos) => (
-                  <span
-                    key={pos}
-                    style={{ borderColor: selColor }}
-                    className={`absolute h-2 w-2 rounded-[1px] border-[1.5px] bg-white shadow-xs ${pos}`}
-                  />
-                ))}
+                {!selectedBounds.node.locked &&
+                  (
+                    [
+                      ["nw", "-top-1 -left-1 cursor-nwse-resize"],
+                      ["n", "-top-1 left-1/2 -translate-x-1/2 cursor-ns-resize"],
+                      ["ne", "-top-1 -right-1 cursor-nesw-resize"],
+                      ["e", "top-1/2 -right-1 -translate-y-1/2 cursor-ew-resize"],
+                      ["se", "-bottom-1 -right-1 cursor-nwse-resize"],
+                      ["s", "-bottom-1 left-1/2 -translate-x-1/2 cursor-ns-resize"],
+                      ["sw", "-bottom-1 -left-1 cursor-nesw-resize"],
+                      ["w", "top-1/2 -left-1 -translate-y-1/2 cursor-ew-resize"],
+                    ] as [ResizeHandle, string][]
+                  ).map(([handle, posClass]) => {
+                    const isCorner = handle.length === 2;
+                    return (
+                      <div
+                        key={handle}
+                        onPointerDown={(e) => startResizeHandle(handle, e)}
+                        style={{ borderColor: selColor }}
+                        className={`pointer-events-auto absolute bg-white shadow-xs ${
+                          isCorner
+                            ? "h-2 w-2 rounded-[1px] border-[1.5px]"
+                            : "h-1.5 w-1.5 rounded-full border"
+                        } ${posClass}`}
+                      />
+                    );
+                  })}
 
-                {/* Centered Figma Dimension Badge */}
                 <span
                   style={{ backgroundColor: selColor }}
                   className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shadow-md"
                 >
-                  {Math.round(selectedBounds.width)} ×{" "}
-                  {Math.round(selectedBounds.height)}
+                  {Math.round(selectedBounds.width)} × {Math.round(selectedBounds.height)}
+                  {selectedBounds.node.locked ? " 🔒" : ""}
                 </span>
               </div>
             )}
 
-            {/* Figma Alt-Key Redline Measurement Guides SVG */}
+            {/* Live Creation Blueprint Box (F, R, O, L, T) */}
+            {drawDraft && (
+              <div
+                style={{
+                  left: pan.x + Math.min(drawDraft.startX, drawDraft.currX) * zoom,
+                  top: pan.y + Math.min(drawDraft.startY, drawDraft.currY) * zoom,
+                  width: Math.max(Math.abs(drawDraft.currX - drawDraft.startX) * zoom, 2),
+                  height: Math.max(Math.abs(drawDraft.currY - drawDraft.startY) * zoom, 2),
+                  borderRadius: drawDraft.tool === "ellipse" ? "50%" : undefined,
+                }}
+                className="absolute border-[1.5px] border-dashed border-[#0D99FF] bg-[#0D99FF]/15"
+              >
+                <span className="absolute -bottom-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-[#0D99FF] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shadow">
+                  {Math.abs(drawDraft.currX - drawDraft.startX)} ×{" "}
+                  {Math.abs(drawDraft.currY - drawDraft.startY)}
+                </span>
+              </div>
+            )}
+
+            {/* Inline Text Editor Overlay */}
+            {editingTextBounds && editingTextBounds.node.text && (
+              <textarea
+                autoFocus
+                value={editingTextDraft}
+                onChange={(e) => setEditingTextDraft(e.target.value)}
+                onBlur={() => void commitInlineTextEdit()}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === "Escape") {
+                    setEditingTextNodeId(null);
+                  } else if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    void commitInlineTextEdit();
+                  }
+                }}
+                style={{
+                  left: pan.x + editingTextBounds.x * zoom,
+                  top: pan.y + editingTextBounds.y * zoom,
+                  width: Math.max(editingTextBounds.width * zoom, 120),
+                  height: Math.max(editingTextBounds.height * zoom, 32),
+                  fontSize: editingTextBounds.node.text.fontSize * zoom,
+                  fontWeight: editingTextBounds.node.text.fontWeight,
+                  fontFamily: editingTextBounds.node.text.fontFamily,
+                  lineHeight: editingTextBounds.node.text.lineHeight
+                    ? `${editingTextBounds.node.text.lineHeight * zoom}px`
+                    : "1.35",
+                }}
+                className="pointer-events-auto absolute resize-none rounded border-2 border-[#0D99FF] bg-[#0b0e18]/90 px-1 text-slate-100 outline-none shadow-lg"
+              />
+            )}
+
+            {/* Smart Alignment Guides (Magenta Snap Lines during Drag) */}
+            {smartGuides.length > 0 && (
+              <svg
+                aria-hidden="true"
+                className="absolute inset-0 h-full w-full overflow-visible"
+              >
+                {smartGuides.map((g) =>
+                  g.orientation === "vertical" ? (
+                    <line
+                      key={g.id}
+                      x1={pan.x + g.pos * zoom}
+                      y1={pan.y + g.start * zoom}
+                      x2={pan.x + g.pos * zoom}
+                      y2={pan.y + g.end * zoom}
+                      stroke="#FF3366"
+                      strokeWidth="1"
+                      strokeDasharray="4 2"
+                    />
+                  ) : (
+                    <line
+                      key={g.id}
+                      x1={pan.x + g.start * zoom}
+                      y1={pan.y + g.pos * zoom}
+                      x2={pan.x + g.end * zoom}
+                      y2={pan.y + g.pos * zoom}
+                      stroke="#FF3366"
+                      strokeWidth="1"
+                      strokeDasharray="4 2"
+                    />
+                  )
+                )}
+              </svg>
+            )}
+
+            {/* Alt-Key Redline Measurement Guides SVG */}
             {redlines && redlines.segments.length > 0 && (
               <svg
                 aria-hidden="true"
@@ -1000,14 +1789,7 @@ export function CanvasViewport({
                   const pillW = Math.max(22, labelText.length * 7 + 8);
                   return (
                     <g key={seg.id}>
-                      <line
-                        x1={sx1}
-                        y1={sy1}
-                        x2={sx2}
-                        y2={sy2}
-                        stroke="#FF3366"
-                        strokeWidth="1.25"
-                      />
+                      <line x1={sx1} y1={sy1} x2={sx2} y2={sy2} stroke="#FF3366" strokeWidth="1.25" />
                       {seg.orientation === "horizontal" ? (
                         <>
                           <line x1={sx1} y1={sy1 - 4} x2={sx1} y2={sy1 + 4} stroke="#FF3366" strokeWidth="1.25" />
@@ -1019,14 +1801,7 @@ export function CanvasViewport({
                           <line x1={sx2 - 4} y1={sy2} x2={sx2 + 4} y2={sy2} stroke="#FF3366" strokeWidth="1.25" />
                         </>
                       )}
-                      <rect
-                        x={mx - pillW / 2}
-                        y={my - 8}
-                        width={pillW}
-                        height={16}
-                        rx={4}
-                        fill="#FF3366"
-                      />
+                      <rect x={mx - pillW / 2} y={my - 8} width={pillW} height={16} rx={4} fill="#FF3366" />
                       <text
                         x={mx}
                         y={my + 3.5}
@@ -1046,7 +1821,7 @@ export function CanvasViewport({
           </div>
         </div>
 
-        {/* Figma UI3 Floating Bottom Tool Dock */}
+        {/* Figma UI3 Floating Bottom Tool Dock (Full Creation + Navigation Tools) */}
         <div
           role="toolbar"
           aria-label="Ferramentas do Canvas"
@@ -1061,9 +1836,58 @@ export function CanvasViewport({
             <MousePointer2 className="h-4 w-4" aria-hidden="true" />
           </DockButton>
 
+          <div className="mx-0.5 h-5 w-px bg-[var(--ff-border)]" aria-hidden="true" />
+
+          <DockButton
+            active={effectiveTool === "frame"}
+            label="Criar Frame (F)"
+            shortcut="F"
+            onClick={() => setTool("frame")}
+          >
+            <Frame className="h-4 w-4" aria-hidden="true" />
+          </DockButton>
+
+          <DockButton
+            active={effectiveTool === "rectangle"}
+            label="Criar Retângulo (R)"
+            shortcut="R"
+            onClick={() => setTool("rectangle")}
+          >
+            <Square className="h-4 w-4" aria-hidden="true" />
+          </DockButton>
+
+          <DockButton
+            active={effectiveTool === "ellipse"}
+            label="Criar Elipse (O)"
+            shortcut="O"
+            onClick={() => setTool("ellipse")}
+          >
+            <Circle className="h-4 w-4" aria-hidden="true" />
+          </DockButton>
+
+          <DockButton
+            active={effectiveTool === "line"}
+            label="Criar Linha (L)"
+            shortcut="L"
+            onClick={() => setTool("line")}
+          >
+            <Minus className="h-4 w-4 -rotate-45" aria-hidden="true" />
+          </DockButton>
+
+          <DockButton
+            active={effectiveTool === "text"}
+            label="Criar Texto (T)"
+            shortcut="T"
+            onClick={() => setTool("text")}
+          >
+            <Type className="h-4 w-4" aria-hidden="true" />
+          </DockButton>
+
+          <div className="mx-0.5 h-5 w-px bg-[var(--ff-border)]" aria-hidden="true" />
+
           <DockButton
             active={effectiveTool === "hand"}
-            label="Mão / Mover Canvas (H ou segure Espaço)"
+            label="Mão / Mover Canvas (H ou Espaço)"
             shortcut="H"
             onClick={() => setTool("hand")}
           >
@@ -1072,7 +1896,7 @@ export function CanvasViewport({
 
           <DockButton
             active={effectiveTool === "measure"}
-            label="Medir distâncias / Redlines (M ou segure Alt)"
+            label="Medir distâncias / Redlines (M ou Alt)"
             shortcut="M"
             onClick={() => setTool((t) => (t === "measure" ? "select" : "measure"))}
           >
@@ -1081,20 +1905,20 @@ export function CanvasViewport({
 
           <DockButton
             active={effectiveTool === "zoom"}
-            label="Zoom (Z · clique amplia · Alt+clique reduz)"
+            label="Zoom (Z)"
             shortcut="Z"
             onClick={() => setTool("zoom")}
           >
             <Search className="h-4 w-4" aria-hidden="true" />
           </DockButton>
 
-          <div className="mx-1 h-5 w-px bg-[var(--ff-border)]" aria-hidden="true" />
+          <div className="mx-0.5 h-5 w-px bg-[var(--ff-border)]" aria-hidden="true" />
 
           <DockButton
             active={showOverlay}
             accent="emerald"
-            label="Alternar Overlay Code Connect / DS (O)"
-            shortcut="O"
+            label="Overlay Code Connect / DS (Shift+O)"
+            shortcut="⇧O"
             onClick={() => setShowOverlay((v) => !v)}
           >
             <Eye className="h-4 w-4" aria-hidden="true" />
@@ -1109,15 +1933,25 @@ export function CanvasViewport({
             <Maximize2 className="h-4 w-4" aria-hidden="true" />
           </DockButton>
 
-          <span className="ml-1.5 hidden border-l border-[var(--ff-border)] pl-2.5 text-[10px] text-slate-400 xl:inline">
-            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">Space</kbd> pan ·{" "}
-            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">Alt</kbd> redlines ·{" "}
-            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">⌘+Click</kbd> deep
+          <span className="ml-1 hidden border-l border-[var(--ff-border)] pl-2 text-[10px] text-slate-400 2xl:inline">
+            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">⇧A</kbd> Auto Layout ·{" "}
+            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">⌘D</kbd> dup ·{" "}
+            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">2×click</kbd> texto
           </span>
         </div>
       </div>
     </section>
   );
+}
+
+function hexToRgba(hex: string) {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length !== 6) return null;
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  if ([r, g, b].some(Number.isNaN)) return null;
+  return { r, g, b, a: 1 };
 }
 
 function DockButton({
@@ -1158,99 +1992,5 @@ function DockButton({
         {shortcut}
       </span>
     </button>
-  );
-}
-
-function FigNodeSurface({ node, isRoot }: { node: FigNode; isRoot?: boolean }) {
-  if (!node.visible) return null;
-
-  const bg = paintToCss(node.fills);
-  const borderColor = paintToCss(node.strokes);
-
-  const overrides = node.instanceRef?.overrides ?? {};
-  const overrideValues = Object.values(overrides).filter(
-    (v): v is string => typeof v === "string"
-  );
-
-  const shadowCss = node.effects
-    .filter((e) => e.visible && e.effectType === "DROP_SHADOW" && e.color)
-    .map((e) => {
-      const c = e.color!;
-      return `${e.offsetX}px ${e.offsetY}px ${e.radius}px ${e.spread}px rgba(${Math.round(c.r * 255)}, ${Math.round(c.g * 255)}, ${Math.round(c.b * 255)}, ${c.a.toFixed(2)})`;
-    })
-    .join(", ");
-
-  const style: React.CSSProperties = {
-    position: isRoot ? "relative" : "absolute",
-    left: isRoot ? 0 : node.x,
-    top: isRoot ? 0 : node.y,
-    width: Math.max(node.width, 16),
-    height: Math.max(node.height, 16),
-    backgroundColor: node.nodeType === "TEXT" ? "transparent" : bg,
-    border: borderColor
-      ? `${Math.max(node.strokeWeight, 1)}px solid ${borderColor}`
-      : undefined,
-    borderRadius: node.cornerRadius || undefined,
-    opacity: node.opacity,
-    boxShadow: shadowCss || undefined,
-    boxSizing: "border-box",
-  };
-
-  return (
-    <div style={style}>
-      {/* Text Node Rendering */}
-      {node.nodeType === "TEXT" && node.text && (
-        <div
-          style={{
-            color: bg ?? "#F1F5F9",
-            fontFamily: node.text.fontFamily,
-            fontSize: node.text.fontSize,
-            fontWeight: node.text.fontWeight,
-            lineHeight: node.text.lineHeight ? `${node.text.lineHeight}px` : "1.35",
-            textAlign:
-              node.text.textAlign === "CENTER"
-                ? "center"
-                : node.text.textAlign === "RIGHT"
-                  ? "right"
-                  : "left",
-          }}
-          className="h-full w-full overflow-hidden"
-        >
-          {node.text.characters}
-        </div>
-      )}
-
-      {/* Leaf Instance Preview */}
-      {node.nodeType === "INSTANCE" && node.children.length === 0 && (
-        <div className="flex h-full w-full flex-col justify-center overflow-hidden px-3.5 py-2">
-          {overrideValues.length >= 2 ? (
-            <>
-              <span className="truncate text-[11px] font-medium text-slate-400">
-                {overrideValues[0]}
-              </span>
-              <span className="mt-1 truncate text-xl font-bold text-slate-100">
-                {overrideValues[1]}
-              </span>
-            </>
-          ) : (
-            <span
-              className={`truncate text-xs font-semibold ${
-                node.name.includes("Input")
-                  ? "font-normal text-slate-400"
-                  : node.name.includes("Badge")
-                    ? "text-center text-[11px] text-emerald-300"
-                    : "text-center text-slate-100"
-              }`}
-            >
-              {overrideValues[0] ?? node.name}
-            </span>
-          )}
-        </div>
-      )}
-
-      {node.children.map((child) => (
-        <FigNodeSurface key={child.id} node={child} />
-      ))}
-    </div>
   );
 }

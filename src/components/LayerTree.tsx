@@ -3,30 +3,52 @@ import {
   ChevronDown,
   ChevronRight,
   Component,
+  Eye,
+  EyeOff,
   FileCode2,
+  FilePlus2,
   Frame,
+  GripVertical,
   Layers,
   Library,
+  Lock,
+  Plus,
   Search,
+  Sparkles,
   Trash2,
   Type,
+  Unlock,
 } from "lucide-react";
 import { isComponentLike } from "../lib/figmaGeometry";
 import type {
   CodeConnectRegistry,
+  DesignSystemProfile,
+  EditorOp,
   FigNode,
+  HistoryStatus,
   ParsedFigDocument,
+  StorybookCatalog,
 } from "../types";
 
 interface LayerTreeProps {
   documents: ParsedFigDocument[];
+  historyByDoc: Record<string, HistoryStatus>;
   codeConnect: CodeConnectRegistry;
+  activeDesignSystem: DesignSystemProfile | null;
+  storybook: StorybookCatalog;
   selectedDocId: string | null;
+  selectedFrameId: string | null;
   selectedNodeId: string | null;
   hoveredNodeId: string | null;
   onSelectNode: (docId: string, nodeId: string, rootFrameId?: string) => void;
   onHoverNode: (nodeId: string | null) => void;
   onRemoveDocument: (docId: string) => void;
+  onCreateNewDocument: (preset: "desktop" | "mobile") => void;
+  onDispatchOps: (
+    label: string,
+    ops: EditorOp[],
+    coalesceKey?: string
+  ) => Promise<string | null>;
 }
 
 function isMapped(node: FigNode, registry: CodeConnectRegistry): boolean {
@@ -51,12 +73,7 @@ function nodeMatchesQuery(node: FigNode, query: string): boolean {
 
 function NodeIcon({ node }: { node: FigNode }) {
   if (isComponentLike(node)) {
-    return (
-      <Component
-        className="h-3.5 w-3.5 shrink-0 text-[#c084fc]"
-        aria-hidden="true"
-      />
-    );
+    return <Component className="h-3.5 w-3.5 shrink-0 text-[#c084fc]" aria-hidden="true" />;
   }
   switch (node.nodeType) {
     case "TEXT":
@@ -70,34 +87,145 @@ function NodeIcon({ node }: { node: FigNode }) {
 
 export function LayerTree({
   documents,
+  historyByDoc,
   codeConnect,
+  activeDesignSystem,
+  storybook,
   selectedDocId,
+  selectedFrameId,
   selectedNodeId,
   hoveredNodeId,
   onSelectNode,
   onHoverNode,
   onRemoveDocument,
+  onCreateNewDocument,
+  onDispatchOps,
 }: LayerTreeProps) {
+  const [sidebarTab, setSidebarTab] = useState<"layers" | "assets">("layers");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [filterText, setFilterText] = useState("");
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const query = filterText.trim().toLowerCase();
 
   const toggle = (id: string) =>
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
 
+  // Build unified draggable DS Assets catalog from active DS Code Connect + catalog components
+  const dsAssets = (() => {
+    const items: {
+      id: string;
+      componentName: string;
+      figmaName: string;
+      importPath: string;
+      componentKey: string | null;
+      connected: boolean;
+    }[] = [];
+    const seen = new Set<string>();
+
+    for (const entry of codeConnect.entries) {
+      seen.add(entry.componentName.toLowerCase());
+      items.push({
+        id: `cc-${entry.id}`,
+        componentName: entry.componentName,
+        figmaName: entry.figmaNamePattern.replace(/\*$/, ""),
+        importPath: entry.importPath,
+        componentKey: entry.figmaComponentKey,
+        connected: true,
+      });
+    }
+    for (const comp of storybook.localComponents) {
+      if (!seen.has(comp.name.toLowerCase())) {
+        seen.add(comp.name.toLowerCase());
+        items.push({
+          id: `cat-${comp.id}`,
+          componentName: comp.name,
+          figmaName: comp.name,
+          importPath: comp.importPath,
+          componentKey: null,
+          connected: false,
+        });
+      }
+    }
+    if (!query) return items;
+    return items.filter(
+      (i) =>
+        i.componentName.toLowerCase().includes(query) ||
+        i.figmaName.toLowerCase().includes(query)
+    );
+  })();
+
+  const handleQuickInsertAsset = (asset: (typeof dsAssets)[number]) => {
+    const targetParent = selectedFrameId ?? selectedNodeId;
+    if (!targetParent) return;
+    const primaryToken = activeDesignSystem?.referenceTokens.find((t) =>
+      t.tokenType === "color"
+    );
+    void onDispatchOps(`Inserir <${asset.componentName} />`, [
+      {
+        op: "insert_ds_component",
+        parentId: targetParent,
+        componentName: asset.componentName,
+        figmaName: asset.figmaName,
+        componentKey: asset.componentKey,
+        x: 40,
+        y: 40,
+        primaryHex: activeDesignSystem?.brandColor ?? "#6366F1",
+        tokenName: primaryToken?.name ?? null,
+      },
+    ]);
+  };
+
   return (
     <aside
-      aria-label="Arquivos Figma e árvore de camadas"
+      aria-label="Arquivos Figma, camadas e biblioteca de Assets do Design System"
       className="flex w-68 shrink-0 flex-col border-r border-[var(--ff-border)] bg-[#161925]"
     >
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--ff-border)] px-3">
-        <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-          Layers · .fig ({documents.length})
-        </h2>
-        <span className="font-mono text-[10px] text-slate-500">Kiwi</span>
+      {/* Top Figma-style Segmented Layers / Assets Switcher */}
+      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--ff-border)] px-2">
+        <div role="tablist" aria-label="Painel esquerdo" className="flex items-center gap-1">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarTab === "layers"}
+            onClick={() => setSidebarTab("layers")}
+            className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+              sidebarTab === "layers"
+                ? "bg-[#242a3d] text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            Layers ({documents.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sidebarTab === "assets"}
+            onClick={() => setSidebarTab("assets")}
+            className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+              sidebarTab === "assets"
+                ? "bg-[#242a3d] text-white"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Sparkles className="h-3 w-3 text-indigo-400" aria-hidden="true" />
+            <span>Assets</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onCreateNewDocument("desktop")}
+          title="Criar novo arquivo .fig em branco"
+          aria-label="Novo arquivo .fig"
+          className="flex items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-indigo-500/60 hover:text-white"
+        >
+          <FilePlus2 className="h-3 w-3 text-indigo-400" aria-hidden="true" />
+          <span>Novo</span>
+        </button>
       </div>
 
-      {/* Compact Figma-style Layer Filter */}
+      {/* Filter Input */}
       <div className="border-b border-[var(--ff-border)] px-2.5 py-2">
         <div className="relative">
           <Search
@@ -105,105 +233,214 @@ export function LayerTree({
             aria-hidden="true"
           />
           <label htmlFor="layer-filter-input" className="visually-hidden">
-            Filtrar camadas
+            {sidebarTab === "layers" ? "Filtrar camadas" : "Filtrar componentes do DS"}
           </label>
           <input
             id="layer-filter-input"
             type="search"
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
-            placeholder="Filtrar camadas..."
+            placeholder={
+              sidebarTab === "layers"
+                ? "Filtrar camadas..."
+                : `Buscar em ${activeDesignSystem?.name ?? "DS"}...`
+            }
             className="w-full rounded-md border border-[var(--ff-border)] bg-[#0f121b] py-1 pr-2 pl-7 text-[11px] text-slate-200 placeholder:text-slate-500"
           />
         </div>
       </div>
 
-      <div className="ff-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-2">
-        {documents.map((doc) => {
-          const isDs = doc.role === "design_system";
-          const isClip = doc.role === "clipboard";
-          return (
-            <div
-              key={doc.id}
-              className="rounded-xl border border-[var(--ff-border)] bg-[#10131e]"
-            >
-              <div className="flex items-center justify-between gap-2 border-b border-[var(--ff-border)]/70 px-2.5 py-1.5">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  {isDs ? (
-                    <Library
-                      className="h-3.5 w-3.5 shrink-0 text-[#c084fc]"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <FileCode2
-                      className="h-3.5 w-3.5 shrink-0 text-[#38bdf8]"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="truncate text-[11px] font-semibold text-slate-200">
-                    {doc.name}
-                  </span>
+      {sidebarTab === "assets" ? (
+        <div className="ff-scroll flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+          <div className="flex items-center justify-between rounded-lg border border-[var(--ff-border)] bg-[#10131e] px-2.5 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
+                style={{ backgroundColor: activeDesignSystem?.brandColor ?? "#6366F1" }}
+              />
+              <div className="min-w-0">
+                <div className="truncate text-[11px] font-semibold text-slate-100">
+                  {activeDesignSystem?.name ?? "Design System"}
                 </div>
-                <div className="flex items-center gap-1">
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
-                      isDs
-                        ? "bg-[#9747FF]/20 text-[#d8b4fe]"
-                        : isClip
-                          ? "bg-emerald-500/15 text-emerald-300"
-                          : "bg-[#0D99FF]/15 text-[#7dd3fc]"
-                    }`}
-                  >
-                    {isDs ? "DS" : isClip ? "Clip" : "Tela"}
-                  </span>
-                  {documents.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => onRemoveDocument(doc.id)}
-                      aria-label={`Remover documento ${doc.name}`}
-                      className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
-                    >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
-                    </button>
-                  )}
+                <div className="truncate font-mono text-[9px] text-slate-400">
+                  Arraste para o Canvas ou clique em +
                 </div>
-              </div>
-
-              <div className="p-1">
-                {doc.pages.map((page) => (
-                  <div key={page.id} className="mb-1">
-                    <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                      {page.name}
-                    </div>
-                    <ul className="space-y-0.5">
-                      {page.children
-                        .filter((frame) => nodeMatchesQuery(frame, query))
-                        .map((frame) => (
-                          <TreeRow
-                            key={frame.id}
-                            docId={doc.id}
-                            rootFrameId={frame.id}
-                            node={frame}
-                            depth={0}
-                            query={query}
-                            selectedDocId={selectedDocId}
-                            selectedNodeId={selectedNodeId}
-                            hoveredNodeId={hoveredNodeId}
-                            codeConnect={codeConnect}
-                            collapsed={collapsed}
-                            onToggle={toggle}
-                            onSelectNode={onSelectNode}
-                            onHoverNode={onHoverNode}
-                          />
-                        ))}
-                    </ul>
-                  </div>
-                ))}
               </div>
             </div>
-          );
-        })}
-      </div>
+          </div>
+
+          <div className="space-y-1.5">
+            {dsAssets.map((asset) => {
+              const primaryToken = activeDesignSystem?.referenceTokens.find(
+                (t) => t.tokenType === "color"
+              );
+              return (
+                <div
+                  key={asset.id}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(
+                      "application/x-figforge-ds-component",
+                      JSON.stringify({
+                        componentName: asset.componentName,
+                        figmaName: asset.figmaName,
+                        componentKey: asset.componentKey,
+                        primaryHex: activeDesignSystem?.brandColor ?? "#6366F1",
+                        tokenName: primaryToken?.name ?? null,
+                      })
+                    );
+                    e.dataTransfer.effectAllowed = "copy";
+                  }}
+                  className="group flex cursor-grab items-center justify-between gap-2 rounded-lg border border-[var(--ff-border)] bg-[#10131e] px-2 py-2 transition-colors hover:border-indigo-500/60 active:cursor-grabbing"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-600 group-hover:text-slate-400" />
+                    <Component className="h-3.5 w-3.5 shrink-0 text-[#c084fc]" />
+                    <div className="min-w-0">
+                      <div className="truncate text-[11px] font-semibold text-slate-100">
+                        &lt;{asset.componentName} /&gt;
+                      </div>
+                      <div className="truncate font-mono text-[9px] text-slate-500">
+                        {asset.figmaName}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickInsertAsset(asset)}
+                    disabled={!selectedFrameId}
+                    title={`Inserir ${asset.componentName} no frame atual`}
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500 hover:text-white disabled:opacity-40"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="ff-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-2">
+          {documents.map((doc) => {
+            const isDs = doc.role === "design_system";
+            const isClip = doc.role === "clipboard";
+            const isDirty = !!historyByDoc[doc.id]?.dirty;
+            return (
+              <div
+                key={doc.id}
+                className="rounded-xl border border-[var(--ff-border)] bg-[#10131e]"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--ff-border)]/70 px-2.5 py-1.5">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {isDs ? (
+                      <Library className="h-3.5 w-3.5 shrink-0 text-[#c084fc]" aria-hidden="true" />
+                    ) : (
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                    )}
+                    <span className="truncate text-[11px] font-semibold text-slate-200">
+                      {doc.name}
+                    </span>
+                    {isDirty && (
+                      <span
+                        title="Modificado"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400"
+                      />
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                        isDs
+                          ? "bg-[#9747FF]/20 text-[#d8b4fe]"
+                          : isClip
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-[#0D99FF]/15 text-[#7dd3fc]"
+                      }`}
+                    >
+                      {isDs ? "DS" : isClip ? "Clip" : "Tela"}
+                    </span>
+                    {documents.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveDocument(doc.id)}
+                        aria-label={`Remover documento ${doc.name}`}
+                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="p-1">
+                  {doc.pages.map((page) => (
+                    <div key={page.id} className="mb-1">
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                        {page.name}
+                      </div>
+                      <ul className="space-y-0.5">
+                        {page.children
+                          .filter((frame) => nodeMatchesQuery(frame, query))
+                          .map((frame) => (
+                            <TreeRow
+                              key={frame.id}
+                              docId={doc.id}
+                              rootFrameId={frame.id}
+                              node={frame}
+                              depth={0}
+                              query={query}
+                              selectedDocId={selectedDocId}
+                              selectedNodeId={selectedNodeId}
+                              hoveredNodeId={hoveredNodeId}
+                              codeConnect={codeConnect}
+                              collapsed={collapsed}
+                              draggingNodeId={draggingNodeId}
+                              dropTargetId={dropTargetId}
+                              onDragStartNode={setDraggingNodeId}
+                              onDragOverTarget={setDropTargetId}
+                              onDropOnTarget={(targetId) => {
+                                if (
+                                  draggingNodeId &&
+                                  draggingNodeId !== targetId &&
+                                  selectedDocId === doc.id
+                                ) {
+                                  void onDispatchOps("Mover camada na árvore", [
+                                    {
+                                      op: "reparent_node",
+                                      nodeId: draggingNodeId,
+                                      newParentId: targetId,
+                                    },
+                                  ]);
+                                }
+                                setDraggingNodeId(null);
+                                setDropTargetId(null);
+                              }}
+                              onToggle={toggle}
+                              onSelectNode={onSelectNode}
+                              onHoverNode={onHoverNode}
+                              onToggleVisible={(nid, visible) => {
+                                if (selectedDocId !== doc.id) onSelectNode(doc.id, nid, frame.id);
+                                void onDispatchOps("Alternar visibilidade", [
+                                  { op: "update_node", nodeId: nid, patch: { visible } },
+                                ]);
+                              }}
+                              onToggleLock={(nid, locked) => {
+                                if (selectedDocId !== doc.id) onSelectNode(doc.id, nid, frame.id);
+                                void onDispatchOps("Alternar bloqueio", [
+                                  { op: "update_node", nodeId: nid, patch: { locked } },
+                                ]);
+                              }}
+                            />
+                          ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </aside>
   );
 }
@@ -219,9 +456,16 @@ interface TreeRowProps {
   hoveredNodeId: string | null;
   codeConnect: CodeConnectRegistry;
   collapsed: Record<string, boolean>;
+  draggingNodeId: string | null;
+  dropTargetId: string | null;
+  onDragStartNode: (id: string | null) => void;
+  onDragOverTarget: (id: string | null) => void;
+  onDropOnTarget: (targetId: string) => void;
   onToggle: (id: string) => void;
   onSelectNode: (docId: string, nodeId: string, rootFrameId?: string) => void;
   onHoverNode: (nodeId: string | null) => void;
+  onToggleVisible: (nodeId: string, visible: boolean) => void;
+  onToggleLock: (nodeId: string, locked: boolean) => void;
 }
 
 function TreeRow({
@@ -235,37 +479,76 @@ function TreeRow({
   hoveredNodeId,
   codeConnect,
   collapsed,
+  draggingNodeId,
+  dropTargetId,
+  onDragStartNode,
+  onDragOverTarget,
+  onDropOnTarget,
   onToggle,
   onSelectNode,
   onHoverNode,
+  onToggleVisible,
+  onToggleLock,
 }: TreeRowProps) {
   const visibleChildren = node.children.filter((c) => nodeMatchesQuery(c, query));
   const hasChildren = visibleChildren.length > 0;
   const isCollapsed = !query && !!collapsed[node.id];
   const isSelected = selectedDocId === docId && selectedNodeId === node.id;
   const isHovered = selectedDocId === docId && hoveredNodeId === node.id;
+  const isDropTarget = dropTargetId === node.id;
   const compLike = isComponentLike(node);
   const mapped = isMapped(node, codeConnect);
+  const canAcceptChild =
+    node.nodeType === "FRAME" || node.nodeType === "GROUP" || node.nodeType === "SECTION";
 
   return (
     <li>
       <div
+        draggable={depth > 0 && selectedDocId === docId}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          onDragStartNode(node.id);
+        }}
+        onDragEnd={() => {
+          onDragStartNode(null);
+          onDragOverTarget(null);
+        }}
+        onDragOver={(e) => {
+          if (canAcceptChild && draggingNodeId && draggingNodeId !== node.id) {
+            e.preventDefault();
+            onDragOverTarget(node.id);
+          }
+        }}
+        onDragLeave={() => {
+          if (dropTargetId === node.id) onDragOverTarget(null);
+        }}
+        onDrop={(e) => {
+          if (canAcceptChild && draggingNodeId && draggingNodeId !== node.id) {
+            e.preventDefault();
+            e.stopPropagation();
+            onDropOnTarget(node.id);
+          }
+        }}
         onMouseEnter={() => {
           if (selectedDocId === docId) onHoverNode(node.id);
         }}
         onMouseLeave={() => {
           if (hoveredNodeId === node.id) onHoverNode(null);
         }}
-        className={`group flex items-center gap-0.5 rounded-md pr-1.5 transition-colors ${
-          isSelected
-            ? compLike
-              ? "bg-[#9747FF]/25 text-[#f3e8ff] ring-1 ring-[#9747FF]/60"
-              : "bg-[#0D99FF]/25 text-white ring-1 ring-[#0D99FF]/60"
-            : isHovered
-              ? "bg-[#0D99FF]/12 text-slate-100"
-              : compLike
-                ? "text-[#d8b4fe]/90 hover:bg-slate-800/60"
-                : "text-slate-300 hover:bg-slate-800/60"
+        className={`group flex items-center gap-0.5 rounded-md pr-1 transition-colors ${
+          !node.visible ? "opacity-45" : ""
+        } ${
+          isDropTarget
+            ? "bg-indigo-500/25 ring-1 ring-indigo-400"
+            : isSelected
+              ? compLike
+                ? "bg-[#9747FF]/25 text-[#f3e8ff] ring-1 ring-[#9747FF]/60"
+                : "bg-[#0D99FF]/25 text-white ring-1 ring-[#0D99FF]/60"
+              : isHovered
+                ? "bg-[#0D99FF]/12 text-slate-100"
+                : compLike
+                  ? "text-[#d8b4fe]/90 hover:bg-slate-800/60"
+                  : "text-slate-300 hover:bg-slate-800/60"
         }`}
         style={{ paddingLeft: `${depth * 11 + 4}px` }}
       >
@@ -298,14 +581,48 @@ function TreeRow({
               className={`ml-auto h-1.5 w-1.5 shrink-0 rounded-full ${
                 mapped ? "bg-emerald-400" : "bg-amber-400"
               }`}
-              title={
-                mapped
-                  ? "Mapeado no Code Connect"
-                  : "Instância sem Code Connect"
-              }
+              title={mapped ? "Mapeado no Code Connect" : "Instância sem Code Connect"}
             />
           )}
         </button>
+
+        {/* Quick Visibility & Lock toggles on hover or when active */}
+        <div
+          className={`flex shrink-0 items-center gap-0.5 ${
+            !node.visible || node.locked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleLock(node.id, !node.locked);
+            }}
+            aria-label={node.locked ? "Desbloquear camada" : "Bloquear camada"}
+            className="rounded p-0.5 text-slate-500 hover:text-slate-200"
+          >
+            {node.locked ? (
+              <Lock className="h-2.5 w-2.5 text-amber-400" />
+            ) : (
+              <Unlock className="h-2.5 w-2.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleVisible(node.id, !node.visible);
+            }}
+            aria-label={node.visible ? "Ocultar camada" : "Mostrar camada"}
+            className="rounded p-0.5 text-slate-500 hover:text-slate-200"
+          >
+            {node.visible ? (
+              <Eye className="h-2.5 w-2.5" />
+            ) : (
+              <EyeOff className="h-2.5 w-2.5 text-slate-400" />
+            )}
+          </button>
+        </div>
       </div>
 
       {hasChildren && !isCollapsed && (
@@ -323,9 +640,16 @@ function TreeRow({
               hoveredNodeId={hoveredNodeId}
               codeConnect={codeConnect}
               collapsed={collapsed}
+              draggingNodeId={draggingNodeId}
+              dropTargetId={dropTargetId}
+              onDragStartNode={onDragStartNode}
+              onDragOverTarget={onDragOverTarget}
+              onDropOnTarget={onDropOnTarget}
               onToggle={onToggle}
               onSelectNode={onSelectNode}
               onHoverNode={onHoverNode}
+              onToggleVisible={onToggleVisible}
+              onToggleLock={onToggleLock}
             />
           ))}
         </ul>

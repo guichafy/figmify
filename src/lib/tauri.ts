@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AcpHarnessConfig,
   AcpSessionInfo,
@@ -9,10 +9,14 @@ import type {
   CreateDesignSystemInput,
   DesignIRDocument,
   DocumentRole,
+  EditorDispatchResult,
+  FigmaClipboardExport,
   ImportRegistryResponse,
+  SaveFigResponse,
   ScannedComponent,
   StorybookCatalog,
   TokenExportBundle,
+  TransactionRequest,
   UpdateDesignSystemInput,
   WorkspaceSnapshot,
 } from "../types";
@@ -28,6 +32,18 @@ export async function pickFigFileDialog(title = "Abrir arquivo .fig"): Promise<s
   const selected = await open({
     title,
     multiple: false,
+    filters: [{ name: "Figma Archive", extensions: ["fig"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickSaveFigDialog(defaultName = "Untitled.fig"): Promise<string | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  const selected = await save({
+    title: "Salvar arquivo .fig",
+    defaultPath: defaultName.endsWith(".fig") ? defaultName : `${defaultName}.fig`,
     filters: [{ name: "Figma Archive", extensions: ["fig"] }],
   });
   return typeof selected === "string" ? selected : null;
@@ -54,6 +70,18 @@ export const api = {
     invoke<WorkspaceSnapshot>("import_figma_clipboard", { payload, name: name ?? null }),
   removeFigDocument: (docId: string) =>
     invoke<WorkspaceSnapshot>("remove_fig_document", { docId }),
+  createNewDocument: (name: string, role: DocumentRole = "screen", preset = "desktop") =>
+    invoke<WorkspaceSnapshot>("create_new_document", { name, role, preset }),
+  dispatchEditorOps: (req: TransactionRequest) =>
+    invoke<EditorDispatchResult>("dispatch_editor_ops", { req }),
+  undoDocumentEdit: (docId: string) =>
+    invoke<WorkspaceSnapshot>("undo_document_edit", { docId }),
+  redoDocumentEdit: (docId: string) =>
+    invoke<WorkspaceSnapshot>("redo_document_edit", { docId }),
+  saveFigFile: (docId: string, path?: string | null) =>
+    invoke<SaveFigResponse>("save_fig_file", { docId, path: path ?? null }),
+  exportFigmaClipboard: (docId: string, nodeIds: string[]) =>
+    invoke<FigmaClipboardExport>("export_figma_clipboard", { docId, nodeIds }),
   getFrameIr: (docId: string, nodeId: string) =>
     invoke<DesignIRDocument>("get_frame_ir", { docId, nodeId }),
   getDesignTokens: () => invoke<TokenExportBundle>("get_design_tokens"),
@@ -105,5 +133,13 @@ export const api = {
       return () => {};
     }
     return listen<AcpUiEvent>("acp:event", (event) => cb(event.payload));
+  },
+  listenWorkspaceUpdates: async (
+    cb: (snap: WorkspaceSnapshot) => void
+  ): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<WorkspaceSnapshot>("workspace:updated", (event) => cb(event.payload));
   },
 };
