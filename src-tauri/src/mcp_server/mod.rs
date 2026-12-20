@@ -482,6 +482,19 @@ pub fn mcp_tool_schemas() -> Value {
     schemas_for(Access::Standalone)
 }
 
+pub(crate) fn session_tool_names(live: bool) -> Vec<String> {
+    schemas_for(if live {
+        Access::Canvas
+    } else {
+        Access::ReadOnly
+    })
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+    .collect()
+}
+
 fn schemas_for(access: Access) -> Value {
     let mut tools = json!([
         // --- READ TOOLS ---

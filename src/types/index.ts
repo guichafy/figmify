@@ -367,6 +367,25 @@ export interface AcpHarnessConfig {
   env: Record<string, string>;
 }
 
+export interface AcpSetting {
+  id: string;
+  name: string;
+  category: string | null;
+  current: string;
+  choices: {
+    value: string;
+    name: string;
+    group: string | null;
+    description: string | null;
+    supportsImages: boolean | null;
+  }[];
+}
+
+export interface DevinInventory {
+  skills: { name: string; provider: string | null; triggers: string[] }[] | null;
+  servers: { name: string; transport: string | null; enabled: boolean | null }[] | null;
+}
+
 export interface AcpSessionInfo {
   connected: boolean;
   sessionId: string | null;
@@ -377,6 +396,14 @@ export interface AcpSessionInfo {
   isMock: boolean;
   mcpAttached: boolean;
   mcpLive: boolean;
+  details: {
+    options: AcpSetting[];
+    commands: { name: string; category: string | null }[] | null;
+    plugins: { name: string; version: string | null; skills: string[] }[] | null;
+    capabilities: string[];
+    mcpTools: string[];
+    usage: { used: number; size: number } | null;
+  };
 }
 
 export interface PermissionOption {
@@ -387,6 +414,7 @@ export interface PermissionOption {
 
 export type AcpUiEvent =
   | { eventType: "connected"; info: AcpSessionInfo }
+  | { eventType: "session_changed"; info: AcpSessionInfo }
   | {
       eventType: "session_update";
       session_id: string;
@@ -696,6 +724,10 @@ export type VisualIssue = "layout" | "color" | "typography";
 export type AgentMode = "design" | "code";
 
 export interface AgentResult {
+  model: string | null;
+  appliedSkills: string[];
+  inputTokens: number | null;
+  outputTokens: number | null;
   stopReason: string;
   warnings: string[];
   screenshot: string | null;

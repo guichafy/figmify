@@ -19,6 +19,16 @@ O FigForge mantém verificações locais por repositório e Design System. Ao co
 
 Em **Comparar**, registrar **Layout**, **Tipografia** ou **Cor** salva uma preferência de revisão imediata e prepara uma correção no chat. A aba **Skills** permite inspecionar a origem, desativar ou excluir cada regra. Regras excluídas podem ser aprendidas novamente. O histórico guarda contagens, preferências e datas na pasta de dados locais do aplicativo em `dev.figforge.studio/skills-v1`. As instruções vêm de um catálogo controlado. O histórico de skills não armazena código, prompts ou imagens.
 
+### Inspecionar a sessão do Devin
+
+Em **Agent**, selecione o repositório e clique na faixa **Sessão ACP** abaixo da barra do agente. Use **Conectar agente** para consultar a sessão sem enviar um pedido. Depois de conectar, a faixa mostra o modelo informado pelo agente e, quando disponível, a porcentagem de contexto ocupada.
+
+- **Opções da sessão** mostra a configuração atual e as alternativas que o agente anunciou. Expanda **Modelo** para buscar por nome ou ID. Modo do agente, raciocínio, velocidade e outras opções dependem da versão, da conta e do agente. O modo do agente é independente da escolha entre **Criar no Figma** e **Design para código**.
+- **Janela de contexto** mostra uso e capacidade em tokens quando o ACP envia `usage_update`. Se houver apenas uma opção de tamanho, o painel mostra esse valor. Sem esses dados, o tamanho fica indisponível. Os tokens de entrada e saída da resposta aparecem separadamente na conversa, junto do modelo selecionado ao enviar e das skills do FigForge que entraram no pedido.
+- **Recursos da sessão** reúne os comandos, skills por comando, plugins ativos e capacidades anunciadas. **Devin CLI local** consulta `devin skills list --json` e `devin mcp list --json` no diretório da sessão. Use **Atualizar** após mudar a configuração local. Uma skill listada pode nunca ter sido invocada. Um MCP habilitado pode estar indisponível. A consulta local fica desativada no Cloud, no simulador e em outros agentes.
+- **FigForge** mostra as ferramentas oferecidas pelo MCP integrado e as verificações habilitadas no projeto. Gerencie essas verificações em **Skills**. O painel omite argumentos de servidores, URLs, variáveis de ambiente e credenciais do inventário.
+- **Conexão** distingue o modelo solicitado do modelo confirmado pela sessão. Em **Configurar**, o campo **Modelo solicitado** sugere IDs anunciados pela conexão atual. Salvar desconecta o agente. Reconecte para verificar como o CLI resolveu a solicitação. No Devin Cloud, as opções locais de modelo e tipo de agente são ignoradas.
+
 ### Conexão e limites
 
 O padrão é `devin acp`. As configurações aceitam outro executável e argumentos compatíveis com ACP v1 via stdio. O simulador oferece modelos editáveis de exemplo e uma prévia HTML/TSX limitada a 128 camadas, com suporte parcial a imagens e efeitos. Não executa inferência nem alimenta o aprendizado automático.
@@ -68,7 +78,11 @@ pnpm test:rust
 # Inclui os testes que precisam de acesso ao loopback local
 cargo test --manifest-path src-tauri/Cargo.toml --lib -- --include-ignored
 
-# Testes da conversa e do preview (Node.js 22.6+)
+# Opcional, com Devin CLI autenticado. Abre uma sessão em pasta temporária
+# e consulta os inventários locais sem enviar um prompt.
+cargo test --manifest-path src-tauri/Cargo.toml --test devin_acp -- --ignored --nocapture
+
+# Testes da conversa, da sessão ACP e do preview (Node.js 22.6+)
 pnpm test:agent
 
 # Build desktop nativo

@@ -50,6 +50,8 @@ pub struct AcpSessionInfo {
     pub mcp_attached: bool,
     #[serde(default)]
     pub mcp_live: bool,
+    #[serde(default)]
+    pub details: Box<super::details::SessionDetails>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +67,9 @@ pub struct PermissionOption {
 #[serde(tag = "eventType", rename_all = "snake_case")]
 pub enum AcpUiEvent {
     Connected {
+        info: AcpSessionInfo,
+    },
+    SessionChanged {
         info: AcpSessionInfo,
     },
     SessionUpdate {

@@ -30,6 +30,59 @@ fn stdio_fixture() {
             println!("{}", json!({"id":3,"result":{"stopReason":"end_turn"}}));
             return;
         }
+        if std::env::var("FIGFORGE_TEST_STDIO").as_deref() == Ok("details") {
+            let mut lines = std::io::stdin().lines();
+            let update = |id: &str, data: serde_json::Value| {
+                println!(
+                    "{}",
+                    json!({"method":"session/update","params":{"sessionId":id,"update":data}})
+                );
+            };
+            lines.next().unwrap().unwrap();
+            println!(
+                "{}",
+                json!({"id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"credential":"PRIVATE"}}}})
+            );
+            lines.next().unwrap().unwrap();
+            update(
+                "other",
+                json!({"sessionUpdate":"usage_update","size":10,"used":2}),
+            );
+            update(
+                "s",
+                json!({"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review","_meta":{"cognition.ai/category":"Skills","auth":"PRIVATE"}}]}),
+            );
+            update(
+                "s",
+                json!({"sessionUpdate":"session_info_update","_meta":{"cognition.ai/activatedPlugins":[{"name":"p","resources":{"skills":[{"name":"review","path":"PRIVATE"}]}}]}}),
+            );
+            println!(
+                "{}",
+                json!({"id":2,"result":{"sessionId":"s","configOptions":[
+                {"id":"model","type":"select","currentValue":"m1","options":[{"group":"g","name":"Group","options":[{"value":"m1","name":"Model 1","_meta":{"token":"PRIVATE"}}]}]},
+                {"id":"api_key","type":"select","currentValue":"PRIVATE"}]}})
+            );
+            lines.next().unwrap().unwrap();
+            update(
+                "s",
+                json!({"sessionUpdate":"config_option_update","configOptions":[{"id":"model","type":"select","currentValue":"m2"}]}),
+            );
+            update(
+                "s",
+                json!({"sessionUpdate":"available_commands_update","availableCommands":[]}),
+            );
+            update(
+                "s",
+                json!({"sessionUpdate":"usage_update","used":250,"size":1000}),
+            );
+            update(
+                "other",
+                json!({"sessionUpdate":"usage_update","used":10,"size":12}),
+            );
+            println!("{}", json!({"id":3,"result":{"stopReason":"end_turn"}}));
+            lines.next();
+            return;
+        }
         super::mock_agent::run_mock_acp_agent_stdio();
     }
 }
@@ -90,6 +143,17 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
             .await
             .unwrap();
         assert!(session.connected && session.mcp_attached);
+        assert_eq!(session.details.model(), Some("figforge-local"));
+        assert!(session
+            .details
+            .mcp_tools
+            .iter()
+            .any(|name| name == "get_project_skills"));
+        assert!(!session
+            .details
+            .mcp_tools
+            .iter()
+            .any(|name| name == "compose_frame"));
 
         let review = client
             .send_prompt(
@@ -294,6 +358,11 @@ async fn design_requires_consent_then_creates_editable_ds_instances_over_mcp() {
             .await
             .unwrap();
         assert!(info.mcp_live);
+        assert!(info
+            .details
+            .mcp_tools
+            .iter()
+            .any(|name| name == "compose_frame"));
         for answer in ["reject-once", "allow-once"] {
             let prompt = client.send_prompt(request.clone(), emit.clone());
             let review = async {
@@ -337,4 +406,47 @@ async fn design_requires_consent_then_creates_editable_ds_instances_over_mcp() {
     })
     .await
     .expect("design did not finish");
+}
+
+#[tokio::test]
+async fn session_details_survive_handshake_updates_and_reset_on_disconnect() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut config = config();
+    config.attach_mcp_server = false;
+    config
+        .env
+        .insert("FIGFORGE_TEST_STDIO".into(), "details".into());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let emit: EventEmitter = Arc::new(move |event| tx.send(event).unwrap());
+    let client = AcpClientManager::default();
+    let session = client
+        .connect(config, temp.path().into(), None, None, emit.clone())
+        .await
+        .unwrap();
+    let info = serde_json::to_value(&session).unwrap();
+    assert_eq!(info["details"]["options"][0]["current"], "m1");
+    assert_eq!(
+        info["details"]["options"][0]["choices"][0]["name"],
+        "Model 1"
+    );
+    assert_eq!(info["details"]["commands"][0]["name"], "review");
+    assert_eq!(info["details"]["plugins"][0]["skills"][0], "review");
+    assert!(!info.to_string().contains("PRIVATE"));
+    client.send_prompt("test".into(), emit).await.unwrap();
+    let info = serde_json::to_value(client.status().await).unwrap();
+    assert_eq!(info["details"]["options"][0]["current"], "m2");
+    assert_eq!(info["details"]["usage"]["used"], 250);
+    assert_eq!(info["details"]["usage"]["size"], 1000);
+    assert_eq!(info["details"]["commands"], json!([]));
+    let mut updated = false;
+    while let Ok(event) = rx.try_recv() {
+        let value = serde_json::to_value(event).unwrap();
+        assert!(!value.to_string().contains("PRIVATE"));
+        updated |= value["eventType"] == "session_changed";
+    }
+    assert!(updated);
+    client.disconnect().await;
+    let info = serde_json::to_value(client.status().await).unwrap();
+    assert!(info["details"]["usage"].is_null());
+    assert_eq!(info["details"]["options"], json!([]));
 }

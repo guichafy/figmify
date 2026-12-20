@@ -1,4 +1,6 @@
 pub mod client;
+pub mod details;
+pub mod inventory;
 pub mod mock_agent;
 pub mod protocol;
 

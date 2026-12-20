@@ -47,7 +47,14 @@ fn run(mut reader: impl BufRead, mut stdout: impl Write) -> io::Result<()> {
                     .flatten()
                     .find(|server| server["name"] == "figforge-design-studio")
                     .cloned();
-                json!({"sessionId": format!("sim-{}",uuid::Uuid::new_v4())})
+                json!({
+                    "sessionId": format!("sim-{}",uuid::Uuid::new_v4()),
+                    "configOptions": [{
+                        "id":"model", "name":"Modelo", "category":"model", "type":"select",
+                        "currentValue":"figforge-local",
+                        "options":[{"value":"figforge-local", "name":"Simulação local"}]
+                    }]
+                })
             }
             "session/prompt" => {
                 let mut turn = MockTurn {

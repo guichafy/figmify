@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { contextWindow, launchOptions, modelName, sessionEvent } from "../src/agent/session.ts";
 import { applyUpdate, artifacts, localPreviewUrl, outputsFor, responseText } from "../src/agent/turn.ts";
 
 const target = { docId: "doc", nodeId: "1:2", name: "Card" };
@@ -79,4 +80,43 @@ test("plan updates replace existing entries and repeated file events do not dupl
   assert.deepEqual(second.plan, [{ content: "mapear", status: "completed" }]);
   const event = { eventType: "file_written", path: "Card.tsx" };
   assert.deepEqual(applyUpdate(applyUpdate(second, event), event).files, ["Card.tsx"]);
+});
+
+test("session metadata is scoped to the active connection, including between prompts", () => {
+  const first = { connected: true, sessionId: "a", details: { options: [] } };
+  const other = { ...first, sessionId: "b" };
+  const updated = { ...first, details: { options: [{ id: "model", current: "m1", choices: [] }] } };
+  assert.equal(sessionEvent(first, { eventType: "session_changed", info: other }), first);
+  assert.equal(sessionEvent(first, { eventType: "session_changed", info: updated }), updated);
+  assert.equal(sessionEvent(other, { eventType: "connected", info: first }), first);
+  const ended = sessionEvent(updated, { eventType: "disconnected" });
+  assert.equal(ended.connected, false);
+  assert.equal(sessionEvent(ended, { eventType: "session_changed", info: updated }), ended);
+  assert.equal(modelName(ended), null);
+  assert.equal(modelName(updated), "m1");
+});
+
+test("context uses ACP tokens or a declared context setting and never infers a window from a model", () => {
+  const session = { details: { options: [
+    { id: "m", category: "model", current: "large", choices: [{ value: "large", name: "Example" }] },
+  ] } };
+  assert.equal(modelName(session), "Example");
+  assert.equal(contextWindow(session), null);
+  session.details.options.push({ id: "context_size", current: "200k", choices: [] });
+  assert.equal(contextWindow(session).label, "200k");
+  session.details.usage = { used: 0, size: 10 };
+  assert.equal(contextWindow(session).percent, 0);
+  session.details.usage = { used: 3, size: 10 };
+  assert.equal(contextWindow(session).percent, 30);
+  session.details.usage = { used: 11, size: 10 };
+  assert.equal(contextWindow(session).percent, 100);
+});
+
+test("launch options exclude credentials and do not claim overrides in cloud or simulation", () => {
+  const config = { binary: "/bin/devin", args: ["acp", "--process-model=in-process", "--key", "PRIVATE"], model: "opus", env: { WINDSURF_API_KEY: "PRIVATE" } };
+  assert.equal(launchOptions(config).model, "opus");
+  assert.equal(launchOptions(config).process, "in-process");
+  assert(!JSON.stringify(launchOptions(config)).includes("PRIVATE"));
+  assert.equal(launchOptions({ ...config, args: ["acp", "--cloud"] }).model, null);
+  assert.equal(launchOptions({ ...config, useMockAgent: true }).model, null);
 });

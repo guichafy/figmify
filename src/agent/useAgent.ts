@@ -1,19 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api, isTauriRuntime } from "../lib/tauri";
-import type { AcpSessionInfo, AcpUiEvent, AgentMode } from "../types";
+import type { AcpUiEvent, AgentMode } from "../types";
 import { applyUpdate, type Target, type Turn } from "./turn";
-
-const offline: AcpSessionInfo = {
-  connected: false,
-  sessionId: null,
-  agentName: null,
-  agentVersion: null,
-  protocolVersion: null,
-  cwd: "",
-  isMock: false,
-  mcpAttached: false,
-  mcpLive: false,
-};
+import { offline, sessionEvent } from "./session";
 
 type Permission = Extract<AcpUiEvent, { eventType: "permission_request" }>;
 type Wire = Extract<AcpUiEvent, { eventType: "raw_wire_log" }>;
@@ -25,6 +14,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
   const [logs, setLogs] = useState<Wire[]>([]);
   const [phase, setPhase] = useState<"idle" | "connecting" | "working" | "cancelling">("idle");
   const active = useRef<string | null>(null);
+  const sessionRevision = useRef(0);
   const busy = phase !== "idle";
 
   useEffect(() => {
@@ -40,11 +30,11 @@ export function useAgent(scope: string, notify: (message: string) => void) {
       if (disposed) return;
       switch (evt.eventType) {
         case "connected":
-          setSession(evt.info);
-          break;
+        case "session_changed":
         case "disconnected":
-          setSession(offline);
-          setPermissions([]);
+          sessionRevision.current++;
+          setSession((current) => sessionEvent(current, evt));
+          if (evt.eventType === "disconnected") setPermissions([]);
           break;
         case "permission_request":
           setPermissions((p) => [...p, evt]);
@@ -63,10 +53,11 @@ export function useAgent(scope: string, notify: (message: string) => void) {
         }
       }
     });
-    void api
-      .acpStatus()
-      .then((info) => {
-        if (!disposed) setSession(info);
+    void subscription
+      .then(async () => {
+        const revision = sessionRevision.current;
+        const info = await api.acpStatus();
+        if (!disposed && revision === sessionRevision.current) setSession(info);
       })
       .catch((e) => notify(String(e)));
     return () => {
@@ -84,6 +75,13 @@ export function useAgent(scope: string, notify: (message: string) => void) {
     }
   }
 
+  async function connect() {
+    // The event channel can deliver newer session updates before invoke resolves.
+    const revision = sessionRevision.current;
+    const info = await api.acpConnect();
+    if (revision === sessionRevision.current) setSession(info);
+  }
+
   async function toggleConnection() {
     if (busy) return;
     setPhase("connecting");
@@ -91,7 +89,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
       if (session.connected) {
         await api.acpDisconnect();
         setSession(offline);
-      } else setSession(await api.acpConnect());
+      } else await connect();
     } catch (err) {
       notify(String(err));
     } finally {
@@ -110,7 +108,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
     try {
       if (!session.connected) {
         setPhase("connecting");
-        setSession(await api.acpConnect());
+        await connect();
       }
       setPhase("working");
       const result = await api.acpSendPrompt(mode, request, target?.docId, target?.nodeId);

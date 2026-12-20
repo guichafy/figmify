@@ -280,6 +280,7 @@ impl Store {
         }
 
         let mut context = String::new();
+        let mut titles = Vec::new();
         for skill in describe(&records) {
             if skill.enabled
                 && (skill.source == "feedback" || observations.iter().any(|o| o.id == skill.id))
@@ -290,12 +291,14 @@ impl Store {
                     );
                 }
                 context.push_str("\n- ");
+                titles.push(skill.title);
                 context.push_str(&skill.instruction);
             }
         }
         Ok(SkillPlan {
             store: self,
             observations,
+            titles,
             context,
         })
     }
@@ -331,6 +334,7 @@ struct Observation {
 pub struct SkillPlan {
     store: Store,
     observations: Vec<Observation>,
+    pub titles: Vec<&'static str>,
     pub context: String,
 }
 
@@ -430,11 +434,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let first = store(&dir).prepare(&audit(2)).unwrap();
         assert!(first.context.is_empty());
+        assert!(first.titles.is_empty());
         first.finish(&completed(), false).unwrap();
         assert!(store(&dir).prepare(&audit(0)).unwrap().context.is_empty());
 
         let second = store(&dir).prepare(&audit(1)).unwrap();
         assert!(second.context.contains("Storybook"));
+        assert_eq!(second.titles, ["Resolver lacunas do catálogo"]);
         assert!(!second.context.contains("variantes"));
         second.finish(&completed(), false).unwrap();
         let path = store(&dir).0;

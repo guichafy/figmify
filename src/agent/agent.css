@@ -402,3 +402,121 @@
     display: none;
   }
 }
+
+.agent-root .session-bar {
+  flex-shrink: 0;
+  justify-content: flex-start;
+  padding: 8px 22px;
+  background: var(--ff-bg);
+  color: #e0e7ff;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  font-variant-numeric: tabular-nums;
+}
+.session-bar svg:first-child {
+  color: var(--soft);
+}
+.session-info {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.session-info section + section {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.session-info h3 {
+  color: var(--ff-text);
+  font-weight: 600;
+  font-size: 13px;
+}
+.session-info .session-model {
+  margin: 4px 0 2px;
+  color: #c7d2fe;
+  font-size: 17px;
+  letter-spacing: -0.02em;
+}
+.session-info meter {
+  display: block;
+  width: 100%;
+  height: 10px;
+  margin-bottom: 4px;
+}
+.session-info meter::-webkit-meter-bar {
+  background: #31394d;
+  border: none;
+}
+.session-info meter::-webkit-meter-optimum-value {
+  background: var(--soft);
+}
+.session-info summary,
+.session-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+}
+.session-info summary {
+  cursor: pointer;
+  list-style: none;
+}
+.session-info summary::-webkit-details-marker {
+  display: none;
+}
+.session-info summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border: solid var(--muted);
+  border-width: 1px 1px 0 0;
+  transform: rotate(45deg);
+  margin: 0 4px 0 2px;
+  flex-shrink: 0;
+}
+.session-info details[open] > summary::before {
+  transform: rotate(135deg);
+}
+.session-info summary:hover,
+.session-info details[open] > summary {
+  color: white;
+}
+.session-info strong {
+  color: var(--soft);
+  font-weight: 500;
+  margin-left: auto;
+  text-align: right;
+  max-width: 62%;
+}
+.session-info section > small + details {
+  margin-top: 5px;
+}
+.session-info ul,
+.session-choices {
+  padding-left: 16px;
+  border-left: 1px solid var(--line);
+  margin: 0 0 8px 4px;
+}
+.session-choices ul {
+  margin: 4px 0;
+  padding: 0;
+  border: none;
+}
+.session-info li {
+  padding: 4px 4px 4px 0;
+}
+.session-info li svg {
+  display: inline;
+  width: 14px;
+  height: 14px;
+  margin-left: 8px;
+}
+.session-choices input {
+  background: var(--ff-bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  width: 100%;
+  margin: 6px 0;
+  padding: 6px 10px;
+}

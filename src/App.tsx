@@ -584,7 +584,7 @@ export default function App() {
     if (agent.busy) { notify("Aguarde o agente antes de reconfigurar a sessão."); return; }
     const updated = await api.updateAcpConfig(cfg);
     setWorkspace((prev) => (prev ? { ...prev, acpConfig: updated } : prev));
-    notify("Configuração do Harness ACP atualizada.");
+    notify("Configuração ACP atualizada.");
   };
 
   const handleCreateMappingForNode = (node: FigNode) => {
@@ -902,6 +902,7 @@ export default function App() {
         <SettingsDialog
           open={settingsOpen}
           config={workspace.acpConfig}
+          session={agent.session}
           devinDetected={workspace.devinDetected}
           devinPath={workspace.devinPath}
           onClose={() => setSettingsOpen(false)}

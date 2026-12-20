@@ -9,6 +9,7 @@ import type {
   VisualIssue,
   AcpSessionInfo,
   AcpUiEvent,
+  DevinInventory,
   CodeConnectEntry,
   CreateDesignSystemInput,
   DesignIRDocument,
@@ -173,6 +174,7 @@ export const api = {
   reportVisualIssue: (issue: VisualIssue) =>
     invoke<ProjectSkill[]>("report_visual_issue", { issue }),
   acpStatus: () => invoke<AcpSessionInfo>("acp_status"),
+  acpInventory: (sessionId: string) => invoke<DevinInventory>("acp_inventory", { sessionId }),
   acpConnect: () => invoke<AcpSessionInfo>("acp_connect"),
   acpDisconnect: () => invoke<void>("acp_disconnect"),
   acpSendPrompt: (

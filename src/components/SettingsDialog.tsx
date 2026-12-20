@@ -1,10 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
-import type { AcpHarnessConfig } from "../types";
+import { contextWindow, launchOptions, modelName, modelOption } from "../agent/session";
+import type { AcpHarnessConfig, AcpSessionInfo } from "../types";
 
 interface SettingsDialogProps {
   open: boolean;
   config: AcpHarnessConfig;
+  session: AcpSessionInfo;
   devinDetected: boolean;
   devinPath: string | null;
   onClose: () => void;
@@ -14,6 +16,7 @@ interface SettingsDialogProps {
 export function SettingsDialog({
   open,
   config,
+  session,
   devinDetected,
   devinPath,
   onClose,
@@ -28,6 +31,14 @@ export function SettingsDialog({
   const [useMock, setUseMock] = useState(config.useMockAgent);
   const [attachMcp, setAttachMcp] = useState(config.attachMcpServer);
   const [apiKey, setApiKey] = useState(config.env["WINDSURF_API_KEY"] ?? "");
+
+  const args = argsText.trim().split(/\s+/).filter(Boolean);
+  const launch = launchOptions({ ...config, binary: binary.trim() || "devin", args, useMockAgent: useMock });
+  const modelArg = args.some((arg) => arg === "--model" || arg.startsWith("--model="));
+  const typeArg = args.some((arg) => arg === "--agent-type" || arg.startsWith("--agent-type="));
+  const models = open && session.connected && !session.isMock && !launch.cloud && binary === config.binary
+    ? modelOption(session)?.choices
+    : undefined;
 
   useEffect(() => {
     setBinary(config.binary);
@@ -103,12 +114,9 @@ export function SettingsDialog({
     }
     await onSave({
       binary: binary.trim() || "devin",
-      args: argsText
-        .split(/\s+/)
-        .map((s) => s.trim())
-        .filter(Boolean),
-      model: model.trim() || null,
-      agentType: agentType.trim() || null,
+      args,
+      model: modelArg ? null : model.trim() || null,
+      agentType: typeArg ? null : agentType.trim() || null,
       useMockAgent: useMock,
       attachMcpServer: attachMcp,
       env,
@@ -138,6 +146,12 @@ export function SettingsDialog({
       </div>
 
       <form onSubmit={handleSubmit} className="ff-scroll space-y-4 overflow-y-auto p-5 text-xs">
+        {session.connected && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-indigo-500/10 px-3 py-2 text-indigo-200">
+            <strong>Sessão atual · {modelName(session) ?? "Modelo não informado"}</strong>
+            <span>{session.isMock ? "Sem inferência" : contextWindow(session)?.label ?? "Contexto não informado"}</span>
+          </div>
+        )}
         <div className="rounded-xl border border-[var(--ff-border)] bg-[#0b0d14] p-3">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-slate-200">Status do Devin CLI</span>
@@ -205,33 +219,46 @@ export function SettingsDialog({
 
           <div>
             <label htmlFor="cfg-model" className="block font-medium text-slate-300">
-              Override <code>--model</code> (opcional)
+              Modelo solicitado <code>--model</code>
             </label>
             <input
               id="cfg-model"
-              value={model}
+              list="cfg-models"
+              value={modelArg || launch.cloud ? "" : model}
               onChange={(e) => setModel(e.target.value)}
-              disabled={useMock}
-              placeholder="ex: opus, sonnet"
+              disabled={useMock || modelArg || launch.cloud}
+              placeholder={modelArg ? "Definido nos argumentos" : "Padrão do agente"}
               className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-2 font-mono text-xs text-slate-100 disabled:opacity-45"
             />
+            <datalist id="cfg-models">
+              {models?.map((choice) => (
+                <option key={choice.value} value={choice.value}>{choice.name}</option>
+              ))}
+            </datalist>
           </div>
 
           <div>
             <label htmlFor="cfg-agent-type" className="block font-medium text-slate-300">
-              Override <code>--agent-type</code> (opcional)
+              Tipo de agente <code>--agent-type</code>
             </label>
             <input
               id="cfg-agent-type"
-              value={agentType}
+              list="cfg-agent-types"
+              value={typeArg || launch.cloud ? "" : agentType}
               onChange={(e) => setAgentType(e.target.value)}
-              disabled={useMock}
-              placeholder="padrão do Devin"
+              disabled={useMock || typeArg || launch.cloud}
+              placeholder={typeArg ? "Definido nos argumentos" : "Padrão do agente"}
               className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-2 font-mono text-xs text-slate-100 disabled:opacity-45"
             />
+            <datalist id="cfg-agent-types">
+              {launch.devin && ["review", "summarizer", "codemap", "lister"].map((type) => <option key={type} value={type} />)}
+            </datalist>
           </div>
         </div>
 
+        {launch.cloud && (
+          <p className="text-amber-200">O Devin Cloud ignora as opções locais de modelo e tipo de agente. Consulte os valores da sessão após conectar.</p>
+        )}
         <div>
           <label htmlFor="cfg-apikey" className="block font-medium text-slate-300">
             <code>WINDSURF_API_KEY</code> (opcional — usa <code>devin auth login</code> se vazio)

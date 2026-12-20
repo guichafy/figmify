@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, oneshot};
 
 pub type EventEmitter = Arc<dyn Fn(AcpUiEvent) + Send + Sync>;
 
+use super::details::{Change, SessionDetails};
 use super::files::read_scoped_file;
 pub(crate) use super::files::write_scoped_file;
 
@@ -61,6 +62,8 @@ struct State {
     child: Option<Child>,
     info: AcpSessionInfo,
     next_id: u64,
+    // Devin sends commands and activated plugins before session/new resolves.
+    early_updates: Vec<(String, Change)>,
     // A single foreground turn is valid in ACP v1. Handshakes are also sequential.
     pending: Option<oneshot::Sender<AppResult<Value>>>,
     permissions: HashMap<String, Permission>,
@@ -322,7 +325,8 @@ impl Connection {
                             "readTextFile": true,
                             "writeTextFile": true
                         },
-                        "terminal": false
+                        "terminal": false,
+                        "session": {"configOptions":{"boolean":{}}}
                     },
                     "clientInfo": {
                         "name": "figforge-studio",
@@ -392,7 +396,12 @@ impl Connection {
             .ok_or_else(|| AppError::Acp("Agent session/new response missing 'sessionId'".into()))?
             .to_string();
 
-        let info = AcpSessionInfo {
+        let mut details = SessionDetails::new(&init_res, &session_res);
+        if attach_mcp_server {
+            details.mcp_tools = crate::mcp_server::session_tool_names(mcp_live);
+        }
+        let mut info = AcpSessionInfo {
+            details: Box::new(details),
             connected: true,
             session_id: Some(session_id),
             agent_name,
@@ -409,6 +418,11 @@ impl Connection {
             return Err(AppError::Acp(
                 "ACP session closed during initialization".into(),
             ));
+        }
+        for (session, change) in state.early_updates.drain(..) {
+            if Some(&session) == info.session_id.as_ref() {
+                info.details.apply(change);
+            }
         }
         state.info = info.clone();
         (self.emit)(AcpUiEvent::Connected { info: info.clone() });
@@ -581,7 +595,34 @@ impl Connection {
         let valid_session = state.info.connected
             && params["sessionId"].as_str() == state.info.session_id.as_deref();
         let Some(id) = msg.get("id").cloned() else {
-            if method == "session/update" && valid_session {
+            if method != "session/update" {
+                return;
+            }
+            let update = &params["update"];
+            let Some(session) = params["sessionId"].as_str() else {
+                return;
+            };
+            if !state.info.connected {
+                if state.early_updates.len() < 64 {
+                    if let Some(change) = Change::parse(update) {
+                        state.early_updates.push((session.to_owned(), change));
+                    }
+                }
+            } else if valid_session {
+                if let Some(change) = Change::parse(update) {
+                    state.info.details.apply(change);
+                    (self.emit)(AcpUiEvent::SessionChanged {
+                        info: state.info.clone(),
+                    });
+                    return;
+                }
+                // Do not pass unknown metadata through the turn event channel.
+                if !matches!(
+                    update["sessionUpdate"].as_str(),
+                    Some("tool_call" | "tool_call_update" | "plan" | "agent_message_chunk")
+                ) {
+                    return;
+                }
                 if let Some(turn) = &mut state.turn {
                     turn.record(&params["update"]);
                 }
@@ -720,6 +761,11 @@ fn handle_session_update(params: &Value, emitter: &EventEmitter) {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
+    let raw = if update_type == "plan" {
+        json!({"entries": update["entries"]})
+    } else {
+        json!({})
+    };
     emitter(AcpUiEvent::SessionUpdate {
         session_id,
         update_type,
@@ -727,6 +773,6 @@ fn handle_session_update(params: &Value, emitter: &EventEmitter) {
         tool_call_id,
         tool_title,
         tool_status,
-        raw: update.clone(),
+        raw,
     });
 }

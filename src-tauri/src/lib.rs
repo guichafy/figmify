@@ -710,6 +710,24 @@ async fn acp_status(state: State<'_, ManagedAppState>) -> AppResult<AcpSessionIn
 }
 
 #[tauri::command]
+async fn acp_inventory(
+    session_id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<acp::inventory::Inventory> {
+    let session = state.acp.status().await;
+    let config = state.workspace.lock().acp_config.clone();
+    if session.session_id.as_deref() != Some(&session_id)
+        || session.is_mock
+        || !acp::inventory::supported(&config)
+    {
+        return Err(AppError::Acp(
+            "Conecte o Devin local para consultar os recursos.".into(),
+        ));
+    }
+    Ok(acp::inventory::load(&config, &session.cwd).await)
+}
+
+#[tauri::command]
 async fn acp_connect(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
@@ -832,6 +850,7 @@ async fn acp_send_prompt(
     let access = CanvasAccess(&state.canvas_write);
     let result = state.acp.send_prompt(enriched_prompt, emitter).await?;
     drop(access);
+    let applied_skills = plan.as_ref().map(|p| p.titles.clone()).unwrap_or_default();
     let mut screenshot = None;
     if result["stopReason"] == "end_turn" {
         if let Some(preview) = preview {
@@ -849,6 +868,10 @@ async fn acp_send_prompt(
     Ok(serde_json::json!({
         "stopReason": result["stopReason"],
         "activity": result["figforge"],
+        "model": session.details.model(),
+        "appliedSkills": applied_skills,
+        "inputTokens": result["usage"]["inputTokens"].as_u64(),
+        "outputTokens": result["usage"]["outputTokens"].as_u64(),
         "screenshot": screenshot,
         "warnings": warnings,
     }))
@@ -961,6 +984,7 @@ pub fn run() {
             remove_skill,
             report_visual_issue,
             acp_status,
+            acp_inventory,
             acp_connect,
             acp_disconnect,
             acp_send_prompt,

@@ -27,6 +27,7 @@ import {
   WandSparkles,
   X,
 } from "lucide-react";
+import { SessionBar, SessionPanel } from "../agent/SessionPanel";
 import { AgentPreview } from "../agent/AgentPreview";
 import { responseText, type Turn } from "../agent/turn";
 import type { AgentController } from "../agent/useAgent";
@@ -159,6 +160,16 @@ function TurnMessage({ turn, name, edit }: { turn: Turn; name: string; edit: (te
             : result.stopReason === "cancelled"
               ? "Cancelado"
               : "Interrompido · " + result.stopReason}
+          {result.model && !turn.mock && <span> · Modelo ao enviar · {result.model}</span>}
+          {(result.inputTokens != null || result.outputTokens != null) && (
+            <span className="block">
+              {result.inputTokens?.toLocaleString("pt-BR") ?? "–"} tokens de entrada ·{" "}
+              {result.outputTokens?.toLocaleString("pt-BR") ?? "–"} de saída
+            </span>
+          )}
+          {!!result.appliedSkills?.length && (
+            <span className="block">Skills no pedido · {result.appliedSkills.join(", ")}</span>
+          )}
           {result.warnings.map((w) => (
             <span key={w} className="text-amber-300">
               {w}
@@ -209,7 +220,7 @@ export function AgentPanel({
   const draft = drafts[mode];
   const setDraft = (text: string, which = mode) => setDrafts((prev) => ({ ...prev, [which]: text }));
   const [attach, setAttach] = useState(true);
-  const [tab, setTab] = useState<"chat" | "skills" | "logs">("chat");
+  const [tab, setTab] = useState<"chat" | "skills" | "logs" | "session">("chat");
   const [skills, setSkills] = useState<ProjectSkill[]>([]);
   const [skillsError, setSkillsError] = useState("");
   const [childIr, setChildIr] = useState<DesignIRDocument | null>(null);
@@ -260,7 +271,7 @@ export function AgentPanel({
     return () => {
       active = false;
     };
-  }, [last?.result, tab]);
+  }, [last?.result, tab, targetRepoPath, workspace.activeDesignSystemId]);
 
   useEffect(() => {
     if (follow.current && stream.current) stream.current.scrollTop = stream.current.scrollHeight;
@@ -350,15 +361,30 @@ export function AgentPanel({
             Skills {skills.filter((s) => s.enabled).length || ""}
           </button>
         </div>
+        <SessionBar
+          session={session}
+          config={config}
+          open={tab === "session"}
+          toggle={() => setTab(tab === "session" ? "chat" : "session")}
+        />
         {tab !== "chat" ? (
           <div className="ff-scroll flex-1 overflow-auto p-5">
             <div className="mb-3 flex items-center justify-between">
-              <h2>{tab === "skills" ? "Skills do projeto" : "Eventos ACP"}</h2>
+              <h2>{tab === "skills" ? "Skills do projeto" : tab === "session" ? "Sessão ACP" : "Eventos ACP"}</h2>
               <button onClick={() => setTab("chat")} title="Voltar à conversa">
                 <X />
               </button>
             </div>
-            {tab === "skills" ? (
+            {tab === "session" ? (
+              <SessionPanel
+                session={session}
+                config={config}
+                busy={busy}
+                connect={agent.toggleConnection}
+                settings={onOpenSettings}
+                projectSkills={skillsError ? null : skills.filter((s) => s.enabled).map((s) => s.title)}
+              />
+            ) : tab === "skills" ? (
               <>
                 <p className="mb-5 text-slate-400">
                   {ds?.name} · {targetRepoPath?.split("/").pop()}
