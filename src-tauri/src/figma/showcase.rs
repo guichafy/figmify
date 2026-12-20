@@ -19,22 +19,11 @@
 //!      - `Canvas Livre / Testes Visuais` (Free drag/smart-guides, Blend Modes `MULTIPLY`/`SCREEN`/`OVERLAY`, Rotated cards, Angular/Radial/Linear gradients, Binary Vector Gallery!)
 
 use crate::error::AppResult;
+use crate::figma::compat::generate_laranja_avatar_png;
 use crate::figma::sample::package_fig_zip_rich;
 use crate::figma::vectors::{encode_commands_blob_from_svg_commands, PathCmd};
 use base64::Engine;
 use serde_json::{json, Value};
-
-const EMBEDDED_AVATAR_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#EC7000"/>
-      <stop offset="100%" stop-color="#7C2D12"/>
-    </linearGradient>
-  </defs>
-  <rect width="80" height="80" rx="40" fill="url(#bg)"/>
-  <circle cx="40" cy="31" r="14" fill="#FFF7ED"/>
-  <path d="M16 70 C18 52 62 52 64 70 Z" fill="#FED7AA"/>
-</svg>"##;
 
 fn c(r: f64, g: f64, b: f64, a: f64) -> Value {
     json!({ "r": r, "g": g, "b": b, "a": a })
@@ -579,11 +568,13 @@ pub fn generate_showcase_ds_fig() -> AppResult<Vec<u8>> {
         "fillPaints": [angular_grad(&[("#EC7000", 1.0, 0.0), ("#F59E0B", 1.0, 0.35), ("#22C55E", 1.0, 0.7), ("#EC7000", 1.0, 1.0)])]
     }));
 
+    let (avatar_png, avatar_hex, _) = generate_laranja_avatar_png();
+    let avatar_asset_path = format!("images/{}", avatar_hex);
     package_fig_zip_rich(
         "LaranjaPayDS.fig",
         Value::Array(nodes),
         blobs,
-        &[("images/laranja_avatar.svg", EMBEDDED_AVATAR_SVG)],
+        &[(avatar_asset_path.as_str(), avatar_png.as_slice())],
     )
 }
 
@@ -592,12 +583,13 @@ pub fn generate_showcase_ds_fig() -> AppResult<Vec<u8>> {
 /// icons, linear/radial/angular gradients, embedded images, rotation, blend modes, shadows, and audit drift.
 pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
     let blobs = build_icon_blobs();
+    let (avatar_png, avatar_hex, avatar_b64) = generate_laranja_avatar_png();
     let mut nodes: Vec<Value> = vec![
-        json!({ "guid": { "sessionID": 20, "localID": 0 }, "type": "DOCUMENT", "name": "LaranjaPay SuperApp", "visible": true }),
+        json!({ "guid": { "sessionID": 0, "localID": 0 }, "type": "DOCUMENT", "name": "LaranjaPay SuperApp", "visible": true }),
         // 3 Pages
-        json!({ "guid": { "sessionID": 20, "localID": 1 }, "parentIndex": { "guid": { "sessionID": 20, "localID": 0 }, "position": "!000" }, "type": "CANVAS", "name": "Mobile App (390×844)", "visible": true }),
-        json!({ "guid": { "sessionID": 20, "localID": 2 }, "parentIndex": { "guid": { "sessionID": 20, "localID": 0 }, "position": "!001" }, "type": "CANVAS", "name": "Desktop Dashboard (1280×820)", "visible": true }),
-        json!({ "guid": { "sessionID": 20, "localID": 3 }, "parentIndex": { "guid": { "sessionID": 20, "localID": 0 }, "position": "!002" }, "type": "CANVAS", "name": "Freeform Playground (Livre)", "visible": true }),
+        json!({ "guid": { "sessionID": 20, "localID": 1 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!000" }, "type": "CANVAS", "name": "Mobile App (390×844)", "visible": true }),
+        json!({ "guid": { "sessionID": 20, "localID": 2 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!001" }, "type": "CANVAS", "name": "Desktop Dashboard (1280×820)", "visible": true }),
+        json!({ "guid": { "sessionID": 20, "localID": 3 }, "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!002" }, "type": "CANVAS", "name": "Freeform Playground (Livre)", "visible": true }),
 
         // =====================================================================
         // SCREEN 1 (Page 1): Mobile Home / Conta Digital (390×844)
@@ -650,7 +642,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "cornerRadius": 999.0,
             "fillPaints": [{
                 "type": "IMAGE", "visible": true, "opacity": 1.0,
-                "image": { "hash": "laranja_avatar.svg" },
+                "image": { "hash": avatar_b64, "name": "laranja_avatar" },
                 "imageScaleMode": "FILL"
             }]
         }),
@@ -1609,11 +1601,12 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
         "fontSize": 14.0, "lineHeight": { "value": 20.0 }, "textAlignHorizontal": "CENTER"
     }));
 
+    let avatar_asset_path = format!("images/{}", avatar_hex);
     package_fig_zip_rich(
         "LaranjaPayApp.fig",
         Value::Array(nodes),
         blobs,
-        &[("images/laranja_avatar.svg", EMBEDDED_AVATAR_SVG)],
+        &[(avatar_asset_path.as_str(), avatar_png.as_slice())],
     )
 }
 
@@ -1625,6 +1618,7 @@ mod tests {
 
     #[test]
     fn test_showcase_laranjapay_full_features_decode() {
+        let (_, expected_avatar_hex, _) = generate_laranja_avatar_png();
         let ds_bytes = generate_showcase_ds_fig().unwrap();
         let app_bytes = generate_showcase_app_fig().unwrap();
 
@@ -1648,7 +1642,12 @@ mod tests {
         assert_eq!(ds_doc.variables.len(), 12);
         assert_eq!(ds_doc.variable_collections.len(), 1);
         assert_eq!(ds_doc.variable_collections[0].modes.len(), 3);
-        assert!(app_doc.images.contains_key("laranja_avatar.svg"));
+        assert!(app_doc.images.contains_key(&expected_avatar_hex));
+        let avatar_node = &app_doc.pages[0].children[0].children[0].children[0].children[0];
+        assert_eq!(
+            avatar_node.fills[0].image_hash.as_deref(),
+            Some(expected_avatar_hex.as_str())
+        );
 
         let mut docs = vec![ds_doc, app_doc];
         resolve_cross_file_references(&mut docs);

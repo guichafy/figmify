@@ -9,6 +9,10 @@
 //!   `<!--(figma)...-->`) for copy/paste interoperability with Figma and FigForge.
 
 use crate::error::{AppError, AppResult};
+use crate::figma::compat::{
+    build_figma_meta_json, generate_fallback_thumbnail_png, hex_to_bytes,
+    normalize_node_changes_for_real_figma, postscript_for_font,
+};
 use crate::figma::kiwi::{encode_binary_schema, encode_message, KiwiSchema};
 use crate::figma::parser::{find_node, FigNode, Paint, ParsedFigDocument, RawFigArchive};
 use crate::figma::sample::build_figma_compatible_schema;
@@ -59,9 +63,23 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
     deleted_ids: &HashSet<String>,
     thumbnail_png_bytes: Option<&[u8]>,
 ) -> AppResult<Vec<u8>> {
+    // Determine the actual DOCUMENT root GUID (real Figma always uses 0:0; legacy archives may differ)
+    let doc_root_id = archive
+        .and_then(|raw| {
+            raw.raw_message
+                .get("nodeChanges")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|nc| nc.get("type").and_then(|t| t.as_str()) == Some("DOCUMENT"))
+                        .and_then(|nc| nc.get("guid"))
+                        .and_then(guid_value_to_string)
+                })
+        })
+        .unwrap_or_else(|| "0:0".to_string());
+
     // Flatten current document scene tree into GUID -> (FigNode, parent_guid, fractional_pos)
     let mut flat_nodes: Vec<(&FigNode, Option<String>, String)> = Vec::new();
-    let doc_root_id = "0:0".to_string();
     for (p_idx, page) in doc.pages.iter().enumerate() {
         let pos = fractional_position(p_idx);
         flatten_node_tree(page, Some(doc_root_id.clone()), pos, &mut flat_nodes);
@@ -72,7 +90,9 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
         .map(|(n, parent, pos)| (n.id.as_str(), (*n, parent.as_deref(), pos.as_str())))
         .collect();
 
-    let (schema, root_name, magic, version, message_val, extra_files) = if let Some(raw) = archive {
+    let (schema, root_name, magic, version, use_zstd, message_val, extra_files) = if let Some(raw) =
+        archive
+    {
         let mut msg = raw.raw_message.clone();
         let orig_changes = msg
             .get("nodeChanges")
@@ -80,20 +100,48 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
             .cloned()
             .unwrap_or_default();
 
+        // Collect all local SYMBOL GUIDs so newly inserted cross-file INSTANCEs are serialized safely
+        let local_symbols: HashSet<String> = orig_changes
+            .iter()
+            .filter(|nc| nc.get("type").and_then(|t| t.as_str()) == Some("SYMBOL"))
+            .filter_map(|nc| nc.get("guid").and_then(guid_value_to_string))
+            .collect();
+
+        // Expand deleted_ids to include descendants of any deleted node
+        let mut expanded_deleted = deleted_ids.clone();
+        if !expanded_deleted.is_empty() {
+            loop {
+                let before = expanded_deleted.len();
+                for nc in &orig_changes {
+                    let gid = nc.get("guid").and_then(guid_value_to_string);
+                    let pid = nc
+                        .get("parentIndex")
+                        .and_then(|pi| pi.get("guid"))
+                        .and_then(guid_value_to_string);
+                    if let (Some(g), Some(p)) = (gid, pid) {
+                        if expanded_deleted.contains(&p) {
+                            expanded_deleted.insert(g);
+                        }
+                    }
+                }
+                if expanded_deleted.len() == before {
+                    break;
+                }
+            }
+        }
+
         let mut seen_guids: HashSet<String> = HashSet::new();
         let mut out_changes: Vec<Value> = Vec::with_capacity(orig_changes.len() + 16);
 
         for mut nc in orig_changes {
             let guid_str = nc.get("guid").and_then(guid_value_to_string);
             if let Some(ref gid) = guid_str {
-                if deleted_ids.contains(gid) {
+                if expanded_deleted.contains(gid) {
                     continue;
                 }
                 seen_guids.insert(gid.clone());
 
                 if let Some((fig_node, parent_opt, pos)) = flat_map.get(gid.as_str()) {
-                    // Always keep parentIndex/position in sync with current scene hierarchy,
-                    // and patch visual/layout properties when the node was mutated (or layout shifted).
                     if let Some(parent_id) = parent_opt {
                         if let Some(obj) = nc.as_object_mut() {
                             obj.insert(
@@ -105,19 +153,13 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                             );
                         }
                     }
-                    // Patch geometry + properties if mutated OR if Auto Layout updated bounds
-                    let should_patch_full = mutated_ids.contains(gid) || has_geometry_changed(&nc, fig_node);
+                    let should_patch_full =
+                        mutated_ids.contains(gid) || has_geometry_changed(&nc, fig_node);
                     if should_patch_full {
                         patch_node_change(&mut nc, fig_node, &raw.schema);
                     }
-                } else {
-                    // Preserve DOCUMENT (0:0), VARIABLE, VARIABLE_SET, and any hidden metadata nodes;
-                    // drop scene nodes that were removed from `doc.pages`.
-                    let ntype = nc.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                    if !matches!(ntype, "DOCUMENT" | "VARIABLE" | "VARIABLE_SET" | "") {
-                        continue;
-                    }
                 }
+                // Preserve untouched nodes (DOCUMENT, Internal Only Canvas, SYMBOLs, STYLEs, VARIABLEs, etc.)!
             }
             out_changes.push(nc);
         }
@@ -130,11 +172,28 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                     parent_opt.as_deref(),
                     pos,
                     &raw.schema,
+                    &local_symbols,
                 ));
             }
         }
 
         if let Some(obj) = msg.as_object_mut() {
+            if schema_message_has_field(&raw.schema, &raw.root_name, "type")
+                && !obj.contains_key("type")
+                && schema_enum_supports(&raw.schema, "MessageType", "NODE_CHANGES")
+            {
+                obj.insert("type".into(), Value::String("NODE_CHANGES".into()));
+            }
+            if schema_message_has_field(&raw.schema, &raw.root_name, "sessionID")
+                && !obj.contains_key("sessionID")
+            {
+                obj.insert("sessionID".into(), json!(0));
+            }
+            if schema_message_has_field(&raw.schema, &raw.root_name, "ackID")
+                && !obj.contains_key("ackID")
+            {
+                obj.insert("ackID".into(), json!(0));
+            }
             obj.insert("nodeChanges".into(), Value::Array(out_changes));
         }
 
@@ -143,18 +202,27 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
             raw.root_name.clone(),
             raw.magic.clone(),
             raw.figma_version,
+            raw.chunk1_is_zstd,
             msg,
             raw.extra_zip_files.clone(),
         )
     } else {
-        // Brand-new document created inside FigForge
+        // Brand-new document created inside FigForge — emit 100% real-Figma-compliant Kiwi binary!
         let schema = build_figma_compatible_schema();
+        let local_symbols: HashSet<String> = flat_nodes
+            .iter()
+            .filter(|(n, _, _)| n.node_type == "SYMBOL")
+            .map(|(n, _, _)| n.id.clone())
+            .collect();
         let mut out_changes: Vec<Value> = Vec::with_capacity(flat_nodes.len() + 1);
         out_changes.push(json!({
             "guid": { "sessionID": 0, "localID": 0 },
+            "phase": "CREATED",
             "type": "DOCUMENT",
             "name": doc.name.trim_end_matches(".fig"),
-            "visible": true
+            "visible": true,
+            "opacity": 1.0,
+            "transform": { "m00": 1.0, "m01": 0.0, "m02": 0.0, "m10": 0.0, "m11": 1.0, "m12": 0.0 }
         }));
         for (fig_node, parent_opt, pos) in &flat_nodes {
             out_changes.push(fig_node_to_new_node_change(
@@ -162,8 +230,10 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                 parent_opt.as_deref(),
                 pos,
                 &schema,
+                &local_symbols,
             ));
         }
+        let normalized = normalize_node_changes_for_real_figma(&out_changes);
         (
             schema,
             "Message".to_string(),
@@ -172,13 +242,27 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
             } else {
                 "fig-kiwi".to_string()
             },
-            doc.figma_version.max(20),
-            json!({ "nodeChanges": out_changes }),
+            20,
+            true,
+            json!({
+                "type": "NODE_CHANGES",
+                "sessionID": 0,
+                "ackID": 0,
+                "nodeChanges": normalized,
+                "blobs": []
+            }),
             vec![],
         )
     };
 
-    let canvas_fig = encode_kiwi_canvas_payload(&schema, &root_name, &magic, version, &message_val)?;
+    let canvas_fig = encode_kiwi_canvas_payload(
+        &schema,
+        &root_name,
+        &magic,
+        version,
+        use_zstd,
+        &message_val,
+    )?;
     package_zip_archive(&doc.name, &canvas_fig, &extra_files, thumbnail_png_bytes)
 }
 
@@ -291,17 +375,34 @@ pub fn export_nodes_to_figma_clipboard(
     maybe_set_phase(&mut canvas_nc, &schema);
     node_changes.push(canvas_nc);
 
+    let empty_symbols = HashSet::new();
     for (fig_node, parent_opt, pos) in &flat {
         node_changes.push(fig_node_to_new_node_change(
             fig_node,
             parent_opt.as_deref(),
             pos,
             &schema,
+            &empty_symbols,
         ));
     }
 
-    let message = json!({ "nodeChanges": node_changes });
-    let kiwi_bytes = encode_kiwi_canvas_payload(&schema, &root_name, &magic, version, &message)?;
+    let normalized = normalize_node_changes_for_real_figma(&node_changes);
+    let mut message = json!({ "nodeChanges": normalized });
+    if let Some(obj) = message.as_object_mut() {
+        if schema_message_has_field(&schema, &root_name, "type")
+            && schema_enum_supports(&schema, "MessageType", "NODE_CHANGES")
+        {
+            obj.insert("type".into(), Value::String("NODE_CHANGES".into()));
+        }
+        if schema_message_has_field(&schema, &root_name, "sessionID") {
+            obj.insert("sessionID".into(), json!(0));
+        }
+        if schema_message_has_field(&schema, &root_name, "ackID") {
+            obj.insert("ackID".into(), json!(0));
+        }
+    }
+    let kiwi_bytes =
+        encode_kiwi_canvas_payload(&schema, &root_name, &magic, version, false, &message)?;
 
     let paste_id = chrono::Utc::now().timestamp_millis() as u64 % 1_000_000_000;
     let meta_json = json!({
@@ -333,6 +434,7 @@ fn encode_kiwi_canvas_payload(
     root_name: &str,
     magic: &str,
     version: u32,
+    use_zstd_for_data: bool,
     message: &Value,
 ) -> AppResult<Vec<u8>> {
     let bin_schema = encode_binary_schema(schema);
@@ -342,9 +444,13 @@ fn encode_kiwi_canvas_payload(
     schema_deflate.write_all(&bin_schema)?;
     let chunk0 = schema_deflate.finish()?;
 
-    let mut msg_deflate = DeflateEncoder::new(Vec::new(), Compression::default());
-    msg_deflate.write_all(&bin_msg)?;
-    let chunk1 = msg_deflate.finish()?;
+    let chunk1 = if use_zstd_for_data {
+        zstd::stream::encode_all(Cursor::new(&bin_msg), 3)?
+    } else {
+        let mut msg_deflate = DeflateEncoder::new(Vec::new(), Compression::default());
+        msg_deflate.write_all(&bin_msg)?;
+        msg_deflate.finish()?
+    };
 
     let mut out = Vec::with_capacity(20 + chunk0.len() + chunk1.len());
     let magic_bytes = if magic.len() == 8 {
@@ -359,6 +465,20 @@ fn encode_kiwi_canvas_payload(
     out.extend_from_slice(&(chunk1.len() as u32).to_le_bytes());
     out.extend_from_slice(&chunk1);
     Ok(out)
+}
+
+fn has_valid_figma_meta(raw: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(raw)
+        .ok()
+        .and_then(|v| {
+            let cm = v.get("client_meta")?;
+            if cm.get("background_color").is_some() && cm.get("render_coordinates").is_some() {
+                Some(true)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
 }
 
 fn package_zip_archive(
@@ -376,13 +496,21 @@ fn package_zip_archive(
         zip.write_all(canvas_fig)?;
 
         let mut wrote_meta = false;
+        let mut wrote_thumb = false;
         let has_fresh_thumb = thumbnail_png_bytes.is_some();
         for (name, data) in extra_files {
             if name == "canvas.fig" || (has_fresh_thumb && name == "thumbnail.png") {
                 continue;
             }
             if name == "meta.json" {
-                wrote_meta = true;
+                if has_valid_figma_meta(data) {
+                    wrote_meta = true;
+                } else {
+                    continue; // Replace legacy incomplete meta.json with authentic Figma meta.json
+                }
+            }
+            if name == "thumbnail.png" {
+                wrote_thumb = true;
             }
             zip.start_file(name, opts)?;
             zip.write_all(data)?;
@@ -391,20 +519,16 @@ fn package_zip_archive(
         if let Some(thumb) = thumbnail_png_bytes {
             zip.start_file("thumbnail.png", opts)?;
             zip.write_all(thumb)?;
+            wrote_thumb = true;
+        }
+        if !wrote_thumb {
+            zip.start_file("thumbnail.png", opts)?;
+            zip.write_all(&generate_fallback_thumbnail_png())?;
         }
 
         if !wrote_meta {
             zip.start_file("meta.json", opts)?;
-            let meta = json!({
-                "client_meta": {
-                    "background_color": { "r": 0.08, "g": 0.09, "b": 0.12, "a": 1.0 },
-                    "thumbnail_size": { "width": 400, "height": 240 }
-                },
-                "file_name": doc_name.trim_end_matches(".fig"),
-                "exported_at": chrono::Utc::now().to_rfc3339(),
-                "generator": "FigForge Studio"
-            });
-            zip.write_all(meta.to_string().as_bytes())?;
+            zip.write_all(&build_figma_meta_json(doc_name))?;
         }
         zip.finish()?;
     }
@@ -522,6 +646,13 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
 
     obj.insert("cornerRadius".into(), json!(node.corner_radius));
     obj.insert("strokeWeight".into(), json!(node.stroke_weight));
+    if node.stroke_weight > 0.0
+        && schema_message_has_field(schema, "NodeChange", "strokeAlign")
+        && schema_enum_supports(schema, "StrokeAlign", "INSIDE")
+        && !obj.contains_key("strokeAlign")
+    {
+        obj.insert("strokeAlign".into(), Value::String("INSIDE".into()));
+    }
 
     // Only replace fillPaints/strokePaints when we have solid paints or user cleared them
     let fills_val = paints_to_kiwi(&node.fills, schema);
@@ -547,11 +678,26 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         if schema_enum_supports(schema, "StackAlign", &al.counter_align) {
             obj.insert("stackCounterAlignItems".into(), Value::String(al.counter_align.clone()));
         }
-        if schema_enum_supports(schema, "StackSizing", &al.primary_sizing) {
-            obj.insert("stackPrimarySizing".into(), Value::String(al.primary_sizing.clone()));
+        let map_sizing = |sz: &str| -> Option<String> {
+            if schema_enum_supports(schema, "StackSize", sz)
+                || schema_enum_supports(schema, "StackSizing", sz)
+            {
+                Some(sz.to_string())
+            } else if matches!(sz, "AUTO" | "HUG" | "FILL")
+                && schema_enum_supports(schema, "StackSize", "RESIZE_TO_FIT")
+            {
+                Some("RESIZE_TO_FIT".to_string())
+            } else if schema_enum_supports(schema, "StackSize", "FIXED") {
+                Some("FIXED".to_string())
+            } else {
+                None
+            }
+        };
+        if let Some(ps) = map_sizing(&al.primary_sizing) {
+            obj.insert("stackPrimarySizing".into(), Value::String(ps));
         }
-        if schema_enum_supports(schema, "StackSizing", &al.counter_sizing) {
-            obj.insert("stackCounterSizing".into(), Value::String(al.counter_sizing.clone()));
+        if let Some(cs) = map_sizing(&al.counter_sizing) {
+            obj.insert("stackCounterSizing".into(), Value::String(cs));
         }
     } else if schema_enum_supports(schema, "StackMode", "NONE") {
         obj.insert("stackMode".into(), Value::String("NONE".into()));
@@ -567,7 +713,11 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         obj.insert("textData".into(), Value::Object(td));
         obj.insert(
             "fontName".into(),
-            json!({ "family": ts.font_family, "style": ts.font_style }),
+            json!({
+                "family": ts.font_family,
+                "style": ts.font_style,
+                "postscript": postscript_for_font(&ts.font_family, &ts.font_style)
+            }),
         );
         obj.insert("fontSize".into(), json!(ts.font_size));
         if let Some(lh) = ts.line_height {
@@ -577,12 +727,25 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
                 .cloned()
                 .unwrap_or_default();
             lh_obj.insert("value".into(), json!(lh));
+            lh_obj
+                .entry("units")
+                .or_insert_with(|| Value::String("PIXELS".into()));
             obj.insert("lineHeight".into(), Value::Object(lh_obj));
         }
         if schema_enum_supports(schema, "TextAlign", &ts.text_align)
             || schema_enum_supports(schema, "TextAlignHorizontal", &ts.text_align)
         {
             obj.insert("textAlignHorizontal".into(), Value::String(ts.text_align.clone()));
+        }
+        if schema_enum_supports(schema, "TextAlignVertical", "TOP")
+            && !obj.contains_key("textAlignVertical")
+        {
+            obj.insert("textAlignVertical".into(), Value::String("TOP".into()));
+        }
+        if schema_enum_supports(schema, "TextAutoResize", "NONE")
+            && !obj.contains_key("textAutoResize")
+        {
+            obj.insert("textAutoResize".into(), Value::String("NONE".into()));
         }
     }
 }
@@ -592,9 +755,24 @@ fn fig_node_to_new_node_change(
     parent_id: Option<&str>,
     pos: &str,
     schema: &KiwiSchema,
+    local_symbols: &HashSet<String>,
 ) -> Value {
+    // Real Figma rejects standalone INSTANCE nodes whose symbolID is external/missing or that
+    // own direct non-override child NodeChanges. Emit them as valid FRAMEs on the wire while
+    // preserving FigForge instance metadata (`figforgeRole`, `figforgeSymbolId`, `componentKey`).
+    let is_external_or_nested_instance = node.node_type == "INSTANCE"
+        && (!node.children.is_empty()
+            || node
+                .instance_ref
+                .as_ref()
+                .and_then(|ir| ir.symbol_id.as_deref())
+                .map(|sid| !local_symbols.contains(sid))
+                .unwrap_or(true));
+
     // Map node_type safely to an enum variant supported by the target schema
-    let safe_type = if schema_enum_supports(schema, "NodeType", &node.node_type) {
+    let safe_type = if is_external_or_nested_instance {
+        "FRAME"
+    } else if schema_enum_supports(schema, "NodeType", &node.node_type) {
         node.node_type.as_str()
     } else if node.node_type == "LINE" && schema_enum_supports(schema, "NodeType", "RECTANGLE") {
         "RECTANGLE"
@@ -639,14 +817,29 @@ fn fig_node_to_new_node_change(
             obj.insert("isStateGroup".into(), Value::Bool(true));
         }
     }
-    if let Some(ref iref) = node.instance_ref {
+    if is_external_or_nested_instance {
+        if let Some(obj) = nc.as_object_mut() {
+            if schema_message_has_field(schema, "NodeChange", "figforgeRole") {
+                obj.insert("figforgeRole".into(), Value::String("INSTANCE".into()));
+            }
+            if let Some(ref iref) = node.instance_ref {
+                if let Some(ref sid) = iref.symbol_id {
+                    if schema_message_has_field(schema, "NodeChange", "figforgeSymbolId") {
+                        obj.insert("figforgeSymbolId".into(), Value::String(sid.clone()));
+                    }
+                }
+                if !obj.contains_key("componentKey") {
+                    if let Some(ref ckey) = iref.component_key {
+                        obj.insert("componentKey".into(), Value::String(ckey.clone()));
+                    }
+                }
+            }
+        }
+    } else if let Some(ref iref) = node.instance_ref {
         if let Some(obj) = nc.as_object_mut() {
             let mut sd = Map::new();
             if let Some(ref sid) = iref.symbol_id {
                 sd.insert("symbolID".into(), parse_guid_to_value(sid));
-            }
-            if let Some(ref ckey) = iref.component_key {
-                sd.insert("componentKey".into(), Value::String(ckey.clone()));
             }
             if !sd.is_empty() {
                 obj.insert("symbolData".into(), Value::Object(sd));
@@ -671,6 +864,11 @@ fn paints_to_kiwi(paints: &[Paint], schema: &KiwiSchema) -> Value {
             obj.insert("type".into(), Value::String(ptype.into()));
             obj.insert("visible".into(), Value::Bool(p.visible));
             obj.insert("opacity".into(), json!(p.opacity));
+            if schema_message_has_field(schema, "Paint", "blendMode")
+                && schema_enum_supports(schema, "BlendMode", "NORMAL")
+            {
+                obj.insert("blendMode".into(), Value::String("NORMAL".into()));
+            }
             if let Some(ref c) = p.color {
                 obj.insert("color".into(), json!({ "r": c.r, "g": c.g, "b": c.b, "a": c.a }));
             }
@@ -686,6 +884,38 @@ fn paints_to_kiwi(paints: &[Paint], schema: &KiwiSchema) -> Value {
                     })
                     .collect();
                 obj.insert("stops".into(), Value::Array(stops));
+            }
+            if let Some(tf) = p.gradient_transform {
+                if schema_message_has_field(schema, "Paint", "transform") {
+                    obj.insert(
+                        "transform".into(),
+                        json!({
+                            "m00": tf[0], "m01": tf[1], "m02": tf[2],
+                            "m10": tf[3], "m11": tf[4], "m12": tf[5]
+                        }),
+                    );
+                }
+            }
+            if let Some(ref ih) = p.image_hash {
+                if schema_message_has_field(schema, "Paint", "image") {
+                    let hash_val = if let Some(raw) = hex_to_bytes(ih) {
+                        base64::engine::general_purpose::STANDARD.encode(raw)
+                    } else {
+                        ih.clone()
+                    };
+                    obj.insert("image".into(), json!({ "hash": hash_val, "name": "" }));
+                }
+            }
+            if let Some(ref sm) = p.image_scale_mode {
+                if schema_message_has_field(schema, "Paint", "imageScaleMode")
+                    && (schema_enum_supports(schema, "ImageScaleMode", sm)
+                        || !schema
+                            .definitions
+                            .iter()
+                            .any(|d| d.name == "ImageScaleMode"))
+                {
+                    obj.insert("imageScaleMode".into(), Value::String(sm.clone()));
+                }
             }
             if let Some(ref bv) = p.bound_variable {
                 if schema_message_has_field(schema, "Paint", "boundVariable") {
@@ -780,5 +1010,187 @@ mod tests {
         let pasted_doc = parse_figma_clipboard(&clip.html, Some("Pasted".into())).unwrap();
         assert_eq!(pasted_doc.pages[0].children.len(), 1);
         assert_eq!(pasted_doc.pages[0].children[0].name, "Button/LaranjaPrimary");
+    }
+
+    #[test]
+    fn test_saved_fig_satisfies_real_figma_binary_spec() {
+        use crate::editor::create_blank_document;
+        use crate::figma::kiwi::DefKind;
+        use crate::figma::showcase::{generate_showcase_app_fig, generate_showcase_ds_fig};
+        use std::io::Read;
+
+        // Test 1: Showcase LaranjaPayApp.fig edited + inserted DS Button + saved
+        let orig_app = generate_showcase_app_fig().unwrap();
+        let (mut app_doc, app_archive) = parse_fig_bytes_with_archive(
+            &orig_app,
+            None,
+            "LaranjaPayApp.fig".into(),
+            DocumentRole::Screen,
+        )
+        .unwrap();
+        let home_id = app_doc.pages[0].children[0].id.clone();
+        let outcome = apply_ops_to_document(
+            &mut app_doc,
+            &[EditorOp::InsertDsComponent {
+                parent_id: home_id.clone(),
+                component_name: "LaranjaButton".into(),
+                figma_name: "LaranjaButton/Extra".into(),
+                component_key: Some("bl:btn:primary-md".into()),
+                x: 20.0,
+                y: 20.0,
+                width: Some(180.0),
+                height: Some(44.0),
+                primary_hex: Some("#EC7000".into()),
+                label_text: Some("Botão Novo".into()),
+                token_name: Some("color/brand/primary".into()),
+            }],
+        )
+        .unwrap();
+        let mutated: HashSet<String> = outcome.mutated_node_ids.into_iter().collect();
+        let deleted: HashSet<String> = outcome.deleted_node_ids.into_iter().collect();
+        let saved_app =
+            serialize_document_to_fig_bytes(&app_doc, Some(&app_archive), &mutated, &deleted)
+                .unwrap();
+
+        // Test 2: Brand-new document created from scratch
+        let blank_doc = create_blank_document("FreshDesign.fig".into(), DocumentRole::Screen, Some("mobile"));
+        let saved_blank =
+            serialize_document_to_fig_bytes(&blank_doc, None, &HashSet::new(), &HashSet::new())
+                .unwrap();
+
+        // Test 3: Design System LaranjaPayDS.fig (with Variables & Component Sets)
+        let saved_ds = generate_showcase_ds_fig().unwrap();
+
+        for (label, bytes) in [
+            ("LaranjaPayApp.fig", &saved_app),
+            ("FreshDesign.fig", &saved_blank),
+            ("LaranjaPayDS.fig", &saved_ds),
+        ] {
+            // 1. Inspect raw ZIP structure
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes.as_slice())).unwrap();
+            let mut has_canvas = false;
+            let mut has_meta = false;
+            let mut has_thumb = false;
+            for i in 0..zip.len() {
+                let mut f = zip.by_index(i).unwrap();
+                let name = f.name().to_string();
+                let mut buf = Vec::new();
+                f.read_to_end(&mut buf).unwrap();
+                if name == "canvas.fig" {
+                    has_canvas = true;
+                    assert_eq!(&buf[0..8], b"fig-kiwi", "{}: bad magic", label);
+                    let ver = u32::from_le_bytes(buf[8..12].try_into().unwrap());
+                    assert_eq!(ver, 20, "{}: expected version 20", label);
+                    // Chunk 1 must be valid Zstandard
+                    let c0_len = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
+                    let c1_off = 16 + c0_len + 4;
+                    assert_eq!(
+                        &buf[c1_off..c1_off + 4],
+                        &[0x28, 0xB5, 0x2F, 0xFD],
+                        "{}: Chunk 1 must be zstd",
+                        label
+                    );
+                } else if name == "meta.json" {
+                    has_meta = true;
+                    let m: Value = serde_json::from_slice(&buf).unwrap();
+                    assert!(m["client_meta"]["background_color"].is_object(), "{}", label);
+                    assert!(m["client_meta"]["thumbnail_size"].is_object(), "{}", label);
+                    assert!(m["client_meta"]["render_coordinates"].is_object(), "{}", label);
+                    assert!(m["developer_related_links"].is_array(), "{}", label);
+                } else if name == "thumbnail.png" {
+                    has_thumb = true;
+                    assert_eq!(&buf[0..8], &[137, 80, 78, 71, 13, 10, 26, 10], "{}", label);
+                } else if name.starts_with("images/") {
+                    assert!(!name.ends_with(".svg"), "{}: SVG not allowed in images/", label);
+                    let hash_part = name.trim_start_matches("images/");
+                    assert_eq!(hash_part.len(), 40, "{}: image hash must be 40-char sha1", label);
+                    assert_eq!(&buf[0..8], &[137, 80, 78, 71, 13, 10, 26, 10], "{}", label);
+                }
+            }
+            assert!(has_canvas && has_meta && has_thumb, "{}: missing required ZIP entry", label);
+
+            // 2. Inspect decoded Kiwi Schema & Message invariants
+            let (reparsed, arch) = parse_fig_bytes_with_archive(
+                bytes,
+                None,
+                label.into(),
+                DocumentRole::Screen,
+            )
+            .unwrap();
+
+            // Verify critical real-Figma Struct layouts
+            let font_def = arch.schema.definitions.iter().find(|d| d.name == "FontName").unwrap();
+            assert_eq!(font_def.kind, DefKind::Struct);
+            assert_eq!(font_def.fields.len(), 3); // family, style, postscript
+
+            let num_def = arch.schema.definitions.iter().find(|d| d.name == "Number").unwrap();
+            assert_eq!(num_def.kind, DefKind::Struct);
+            assert_eq!(num_def.fields.len(), 2); // value, units
+
+            let cs_def = arch.schema.definitions.iter().find(|d| d.name == "ColorStop").unwrap();
+            assert_eq!(cs_def.kind, DefKind::Struct);
+
+            let img_def = arch.schema.definitions.iter().find(|d| d.name == "Image").unwrap();
+            assert_eq!(img_def.fields[0].type_id, -2); // byte[]
+            assert!(img_def.fields[0].is_array);
+
+            // Verify root Message fields
+            assert_eq!(arch.raw_message["type"], "NODE_CHANGES", "{}", label);
+            assert_eq!(arch.raw_message["sessionID"], 0, "{}", label);
+
+            // Verify EVERY NodeChange has phase == CREATED, DOCUMENT is at 0:0,
+            // and ZERO dangling INSTANCE nodes exist on the wire
+            let ncs = arch.raw_message["nodeChanges"].as_array().unwrap();
+            let doc_node = ncs.iter().find(|n| n["type"] == "DOCUMENT").unwrap();
+            assert_eq!(doc_node["guid"]["sessionID"], 0, "{}", label);
+            assert_eq!(doc_node["guid"]["localID"], 0, "{}", label);
+
+            let local_syms: HashSet<String> = ncs
+                .iter()
+                .filter(|n| n["type"] == "SYMBOL")
+                .filter_map(|n| guid_value_to_string(&n["guid"]))
+                .collect();
+
+            for nc in ncs {
+                assert_eq!(nc["phase"], "CREATED", "{}: node missing phase=CREATED", label);
+                if nc["type"] == "CANVAS" {
+                    assert_eq!(nc["parentIndex"]["guid"]["sessionID"], 0, "{}", label);
+                    assert_eq!(nc["parentIndex"]["guid"]["localID"], 0, "{}", label);
+                }
+                if nc["type"] == "INSTANCE" {
+                    let sid = guid_value_to_string(&nc["symbolData"]["symbolID"]).unwrap();
+                    assert!(local_syms.contains(&sid), "{}: dangling INSTANCE symbolID {}", label, sid);
+                }
+                if nc["type"] == "VARIABLE" || nc["type"] == "VARIABLE_SET" {
+                    // Must live inside Internal Only Canvas, NEVER directly under DOCUMENT (0:0)
+                    let pid = guid_value_to_string(&nc["parentIndex"]["guid"]).unwrap();
+                    assert_ne!(pid, "0:0", "{}: VARIABLE directly under 0:0", label);
+                }
+            }
+
+            // Confirm FigForge still sees clean visible pages (Internal Only Canvas filtered out!)
+            assert!(!reparsed.pages.is_empty());
+            assert!(reparsed.pages.iter().all(|p| p.name != "Internal Only Canvas"));
+        }
+
+        // Confirm FigForge restored the newly inserted DS button as a real INSTANCE on reload!
+        let (reloaded_app, _) = parse_fig_bytes_with_archive(
+            &saved_app,
+            None,
+            "LaranjaPayApp.fig".into(),
+            DocumentRole::Screen,
+        )
+        .unwrap();
+        assert_eq!(reloaded_app.pages.len(), 3);
+        let extra_btn = reloaded_app.pages[0].children[0]
+            .children
+            .iter()
+            .find(|c| c.name == "LaranjaButton/Extra")
+            .unwrap();
+        assert_eq!(extra_btn.node_type, "INSTANCE");
+        assert_eq!(
+            extra_btn.component_key.as_deref(),
+            Some("bl:btn:primary-md")
+        );
     }
 }

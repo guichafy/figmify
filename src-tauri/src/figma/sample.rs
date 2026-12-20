@@ -2,6 +2,9 @@
 //! for instant zero-friction demo workspaces and round-trip parser verification tests.
 
 use crate::error::AppResult;
+use crate::figma::compat::{
+    build_figma_meta_json, generate_fallback_thumbnail_png, normalize_node_changes_for_real_figma,
+};
 use crate::figma::kiwi::{
     encode_binary_schema, encode_message, DefKind, KiwiDefinition, KiwiField, KiwiSchema,
 };
@@ -12,36 +15,80 @@ use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
-/// Build a minimal-yet-authentic Figma Kiwi schema covering GUID, Vector, Matrix, Color,
-/// Paint, Effect, FontName, TextData, SymbolData, VariableData, NodeChange, and Message.
+/// Build an authentic Figma-compatible Kiwi schema matching real Figma's C++/WASM compiled
+/// structs, enums, and messages (zero Struct/Message or String/Enum type collisions).
 pub fn build_figma_compatible_schema() -> KiwiSchema {
     // Definition indices:
-    // 0: NodeType (Enum)
-    // 1: PaintType (Enum)
-    // 2: StackMode (Enum)
-    // 3: StackAlign (Enum)
-    // 4: StackSizing (Enum)
-    // 5: TextAlign (Enum)
-    // 6: EffectType (Enum)
-    // 7: VariableResolvedType (Enum)
-    // 8: GUID (Struct)
-    // 9: ParentIndex (Struct)
-    // 10: Vector (Struct)
-    // 11: Matrix (Struct)
-    // 12: Color (Struct)
-    // 13: FontName (Struct)
-    // 14: NumberWithUnits (Struct)
-    // 15: Paint (Message)
-    // 16: Effect (Message)
-    // 17: TextData (Message)
-    // 18: SymbolOverride (Message)
-    // 19: SymbolData (Message)
-    // 20: VariableDataValue (Message)
-    // 21: VariableData (Message)
-    // 22: NodeChange (Message)
-    // 23: Message (Message)
+    //  0: MessageType (Enum)
+    //  1: NodePhase (Enum)
+    //  2: NodeType (Enum)
+    //  3: PaintType (Enum)
+    //  4: BlendMode (Enum)
+    //  5: ImageScaleMode (Enum)
+    //  6: WindingRule (Enum)
+    //  7: StrokeAlign (Enum)
+    //  8: StackMode (Enum)
+    //  9: StackJustify (Enum)
+    // 10: StackAlign (Enum)
+    // 11: StackSize (Enum)
+    // 12: StackWrap (Enum)
+    // 13: StackPositioning (Enum)
+    // 14: TextAlignHorizontal (Enum)
+    // 15: TextAlignVertical (Enum)
+    // 16: TextAutoResize (Enum)
+    // 17: NumberUnits (Enum)
+    // 18: EffectType (Enum)
+    // 19: VariableDataType (Enum)
+    // 20: VariableResolvedDataType (Enum)
+    // 21: GUID (Struct)
+    // 22: ParentIndex (Struct)
+    // 23: Vector (Struct)
+    // 24: Matrix (Struct)
+    // 25: Color (Struct)
+    // 26: ColorStop (Struct)
+    // 27: FontName (Struct)
+    // 28: Number (Struct)
+    // 29: Image (Message)
+    // 30: Path (Message)
+    // 31: Blob (Message)
+    // 32: Paint (Message)
+    // 33: Effect (Message)
+    // 34: TextData (Message)
+    // 35: SymbolData (Message)
+    // 36: VariableSetID (Message)
+    // 37: VariableDataValue (Message)
+    // 38: VariableData (Message)
+    // 39: VariableSetMode (Message)
+    // 40: VariableDataValuesEntry (Message)
+    // 41: NodeChange (Message)
+    // 42: VariableDataValues (Message)
+    // 43: Message (Message)
     KiwiSchema {
         definitions: vec![
+            // 0: MessageType
+            KiwiDefinition {
+                name: "MessageType".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "JOIN_START".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "NODE_CHANGES".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "USER_CHANGES".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "JOIN_END".into(), type_id: 0, is_array: false, value: 3 },
+                    KiwiField { name: "SIGNAL".into(), type_id: 0, is_array: false, value: 4 },
+                    KiwiField { name: "STYLE".into(), type_id: 0, is_array: false, value: 5 },
+                    KiwiField { name: "STYLE_SET".into(), type_id: 0, is_array: false, value: 6 },
+                ],
+            },
+            // 1: NodePhase
+            KiwiDefinition {
+                name: "NodePhase".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "CREATED".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "REMOVED".into(), type_id: 0, is_array: false, value: 1 },
+                ],
+            },
+            // 2: NodeType
             KiwiDefinition {
                 name: "NodeType".into(),
                 kind: DefKind::Enum,
@@ -53,17 +100,22 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "FRAME".into(), type_id: 0, is_array: false, value: 4 },
                     KiwiField { name: "BOOLEAN_OPERATION".into(), type_id: 0, is_array: false, value: 5 },
                     KiwiField { name: "VECTOR".into(), type_id: 0, is_array: false, value: 6 },
+                    KiwiField { name: "STAR".into(), type_id: 0, is_array: false, value: 7 },
                     KiwiField { name: "LINE".into(), type_id: 0, is_array: false, value: 8 },
                     KiwiField { name: "ELLIPSE".into(), type_id: 0, is_array: false, value: 9 },
-                    KiwiField { name: "RECTANGLE".into(), type_id: 0, is_array: false, value: 10 },
-                    KiwiField { name: "TEXT".into(), type_id: 0, is_array: false, value: 13 },
-                    KiwiField { name: "SYMBOL".into(), type_id: 0, is_array: false, value: 15 },
-                    KiwiField { name: "INSTANCE".into(), type_id: 0, is_array: false, value: 16 },
-                    KiwiField { name: "SECTION".into(), type_id: 0, is_array: false, value: 20 },
-                    KiwiField { name: "VARIABLE".into(), type_id: 0, is_array: false, value: 25 },
-                    KiwiField { name: "VARIABLE_SET".into(), type_id: 0, is_array: false, value: 26 },
+                    KiwiField { name: "REGULAR_POLYGON".into(), type_id: 0, is_array: false, value: 10 },
+                    KiwiField { name: "RECTANGLE".into(), type_id: 0, is_array: false, value: 11 },
+                    KiwiField { name: "TEXT".into(), type_id: 0, is_array: false, value: 12 },
+                    KiwiField { name: "SLICE".into(), type_id: 0, is_array: false, value: 13 },
+                    KiwiField { name: "SYMBOL".into(), type_id: 0, is_array: false, value: 14 },
+                    KiwiField { name: "INSTANCE".into(), type_id: 0, is_array: false, value: 15 },
+                    KiwiField { name: "ROUNDED_RECTANGLE".into(), type_id: 0, is_array: false, value: 16 },
+                    KiwiField { name: "SECTION".into(), type_id: 0, is_array: false, value: 24 },
+                    KiwiField { name: "VARIABLE".into(), type_id: 0, is_array: false, value: 27 },
+                    KiwiField { name: "VARIABLE_SET".into(), type_id: 0, is_array: false, value: 28 },
                 ],
             },
+            // 3: PaintType
             KiwiDefinition {
                 name: "PaintType".into(),
                 kind: DefKind::Enum,
@@ -74,8 +126,66 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "GRADIENT_ANGULAR".into(), type_id: 0, is_array: false, value: 3 },
                     KiwiField { name: "GRADIENT_DIAMOND".into(), type_id: 0, is_array: false, value: 4 },
                     KiwiField { name: "IMAGE".into(), type_id: 0, is_array: false, value: 5 },
+                    KiwiField { name: "EMOJI".into(), type_id: 0, is_array: false, value: 6 },
                 ],
             },
+            // 4: BlendMode
+            KiwiDefinition {
+                name: "BlendMode".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "PASS_THROUGH".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "NORMAL".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "DARKEN".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "MULTIPLY".into(), type_id: 0, is_array: false, value: 3 },
+                    KiwiField { name: "LINEAR_BURN".into(), type_id: 0, is_array: false, value: 4 },
+                    KiwiField { name: "COLOR_BURN".into(), type_id: 0, is_array: false, value: 5 },
+                    KiwiField { name: "LIGHTEN".into(), type_id: 0, is_array: false, value: 6 },
+                    KiwiField { name: "SCREEN".into(), type_id: 0, is_array: false, value: 7 },
+                    KiwiField { name: "LINEAR_DODGE".into(), type_id: 0, is_array: false, value: 8 },
+                    KiwiField { name: "COLOR_DODGE".into(), type_id: 0, is_array: false, value: 9 },
+                    KiwiField { name: "OVERLAY".into(), type_id: 0, is_array: false, value: 10 },
+                    KiwiField { name: "SOFT_LIGHT".into(), type_id: 0, is_array: false, value: 11 },
+                    KiwiField { name: "HARD_LIGHT".into(), type_id: 0, is_array: false, value: 12 },
+                    KiwiField { name: "DIFFERENCE".into(), type_id: 0, is_array: false, value: 13 },
+                    KiwiField { name: "EXCLUSION".into(), type_id: 0, is_array: false, value: 14 },
+                    KiwiField { name: "HUE".into(), type_id: 0, is_array: false, value: 15 },
+                    KiwiField { name: "SATURATION".into(), type_id: 0, is_array: false, value: 16 },
+                    KiwiField { name: "COLOR".into(), type_id: 0, is_array: false, value: 17 },
+                    KiwiField { name: "LUMINOSITY".into(), type_id: 0, is_array: false, value: 18 },
+                ],
+            },
+            // 5: ImageScaleMode
+            KiwiDefinition {
+                name: "ImageScaleMode".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "STRETCH".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "FIT".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "FILL".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "TILE".into(), type_id: 0, is_array: false, value: 3 },
+                ],
+            },
+            // 6: WindingRule
+            KiwiDefinition {
+                name: "WindingRule".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "ODD".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "NONZERO".into(), type_id: 0, is_array: false, value: 1 },
+                ],
+            },
+            // 7: StrokeAlign
+            KiwiDefinition {
+                name: "StrokeAlign".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "CENTER".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "INSIDE".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "OUTSIDE".into(), type_id: 0, is_array: false, value: 2 },
+                ],
+            },
+            // 8: StackMode
             KiwiDefinition {
                 name: "StackMode".into(),
                 kind: DefKind::Enum,
@@ -85,6 +195,19 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "VERTICAL".into(), type_id: 0, is_array: false, value: 2 },
                 ],
             },
+            // 9: StackJustify
+            KiwiDefinition {
+                name: "StackJustify".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "MIN".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "CENTER".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "MAX".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "SPACE_EVENLY".into(), type_id: 0, is_array: false, value: 3 },
+                    KiwiField { name: "SPACE_BETWEEN".into(), type_id: 0, is_array: false, value: 4 },
+                ],
+            },
+            // 10: StackAlign
             KiwiDefinition {
                 name: "StackAlign".into(),
                 kind: DefKind::Enum,
@@ -92,47 +215,115 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "MIN".into(), type_id: 0, is_array: false, value: 0 },
                     KiwiField { name: "CENTER".into(), type_id: 0, is_array: false, value: 1 },
                     KiwiField { name: "MAX".into(), type_id: 0, is_array: false, value: 2 },
-                    KiwiField { name: "SPACE_BETWEEN".into(), type_id: 0, is_array: false, value: 3 },
+                    KiwiField { name: "BASELINE".into(), type_id: 0, is_array: false, value: 3 },
                 ],
             },
+            // 11: StackSize
             KiwiDefinition {
-                name: "StackSizing".into(),
+                name: "StackSize".into(),
                 kind: DefKind::Enum,
                 fields: vec![
                     KiwiField { name: "FIXED".into(), type_id: 0, is_array: false, value: 0 },
-                    KiwiField { name: "AUTO".into(), type_id: 0, is_array: false, value: 1 },
-                    KiwiField { name: "FILL".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "RESIZE_TO_FIT".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE".into(), type_id: 0, is_array: false, value: 2 },
                 ],
             },
+            // 12: StackWrap
             KiwiDefinition {
-                name: "TextAlign".into(),
+                name: "StackWrap".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "NO_WRAP".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "WRAP".into(), type_id: 0, is_array: false, value: 1 },
+                ],
+            },
+            // 13: StackPositioning
+            KiwiDefinition {
+                name: "StackPositioning".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "AUTO".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "ABSOLUTE".into(), type_id: 0, is_array: false, value: 1 },
+                ],
+            },
+            // 14: TextAlignHorizontal
+            KiwiDefinition {
+                name: "TextAlignHorizontal".into(),
                 kind: DefKind::Enum,
                 fields: vec![
                     KiwiField { name: "LEFT".into(), type_id: 0, is_array: false, value: 0 },
                     KiwiField { name: "CENTER".into(), type_id: 0, is_array: false, value: 1 },
                     KiwiField { name: "RIGHT".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "JUSTIFIED".into(), type_id: 0, is_array: false, value: 3 },
                 ],
             },
+            // 15: TextAlignVertical
+            KiwiDefinition {
+                name: "TextAlignVertical".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "TOP".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "CENTER".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "BOTTOM".into(), type_id: 0, is_array: false, value: 2 },
+                ],
+            },
+            // 16: TextAutoResize
+            KiwiDefinition {
+                name: "TextAutoResize".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "NONE".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "WIDTH_AND_HEIGHT".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "HEIGHT".into(), type_id: 0, is_array: false, value: 2 },
+                ],
+            },
+            // 17: NumberUnits
+            KiwiDefinition {
+                name: "NumberUnits".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "RAW".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "PIXELS".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "PERCENT".into(), type_id: 0, is_array: false, value: 2 },
+                ],
+            },
+            // 18: EffectType
             KiwiDefinition {
                 name: "EffectType".into(),
                 kind: DefKind::Enum,
                 fields: vec![
                     KiwiField { name: "INNER_SHADOW".into(), type_id: 0, is_array: false, value: 0 },
                     KiwiField { name: "DROP_SHADOW".into(), type_id: 0, is_array: false, value: 1 },
-                    KiwiField { name: "LAYER_BLUR".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "FOREGROUND_BLUR".into(), type_id: 0, is_array: false, value: 2 },
                     KiwiField { name: "BACKGROUND_BLUR".into(), type_id: 0, is_array: false, value: 3 },
                 ],
             },
+            // 19: VariableDataType
             KiwiDefinition {
-                name: "VariableResolvedType".into(),
+                name: "VariableDataType".into(),
                 kind: DefKind::Enum,
                 fields: vec![
                     KiwiField { name: "BOOLEAN".into(), type_id: 0, is_array: false, value: 0 },
                     KiwiField { name: "FLOAT".into(), type_id: 0, is_array: false, value: 1 },
                     KiwiField { name: "STRING".into(), type_id: 0, is_array: false, value: 2 },
-                    KiwiField { name: "COLOR".into(), type_id: 0, is_array: false, value: 3 },
+                    KiwiField { name: "ALIAS".into(), type_id: 0, is_array: false, value: 3 },
+                    KiwiField { name: "COLOR".into(), type_id: 0, is_array: false, value: 4 },
+                    KiwiField { name: "EXPRESSION".into(), type_id: 0, is_array: false, value: 5 },
+                    KiwiField { name: "TEXT".into(), type_id: 0, is_array: false, value: 6 },
                 ],
             },
+            // 20: VariableResolvedDataType
+            KiwiDefinition {
+                name: "VariableResolvedDataType".into(),
+                kind: DefKind::Enum,
+                fields: vec![
+                    KiwiField { name: "BOOLEAN".into(), type_id: 0, is_array: false, value: 0 },
+                    KiwiField { name: "FLOAT".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "STRING".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "COLOR".into(), type_id: 0, is_array: false, value: 4 },
+                ],
+            },
+            // 21: GUID (Struct)
             KiwiDefinition {
                 name: "GUID".into(),
                 kind: DefKind::Struct,
@@ -141,14 +332,16 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "localID".into(), type_id: -4, is_array: false, value: 2 },
                 ],
             },
+            // 22: ParentIndex (Struct)
             KiwiDefinition {
                 name: "ParentIndex".into(),
                 kind: DefKind::Struct,
                 fields: vec![
-                    KiwiField { name: "guid".into(), type_id: 8, is_array: false, value: 1 },
+                    KiwiField { name: "guid".into(), type_id: 21, is_array: false, value: 1 },
                     KiwiField { name: "position".into(), type_id: -6, is_array: false, value: 2 },
                 ],
             },
+            // 23: Vector (Struct)
             KiwiDefinition {
                 name: "Vector".into(),
                 kind: DefKind::Struct,
@@ -157,6 +350,7 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "y".into(), type_id: -5, is_array: false, value: 2 },
                 ],
             },
+            // 24: Matrix (Struct)
             KiwiDefinition {
                 name: "Matrix".into(),
                 kind: DefKind::Struct,
@@ -169,6 +363,7 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "m12".into(), type_id: -5, is_array: false, value: 6 },
                 ],
             },
+            // 25: Color (Struct)
             KiwiDefinition {
                 name: "Color".into(),
                 kind: DefKind::Struct,
@@ -179,178 +374,54 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "a".into(), type_id: -5, is_array: false, value: 4 },
                 ],
             },
+            // 26: ColorStop (Struct — real Figma requires Struct, NOT Message!)
+            KiwiDefinition {
+                name: "ColorStop".into(),
+                kind: DefKind::Struct,
+                fields: vec![
+                    KiwiField { name: "color".into(), type_id: 25, is_array: false, value: 1 },
+                    KiwiField { name: "position".into(), type_id: -5, is_array: false, value: 2 },
+                ],
+            },
+            // 27: FontName (Struct — real Figma requires all 3 fields: family, style, postscript!)
             KiwiDefinition {
                 name: "FontName".into(),
                 kind: DefKind::Struct,
                 fields: vec![
                     KiwiField { name: "family".into(), type_id: -6, is_array: false, value: 1 },
                     KiwiField { name: "style".into(), type_id: -6, is_array: false, value: 2 },
+                    KiwiField { name: "postscript".into(), type_id: -6, is_array: false, value: 3 },
                 ],
             },
+            // 28: Number (Struct — real Figma requires 2 fields: value + NumberUnits units!)
             KiwiDefinition {
-                name: "NumberWithUnits".into(),
+                name: "Number".into(),
                 kind: DefKind::Struct,
                 fields: vec![
                     KiwiField { name: "value".into(), type_id: -5, is_array: false, value: 1 },
+                    KiwiField { name: "units".into(), type_id: 17, is_array: false, value: 2 },
                 ],
             },
+            // 29: Image (Message — real Figma uses byte[] SHA-1 hash!)
             KiwiDefinition {
-                name: "Paint".into(),
+                name: "Image".into(),
                 kind: DefKind::Message,
                 fields: vec![
-                    KiwiField { name: "type".into(), type_id: 1, is_array: false, value: 1 },
-                    KiwiField { name: "color".into(), type_id: 12, is_array: false, value: 2 },
-                    KiwiField { name: "opacity".into(), type_id: -5, is_array: false, value: 3 },
-                    KiwiField { name: "visible".into(), type_id: -1, is_array: false, value: 4 },
-                    KiwiField { name: "boundVariable".into(), type_id: -6, is_array: false, value: 5 },
-                    KiwiField { name: "stops".into(), type_id: 24, is_array: true, value: 6 },
-                    KiwiField { name: "transform".into(), type_id: 11, is_array: false, value: 7 },
-                    KiwiField { name: "image".into(), type_id: 25, is_array: false, value: 8 },
-                    KiwiField { name: "imageScaleMode".into(), type_id: -6, is_array: false, value: 9 },
+                    KiwiField { name: "hash".into(), type_id: -2, is_array: true, value: 1 },
+                    KiwiField { name: "name".into(), type_id: -6, is_array: false, value: 2 },
                 ],
             },
+            // 30: Path (Message — real Figma fillGeometry / strokeGeometry!)
             KiwiDefinition {
-                name: "Effect".into(),
+                name: "Path".into(),
                 kind: DefKind::Message,
                 fields: vec![
-                    KiwiField { name: "type".into(), type_id: 6, is_array: false, value: 1 },
-                    KiwiField { name: "color".into(), type_id: 12, is_array: false, value: 2 },
-                    KiwiField { name: "offset".into(), type_id: 10, is_array: false, value: 3 },
-                    KiwiField { name: "radius".into(), type_id: -5, is_array: false, value: 4 },
-                    KiwiField { name: "visible".into(), type_id: -1, is_array: false, value: 5 },
-                    KiwiField { name: "spread".into(), type_id: -5, is_array: false, value: 6 },
-                ],
-            },
-            KiwiDefinition {
-                name: "TextData".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "characters".into(), type_id: -6, is_array: false, value: 1 },
-                    KiwiField { name: "characterStyleIDs".into(), type_id: -4, is_array: true, value: 2 },
-                    KiwiField { name: "styleOverrideTable".into(), type_id: 28, is_array: true, value: 3 },
-                ],
-            },
-            KiwiDefinition {
-                name: "SymbolOverride".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "name".into(), type_id: -6, is_array: false, value: 1 },
-                    KiwiField { name: "textData".into(), type_id: 17, is_array: false, value: 2 },
-                ],
-            },
-            KiwiDefinition {
-                name: "SymbolData".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "symbolID".into(), type_id: 8, is_array: false, value: 1 },
-                    KiwiField { name: "componentKey".into(), type_id: -6, is_array: false, value: 2 },
-                    KiwiField { name: "symbolOverrides".into(), type_id: 18, is_array: true, value: 3 },
-                ],
-            },
-            KiwiDefinition {
-                name: "VariableDataValue".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "boolValue".into(), type_id: -1, is_array: false, value: 1 },
-                    KiwiField { name: "floatValue".into(), type_id: -5, is_array: false, value: 2 },
-                    KiwiField { name: "textValue".into(), type_id: -6, is_array: false, value: 3 },
-                    KiwiField { name: "colorValue".into(), type_id: 12, is_array: false, value: 4 },
-                ],
-            },
-            KiwiDefinition {
-                name: "VariableData".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "value".into(), type_id: 20, is_array: false, value: 1 },
-                ],
-            },
-            KiwiDefinition {
-                name: "NodeChange".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "guid".into(), type_id: 8, is_array: false, value: 1 },
-                    KiwiField { name: "parentIndex".into(), type_id: 9, is_array: false, value: 2 },
-                    KiwiField { name: "type".into(), type_id: 0, is_array: false, value: 3 },
-                    KiwiField { name: "name".into(), type_id: -6, is_array: false, value: 4 },
-                    KiwiField { name: "visible".into(), type_id: -1, is_array: false, value: 5 },
-                    KiwiField { name: "opacity".into(), type_id: -5, is_array: false, value: 6 },
-                    KiwiField { name: "size".into(), type_id: 10, is_array: false, value: 7 },
-                    KiwiField { name: "transform".into(), type_id: 11, is_array: false, value: 8 },
-                    KiwiField { name: "fillPaints".into(), type_id: 15, is_array: true, value: 9 },
-                    KiwiField { name: "strokePaints".into(), type_id: 15, is_array: true, value: 10 },
-                    KiwiField { name: "strokeWeight".into(), type_id: -5, is_array: false, value: 11 },
-                    KiwiField { name: "cornerRadius".into(), type_id: -5, is_array: false, value: 12 },
-                    KiwiField { name: "effects".into(), type_id: 16, is_array: true, value: 13 },
-                    KiwiField { name: "stackMode".into(), type_id: 2, is_array: false, value: 14 },
-                    KiwiField { name: "stackSpacing".into(), type_id: -5, is_array: false, value: 15 },
-                    KiwiField { name: "stackHorizontalPadding".into(), type_id: -5, is_array: false, value: 16 },
-                    KiwiField { name: "stackVerticalPadding".into(), type_id: -5, is_array: false, value: 17 },
-                    KiwiField { name: "stackPrimaryAlignItems".into(), type_id: 3, is_array: false, value: 18 },
-                    KiwiField { name: "stackCounterAlignItems".into(), type_id: 3, is_array: false, value: 19 },
-                    KiwiField { name: "stackPrimarySizing".into(), type_id: 4, is_array: false, value: 20 },
-                    KiwiField { name: "stackCounterSizing".into(), type_id: 4, is_array: false, value: 21 },
-                    KiwiField { name: "textData".into(), type_id: 17, is_array: false, value: 22 },
-                    KiwiField { name: "fontName".into(), type_id: 13, is_array: false, value: 23 },
-                    KiwiField { name: "fontSize".into(), type_id: -5, is_array: false, value: 24 },
-                    KiwiField { name: "lineHeight".into(), type_id: 14, is_array: false, value: 25 },
-                    KiwiField { name: "textAlignHorizontal".into(), type_id: 5, is_array: false, value: 26 },
-                    KiwiField { name: "symbolData".into(), type_id: 19, is_array: false, value: 27 },
-                    KiwiField { name: "componentKey".into(), type_id: -6, is_array: false, value: 28 },
-                    KiwiField { name: "isStateGroup".into(), type_id: -1, is_array: false, value: 29 },
-                    KiwiField { name: "description".into(), type_id: -6, is_array: false, value: 30 },
-                    KiwiField { name: "variableSetID".into(), type_id: 8, is_array: false, value: 31 },
-                    KiwiField { name: "variableResolvedType".into(), type_id: 7, is_array: false, value: 32 },
-                    KiwiField { name: "variableData".into(), type_id: 21, is_array: false, value: 33 },
-                    KiwiField { name: "locked".into(), type_id: -1, is_array: false, value: 34 },
-                    KiwiField { name: "frameMaskDisabled".into(), type_id: -1, is_array: false, value: 35 },
-                    KiwiField { name: "stackPaddingRight".into(), type_id: -5, is_array: false, value: 36 },
-                    KiwiField { name: "stackPaddingBottom".into(), type_id: -5, is_array: false, value: 37 },
-                    KiwiField { name: "stackWrap".into(), type_id: -6, is_array: false, value: 38 },
-                    KiwiField { name: "stackPositioning".into(), type_id: -6, is_array: false, value: 39 },
-                    KiwiField { name: "fillGeometry".into(), type_id: 26, is_array: true, value: 40 },
-                    KiwiField { name: "strokeGeometry".into(), type_id: 26, is_array: true, value: 41 },
-                    KiwiField { name: "blendMode".into(), type_id: -6, is_array: false, value: 42 },
-                    KiwiField { name: "mask".into(), type_id: -1, is_array: false, value: 43 },
-                    KiwiField { name: "variableSetModes".into(), type_id: 29, is_array: true, value: 44 },
-                    KiwiField { name: "variableDataValues".into(), type_id: 31, is_array: false, value: 45 },
-                ],
-            },
-            // 23: Message
-            KiwiDefinition {
-                name: "Message".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "nodeChanges".into(), type_id: 22, is_array: true, value: 1 },
-                    KiwiField { name: "blobs".into(), type_id: 27, is_array: true, value: 2 },
-                ],
-            },
-            // 24: ColorStop
-            KiwiDefinition {
-                name: "ColorStop".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "color".into(), type_id: 12, is_array: false, value: 1 },
-                    KiwiField { name: "position".into(), type_id: -5, is_array: false, value: 2 },
-                ],
-            },
-            // 25: ImageRef
-            KiwiDefinition {
-                name: "ImageRef".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "hash".into(), type_id: -6, is_array: false, value: 1 },
-                ],
-            },
-            // 26: Geometry
-            KiwiDefinition {
-                name: "Geometry".into(),
-                kind: DefKind::Message,
-                fields: vec![
-                    KiwiField { name: "windingRule".into(), type_id: -6, is_array: false, value: 1 },
+                    KiwiField { name: "windingRule".into(), type_id: 6, is_array: false, value: 1 },
                     KiwiField { name: "commandsBlob".into(), type_id: -4, is_array: false, value: 2 },
+                    KiwiField { name: "styleID".into(), type_id: -4, is_array: false, value: 3 },
                 ],
             },
-            // 27: Blob
+            // 31: Blob (Message)
             KiwiDefinition {
                 name: "Blob".into(),
                 kind: DefKind::Message,
@@ -358,41 +429,186 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "bytes".into(), type_id: -2, is_array: true, value: 1 },
                 ],
             },
-            // 28: StyleOverride
+            // 32: Paint (Message)
             KiwiDefinition {
-                name: "StyleOverride".into(),
+                name: "Paint".into(),
                 kind: DefKind::Message,
                 fields: vec![
-                    KiwiField { name: "styleID".into(), type_id: -4, is_array: false, value: 1 },
-                    KiwiField { name: "fontName".into(), type_id: 13, is_array: false, value: 2 },
-                    KiwiField { name: "fontSize".into(), type_id: -5, is_array: false, value: 3 },
-                    KiwiField { name: "fillPaints".into(), type_id: 15, is_array: true, value: 4 },
+                    KiwiField { name: "type".into(), type_id: 3, is_array: false, value: 1 },
+                    KiwiField { name: "color".into(), type_id: 25, is_array: false, value: 2 },
+                    KiwiField { name: "opacity".into(), type_id: -5, is_array: false, value: 3 },
+                    KiwiField { name: "visible".into(), type_id: -1, is_array: false, value: 4 },
+                    KiwiField { name: "blendMode".into(), type_id: 4, is_array: false, value: 5 },
+                    KiwiField { name: "stops".into(), type_id: 26, is_array: true, value: 6 },
+                    KiwiField { name: "transform".into(), type_id: 24, is_array: false, value: 7 },
+                    KiwiField { name: "image".into(), type_id: 29, is_array: false, value: 8 },
+                    KiwiField { name: "imageScaleMode".into(), type_id: 5, is_array: false, value: 9 },
+                    // FigForge semantic token hint (unknown field safely ignored by Figma Kiwi)
+                    KiwiField { name: "boundVariable".into(), type_id: -6, is_array: false, value: 99 },
                 ],
             },
-            // 29: VariableModeDef
+            // 33: Effect (Message)
             KiwiDefinition {
-                name: "VariableModeDef".into(),
+                name: "Effect".into(),
                 kind: DefKind::Message,
                 fields: vec![
-                    KiwiField { name: "id".into(), type_id: -6, is_array: false, value: 1 },
+                    KiwiField { name: "type".into(), type_id: 18, is_array: false, value: 1 },
+                    KiwiField { name: "color".into(), type_id: 25, is_array: false, value: 2 },
+                    KiwiField { name: "offset".into(), type_id: 23, is_array: false, value: 3 },
+                    KiwiField { name: "radius".into(), type_id: -5, is_array: false, value: 4 },
+                    KiwiField { name: "visible".into(), type_id: -1, is_array: false, value: 5 },
+                    KiwiField { name: "blendMode".into(), type_id: 4, is_array: false, value: 6 },
+                    KiwiField { name: "spread".into(), type_id: -5, is_array: false, value: 7 },
+                    KiwiField { name: "showShadowBehindNode".into(), type_id: -1, is_array: false, value: 8 },
+                ],
+            },
+            // 34: TextData (Message — real Figma uses NodeChange[] for styleOverrideTable!)
+            KiwiDefinition {
+                name: "TextData".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "characters".into(), type_id: -6, is_array: false, value: 1 },
+                    KiwiField { name: "characterStyleIDs".into(), type_id: -4, is_array: true, value: 2 },
+                    KiwiField { name: "styleOverrideTable".into(), type_id: 41, is_array: true, value: 3 },
+                ],
+            },
+            // 35: SymbolData (Message — real Figma uses NodeChange[] for symbolOverrides!)
+            KiwiDefinition {
+                name: "SymbolData".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "symbolID".into(), type_id: 21, is_array: false, value: 1 },
+                    KiwiField { name: "symbolOverrides".into(), type_id: 41, is_array: true, value: 2 },
+                ],
+            },
+            // 36: VariableSetID (Message)
+            KiwiDefinition {
+                name: "VariableSetID".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "guid".into(), type_id: 21, is_array: false, value: 1 },
+                ],
+            },
+            // 37: VariableDataValue (Message)
+            KiwiDefinition {
+                name: "VariableDataValue".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "boolValue".into(), type_id: -1, is_array: false, value: 1 },
+                    KiwiField { name: "floatValue".into(), type_id: -5, is_array: false, value: 2 },
+                    KiwiField { name: "textValue".into(), type_id: -6, is_array: false, value: 3 },
+                    KiwiField { name: "colorValue".into(), type_id: 25, is_array: false, value: 5 },
+                ],
+            },
+            // 38: VariableData (Message)
+            KiwiDefinition {
+                name: "VariableData".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "value".into(), type_id: 37, is_array: false, value: 1 },
+                    KiwiField { name: "dataType".into(), type_id: 19, is_array: false, value: 2 },
+                    KiwiField { name: "resolvedDataType".into(), type_id: 20, is_array: false, value: 3 },
+                ],
+            },
+            // 39: VariableSetMode (Message — real Figma uses GUID id!)
+            KiwiDefinition {
+                name: "VariableSetMode".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "id".into(), type_id: 21, is_array: false, value: 1 },
                     KiwiField { name: "name".into(), type_id: -6, is_array: false, value: 2 },
                 ],
             },
-            // 30: VariableModeEntry
+            // 40: VariableDataValuesEntry (Message — real Figma uses GUID modeID!)
             KiwiDefinition {
-                name: "VariableModeEntry".into(),
+                name: "VariableDataValuesEntry".into(),
                 kind: DefKind::Message,
                 fields: vec![
-                    KiwiField { name: "modeID".into(), type_id: -6, is_array: false, value: 1 },
-                    KiwiField { name: "variableData".into(), type_id: 21, is_array: false, value: 2 },
+                    KiwiField { name: "modeID".into(), type_id: 21, is_array: false, value: 1 },
+                    KiwiField { name: "variableData".into(), type_id: 38, is_array: false, value: 2 },
                 ],
             },
-            // 31: VariableDataValues
+            // 41: NodeChange (Message)
+            KiwiDefinition {
+                name: "NodeChange".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "guid".into(), type_id: 21, is_array: false, value: 1 },
+                    KiwiField { name: "phase".into(), type_id: 1, is_array: false, value: 2 },
+                    KiwiField { name: "parentIndex".into(), type_id: 22, is_array: false, value: 3 },
+                    KiwiField { name: "type".into(), type_id: 2, is_array: false, value: 4 },
+                    KiwiField { name: "name".into(), type_id: -6, is_array: false, value: 5 },
+                    KiwiField { name: "visible".into(), type_id: -1, is_array: false, value: 6 },
+                    KiwiField { name: "locked".into(), type_id: -1, is_array: false, value: 7 },
+                    KiwiField { name: "opacity".into(), type_id: -5, is_array: false, value: 8 },
+                    KiwiField { name: "blendMode".into(), type_id: 4, is_array: false, value: 9 },
+                    KiwiField { name: "size".into(), type_id: 23, is_array: false, value: 10 },
+                    KiwiField { name: "transform".into(), type_id: 24, is_array: false, value: 11 },
+                    KiwiField { name: "fillPaints".into(), type_id: 32, is_array: true, value: 12 },
+                    KiwiField { name: "strokePaints".into(), type_id: 32, is_array: true, value: 13 },
+                    KiwiField { name: "strokeWeight".into(), type_id: -5, is_array: false, value: 14 },
+                    KiwiField { name: "strokeAlign".into(), type_id: 7, is_array: false, value: 15 },
+                    KiwiField { name: "cornerRadius".into(), type_id: -5, is_array: false, value: 16 },
+                    KiwiField { name: "effects".into(), type_id: 33, is_array: true, value: 17 },
+                    KiwiField { name: "fillGeometry".into(), type_id: 30, is_array: true, value: 18 },
+                    KiwiField { name: "strokeGeometry".into(), type_id: 30, is_array: true, value: 19 },
+                    KiwiField { name: "mask".into(), type_id: -1, is_array: false, value: 20 },
+                    KiwiField { name: "frameMaskDisabled".into(), type_id: -1, is_array: false, value: 21 },
+                    KiwiField { name: "internalOnly".into(), type_id: -1, is_array: false, value: 22 },
+                    KiwiField { name: "backgroundColor".into(), type_id: 25, is_array: false, value: 23 },
+                    KiwiField { name: "backgroundEnabled".into(), type_id: -1, is_array: false, value: 24 },
+                    KiwiField { name: "stackMode".into(), type_id: 8, is_array: false, value: 25 },
+                    KiwiField { name: "stackSpacing".into(), type_id: -5, is_array: false, value: 26 },
+                    KiwiField { name: "stackHorizontalPadding".into(), type_id: -5, is_array: false, value: 27 },
+                    KiwiField { name: "stackVerticalPadding".into(), type_id: -5, is_array: false, value: 28 },
+                    KiwiField { name: "stackPaddingRight".into(), type_id: -5, is_array: false, value: 29 },
+                    KiwiField { name: "stackPaddingBottom".into(), type_id: -5, is_array: false, value: 30 },
+                    KiwiField { name: "stackPrimaryAlignItems".into(), type_id: 9, is_array: false, value: 31 },
+                    KiwiField { name: "stackCounterAlignItems".into(), type_id: 10, is_array: false, value: 32 },
+                    KiwiField { name: "stackPrimarySizing".into(), type_id: 11, is_array: false, value: 33 },
+                    KiwiField { name: "stackCounterSizing".into(), type_id: 11, is_array: false, value: 34 },
+                    KiwiField { name: "stackWrap".into(), type_id: 12, is_array: false, value: 35 },
+                    KiwiField { name: "stackPositioning".into(), type_id: 13, is_array: false, value: 36 },
+                    KiwiField { name: "textData".into(), type_id: 34, is_array: false, value: 37 },
+                    KiwiField { name: "fontName".into(), type_id: 27, is_array: false, value: 38 },
+                    KiwiField { name: "fontSize".into(), type_id: -5, is_array: false, value: 39 },
+                    KiwiField { name: "lineHeight".into(), type_id: 28, is_array: false, value: 40 },
+                    KiwiField { name: "textAlignHorizontal".into(), type_id: 14, is_array: false, value: 41 },
+                    KiwiField { name: "textAlignVertical".into(), type_id: 15, is_array: false, value: 42 },
+                    KiwiField { name: "textAutoResize".into(), type_id: 16, is_array: false, value: 43 },
+                    KiwiField { name: "styleID".into(), type_id: -4, is_array: false, value: 44 },
+                    KiwiField { name: "symbolData".into(), type_id: 35, is_array: false, value: 45 },
+                    KiwiField { name: "componentKey".into(), type_id: -6, is_array: false, value: 46 },
+                    KiwiField { name: "isStateGroup".into(), type_id: -1, is_array: false, value: 47 },
+                    KiwiField { name: "description".into(), type_id: -6, is_array: false, value: 48 },
+                    KiwiField { name: "variableSetID".into(), type_id: 36, is_array: false, value: 49 },
+                    KiwiField { name: "variableResolvedType".into(), type_id: 20, is_array: false, value: 50 },
+                    KiwiField { name: "variableSetModes".into(), type_id: 39, is_array: true, value: 51 },
+                    KiwiField { name: "variableDataValues".into(), type_id: 42, is_array: false, value: 52 },
+                    KiwiField { name: "variableData".into(), type_id: 38, is_array: false, value: 53 },
+                    // FigForge non-colliding metadata (safely skipped by real Figma's Kiwi reader)
+                    KiwiField { name: "figforgeRole".into(), type_id: -6, is_array: false, value: 98 },
+                    KiwiField { name: "figforgeSymbolId".into(), type_id: -6, is_array: false, value: 99 },
+                ],
+            },
+            // 42: VariableDataValues (Message)
             KiwiDefinition {
                 name: "VariableDataValues".into(),
                 kind: DefKind::Message,
                 fields: vec![
-                    KiwiField { name: "entries".into(), type_id: 30, is_array: true, value: 1 },
+                    KiwiField { name: "entries".into(), type_id: 40, is_array: true, value: 1 },
+                ],
+            },
+            // 43: Message (Root Message — real Figma requires type=NODE_CHANGES, sessionID, ackID!)
+            KiwiDefinition {
+                name: "Message".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "type".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "sessionID".into(), type_id: -4, is_array: false, value: 2 },
+                    KiwiField { name: "ackID".into(), type_id: -4, is_array: false, value: 3 },
+                    KiwiField { name: "nodeChanges".into(), type_id: 41, is_array: true, value: 4 },
+                    KiwiField { name: "blobs".into(), type_id: 31, is_array: true, value: 10 },
                 ],
             },
         ],
@@ -410,42 +626,54 @@ pub fn package_fig_zip_rich(
     extra_assets: &[(&str, &[u8])],
 ) -> AppResult<Vec<u8>> {
     let schema = build_figma_compatible_schema();
+    let raw_nodes = node_changes.as_array().cloned().unwrap_or_default();
+    let normalized_nodes = normalize_node_changes_for_real_figma(&raw_nodes);
+
     let bin_schema = encode_binary_schema(&schema);
     let bin_msg = encode_message(
         &schema,
         "Message",
-        &json!({ "nodeChanges": node_changes, "blobs": blobs }),
+        &json!({
+            "type": "NODE_CHANGES",
+            "sessionID": 0,
+            "ackID": 0,
+            "nodeChanges": normalized_nodes,
+            "blobs": blobs
+        }),
     )?;
 
+    // Chunk 0: Raw DEFLATE compressed Kiwi schema
     let mut enc_schema = DeflateEncoder::new(Vec::new(), Compression::default());
     enc_schema.write_all(&bin_schema)?;
     let schema_deflated = enc_schema.finish()?;
 
-    let mut enc_msg = DeflateEncoder::new(Vec::new(), Compression::default());
-    enc_msg.write_all(&bin_msg)?;
-    let msg_deflated = enc_msg.finish()?;
+    // Chunk 1: Zstandard compressed Message payload (modern Figma native format)
+    let msg_zstd = zstd::stream::encode_all(Cursor::new(&bin_msg), 3)?;
 
     let mut canvas = Vec::new();
     canvas.extend_from_slice(b"fig-kiwi");
-    canvas.extend_from_slice(&106u32.to_le_bytes());
+    canvas.extend_from_slice(&20u32.to_le_bytes());
     canvas.extend_from_slice(&(schema_deflated.len() as u32).to_le_bytes());
     canvas.extend_from_slice(&schema_deflated);
-    canvas.extend_from_slice(&(msg_deflated.len() as u32).to_le_bytes());
-    canvas.extend_from_slice(&msg_deflated);
+    canvas.extend_from_slice(&(msg_zstd.len() as u32).to_le_bytes());
+    canvas.extend_from_slice(&msg_zstd);
 
     let mut cursor = Cursor::new(Vec::new());
     {
         let mut zip = ZipWriter::new(&mut cursor);
-        let opts = SimpleFileOptions::default();
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
         zip.start_file("canvas.fig", opts)?;
         zip.write_all(&canvas)?;
 
         zip.start_file("meta.json", opts)?;
-        let meta = json!({
-            "file_name": file_name,
-            "client_meta": { "generator": "FigForge Studio Binary .fig Builder" }
-        });
-        zip.write_all(meta.to_string().as_bytes())?;
+        zip.write_all(&build_figma_meta_json(file_name))?;
+
+        let has_custom_thumb = extra_assets.iter().any(|(p, _)| *p == "thumbnail.png");
+        if !has_custom_thumb {
+            zip.start_file("thumbnail.png", opts)?;
+            zip.write_all(&generate_fallback_thumbnail_png())?;
+        }
 
         for (asset_path, asset_bytes) in extra_assets {
             zip.start_file(*asset_path, opts)?;

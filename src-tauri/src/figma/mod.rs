@@ -1,3 +1,4 @@
+pub mod compat;
 pub mod exporter;
 pub mod ir;
 pub mod kiwi;

@@ -293,6 +293,7 @@ pub struct ParsedFigDocument {
 pub struct RawFigArchive {
     pub magic: String,
     pub figma_version: u32,
+    pub chunk1_is_zstd: bool,
     pub schema: KiwiSchema,
     pub root_name: String,
     pub raw_message: Value,
@@ -506,6 +507,7 @@ fn parse_canvas_kiwi(
     let version = u32::from_le_bytes(data[8..12].try_into().unwrap());
     let mut offset = 12usize;
     let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut chunk1_is_zstd = false;
 
     while offset + 4 <= data.len() {
         let chunk_len = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
@@ -515,6 +517,9 @@ fn parse_canvas_kiwi(
         }
         let raw_chunk = &data[offset..offset + chunk_len];
         offset += chunk_len;
+        if chunks.len() == 1 && raw_chunk.len() >= 4 && raw_chunk[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+            chunk1_is_zstd = true;
+        }
         chunks.push(decompress_chunk(raw_chunk)?);
         if chunks.len() >= 2 {
             break;
@@ -555,6 +560,7 @@ fn parse_canvas_kiwi(
     let archive = RawFigArchive {
         magic,
         figma_version: version,
+        chunk1_is_zstd,
         schema,
         root_name,
         raw_message: message,
@@ -598,8 +604,30 @@ fn parse_paints(v: Option<&Value>) -> Vec<Paint> {
             let image_hash = obj
                 .get("image")
                 .and_then(|img| img.get("hash"))
-                .and_then(|h| h.as_str())
-                .map(|s| s.to_string());
+                .and_then(|h| {
+                    if let Some(s) = h.as_str() {
+                        // Real Figma encodes `Image.hash` as `byte[]` (20-byte SHA-1 -> base64 in our Kiwi codec);
+                        // convert 20-byte base64 into lowercase 40-char hex matching `images/<hex>`.
+                        if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(s) {
+                            if raw.len() == 20 {
+                                return Some(crate::figma::compat::bytes_to_hex(&raw));
+                            }
+                        }
+                        Some(s.to_string())
+                    } else if let Some(arr) = h.as_array() {
+                        let bytes: Vec<u8> = arr
+                            .iter()
+                            .filter_map(|x| x.as_u64().map(|b| b as u8))
+                            .collect();
+                        if !bytes.is_empty() {
+                            Some(crate::figma::compat::bytes_to_hex(&bytes))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                });
             let bound_variable = obj
                 .get("colorVar")
                 .and_then(|cv| cv.get("value"))
@@ -667,11 +695,15 @@ fn parse_effects(v: Option<&Value>) -> Vec<Effect> {
     arr.iter()
         .filter_map(|e| {
             let obj = e.as_object()?;
-            let effect_type = obj
+            let raw_effect_type = obj
                 .get("type")
                 .and_then(|x| x.as_str())
-                .unwrap_or("DROP_SHADOW")
-                .to_string();
+                .unwrap_or("DROP_SHADOW");
+            let effect_type = if raw_effect_type == "FOREGROUND_BLUR" {
+                "LAYER_BLUR".to_string()
+            } else {
+                raw_effect_type.to_string()
+            };
             let visible = obj.get("visible").and_then(|x| x.as_bool()).unwrap_or(true);
             let radius = obj.get("radius").and_then(|x| x.as_f64()).unwrap_or(0.0);
             let offset_x = obj
@@ -915,13 +947,20 @@ fn build_document_from_message(
         .map(|v| (v.id.clone(), v.name.clone()))
         .collect();
 
-    // Find DOCUMENT root(s) or top-level CANVAS nodes
+    // Find DOCUMENT root(s) or top-level CANVAS nodes (skip internalOnly canvases from visible pages!)
     let mut canvas_ids: Vec<String> = Vec::new();
     for (id, nc) in &raw_nodes {
         if nc.get("type").and_then(|v| v.as_str()) == Some("DOCUMENT") {
             if let Some(children) = children_by_parent.get(id) {
                 for (_, cid) in children {
-                    canvas_ids.push(cid.clone());
+                    let is_internal = raw_nodes
+                        .get(cid)
+                        .and_then(|c| c.get("internalOnly"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    if !is_internal {
+                        canvas_ids.push(cid.clone());
+                    }
                 }
             }
         }
@@ -929,7 +968,9 @@ fn build_document_from_message(
 
     if canvas_ids.is_empty() {
         for (id, nc) in &raw_nodes {
-            if nc.get("type").and_then(|v| v.as_str()) == Some("CANVAS") {
+            if nc.get("type").and_then(|v| v.as_str()) == Some("CANVAS")
+                && !nc.get("internalOnly").and_then(|v| v.as_bool()).unwrap_or(false)
+            {
                 canvas_ids.push(id.clone());
             }
         }
@@ -1103,11 +1144,15 @@ fn reconstruct_node(
         return None;
     }
     let nc = raw_nodes.get(id)?;
-    let node_type = nc
+    let raw_node_type = nc
         .get("type")
         .and_then(|v| v.as_str())
-        .unwrap_or("FRAME")
-        .to_string();
+        .unwrap_or("FRAME");
+    let node_type = if nc.get("figforgeRole").and_then(|v| v.as_str()) == Some("INSTANCE") {
+        "INSTANCE".to_string()
+    } else {
+        raw_node_type.to_string()
+    };
 
     if node_type == "VARIABLE" || node_type == "VARIABLE_SET" {
         return None;
@@ -1227,16 +1272,22 @@ fn reconstruct_node(
                 .and_then(|v| v.as_str())
                 .unwrap_or("MIN")
                 .to_string(),
-            primary_sizing: nc
+            primary_sizing: match nc
                 .get("stackPrimarySizing")
                 .and_then(|v| v.as_str())
                 .unwrap_or("AUTO")
-                .to_string(),
-            counter_sizing: nc
+            {
+                "RESIZE_TO_FIT" | "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" => "AUTO".to_string(),
+                other => other.to_string(),
+            },
+            counter_sizing: match nc
                 .get("stackCounterSizing")
                 .and_then(|v| v.as_str())
                 .unwrap_or("AUTO")
-                .to_string(),
+            {
+                "RESIZE_TO_FIT" | "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" => "AUTO".to_string(),
+                other => other.to_string(),
+            },
             wrap: nc
                 .get("stackWrap")
                 .and_then(|v| v.as_str())
@@ -1336,7 +1387,13 @@ fn reconstruct_node(
         let sym_id = nc
             .get("symbolData")
             .and_then(|sd| sd.get("symbolID"))
-            .and_then(guid_to_string);
+            .and_then(guid_to_string)
+            .or_else(|| {
+                nc.get("figforgeSymbolId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            });
         let inst_ckey = component_key.clone().or_else(|| {
             nc.get("symbolData")
                 .and_then(|sd| sd.get("componentKey"))

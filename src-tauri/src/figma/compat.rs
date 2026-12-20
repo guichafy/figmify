@@ -1,0 +1,736 @@
+//! Authentic Figma `.fig` binary compatibility helpers:
+//! - Pure-Rust SHA-1 (FIPS 180-4) for Figma `images/<40-hex-sha1>` asset hashing
+//! - Pure-Rust RGBA PNG encoder (IHDR + zlib IDAT + IEND + CRC32) for embedded images & `thumbnail.png`
+//! - Real-Figma `meta.json` generator (`client_meta`, `background_color`, `thumbnail_size`, `render_coordinates`)
+//! - `NodeChange` normalizer ensuring every synthetic / FigForge-authored `.fig` satisfies
+//!   real Figma Desktop & Web import validation (`MessageType::NODE_CHANGES`, `NodePhase::CREATED`,
+//!   3-field `FontName`, 2-field `Number`, `Struct ColorStop`, `Enum` types, `Internal Only Canvas`,
+//!   and safe standalone serialization of cross-file `INSTANCE`s).
+
+use crate::error::AppResult;
+use base64::Engine;
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+
+/// Pure-Rust SHA-1 (FIPS 180-4) returning raw 20-byte digest (used by Figma for `Image.hash`).
+pub fn sha1_bytes(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [
+        0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+pub fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(s, "{:02x}", b);
+    }
+    s
+}
+
+pub fn hex_to_bytes(hex: &str) -> Option<Vec<u8>> {
+    let clean = hex.trim();
+    if clean.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 2);
+    for i in (0..clean.len()).step_by(2) {
+        let byte = u8::from_str_radix(&clean[i..i + 2], 16).ok()?;
+        out.push(byte);
+    }
+    Some(out)
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB8_8320;
+            } else {
+                crc >>= 1;
+            }
+        }
+    }
+    !crc
+}
+
+fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], payload: &[u8]) {
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(payload);
+    let checksum = crc32(&out[start..]);
+    out.extend_from_slice(&checksum.to_be_bytes());
+}
+
+/// Encode raw RGBA8888 pixels (`width * height * 4` bytes) into a standard PNG byte vector.
+pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> AppResult<Vec<u8>> {
+    let mut raw = Vec::with_capacity((width as usize * 4 + 1) * height as usize);
+    let row_bytes = width as usize * 4;
+    for y in 0..height as usize {
+        raw.push(0); // filter type 0 (None)
+        let row_start = y * row_bytes;
+        let row_end = (row_start + row_bytes).min(rgba.len());
+        raw.extend_from_slice(&rgba[row_start..row_end]);
+    }
+
+    let mut zlib = ZlibEncoder::new(Vec::new(), Compression::default());
+    zlib.write_all(&raw)?;
+    let idat = zlib.finish()?;
+
+    let mut png = Vec::with_capacity(64 + idat.len());
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.push(8); // bit depth
+    ihdr.push(6); // color type RGBA
+    ihdr.push(0); // compression
+    ihdr.push(0); // filter
+    ihdr.push(0); // interlace
+    write_png_chunk(&mut png, b"IHDR", &ihdr);
+    write_png_chunk(&mut png, b"IDAT", &idat);
+    write_png_chunk(&mut png, b"IEND", &[]);
+    Ok(png)
+}
+
+/// Generate a crisp 80×80 PNG avatar for LaranjaPay Showcase (orange gradient + light silhouette)
+/// along with its Figma 20-byte SHA-1 hash (both raw bytes -> base64 for Kiwi `Image.hash`
+/// and 40-char lowercase hex for `images/<hex>`).
+pub fn generate_laranja_avatar_png() -> (Vec<u8>, String, String) {
+    let w = 80u32;
+    let h = 80u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            let dx_c = fx - 40.0;
+            let dy_c = fy - 40.0;
+            let dist_c = (dx_c * dx_c + dy_c * dy_c).sqrt();
+
+            // Diagonal orange gradient (#EC7000 -> #7C2D12)
+            let t = ((fx + fy) / 160.0).clamp(0.0, 1.0);
+            let mut r = 236.0 * (1.0 - t) + 124.0 * t;
+            let mut g = 112.0 * (1.0 - t) + 45.0 * t;
+            let mut b = 0.0 * (1.0 - t) + 18.0 * t;
+            let a = (40.5 - dist_c).clamp(0.0, 1.0) * 255.0;
+
+            // Head circle at (40, 31) radius 14 (#FFF7ED)
+            let head_d = ((fx - 40.0).powi(2) + (fy - 31.0).powi(2)).sqrt();
+            if head_d < 14.5 {
+                let blend = (14.5 - head_d).clamp(0.0, 1.0);
+                r = r * (1.0 - blend) + 255.0 * blend;
+                g = g * (1.0 - blend) + 247.0 * blend;
+                b = b * (1.0 - blend) + 237.0 * blend;
+            }
+
+            // Shoulders ellipse at (40, 74) rx=24 ry=22 (#FED7AA)
+            let sh_d = (((fx - 40.0) / 24.0).powi(2) + ((fy - 72.0) / 20.0).powi(2)).sqrt();
+            if fy > 50.0 && sh_d < 1.04 {
+                let blend = ((1.04 - sh_d) * 14.0).clamp(0.0, 1.0);
+                r = r * (1.0 - blend) + 254.0 * blend;
+                g = g * (1.0 - blend) + 215.0 * blend;
+                b = b * (1.0 - blend) + 170.0 * blend;
+            }
+
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = r.round() as u8;
+            rgba[idx + 1] = g.round() as u8;
+            rgba[idx + 2] = b.round() as u8;
+            rgba[idx + 3] = a.round() as u8;
+        }
+    }
+
+    let png = encode_png_rgba(w, h, &rgba).unwrap_or_default();
+    let sha = sha1_bytes(&png);
+    let hex = bytes_to_hex(&sha);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(sha);
+    (png, hex, b64)
+}
+
+/// Generate a lightweight 400×240 dark-canvas fallback `thumbnail.png` so every `.fig` archive
+/// always includes a valid PNG thumbnail expected by Figma's importer.
+pub fn generate_fallback_thumbnail_png() -> Vec<u8> {
+    let w = 400u32;
+    let h = 240u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            let in_card = x >= 48 && x < 352 && y >= 32 && y < 208;
+            let in_accent = x >= 68 && x < 210 && y >= 56 && y < 74;
+            if in_accent {
+                rgba[idx] = 236;
+                rgba[idx + 1] = 112;
+                rgba[idx + 2] = 0;
+                rgba[idx + 3] = 255;
+            } else if in_card {
+                rgba[idx] = 31;
+                rgba[idx + 1] = 27;
+                rgba[idx + 2] = 24;
+                rgba[idx + 3] = 255;
+            } else {
+                rgba[idx] = 20;
+                rgba[idx + 1] = 18;
+                rgba[idx + 2] = 16;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+    encode_png_rgba(w, h, &rgba).unwrap_or_default()
+}
+
+/// Authentic Figma `meta.json` structure expected by Figma Desktop & Web importers.
+pub fn build_figma_meta_json(file_name: &str) -> Vec<u8> {
+    let clean_name = file_name.trim_end_matches(".fig");
+    let meta = json!({
+        "client_meta": {
+            "background_color": {
+                "r": 0.11764705882352941,
+                "g": 0.11764705882352941,
+                "b": 0.11764705882352941,
+                "a": 1.0
+            },
+            "thumbnail_size": {
+                "width": 400,
+                "height": 240
+            },
+            "render_coordinates": {
+                "x": 0,
+                "y": 0,
+                "width": 400,
+                "height": 240
+            }
+        },
+        "file_name": clean_name,
+        "developer_related_links": []
+    });
+    serde_json::to_vec(&meta).unwrap_or_else(|_| b"{}".to_vec())
+}
+
+/// Build an authentic PostScript font name (e.g. `"Inter"`, `"SemiBold"` -> `"Inter-SemiBold"`).
+pub fn postscript_for_font(family: &str, style: &str) -> String {
+    let fam = family.trim().replace(' ', "");
+    let sty = style.trim().replace(' ', "");
+    if fam.is_empty() {
+        return "Inter-Regular".into();
+    }
+    if sty.is_empty() {
+        format!("{}-Regular", fam)
+    } else {
+        format!("{}-{}", fam, sty)
+    }
+}
+
+fn identity_matrix() -> Value {
+    json!({ "m00": 1.0, "m01": 0.0, "m02": 0.0, "m10": 0.0, "m11": 1.0, "m12": 0.0 })
+}
+
+fn guid_key(v: &Value) -> Option<String> {
+    let obj = v.as_object()?;
+    let s = obj.get("sessionID")?.as_u64()?;
+    let l = obj.get("localID")?.as_u64()?;
+    Some(format!("{}:{}", s, l))
+}
+
+fn ensure_font_name(obj: &mut Map<String, Value>) {
+    if let Some(fn_val) = obj.get_mut("fontName") {
+        if let Some(fn_obj) = fn_val.as_object_mut() {
+            let family = fn_obj
+                .get("family")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Inter")
+                .to_string();
+            let style = fn_obj
+                .get("style")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Regular")
+                .to_string();
+            fn_obj.entry("family").or_insert(Value::String(family.clone()));
+            fn_obj.entry("style").or_insert(Value::String(style.clone()));
+            if !fn_obj.contains_key("postscript") {
+                fn_obj.insert(
+                    "postscript".into(),
+                    Value::String(postscript_for_font(&family, &style)),
+                );
+            }
+        }
+    }
+}
+
+fn ensure_line_height(obj: &mut Map<String, Value>) {
+    if let Some(lh_val) = obj.get_mut("lineHeight") {
+        if let Some(lh_obj) = lh_val.as_object_mut() {
+            if !lh_obj.contains_key("units") {
+                lh_obj.insert("units".into(), Value::String("PIXELS".into()));
+            }
+        }
+    }
+}
+
+fn normalize_paints(val: &mut Value) {
+    let Some(arr) = val.as_array_mut() else {
+        return;
+    };
+    for p in arr.iter_mut() {
+        if let Some(obj) = p.as_object_mut() {
+            if !obj.contains_key("blendMode") {
+                obj.insert("blendMode".into(), Value::String("NORMAL".into()));
+            }
+            if !obj.contains_key("visible") {
+                obj.insert("visible".into(), Value::Bool(true));
+            }
+            if !obj.contains_key("opacity") {
+                obj.insert("opacity".into(), json!(1.0));
+            }
+        }
+    }
+}
+
+fn normalize_effects(val: &mut Value) {
+    let Some(arr) = val.as_array_mut() else {
+        return;
+    };
+    for e in arr.iter_mut() {
+        if let Some(obj) = e.as_object_mut() {
+            if obj.get("type").and_then(|v| v.as_str()) == Some("LAYER_BLUR") {
+                obj.insert("type".into(), Value::String("FOREGROUND_BLUR".into()));
+            }
+            if !obj.contains_key("blendMode") {
+                obj.insert("blendMode".into(), Value::String("NORMAL".into()));
+            }
+            if !obj.contains_key("showShadowBehindNode") {
+                obj.insert("showShadowBehindNode".into(), Value::Bool(false));
+            }
+            if !obj.contains_key("visible") {
+                obj.insert("visible".into(), Value::Bool(true));
+            }
+        }
+    }
+}
+
+fn normalize_geometry(val: &mut Value) {
+    let Some(arr) = val.as_array_mut() else {
+        return;
+    };
+    for g in arr.iter_mut() {
+        if let Some(obj) = g.as_object_mut() {
+            let wr = obj
+                .get("windingRule")
+                .and_then(|v| v.as_str())
+                .unwrap_or("NONZERO");
+            let normalized = if wr.eq_ignore_ascii_case("EVENODD") || wr.eq_ignore_ascii_case("ODD") {
+                "ODD"
+            } else {
+                "NONZERO"
+            };
+            obj.insert("windingRule".into(), Value::String(normalized.into()));
+            if !obj.contains_key("styleID") {
+                obj.insert("styleID".into(), json!(0));
+            }
+        }
+    }
+}
+
+fn normalize_stack_size(obj: &mut Map<String, Value>, field: &str) {
+    if let Some(s) = obj.get(field).and_then(|v| v.as_str()).map(|s| s.to_string()) {
+        let mapped = match s.as_str() {
+            "FIXED" => "FIXED",
+            "RESIZE_TO_FIT" | "AUTO" | "HUG" | "FILL" => "RESIZE_TO_FIT",
+            "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" => "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE",
+            _ => "FIXED",
+        };
+        obj.insert(field.into(), Value::String(mapped.into()));
+    }
+}
+
+fn mode_string_to_guid(mode_id: &str, mode_map: &mut HashMap<String, Value>) -> Value {
+    if let Some(existing) = mode_map.get(mode_id) {
+        return existing.clone();
+    }
+    let local_id = match mode_id.to_lowercase().as_str() {
+        "dark" => 1u64,
+        "light" => 2u64,
+        "high-contrast" | "high contrast" => 3u64,
+        _ => (mode_map.len() as u64) + 10,
+    };
+    let g = json!({ "sessionID": 10, "localID": local_id });
+    mode_map.insert(mode_id.to_string(), g.clone());
+    g
+}
+
+fn infer_var_data_types(vd: &mut Map<String, Value>) {
+    let Some(val) = vd.get("value").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let (dt, rdt) = if val.contains_key("colorValue") {
+        ("COLOR", "COLOR")
+    } else if val.contains_key("floatValue") {
+        ("FLOAT", "FLOAT")
+    } else if val.contains_key("boolValue") {
+        ("BOOLEAN", "BOOLEAN")
+    } else {
+        ("TEXT", "STRING")
+    };
+    vd.entry("dataType").or_insert(Value::String(dt.into()));
+    vd.entry("resolvedDataType").or_insert(Value::String(rdt.into()));
+}
+
+/// Normalize a stream of synthetic / FigForge `NodeChange`s so the resulting `canvas.fig`
+/// strictly adheres to real Figma Desktop & Web import invariants while preserving full
+/// FigForge semantic metadata (`figforgeRole`, `figforgeSymbolId`, `componentKey`, `boundVariable`).
+pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
+    let mut local_symbols: HashSet<String> = HashSet::new();
+    let mut parents_with_children: HashSet<String> = HashSet::new();
+    let mut has_internal_canvas = false;
+    let mut needs_internal_canvas = false;
+    let mut old_doc_guid: Option<String> = None;
+
+    for nc in nodes {
+        let ntype = nc.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if ntype == "DOCUMENT" {
+            old_doc_guid = nc.get("guid").and_then(guid_key);
+        }
+        if ntype == "SYMBOL" {
+            if let Some(gid) = nc.get("guid").and_then(guid_key) {
+                local_symbols.insert(gid);
+            }
+        }
+        if ntype == "CANVAS" && nc.get("internalOnly").and_then(|v| v.as_bool()).unwrap_or(false) {
+            has_internal_canvas = true;
+        }
+        if ntype == "VARIABLE" || ntype == "VARIABLE_SET" {
+            needs_internal_canvas = true;
+        }
+        if let Some(pid) = nc
+            .get("parentIndex")
+            .and_then(|pi| pi.get("guid"))
+            .and_then(guid_key)
+        {
+            parents_with_children.insert(pid);
+        }
+    }
+
+    let doc_zero_guid = json!({ "sessionID": 0, "localID": 0 });
+    let internal_canvas_guid = json!({ "sessionID": 0, "localID": 9999 });
+    let mut mode_guid_map: HashMap<String, Value> = HashMap::new();
+    let mut out: Vec<Value> = Vec::with_capacity(nodes.len() + 1);
+
+    for raw in nodes {
+        let mut nc = raw.clone();
+        let Some(obj) = nc.as_object_mut() else {
+            out.push(nc);
+            continue;
+        };
+
+        // 1. Every NodeChange MUST have phase = CREATED
+        obj.entry("phase").or_insert(Value::String("CREATED".into()));
+
+        let ntype = obj
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("FRAME")
+            .to_string();
+        let gid = obj.get("guid").and_then(guid_key).unwrap_or_default();
+
+        // 2. Real Figma ALWAYS requires DOCUMENT at GUID 0:0 (remap children referencing old doc GUID)
+        if ntype == "DOCUMENT" {
+            obj.insert("guid".into(), doc_zero_guid.clone());
+            obj.remove("parentIndex");
+            obj.entry("visible").or_insert(Value::Bool(true));
+            obj.entry("opacity").or_insert(json!(1.0));
+            obj.entry("transform").or_insert_with(identity_matrix);
+        } else {
+            if let Some(ref old_doc) = old_doc_guid {
+                if old_doc != "0:0" {
+                    if let Some(pi) = obj.get_mut("parentIndex").and_then(|v| v.as_object_mut()) {
+                        if pi.get("guid").and_then(guid_key).as_deref() == Some(old_doc.as_str()) {
+                            pi.insert("guid".into(), doc_zero_guid.clone());
+                        }
+                    }
+                }
+            }
+            if ntype == "CANVAS" {
+                obj.entry("visible").or_insert(Value::Bool(true));
+                obj.entry("opacity").or_insert(json!(1.0));
+                obj.entry("transform").or_insert_with(identity_matrix);
+                obj.entry("backgroundColor").or_insert_with(|| {
+                    json!({ "r": 0.1176, "g": 0.1176, "b": 0.1176, "a": 1.0 })
+                });
+                obj.entry("backgroundEnabled").or_insert(Value::Bool(true));
+            }
+        }
+
+        // 3. Re-parent VARIABLE / VARIABLE_SET under Internal Only Canvas (never directly under DOCUMENT!)
+        if (ntype == "VARIABLE" || ntype == "VARIABLE_SET") && !has_internal_canvas {
+            let pos = obj
+                .get("parentIndex")
+                .and_then(|pi| pi.get("position"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("!000")
+                .to_string();
+            obj.insert(
+                "parentIndex".into(),
+                json!({ "guid": internal_canvas_guid, "position": pos }),
+            );
+        }
+
+        // Normalize VariableSetID -> { guid: GUID }
+        if let Some(vsid) = obj.get("variableSetID").cloned() {
+            if vsid.get("sessionID").is_some() && vsid.get("guid").is_none() {
+                obj.insert("variableSetID".into(), json!({ "guid": vsid }));
+            }
+        }
+
+        // Normalize variableSetModes[].id -> GUID
+        if let Some(modes) = obj.get_mut("variableSetModes").and_then(|v| v.as_array_mut()) {
+            for m in modes.iter_mut() {
+                if let Some(mo) = m.as_object_mut() {
+                    if let Some(id_str) = mo.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                        let g = mode_string_to_guid(&id_str, &mut mode_guid_map);
+                        mo.insert("id".into(), g);
+                    }
+                }
+            }
+        }
+
+        // Normalize variableDataValues.entries[].modeID -> GUID & VariableData types
+        if let Some(entries) = obj
+            .get_mut("variableDataValues")
+            .and_then(|v| v.get_mut("entries"))
+            .and_then(|e| e.as_array_mut())
+        {
+            for entry in entries.iter_mut() {
+                if let Some(eo) = entry.as_object_mut() {
+                    if let Some(mid_str) = eo
+                        .get("modeID")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                    {
+                        let g = mode_string_to_guid(&mid_str, &mut mode_guid_map);
+                        eo.insert("modeID".into(), g);
+                    }
+                    if let Some(vd) = eo.get_mut("variableData").and_then(|v| v.as_object_mut()) {
+                        infer_var_data_types(vd);
+                    }
+                }
+            }
+        }
+
+        if let Some(vd) = obj.get_mut("variableData").and_then(|v| v.as_object_mut()) {
+            infer_var_data_types(vd);
+        }
+
+        // 4. Safe standalone serialization for cross-file or direct-child INSTANCEs:
+        //    Real Figma rejects INSTANCE nodes whose symbolID doesn't exist locally or that own
+        //    direct non-override child NodeChanges. Emit them as valid native Figma FRAMEs on the wire
+        //    while preserving FigForge's `figforgeRole` & `figforgeSymbolId` & `componentKey` for 100% lossless reload!
+        if ntype == "INSTANCE" {
+            let sym_id = obj
+                .get("symbolData")
+                .and_then(|sd| sd.get("symbolID"))
+                .and_then(guid_key);
+            let is_local_symbol = sym_id
+                .as_deref()
+                .map(|sid| local_symbols.contains(sid))
+                .unwrap_or(false);
+            let has_direct_children = parents_with_children.contains(&gid);
+
+            if !is_local_symbol || has_direct_children {
+                obj.insert("type".into(), Value::String("FRAME".into()));
+                obj.insert("figforgeRole".into(), Value::String("INSTANCE".into()));
+                if let Some(sid) = sym_id {
+                    obj.insert("figforgeSymbolId".into(), Value::String(sid));
+                }
+                // Preserve componentKey on NodeChange if it was only inside symbolData
+                if !obj.contains_key("componentKey") {
+                    if let Some(ck) = obj
+                        .get("symbolData")
+                        .and_then(|sd| sd.get("componentKey"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                    {
+                        obj.insert("componentKey".into(), Value::String(ck));
+                    }
+                }
+                obj.remove("symbolData");
+            } else if let Some(sd) = obj.get_mut("symbolData").and_then(|v| v.as_object_mut()) {
+                // Real Figma SymbolData does not carry `componentKey`
+                sd.remove("componentKey");
+            }
+        }
+
+        // 5. Fonts, LineHeight, Text overrides, Paints, Effects, Geometry, Auto Layout, Strokes
+        ensure_font_name(obj);
+        ensure_line_height(obj);
+
+        if ntype == "TEXT" {
+            obj.entry("textAlignHorizontal")
+                .or_insert(Value::String("LEFT".into()));
+            obj.entry("textAlignVertical")
+                .or_insert(Value::String("TOP".into()));
+            obj.entry("textAutoResize")
+                .or_insert(Value::String("NONE".into()));
+        }
+
+        if let Some(td) = obj.get_mut("textData").and_then(|v| v.as_object_mut()) {
+            if let Some(table) = td
+                .get_mut("styleOverrideTable")
+                .and_then(|v| v.as_array_mut())
+            {
+                for ov in table.iter_mut() {
+                    if let Some(ov_obj) = ov.as_object_mut() {
+                        ensure_font_name(ov_obj);
+                        ensure_line_height(ov_obj);
+                        if let Some(fp) = ov_obj.get_mut("fillPaints") {
+                            normalize_paints(fp);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(fp) = obj.get_mut("fillPaints") {
+            normalize_paints(fp);
+        }
+        if let Some(sp) = obj.get_mut("strokePaints") {
+            normalize_paints(sp);
+        }
+        if let Some(ef) = obj.get_mut("effects") {
+            normalize_effects(ef);
+        }
+        if let Some(fg) = obj.get_mut("fillGeometry") {
+            normalize_geometry(fg);
+        }
+        if let Some(sg) = obj.get_mut("strokeGeometry") {
+            normalize_geometry(sg);
+        }
+
+        normalize_stack_size(obj, "stackPrimarySizing");
+        normalize_stack_size(obj, "stackCounterSizing");
+
+        if obj.get("strokeWeight").and_then(|v| v.as_f64()).unwrap_or(0.0) > 0.0
+            && !obj.contains_key("strokeAlign")
+        {
+            obj.insert("strokeAlign".into(), Value::String("INSIDE".into()));
+        }
+
+        out.push(nc);
+    }
+
+    if needs_internal_canvas && !has_internal_canvas {
+        // Insert Internal Only Canvas right after DOCUMENT (0:0)
+        let insert_pos = out
+            .iter()
+            .position(|n| n.get("type").and_then(|v| v.as_str()) == Some("DOCUMENT"))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        out.insert(
+            insert_pos,
+            json!({
+                "guid": internal_canvas_guid,
+                "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "~" },
+                "phase": "CREATED",
+                "type": "CANVAS",
+                "name": "Internal Only Canvas",
+                "visible": true,
+                "opacity": 1.0,
+                "internalOnly": true,
+                "transform": identity_matrix(),
+                "backgroundColor": { "r": 0.1176, "g": 0.1176, "b": 0.1176, "a": 1.0 },
+                "backgroundEnabled": true
+            }),
+        );
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sha1_and_png_encoding() {
+        // Standard FIPS 180-4 test vector: SHA-1("abc") = a9993e364706816aba3e25717850c26c9cd0d89d
+        let digest = sha1_bytes(b"abc");
+        assert_eq!(
+            bytes_to_hex(&digest),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+
+        let (png, hex, b64) = generate_laranja_avatar_png();
+        assert_eq!(&png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        assert_eq!(hex.len(), 40);
+        let decoded = base64::engine::general_purpose::STANDARD.decode(&b64).unwrap();
+        assert_eq!(decoded.len(), 20);
+        assert_eq!(bytes_to_hex(&decoded), hex);
+
+        let thumb = generate_fallback_thumbnail_png();
+        assert_eq!(&thumb[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+    }
+}

@@ -190,7 +190,11 @@ impl WorkspaceState {
         for doc in &self.documents {
             for col in &doc.variable_collections {
                 for m in &col.modes {
-                    if !modes.iter().any(|x| x.mode_id == m.mode_id) {
+                    let norm = m.name.trim().to_lowercase().replace(' ', "-");
+                    if !modes.iter().any(|x| {
+                        x.mode_id == m.mode_id
+                            || x.name.trim().to_lowercase().replace(' ', "-") == norm
+                    }) {
                         modes.push(m.clone());
                     }
                 }

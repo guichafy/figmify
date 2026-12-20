@@ -170,11 +170,28 @@ pub fn apply_variable_mode_to_node(
     mode_id: &str,
     active_ds: Option<&DesignSystemProfile>,
 ) -> AppResult<Vec<String>> {
-    // Build lookup of `.fig` native variable mode values across all loaded documents
+    // Build lookup of `.fig` native variable mode values across all loaded documents.
+    // Supports both exact `mode_id` (e.g. "10:2") AND normalized mode name (e.g. "light" -> "Light" GUID).
+    let norm_requested = mode_id.trim().to_lowercase().replace(' ', "-");
+    let mut matching_mode_ids: Vec<String> = vec![mode_id.to_string()];
+    for d in documents {
+        for col in &d.variable_collections {
+            for m in &col.modes {
+                let norm_name = m.name.trim().to_lowercase().replace(' ', "-");
+                if norm_name == norm_requested && !matching_mode_ids.contains(&m.mode_id) {
+                    matching_mode_ids.push(m.mode_id.clone());
+                }
+            }
+        }
+    }
+
     let mut var_mode_lookup: HashMap<String, RgbaColor> = HashMap::new();
     for d in documents {
         for v in &d.variables {
-            if let Some(val) = v.mode_values.get(mode_id) {
+            let found_val = matching_mode_ids
+                .iter()
+                .find_map(|mid| v.mode_values.get(mid));
+            if let Some(val) = found_val {
                 if let Some(hex) = val.as_str() {
                     if let Some(c) = parse_hex_color(hex) {
                         var_mode_lookup.insert(v.name.to_lowercase(), c);
