@@ -874,6 +874,12 @@ fn build_document_from_message(
                     let mode_key = entry
                         .get("modeID")
                         .and_then(guid_to_string)
+                        .or_else(|| {
+                            entry
+                                .get("modeID")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.to_string())
+                        })
                         .unwrap_or_else(|| format!("mode-{}", idx));
                     let val = extract_variable_value(entry.get("variableData").unwrap_or(entry));
                     if primary_value.is_null() {

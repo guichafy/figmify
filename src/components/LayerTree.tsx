@@ -44,6 +44,7 @@ interface LayerTreeProps {
   onHoverNode: (nodeId: string | null) => void;
   onRemoveDocument: (docId: string) => void;
   onCreateNewDocument: (preset: "desktop" | "mobile") => void;
+  onLoadShowcase?: (preset: "laranjapay" | "acme") => void;
   onDispatchOps: (
     label: string,
     ops: EditorOp[],
@@ -99,9 +100,11 @@ export function LayerTree({
   onHoverNode,
   onRemoveDocument,
   onCreateNewDocument,
+  onLoadShowcase,
   onDispatchOps,
 }: LayerTreeProps) {
   const [sidebarTab, setSidebarTab] = useState<"layers" | "assets">("layers");
+  const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [filterText, setFilterText] = useState("");
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
@@ -213,16 +216,102 @@ export function LayerTree({
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onCreateNewDocument("desktop")}
-          title="Criar novo arquivo .fig em branco"
-          aria-label="Novo arquivo .fig"
-          className="flex items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-indigo-500/60 hover:text-white"
-        >
-          <FilePlus2 className="h-3 w-3 text-indigo-400" aria-hidden="true" />
-          <span>Novo</span>
-        </button>
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setNewMenuOpen((o) => !o)}
+            title="Criar arquivo .fig ou trocar projeto Showcase"
+            aria-label="Novo arquivo .fig ou Showcase"
+            aria-expanded={newMenuOpen}
+            className="flex items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-indigo-500/60 hover:text-white"
+          >
+            <FilePlus2 className="h-3 w-3 text-indigo-400" aria-hidden="true" />
+            <span>Novo</span>
+            <ChevronDown className="h-2.5 w-2.5 text-slate-500" aria-hidden="true" />
+          </button>
+
+          {newMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                onClick={() => setNewMenuOpen(false)}
+              />
+              <div className="absolute top-full right-0 z-40 mt-1.5 w-56 rounded-xl border border-[var(--ff-border)] bg-[#141826] p-1.5 shadow-2xl">
+                <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Criar .fig em branco
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewMenuOpen(false);
+                    onCreateNewDocument("desktop");
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-slate-200 hover:bg-white/5"
+                >
+                  <span>Tela Desktop</span>
+                  <span className="font-mono text-[9px] text-slate-500">1440×900</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewMenuOpen(false);
+                    onCreateNewDocument("mobile");
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-slate-200 hover:bg-white/5"
+                >
+                  <span>Tela Mobile</span>
+                  <span className="font-mono text-[9px] text-slate-500">390×844</span>
+                </button>
+                {onLoadShowcase && (
+                  <>
+                    <div className="my-1 border-t border-[var(--ff-border)]" />
+                    <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-slate-500 uppercase">
+                      Projetos Showcase (.fig)
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewMenuOpen(false);
+                        onLoadShowcase("laranjapay");
+                      }}
+                      className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-[#EC7000]/15"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold text-orange-300">
+                          LaranjaPay SuperApp
+                        </span>
+                        <span className="rounded bg-orange-500/20 px-1 py-0.5 font-mono text-[9px] text-orange-300">
+                          Completo
+                        </span>
+                      </div>
+                      <span className="text-[9px] text-slate-400">
+                        4 telas · Variantes · Modos · Vetores · Blend
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewMenuOpen(false);
+                        onLoadShowcase("acme");
+                      }}
+                      className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-white/5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-medium text-slate-200">
+                          Acme Checkout Demo
+                        </span>
+                        <span className="font-mono text-[9px] text-slate-500">Simples</span>
+                      </div>
+                      <span className="text-[9px] text-slate-400">
+                        1 tela · AcmeDesignSystem.fig
+                      </span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Filter Input */}

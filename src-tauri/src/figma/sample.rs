@@ -70,6 +70,9 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                 fields: vec![
                     KiwiField { name: "SOLID".into(), type_id: 0, is_array: false, value: 0 },
                     KiwiField { name: "GRADIENT_LINEAR".into(), type_id: 0, is_array: false, value: 1 },
+                    KiwiField { name: "GRADIENT_RADIAL".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "GRADIENT_ANGULAR".into(), type_id: 0, is_array: false, value: 3 },
+                    KiwiField { name: "GRADIENT_DIAMOND".into(), type_id: 0, is_array: false, value: 4 },
                     KiwiField { name: "IMAGE".into(), type_id: 0, is_array: false, value: 5 },
                 ],
             },
@@ -117,6 +120,7 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "INNER_SHADOW".into(), type_id: 0, is_array: false, value: 0 },
                     KiwiField { name: "DROP_SHADOW".into(), type_id: 0, is_array: false, value: 1 },
                     KiwiField { name: "LAYER_BLUR".into(), type_id: 0, is_array: false, value: 2 },
+                    KiwiField { name: "BACKGROUND_BLUR".into(), type_id: 0, is_array: false, value: 3 },
                 ],
             },
             KiwiDefinition {
@@ -199,6 +203,10 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "opacity".into(), type_id: -5, is_array: false, value: 3 },
                     KiwiField { name: "visible".into(), type_id: -1, is_array: false, value: 4 },
                     KiwiField { name: "boundVariable".into(), type_id: -6, is_array: false, value: 5 },
+                    KiwiField { name: "stops".into(), type_id: 24, is_array: true, value: 6 },
+                    KiwiField { name: "transform".into(), type_id: 11, is_array: false, value: 7 },
+                    KiwiField { name: "image".into(), type_id: 25, is_array: false, value: 8 },
+                    KiwiField { name: "imageScaleMode".into(), type_id: -6, is_array: false, value: 9 },
                 ],
             },
             KiwiDefinition {
@@ -218,6 +226,8 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                 kind: DefKind::Message,
                 fields: vec![
                     KiwiField { name: "characters".into(), type_id: -6, is_array: false, value: 1 },
+                    KiwiField { name: "characterStyleIDs".into(), type_id: -4, is_array: true, value: 2 },
+                    KiwiField { name: "styleOverrideTable".into(), type_id: 28, is_array: true, value: 3 },
                 ],
             },
             KiwiDefinition {
@@ -297,13 +307,92 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
                     KiwiField { name: "stackPaddingBottom".into(), type_id: -5, is_array: false, value: 37 },
                     KiwiField { name: "stackWrap".into(), type_id: -6, is_array: false, value: 38 },
                     KiwiField { name: "stackPositioning".into(), type_id: -6, is_array: false, value: 39 },
+                    KiwiField { name: "fillGeometry".into(), type_id: 26, is_array: true, value: 40 },
+                    KiwiField { name: "strokeGeometry".into(), type_id: 26, is_array: true, value: 41 },
+                    KiwiField { name: "blendMode".into(), type_id: -6, is_array: false, value: 42 },
+                    KiwiField { name: "mask".into(), type_id: -1, is_array: false, value: 43 },
+                    KiwiField { name: "variableSetModes".into(), type_id: 29, is_array: true, value: 44 },
+                    KiwiField { name: "variableDataValues".into(), type_id: 31, is_array: false, value: 45 },
                 ],
             },
+            // 23: Message
             KiwiDefinition {
                 name: "Message".into(),
                 kind: DefKind::Message,
                 fields: vec![
                     KiwiField { name: "nodeChanges".into(), type_id: 22, is_array: true, value: 1 },
+                    KiwiField { name: "blobs".into(), type_id: 27, is_array: true, value: 2 },
+                ],
+            },
+            // 24: ColorStop
+            KiwiDefinition {
+                name: "ColorStop".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "color".into(), type_id: 12, is_array: false, value: 1 },
+                    KiwiField { name: "position".into(), type_id: -5, is_array: false, value: 2 },
+                ],
+            },
+            // 25: ImageRef
+            KiwiDefinition {
+                name: "ImageRef".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "hash".into(), type_id: -6, is_array: false, value: 1 },
+                ],
+            },
+            // 26: Geometry
+            KiwiDefinition {
+                name: "Geometry".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "windingRule".into(), type_id: -6, is_array: false, value: 1 },
+                    KiwiField { name: "commandsBlob".into(), type_id: -4, is_array: false, value: 2 },
+                ],
+            },
+            // 27: Blob
+            KiwiDefinition {
+                name: "Blob".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "bytes".into(), type_id: -2, is_array: true, value: 1 },
+                ],
+            },
+            // 28: StyleOverride
+            KiwiDefinition {
+                name: "StyleOverride".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "styleID".into(), type_id: -4, is_array: false, value: 1 },
+                    KiwiField { name: "fontName".into(), type_id: 13, is_array: false, value: 2 },
+                    KiwiField { name: "fontSize".into(), type_id: -5, is_array: false, value: 3 },
+                    KiwiField { name: "fillPaints".into(), type_id: 15, is_array: true, value: 4 },
+                ],
+            },
+            // 29: VariableModeDef
+            KiwiDefinition {
+                name: "VariableModeDef".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "id".into(), type_id: -6, is_array: false, value: 1 },
+                    KiwiField { name: "name".into(), type_id: -6, is_array: false, value: 2 },
+                ],
+            },
+            // 30: VariableModeEntry
+            KiwiDefinition {
+                name: "VariableModeEntry".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "modeID".into(), type_id: -6, is_array: false, value: 1 },
+                    KiwiField { name: "variableData".into(), type_id: 21, is_array: false, value: 2 },
+                ],
+            },
+            // 31: VariableDataValues
+            KiwiDefinition {
+                name: "VariableDataValues".into(),
+                kind: DefKind::Message,
+                fields: vec![
+                    KiwiField { name: "entries".into(), type_id: 30, is_array: true, value: 1 },
                 ],
             },
         ],
@@ -311,9 +400,22 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
 }
 
 fn package_fig_zip(file_name: &str, node_changes: Value) -> AppResult<Vec<u8>> {
+    package_fig_zip_rich(file_name, node_changes, json!([]), &[])
+}
+
+pub fn package_fig_zip_rich(
+    file_name: &str,
+    node_changes: Value,
+    blobs: Value,
+    extra_assets: &[(&str, &[u8])],
+) -> AppResult<Vec<u8>> {
     let schema = build_figma_compatible_schema();
     let bin_schema = encode_binary_schema(&schema);
-    let bin_msg = encode_message(&schema, "Message", &json!({ "nodeChanges": node_changes }))?;
+    let bin_msg = encode_message(
+        &schema,
+        "Message",
+        &json!({ "nodeChanges": node_changes, "blobs": blobs }),
+    )?;
 
     let mut enc_schema = DeflateEncoder::new(Vec::new(), Compression::default());
     enc_schema.write_all(&bin_schema)?;
@@ -341,9 +443,14 @@ fn package_fig_zip(file_name: &str, node_changes: Value) -> AppResult<Vec<u8>> {
         zip.start_file("meta.json", opts)?;
         let meta = json!({
             "file_name": file_name,
-            "client_meta": { "generator": "FigForge Synthetic .fig Builder" }
+            "client_meta": { "generator": "FigForge Studio Binary .fig Builder" }
         });
         zip.write_all(meta.to_string().as_bytes())?;
+
+        for (asset_path, asset_bytes) in extra_assets {
+            zip.start_file(*asset_path, opts)?;
+            zip.write_all(asset_bytes)?;
+        }
         zip.finish()?;
     }
 

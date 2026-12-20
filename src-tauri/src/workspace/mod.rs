@@ -15,6 +15,7 @@ use crate::figma::parser::{
     RawFigArchive, VariableMode,
 };
 use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
+use crate::figma::showcase::{generate_showcase_app_fig, generate_showcase_ds_fig};
 use crate::mcp_server::McpWorkspaceSnapshot;
 use crate::storybook::{ScannedComponent, StorybookCatalog};
 use serde::{Deserialize, Serialize};
@@ -59,29 +60,65 @@ pub struct WorkspaceState {
 
 impl WorkspaceState {
     pub fn initialize_with_sample() -> Self {
+        Self::initialize_with_showcase("laranjapay")
+    }
+
+    /// Initialize workspace with a built-in `.fig` Showcase preset:
+    /// - `"laranjapay"` (default): Rich multi-page `LaranjaPayDS.fig` + `LaranjaPayApp.fig` (4 screens,
+    ///   Component Sets, 3 native `.fig` Variable Modes, binary vectors, gradients, blend modes, embedded image)
+    ///   paired with `Banco Laranja DS`.
+    /// - `"acme"`: Minimal `AcmeDesignSystem.fig` + `CheckoutDashboard.fig` paired with `Acme Design System`.
+    pub fn initialize_with_showcase(preset: &str) -> Self {
         let (devin_detected, devin_path) = detect_devin_binary();
         let mut docs = Vec::new();
         let mut raw_archives = HashMap::new();
-        if let Ok(ds_bytes) = generate_sample_design_system_fig() {
-            if let Ok((ds_doc, archive)) = parse_fig_bytes_with_archive(
-                &ds_bytes,
-                None,
-                "AcmeDesignSystem.fig".into(),
-                DocumentRole::DesignSystem,
-            ) {
-                raw_archives.insert(ds_doc.id.clone(), archive);
-                docs.push(ds_doc);
+        let is_acme = preset.eq_ignore_ascii_case("acme");
+
+        if is_acme {
+            if let Ok(ds_bytes) = generate_sample_design_system_fig() {
+                if let Ok((ds_doc, archive)) = parse_fig_bytes_with_archive(
+                    &ds_bytes,
+                    None,
+                    "AcmeDesignSystem.fig".into(),
+                    DocumentRole::DesignSystem,
+                ) {
+                    raw_archives.insert(ds_doc.id.clone(), archive);
+                    docs.push(ds_doc);
+                }
             }
-        }
-        if let Ok(screen_bytes) = generate_sample_screen_fig() {
-            if let Ok((screen_doc, archive)) = parse_fig_bytes_with_archive(
-                &screen_bytes,
-                None,
-                "CheckoutDashboard.fig".into(),
-                DocumentRole::Screen,
-            ) {
-                raw_archives.insert(screen_doc.id.clone(), archive);
-                docs.push(screen_doc);
+            if let Ok(screen_bytes) = generate_sample_screen_fig() {
+                if let Ok((screen_doc, archive)) = parse_fig_bytes_with_archive(
+                    &screen_bytes,
+                    None,
+                    "CheckoutDashboard.fig".into(),
+                    DocumentRole::Screen,
+                ) {
+                    raw_archives.insert(screen_doc.id.clone(), archive);
+                    docs.push(screen_doc);
+                }
+            }
+        } else {
+            if let Ok(ds_bytes) = generate_showcase_ds_fig() {
+                if let Ok((ds_doc, archive)) = parse_fig_bytes_with_archive(
+                    &ds_bytes,
+                    None,
+                    "LaranjaPayDS.fig".into(),
+                    DocumentRole::DesignSystem,
+                ) {
+                    raw_archives.insert(ds_doc.id.clone(), archive);
+                    docs.push(ds_doc);
+                }
+            }
+            if let Ok(app_bytes) = generate_showcase_app_fig() {
+                if let Ok((app_doc, archive)) = parse_fig_bytes_with_archive(
+                    &app_bytes,
+                    None,
+                    "LaranjaPayApp.fig".into(),
+                    DocumentRole::Screen,
+                ) {
+                    raw_archives.insert(app_doc.id.clone(), archive);
+                    docs.push(app_doc);
+                }
             }
         }
         resolve_cross_file_references(&mut docs);
@@ -95,10 +132,12 @@ impl WorkspaceState {
 
         let cwd = std::env::current_dir().ok();
         let detected_shadcn = cwd.as_deref().and_then(detect_shadcn_components_json);
-        let design_systems = cwd
+        let mut design_systems = cwd
             .as_deref()
             .and_then(|d| DesignSystemStore::load_from_path(d).ok().flatten())
             .unwrap_or_else(DesignSystemStore::with_builtin_presets);
+        let target_ds = if is_acme { "acme-ds" } else { "banco-laranja" };
+        let _ = design_systems.set_active(target_ds);
 
         Self {
             documents: docs,

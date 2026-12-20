@@ -496,6 +496,27 @@ export default function App() {
     }
   };
 
+  const handleLoadShowcase = async (preset: "laranjapay" | "acme") => {
+    try {
+      const snap = await api.loadSampleWorkspace(preset);
+      setWorkspace(snap);
+      const init = pickInitialSelection(snap.documents);
+      setSelectedDocId(init.docId);
+      setSelectedFrameId(init.frameId);
+      setSelectedNodeId(init.nodeId);
+      setDraftCodeConnect(null);
+      setSelectedCodeConnectId(null);
+      await refreshTokens();
+      notify(
+        preset === "laranjapay"
+          ? "Showcase LaranjaPay carregado (LaranjaPayDS.fig + LaranjaPayApp.fig · 4 telas)."
+          : "Demo Acme carregado (AcmeDesignSystem.fig + CheckoutDashboard.fig)."
+      );
+    } catch (err) {
+      notify(`Erro ao carregar showcase: ${String(err)}`);
+    }
+  };
+
   const handleDispatchOps = useCallback(
     async (
       label: string,
@@ -872,6 +893,7 @@ export default function App() {
               onHoverNode={setHoveredNodeId}
               onRemoveDocument={handleRemoveDoc}
               onCreateNewDocument={(preset) => void handleCreateNewDocument(preset)}
+              onLoadShowcase={(preset) => void handleLoadShowcase(preset)}
               onDispatchOps={handleDispatchOps}
             />
             <CanvasViewport

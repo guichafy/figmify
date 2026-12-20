@@ -76,8 +76,12 @@ fn get_workspace_state(state: State<'_, ManagedAppState>) -> AppResult<Workspace
 }
 
 #[tauri::command]
-fn load_sample_workspace(state: State<'_, ManagedAppState>) -> AppResult<WorkspaceSnapshot> {
-    let fresh = WorkspaceState::initialize_with_sample();
+fn load_sample_workspace(
+    preset: Option<String>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let kind = preset.as_deref().unwrap_or("laranjapay");
+    let fresh = WorkspaceState::initialize_with_showcase(kind);
     let snap = fresh.to_snapshot();
     *state.workspace.lock() = fresh;
     Ok(snap)

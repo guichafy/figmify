@@ -4,5 +4,6 @@ pub mod kiwi;
 pub mod parser;
 pub mod roundtrip;
 pub mod sample;
+pub mod showcase;
 pub mod tokens;
 pub mod vectors;

@@ -340,6 +340,25 @@ export function DesignSystemPreview({
     );
   }
 
+  if (lower.includes("quickaction") || lower.includes("tile")) {
+    return (
+      <div
+        style={{ borderColor: `${brand}66` }}
+        className="flex w-24 flex-col items-center gap-2 rounded-2xl border bg-[#1F1B18] px-3 py-3 text-center shadow-lg"
+      >
+        <div
+          style={{ backgroundColor: `${brand}26`, color: brand }}
+          className="flex h-10 w-10 items-center justify-center rounded-xl text-sm font-bold"
+        >
+          ✦
+        </div>
+        <span className="truncate text-[11px] font-semibold text-slate-100">
+          {props.label || props.children || "Área Pix"}
+        </span>
+      </div>
+    );
+  }
+
   if (lower.includes("alert") || lower.includes("banner")) {
     if (isMaterial) {
       return (

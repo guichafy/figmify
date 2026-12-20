@@ -198,11 +198,13 @@ export function CodeConnectView({
       for (const c of doc.components) {
         const lower = c.name.toLowerCase();
         if (seenNames.has(lower)) continue;
-        const alreadyMapped = registry.entries.some(
-          (e) =>
-            (c.componentKey && e.figmaComponentKey === c.componentKey) ||
-            e.figmaNamePattern.toLowerCase() === lower
-        );
+        const alreadyMapped = registry.entries.some((e) => {
+          if (c.componentKey && e.figmaComponentKey === c.componentKey) return true;
+          const pat = e.figmaNamePattern.trim().toLowerCase();
+          if (pat === lower) return true;
+          if (pat.endsWith("*") && lower.startsWith(pat.slice(0, -1))) return true;
+          return false;
+        });
         if (alreadyMapped) continue;
         seenNames.add(lower);
         items.push({

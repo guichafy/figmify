@@ -81,7 +81,8 @@ export async function pickDirectoryDialog(title = "Selecionar repositório alvo"
 
 export const api = {
   getWorkspaceState: () => invoke<WorkspaceSnapshot>("get_workspace_state"),
-  loadSampleWorkspace: () => invoke<WorkspaceSnapshot>("load_sample_workspace"),
+  loadSampleWorkspace: (preset?: "laranjapay" | "acme") =>
+    invoke<WorkspaceSnapshot>("load_sample_workspace", { preset: preset ?? null }),
   openFigFile: (path: string, role: DocumentRole) =>
     invoke<WorkspaceSnapshot>("open_fig_file", { path, role }),
   importFigmaClipboard: (payload: string, name?: string) =>
