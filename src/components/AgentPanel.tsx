@@ -97,9 +97,36 @@ export function AgentPanel({
   onSaveExtractedCode,
   onOpenSettings,
 }: AgentPanelProps) {
+  const stackPromptHint = useMemo(() => {
+    if (!activeDesignSystem) return "React 19 + TypeScript seguindo o Design System ativo";
+    if (activeDesignSystem.styling === "tokens_css") {
+      return `React 19 + TypeScript usando a stack proprietária de ${activeDesignSystem.name} (${activeDesignSystem.packageScope} + CSS Custom Properties/Tokens, SEM Tailwind/shadcn/Radix)`;
+    }
+    if (activeDesignSystem.styling === "mui_sx") {
+      return `React 19 + TypeScript usando ${activeDesignSystem.name} (${activeDesignSystem.packageScope} + sx prop, SEM Tailwind/shadcn)`;
+    }
+    const prim =
+      activeDesignSystem.primitives === "base-ui"
+        ? "Base UI (use prop `render`, NÃO `asChild`)"
+        : activeDesignSystem.primitives === "radix-ui"
+          ? "Radix UI"
+          : activeDesignSystem.primitives;
+    return `React 19 + TypeScript + Tailwind CSS v4 usando ${activeDesignSystem.name} (${prim})`;
+  }, [activeDesignSystem]);
+
   const [promptInput, setPromptInput] = useState(
-    "Converta o frame selecionado em um componente React 19 + TypeScript + Tailwind CSS v4 reutilizando rigorosamente os componentes do Design System mapeados no Code Connect."
+    "Converta o frame selecionado em um componente reutilizando rigorosamente os componentes do Design System ativo mapeados no Code Connect."
   );
+
+  // Keep default prompt aligned when switching Design System (only if user hasn't customized or pressed a preset)
+  const [userEditedPrompt, setUserEditedPrompt] = useState(false);
+  useEffect(() => {
+    if (!userEditedPrompt && !prefillPrompt) {
+      setPromptInput(
+        `Converta o frame selecionado em ${stackPromptHint}, reutilizando rigorosamente os componentes mapeados no Code Connect.`
+      );
+    }
+  }, [stackPromptHint, userEditedPrompt, prefillPrompt]);
   const [attachIr, setAttachIr] = useState(true);
   const [showWire, setShowWire] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -127,7 +154,10 @@ export function AgentPanel({
     await onSendPrompt(promptInput.trim(), attachIr);
   };
 
-  const applyPreset = (text: string) => setPromptInput(text);
+  const applyPreset = (text: string) => {
+    setUserEditedPrompt(true);
+    setPromptInput(text);
+  };
 
   const copyCode = async (id: string, code: string) => {
     await navigator.clipboard.writeText(code);
@@ -348,7 +378,7 @@ export function AgentPanel({
                   type="button"
                   onClick={() =>
                     applyPreset(
-                      "Converta o frame selecionado em um componente React 19 + TypeScript + Tailwind CSS v4 usando rigorosamente os imports do Code Connect."
+                      `Converta o frame selecionado em ${stackPromptHint} usando rigorosamente os imports do Code Connect.`
                     )
                   }
                   className="rounded-md bg-slate-800 px-2 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
@@ -411,7 +441,10 @@ export function AgentPanel({
                 id="acp-prompt-box"
                 rows={2}
                 value={promptInput}
-                onChange={(e) => setPromptInput(e.target.value)}
+                onChange={(e) => {
+                  setUserEditedPrompt(true);
+                  setPromptInput(e.target.value);
+                }}
                 placeholder="Descreva como o Devin deve gerar ou refatorar o componente com seu Design System..."
                 className="ff-scroll flex-1 resize-none rounded-xl border border-[var(--ff-border)] bg-[#0b0d14] px-3 py-2 text-xs text-slate-100"
               />

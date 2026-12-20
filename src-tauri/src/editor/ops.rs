@@ -755,6 +755,7 @@ pub fn apply_ops_to_document(
                     doc,
                     node_id,
                     mode_id,
+                    None,
                 )?;
                 outcome.mutated_node_ids.extend(mutated);
                 outcome.primary_selected_id = Some(node_id.clone());

@@ -567,7 +567,7 @@ pub fn mcp_tool_schemas() -> Value {
         },
         {
             "name": "set_variable_mode",
-            "description": "Switch a frame or page live between Variable Modes (dark | light | banco-laranja | white-label | custom .fig mode).",
+            "description": "Switch a frame or page live between orthogonal Variable Modes (dark | light | high-contrast | custom .fig collection mode), automatically deriving brand colors from the Active Design System.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1178,7 +1178,14 @@ pub fn execute_mcp_tool_on_workspace(
             };
             let before = ws.documents[doc_idx].pages.clone();
             let docs_ro = ws.documents.clone();
-            match apply_variable_mode_to_node(&docs_ro, &mut ws.documents[doc_idx], node_id, mode_id) {
+            let active_ds = ws.active_ds().clone();
+            match apply_variable_mode_to_node(
+                &docs_ro,
+                &mut ws.documents[doc_idx],
+                node_id,
+                mode_id,
+                Some(&active_ds),
+            ) {
                 Ok(mutated) => {
                     let after = ws.documents[doc_idx].pages.clone();
                     ws.history.get_or_create(doc_id).record(

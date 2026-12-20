@@ -795,8 +795,15 @@ export default function App() {
   ) => {
     const suggestedComp =
       figmaName.split("/")[0].replace(/[^A-Za-z0-9]/g, "") || "NewComponent";
+    const ds = activeDesignSystem;
+    const stackDesc =
+      ds?.styling === "tokens_css"
+        ? `React + TypeScript seguindo a stack proprietária de ${ds.name} (${ds.packageScope} + CSS Tokens, SEM Tailwind/shadcn/Radix)`
+        : ds?.styling === "mui_sx"
+          ? `React + TypeScript usando ${ds.name} (${ds.packageScope} + sx prop, SEM Tailwind/shadcn)`
+          : `React + TypeScript + Tailwind CSS v4 seguindo ${ds?.name ?? "o Design System ativo"} (${ds?.primitives ?? "radix-ui"})`;
     setAgentPrefillPrompt(
-      `O componente do Figma "${figmaName}"${componentKey ? ` (key: ${componentKey})` : ""} ainda não existe no nosso Design System. Crie o componente React + TypeScript + Tailwind v4 <${suggestedComp} /> seguindo os Design Tokens extraídos (sem cores hardcoded), adicione uma story de exemplo e sugira a entrada correspondente em figforge.connect.json.`
+      `O componente do Figma "${figmaName}"${componentKey ? ` (key: ${componentKey})` : ""} ainda não existe no Design System "${ds?.name ?? "ativo"}". Crie o componente <${suggestedComp} /> em ${stackDesc} seguindo os Design Tokens extraídos (sem cores hardcoded), adicione uma story de exemplo e sugira a entrada correspondente em figforge.connect.json.`
     );
     setActiveTab("agent");
   };
@@ -972,6 +979,7 @@ export default function App() {
 
         {activeTab === "tokens" && (
           <TokensView
+            activeDesignSystem={activeDesignSystem}
             bundle={tokensBundle}
             frameIr={frameIr}
             onExportTokensFile={async (rel, content) => {

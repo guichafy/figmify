@@ -1,20 +1,29 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, Copy, Download, Palette } from "lucide-react";
-import type { DesignIRDocument, TokenExportBundle } from "../types";
+import type { DesignIRDocument, DesignSystemProfile, TokenExportBundle } from "../types";
 
 interface TokensViewProps {
+  activeDesignSystem?: DesignSystemProfile | null;
   bundle: TokenExportBundle | null;
   frameIr: DesignIRDocument | null;
   onExportTokensFile: (relativePath: string, content: string) => Promise<void>;
 }
 
 export function TokensView({
+  activeDesignSystem,
   bundle,
   frameIr,
   onExportTokensFile,
 }: TokensViewProps) {
-  const [format, setFormat] = useState<"tailwind" | "css" | "dtcg">("tailwind");
+  const [format, setFormat] = useState<"tailwind" | "css" | "dtcg">(
+    activeDesignSystem && activeDesignSystem.styling !== "tailwind" ? "css" : "tailwind"
+  );
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeDesignSystem) return;
+    setFormat(activeDesignSystem.styling === "tailwind" ? "tailwind" : "css");
+  }, [activeDesignSystem?.id, activeDesignSystem?.styling]);
 
   if (!bundle) {
     return (

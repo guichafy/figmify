@@ -18,7 +18,9 @@ use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore, UpdateDe
 use crate::editor::components::{
     instantiate_symbol_in_doc, reconcile_instances_for_mutated_symbols, switch_instance_variant,
 };
-use crate::editor::modes::apply_variable_mode_to_node;
+use crate::editor::modes::{
+    apply_variable_mode_to_node, refresh_active_modes_for_design_system,
+};
 use crate::editor::{
     create_blank_document, execute_transaction, redo_document, undo_document, TransactionRequest,
     TransactionResponse,
@@ -263,7 +265,14 @@ fn apply_variable_mode(
         .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
     let before = ws.documents[doc_idx].pages.clone();
     let docs_ro = ws.documents.clone();
-    let mutated = apply_variable_mode_to_node(&docs_ro, &mut ws.documents[doc_idx], &node_id, &mode_id)?;
+    let active_ds = ws.active_ds().clone();
+    let mutated = apply_variable_mode_to_node(
+        &docs_ro,
+        &mut ws.documents[doc_idx],
+        &node_id,
+        &mode_id,
+        Some(&active_ds),
+    )?;
     let after = ws.documents[doc_idx].pages.clone();
     ws.history.get_or_create(&doc_id).record(
         format!("Modo: {}", mode_id),
@@ -447,6 +456,8 @@ fn set_active_design_system(
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
     ws.design_systems.set_active(&profile_id)?;
+    let active = ws.active_ds().clone();
+    refresh_active_modes_for_design_system(&mut ws.documents, &active);
     Ok(ws.to_snapshot())
 }
 

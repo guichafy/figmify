@@ -33,6 +33,7 @@ import type {
   OptimisticRect,
 } from "../canvas/renderer";
 import { computeMoveSmartGuides, type SmartGuideLine } from "../canvas/smartGuides";
+import { SpatialRTree } from "../canvas/spatialIndex";
 import {
   buildFrameGeometryIndex,
   computeRedlineMeasurements,
@@ -239,6 +240,11 @@ export function CanvasViewport({
   } | null>(null);
 
   const geometry = useMemo(() => buildFrameGeometryIndex(rootFrame), [rootFrame]);
+  const { rtree, orderMap } = useMemo(() => {
+    const map = new Map<string, number>();
+    geometry.orderedNodes.forEach((b, idx) => map.set(b.id, idx));
+    return { rtree: new SpatialRTree(geometry.orderedNodes), orderMap: map };
+  }, [geometry.orderedNodes]);
 
   const effectiveTool: CanvasTool = spacePressed
     ? "hand"
@@ -613,22 +619,9 @@ export function CanvasViewport({
 
   const hitTestDeepestNode = useCallback(
     (canvasX: number, canvasY: number): NodeBounds | null => {
-      let best: NodeBounds | null = null;
-      for (const b of geometry.orderedNodes) {
-        if (
-          canvasX >= b.x &&
-          canvasX <= b.right &&
-          canvasY >= b.y &&
-          canvasY <= b.bottom
-        ) {
-          if (!best || b.depth >= best.depth) {
-            best = b;
-          }
-        }
-      }
-      return best;
+      return rtree.hitTest(canvasX, canvasY, orderMap);
     },
-    [geometry.orderedNodes]
+    [rtree, orderMap]
   );
 
   const hitTestContainerAt = useCallback(
@@ -1460,7 +1453,7 @@ export function CanvasViewport({
                   setZoomMenuOpen(false);
                 }}
                 aria-expanded={modeMenuOpen}
-                title="Alternar Variable Mode ao vivo (Dark / Light / Banco Laranja / White-Label)"
+                title={`Alternar Variable Mode dentro de ${activeDesignSystem?.name ?? "Design System ativo"} (Dark / Light / High Contrast)`}
                 className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[11px] text-slate-200 hover:border-indigo-500/60"
               >
                 <SunMoon className="h-3 w-3 text-amber-300" aria-hidden="true" />
@@ -1470,9 +1463,9 @@ export function CanvasViewport({
                 </span>
               </button>
               {modeMenuOpen && (
-                <div className="absolute right-0 top-8 z-40 w-44 rounded-xl border border-[var(--ff-border)] bg-[#181c28] p-1 text-xs shadow-2xl">
-                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Variable Modes
+                <div className="absolute right-0 top-8 z-40 w-48 rounded-xl border border-[var(--ff-border)] bg-[#181c28] p-1 text-xs shadow-2xl">
+                  <div className="truncate px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    Modos · {activeDesignSystem?.name ?? "DS"}
                   </div>
                   {availableModes.map((m) => {
                     const active = (rootFrame.activeModeId ?? "dark") === m.modeId;
