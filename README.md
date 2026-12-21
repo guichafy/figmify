@@ -203,7 +203,31 @@ pnpm exec playwright test --config tests/storybook/playwright.config.mjs --updat
 pnpm test:storybook
 ```
 
-### Compatibilidade opcional com o Figma Desktop
+### Compatibilidade com arquivos reais do Figma e o Primer React
+
+Com os arquivos nas pastas indicadas abaixo, basta um comando na raiz do projeto.
+
+```bash
+pnpm test:compat
+```
+
+O comando executa os três testes do Figma e o teste do [Storybook do Primer React](https://primer.github.io/react/storybook/). O Cargo continua após falhas em qualquer grupo e devolve um código de saída diferente de zero se algum teste falhar. Essa execução é opcional e fica fora de `pnpm test:ci` e do GitHub Actions.
+
+| Entrada | Valor padrão |
+| --- | --- |
+| Projeto original e fonte das imagens | `~/VibeWeb-Compat-Figma/Travel Website Landing Page (Community).fig` |
+| Seleção do mesmo projeto com referências a imagens ausentes | `~/VibeWeb-Compat-Figma/selecao.fig` |
+| HTML nativo da seleção | `~/VibeWeb-Compat-Figma/selecao.clipboard.html` |
+| Código do [Primer React](https://github.com/primer/react/tree/dbfcfef30f410455fb689f9b5d9359fa9f03007e/packages/react) | `~/VibeWeb-Compat-Storybook/primer-react/packages/react` |
+| Storybook publicado | `https://primer.github.io/react/storybook` |
+
+Na tabela, `~` representa a pasta pessoal do usuário. O script reutiliza os arquivos locais sem modificá-los. O teste do Storybook requer internet e consulta a publicação atual, que pode mudar independentemente da cópia local. O Figma pode ficar fechado.
+
+Para repetir os quatro testes durante o desenvolvimento, use `pnpm test:compat:watch`. O [modo de monitoramento do Node.js 24](https://nodejs.org/download/release/latest-v24.x/docs/api/cli.html#--watch-path) funciona no macOS e no Windows. Ele executa a suíte ao iniciar e a repete após mudanças em `src-tauri/src`, `src-tauri/tests` ou `scripts/compat.mjs`. Encerre com `Ctrl+C`.
+
+As variáveis de ambiente abaixo têm prioridade sobre os padrões, inclusive nos comandos individuais. Ao trocar `VIBE_WEB_FIG`, esse arquivo também fornece as imagens, a menos que você defina `VIBE_WEB_SOURCE_FIG` separadamente.
+
+#### Executar somente a compatibilidade com o Figma
 
 Os [testes de compatibilidade](src-tauri/tests/figma_compat.rs) usam arquivos fornecidos por você. Mantenha-os fora do repositório. Use caminhos absolutos e escolha os casos que correspondem aos arquivos disponíveis.
 
@@ -227,7 +251,7 @@ pnpm test:compat:figma
 
 A execução explícita falha com uma mensagem indicando qualquer entrada obrigatória ausente. Os exemplos sintéticos nunca são usados como substitutos. Cada teste lê os arquivos locais e cria os arquivos de saída em uma pasta temporária.
 
-### Compatibilidade opcional com um Storybook externo
+#### Executar somente a compatibilidade com um Storybook externo
 
 Use o projeto React que gerou o Storybook e mantenha o servidor acessível. O teste verifica se o catálogo associa um componente exportado de um arquivo `.tsx` a uma story e se o HTML correspondente contém a raiz do Storybook. A comparação visual automática usa apenas os componentes controlados do projeto.
 
