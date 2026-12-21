@@ -131,7 +131,7 @@ A ponte ao vivo só permite edição durante uma execução de design. Os callba
 ## Como executar
 
 ### Pré-requisitos
-- Rust (`cargo` / `rustc` 1.80+)
+- Rust estável com `cargo` e `rustc`
 - Node.js 20+ e `pnpm`
 - Opcional para geração real: `devin-cli` instalado e autenticado (`devin auth login` ou `WINDSURF_API_KEY`)
 
@@ -147,7 +147,7 @@ pnpm build
 # Recriar os ícones do aplicativo após editar src/assets/vibe-web.svg
 pnpm icons
 
-# Suíte de testes unitários Rust
+# Suíte Rust com arquivos sintéticos
 pnpm test:rust
 
 # Inclui os testes que precisam de acesso ao loopback local
@@ -164,18 +164,75 @@ pnpm test:agent
 pnpm tauri:build
 ```
 
-### Testar com arquivos e componentes reais
+### Testes automatizados
 
-Os testes opcionais em [integrations.rs](src-tauri/tests/integrations.rs) abrem e salvam uma cópia temporária de um arquivo `.fig`, leem o HTML de uma seleção copiada do Figma e verificam se um componente React do repositório tem uma story acessível. Use um Storybook em execução com pelo menos uma story de um componente `.tsx`. Ajuste os caminhos para os seus arquivos antes de executar.
+Na raiz do repositório, use Node.js 24, pnpm e Rust estável. Na primeira execução, instale o Chromium usado pelo Playwright. O comando completo é o mesmo do [GitHub Actions](.github/workflows/tests.yml).
 
 ```bash
+pnpm install --frozen-lockfile
+pnpm exec playwright install --only-shell chromium
+pnpm test:ci
+```
+
+A suíte roda sem Figma Desktop, arquivos privados, credenciais do Devin ou um Storybook já em execução. Os testes de integração usam somente conexões locais. O fluxo do GitHub Actions roda em pull requests, em pushes para `main` e por acionamento manual.
+
+| Comando | Cobertura |
+| --- | --- |
+| `pnpm test` | Testes Node.js do frontend |
+| `pnpm test:rust` | Rust e integrações com os arquivos de referência |
+| `pnpm test:figma` | Apenas o ciclo de salvar e reabrir, a recuperação de imagens e a importação do HTML da seleção |
+| `pnpm test:storybook` | Compilação do Storybook, associação de componentes no Rust e comparação visual no Chromium |
+| `pnpm test:ci` | Todos os itens acima, build do frontend e testes locais da ponte MCP |
+
+Os [arquivos de referência](src-tauri/tests/fixtures/figma) são sintéticos e ficam no repositório. O arquivo LaranjaPay tem três páginas, 117 camadas e uma imagem. A seleção `.fig` conserva apenas a referência à imagem. O HTML contém os três frames e a imagem incorporada. Os testes gravam cópias em uma pasta temporária e mantêm os originais intactos.
+
+O [Storybook de testes](tests/storybook) roda em `127.0.0.1` com porta dinâmica. O navegador abre as URLs identificadas pelo catálogo do Vibe Web, verifica os elementos e compara o botão Acme e o cartão de indicadores Banco Laranja com as [imagens aprovadas](tests/storybook/snapshots). Falhas visuais ficam em `test-results/storybook/` e são disponibilizadas por sete dias nos artefatos do fluxo. A referência usa Chromium no macOS com a fonte Inter incluída no projeto.
+
+#### Manutenção das referências
+
+Somente para uma mudança intencional nos exemplos, regenere as referências correspondentes e revise as diferenças antes de versionar. A execução normal nunca atualiza as referências.
+
+```bash
+# Recriar arquivos sintéticos com metadados fixos
+pnpm fixtures:figma
+pnpm test:figma
+
+# Atualizar e conferir capturas do Storybook
+pnpm build:storybook
+pnpm exec playwright test --config tests/storybook/playwright.config.mjs --update-snapshots
+pnpm test:storybook
+```
+
+### Compatibilidade opcional com o Figma Desktop
+
+Os [testes de compatibilidade](src-tauri/tests/figma_compat.rs) usam arquivos fornecidos por você. Mantenha-os fora do repositório. Use caminhos absolutos e escolha os casos que correspondem aos arquivos disponíveis.
+
+| Verificação | Entradas necessárias |
+| --- | --- |
+| `external_fig_round_trip` | `VIBE_WEB_FIG` aponta para uma cópia local exportada pelo Figma. |
+| `local_fig_image_recovery` | `VIBE_WEB_SELECTION_FIG` aponta para uma seleção salva como `.fig` com imagens ausentes. `VIBE_WEB_SOURCE_FIG` aponta para o arquivo original que contém essas imagens. |
+| `external_clipboard` | `VIBE_WEB_CLIPBOARD` aponta para um arquivo com o HTML da seleção copiada no Figma, incluindo o conteúdo de `data-buffer`. |
+
+```bash
+# Conferir apenas a reabertura de um arquivo
 export VIBE_WEB_FIG="/caminho/para/design.fig"
+pnpm test:compat:figma external_fig_round_trip
+
+# Conferir os três casos
 export VIBE_WEB_SELECTION_FIG="/caminho/para/selecao-sem-imagens.fig"
 export VIBE_WEB_SOURCE_FIG="/caminho/para/origem-com-imagens.fig"
 export VIBE_WEB_CLIPBOARD="/caminho/para/selecao.clipboard.html"
-export VIBE_WEB_REPO="/caminho/para/projeto-react"
-export VIBE_WEB_STORYBOOK="http://localhost:6006"
-cargo test --manifest-path src-tauri/Cargo.toml --test integrations -- --ignored
+pnpm test:compat:figma
 ```
 
-Para executar apenas uma verificação, insira `external_fig_round_trip`, `local_fig_image_recovery`, `external_clipboard` ou `published_story_matches_local_component` antes de `-- --ignored`. Esses testes dispensam credenciais do Devin.
+A execução explícita falha com uma mensagem indicando qualquer entrada obrigatória ausente. Os exemplos sintéticos nunca são usados como substitutos. Cada teste lê os arquivos locais e cria os arquivos de saída em uma pasta temporária.
+
+### Compatibilidade opcional com um Storybook externo
+
+Use o projeto React que gerou o Storybook e mantenha o servidor acessível. O teste verifica se o catálogo associa um componente exportado de um arquivo `.tsx` a uma story e se o HTML correspondente contém a raiz do Storybook. A comparação visual automática usa apenas os componentes controlados do projeto.
+
+```bash
+export VIBE_WEB_REPO="/caminho/para/projeto-react"
+export VIBE_WEB_STORYBOOK="http://localhost:6006"
+pnpm test:compat:storybook
+```

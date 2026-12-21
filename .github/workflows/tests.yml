@@ -1,0 +1,42 @@
+name: Testes automatizados
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      STORYBOOK_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+      - name: Preparar pnpm e Rust
+        run: |
+          npm install --global pnpm@12.15.0
+          rustup default stable
+      - name: Instalar dependências e Chromium
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --only-shell chromium
+      - name: Validar aplicação, arquivos de referência e Storybook local
+        run: pnpm test:ci
+      - name: Guardar evidências de falhas visuais
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: storybook-diagnostico
+          path: test-results/storybook/
+          if-no-files-found: ignore
+          retention-days: 7
