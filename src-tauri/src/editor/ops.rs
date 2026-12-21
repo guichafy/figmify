@@ -770,6 +770,19 @@ pub fn apply_ops_to_document(
     Ok(outcome)
 }
 
+/// Pick the higher contrast label for the selected profile's solid button fill.
+pub(crate) fn dark_label_on(color: &RgbaColor) -> bool {
+    let linear = |v: f64| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let luminance = 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
+    (luminance + 0.05) / 0.05 > 1.05 / (luminance + 0.05)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_ds_component_instance(
     inst_id: String,
@@ -842,13 +855,14 @@ fn build_ds_component_instance(
             )
         } else {
             // Default / Button styling
+            let ink = if dark_label_on(&brand_color) { 0.0 } else { 1.0 };
             (
                 168.0,
                 42.0,
                 10.0,
                 brand_color.clone(),
                 None,
-                RgbaColor { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+                RgbaColor { r: ink, g: ink, b: ink, a: 1.0 },
                 14.0,
                 600,
                 18.0,
