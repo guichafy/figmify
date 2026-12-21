@@ -1,0 +1,195 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { figmaSelection, hasMissingImages } from "../src/lib/figmaClipboard.ts";
+import { imageDrawRect, textRunsByLine } from "../src/lib/figmaGeometry.ts";
+
+const transfer = (html, text) => ({
+  getData: (type) => (type === "text/html" ? html : text),
+});
+const selection = '<span data-buffer="<!--(figma)YWJj(/figma)-->"></span>';
+
+test("copying a page uses its top-level nodes in order and the owning document", async () => {
+  const { pageClipboardSelection } = await import("../src/lib/figmaClipboard.ts");
+  const page = { id: "page", children: [
+    { id: "pix", children: [{ id: "label" }] },
+    { id: "dashboard", children: [] },
+    { id: "playground", children: [] },
+  ] };
+  const doc = { id: "source", pages: [{ id: "other", children: [] }, page] };
+  assert.deepEqual(pageClipboardSelection(doc, "page"), {
+    docId: "source", nodeIds: ["pix", "dashboard", "playground"],
+  });
+  assert.equal(pageClipboardSelection(doc, "other"), null);
+  assert.equal(pageClipboardSelection(doc, "missing"), null);
+});
+
+test("paste prefers Figma HTML, then checks the plain-text representation", () => {
+  assert.equal(figmaSelection(transfer(selection, "Frame")), selection);
+  assert.equal(figmaSelection(transfer("", selection)), selection);
+  assert.equal(figmaSelection(transfer("<p>Frame</p>", selection)), selection);
+});
+
+test("ordinary paste and incomplete markers stay with the focused control", () => {
+  assert.equal(figmaSelection(transfer("<p>Frame</p>", "Frame")), null);
+  assert.equal(figmaSelection(transfer("", "<!--(figma)")), null);
+  assert.equal(figmaSelection(null), null);
+});
+
+test("a local paste never reports a new copy from Figma, even with legacy metadata", async () => {
+  const { clipboardSource } = await import("../src/lib/figmaClipboard.ts");
+  const scene = fileKey => `<!--(figmeta)${btoa(JSON.stringify({ fileKey, dataType: "scene" }))}(/figmeta)-->${selection}`;
+  assert.equal(clipboardSource(scene("camadigo-31e036fd")), "Camadigo");
+  assert.equal(clipboardSource(scene("figforge-31e036fd")), "Camadigo");
+  assert.equal(clipboardSource(scene("a2G9zuJ0LdKq3iD1nqQpvf")), "Figma");
+  assert.equal(clipboardSource(scene("unknown")), null);
+  assert.equal(clipboardSource(selection), null);
+  assert.equal(clipboardSource("<!--(figmeta)???(/figmeta)-->"), null);
+});
+
+test("a missing nested image is flagged until its matching asset is available", () => {
+  const image = { fills: [{ imageHash: "avatar" }], strokes: [], children: [] };
+  const pages = [{ children: [image], fills: [], strokes: [] }];
+  assert.equal(hasMissingImages({ pages, images: { unrelated: "uri" } }), true);
+  assert.equal(hasMissingImages({ pages, images: { avatar: "uri" } }), false);
+});
+
+test("image fills without a usable reference report missing data", () => {
+  const pages = [{ children: [], fills: [{ paintType: "IMAGE", imageHash: null }], strokes: [] }];
+  assert.equal(hasMissingImages({ pages, images: {} }), true);
+});
+
+test("the recovery prompt counts each missing original once across layers and strokes", async () => {
+  const { missingImageCount } = await import("../src/lib/figmaClipboard.ts");
+  const paint = imageHash => ({ paintType: "IMAGE", imageHash });
+  const pages = [{ children: [{ fills: [paint("a")], strokes: [paint("b")], children: [] }],
+    fills: [paint("a"), paint("loaded")], strokes: [] }];
+  assert.equal(missingImageCount({ pages, images: { loaded: "present" } }), 2);
+  assert.equal(missingImageCount({ pages, images: { loaded: "present", b: "linked" } }), 1);
+  const internalSets = [{ children: [], fills: [paint("b"), paint("variant")], strokes: [] }];
+  assert.equal(missingImageCount({ pages, internalSets, images: { loaded: "present" } }), 3);
+  assert.equal(missingImageCount({ pages, internalSets, images: {
+    loaded: "present", a: "ok", b: "ok", variant: "ok",
+  } }), 0);
+});
+
+test("a pasted landscape photo covers a square avatar without stretching", () => {
+  assert.deepEqual(imageDrawRect(160, 96, 48, 48, "FILL"), [-16, 0, 80, 48]);
+  assert.deepEqual(imageDrawRect(96, 160, 48, 48, "FILL"), [0, -16, 48, 80]);
+  assert.deepEqual(imageDrawRect(80, 80, 38, 38, "FILL"), [0, 0, 38, 38]);
+});
+
+test("FIT keeps the entire photo centered in the pasted frame", () => {
+  assert.deepEqual(imageDrawRect(160, 96, 50, 50, "FIT"), [0, 10, 50, 30]);
+  assert.deepEqual(imageDrawRect(96, 160, 50, 50, "FIT"), [10, 0, 30, 50]);
+});
+
+test("pasted gradient stops follow the Figma transform on a non-square card", async () => {
+  const { linearGradientLine } = await import("../src/lib/figmaGeometry.ts");
+  const [x1, y1, x2, y2] = linearGradientLine(350, 152, [0.85, 0.5, 0, -0.5, 0.85, 0]);
+  const dx = x2 - x1, dy = y2 - y1;
+  const position = (x, y) => ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy);
+  assert.ok(Math.abs(position(350, 0) - 0.85) < 1e-6);
+  assert.ok(Math.abs(position(0, 152) - 0.5) < 1e-6);
+  assert.ok(position(350, 152) > 1);
+  assert.deepEqual(linearGradientLine(200, 60, [2, 0, -0.5, 0, 1, 0]), [50, 0, 150, 0]);
+  assert.deepEqual(linearGradientLine(200, 60, [0, 0, 0, 0, 0, 0]), [0, 0, 200, 60]);
+});
+
+test("the greeting keeps its styled runs across Unicode characters and line breaks", () => {
+  const highlight = { start: 5, end: 9, fontWeight: 700 };
+  const lines = textRunsByLine({ characters: "Olá, 💡A\nBC", styledSegments: [highlight] });
+  assert.deepEqual(lines, [
+    [{ text: "Olá, " }, { text: "💡A", style: highlight }],
+    [{ text: "B", style: highlight }, { text: "C" }],
+  ]);
+});
+
+test("a pasted frame renders consistently in the canvas and SVG export", async (t) => {
+  const { createServer } = await import("vite");
+  const vite = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, appType: "custom",
+  });
+  try {
+    const { exportNodeToSvg } = await vite.ssrLoadModule("/src/canvas/exporter.ts");
+    const photo = "data:image/png;base64,iVBORw0KGgo=";
+    const avatar = {
+      id: "1:42", name: "Avatar", nodeType: "ELLIPSE", visible: true,
+      width: 38, height: 38, opacity: 1, children: [], strokes: [],
+      fills: [{ visible: true, paintType: "IMAGE", imageHash: "photo", opacity: 0.625 }],
+    };
+    await t.test("the avatar uses its image as the elliptical fill", () => {
+      const svg = exportNodeToSvg(avatar, { photo });
+      assert.ok(svg.includes(photo));
+      assert.match(svg, /<image [^>]*opacity="0.625"/);
+      assert.match(svg, /<ellipse [^>]*fill="url\(#.+?\)"/);
+    });
+    await t.test("the baseline matches the editable text in the clipboard payload", async () => {
+      const { drawText2D } = await vite.ssrLoadModule("/src/canvas/SkiaCanvasRenderer.tsx");
+      const title = {
+        ...avatar, nodeType: "TEXT", fills: [], width: 350, height: 20,
+        text: { characters: "Últimas\nAções", fontFamily: "Inter", fontWeight: 600, fontSize: 12, lineHeight: 18 },
+      };
+      const baselines = [];
+      const ctx = { measureText: () => ({ width: 35 }), fillText: (_, x, y) => baselines.push(y) };
+      drawText2D(ctx, title, title.width);
+      assert.equal(ctx.textBaseline, "alphabetic");
+      assert.deepEqual(baselines.map(y => y.toFixed(2)), ["13.32", "31.32"]);
+      const svg = exportNodeToSvg(title);
+      for (const y of baselines) assert.ok(svg.includes(`y="${y}"`));
+    });
+    const stops = [0, 1].map(position => ({ position, color: { r: position, g: 0, b: 0, a: 1 } }));
+    const card = (id, gradientTransform) => ({
+      ...avatar, id, nodeType: "RECTANGLE", width: 200, height: 60, x: 0, y: 0,
+      fills: [{ visible: true, paintType: "GRADIENT_LINEAR", opacity: 1, gradientTransform, gradientStops: stops }],
+    });
+    await t.test("rotated children use the translated Figma origin and keep screen blending", () => {
+      const svg = exportNodeToSvg({
+        ...avatar, nodeType: "FRAME", fills: [],
+        children: [{ ...card("rotated"), x: 420, y: 130, rotation: 12, blendMode: "SCREEN" }],
+      });
+      assert.match(svg, /translate\(420 130\) rotate\(12\)/);
+      assert.match(svg, /mix-blend-mode:screen/);
+    });
+    await t.test("the angular wheel starts on the positive x axis in both renderers", async () => {
+      const { drawShape2D } = await vite.ssrLoadModule("/src/canvas/SkiaCanvasRenderer.tsx");
+      const { paintToCssBackground } = await vite.ssrLoadModule("/src/canvas/DomSvgRenderer.tsx");
+      const fills = [{ visible: true, paintType: "GRADIENT_ANGULAR", opacity: 1, gradientStops: stops }];
+      const calls = [];
+      drawShape2D({
+        beginPath() {}, ellipse() {}, fill() {}, save() {}, restore() {},
+        createConicGradient(...args) { calls.push(args); return { addColorStop() {} }; },
+      }, { ...avatar, effects: [], fills }, 160, 160);
+      assert.deepEqual(calls, [[0, 80, 80]]);
+      assert.match(paintToCssBackground(fills, 160, 160).backgroundImage, /^conic-gradient\(from 90deg/);
+    });
+    await t.test("an empty detached field does not print its layer name as content", () => {
+      const svg = exportNodeToSvg({ ...avatar, nodeType: "INSTANCE", name: "LaranjaInput", fills: [] });
+      assert.doesNotMatch(svg, />LaranjaInput<\/text>/);
+    });
+    await t.test("the open trend line preserves rounded caps and joins", () => {
+      const svg = exportNodeToSvg({
+        ...avatar, nodeType: "VECTOR", fills: [], strokeWeight: 3,
+        strokes: [{ visible: true, opacity: 1, color: stops[0].color }],
+        vectorPaths: [{ data: "M 0 10 L 20 5 L 30 10", isStroke: true,
+          windingRule: "nonzero", strokeCap: "ROUND", strokeJoin: "ROUND" }],
+      });
+      assert.match(svg, /stroke-linecap="round"/);
+      assert.match(svg, /stroke-linejoin="round"/);
+    });
+    await t.test("matching colors with different transforms keep distinct gradients", async () => {
+      const cards = exportNodeToSvg({
+        ...avatar, fills: [], nodeType: "FRAME",
+        children: [card("a", [1, 0, 0, 0, 1, 0]), card("b", [0, 1, 0, -1, 0, 1])],
+      });
+      assert.equal(cards.match(/<linearGradient /g)?.length, 2);
+      assert.match(cards, /x2="200" y2="0"/);
+      assert.match(cards, /x2="0" y2="60"/);
+      const { paintToCssBackground } = await vite.ssrLoadModule("/src/canvas/DomSvgRenderer.tsx");
+      const css = paintToCssBackground(card("c", [2, 0, -0.5, 0, 1, 0]).fills, 200, 60);
+      assert.match(css.backgroundImage, /90deg.*25\.000%.*75\.000%/);
+    });
+  } finally {
+    await vite.close();
+  }
+});

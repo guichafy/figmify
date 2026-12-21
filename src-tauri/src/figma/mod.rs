@@ -1,10 +1,12 @@
 pub mod compat;
 pub mod exporter;
 pub mod ir;
+pub mod image_recovery;
 pub mod kiwi;
 pub mod parser;
 pub mod roundtrip;
 pub mod sample;
 pub mod showcase;
+mod text_layout;
 pub mod tokens;
 pub mod vectors;

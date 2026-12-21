@@ -3,7 +3,101 @@ import type {
   CodeConnectRegistry,
   FigNode,
   Paint,
+  StyledTextSegment,
+  TextStyle,
+  VectorPathData,
 } from "../types";
+
+export function strokeCap(path: VectorPathData) {
+  return path.strokeCap === "ROUND" ? "round" : path.strokeCap === "SQUARE" ? "square" : "butt";
+}
+
+export function strokeJoin(path: VectorPathData) {
+  return path.strokeJoin === "ROUND" ? "round" : path.strokeJoin === "BEVEL" ? "bevel" : "miter";
+}
+
+const blendModes = {
+  MULTIPLY: "multiply",
+  SCREEN: "screen",
+  OVERLAY: "overlay",
+  DARKEN: "darken",
+  LIGHTEN: "lighten",
+  COLOR_DODGE: "color-dodge",
+  COLOR_BURN: "color-burn",
+  HARD_LIGHT: "hard-light",
+  SOFT_LIGHT: "soft-light",
+  DIFFERENCE: "difference",
+  EXCLUSION: "exclusion",
+  HUE: "hue",
+  SATURATION: "saturation",
+  COLOR: "color",
+  LUMINOSITY: "luminosity",
+} as const;
+
+export function figmaBlendMode(mode?: string) {
+  if (!mode || !Object.hasOwn(blendModes, mode)) return undefined;
+  return blendModes[mode as keyof typeof blendModes];
+}
+
+/** Keep the same alphabetic baseline as the editable Kiwi glyphs in text_layout.rs. */
+export function textBaseline(text: TextStyle, row: number) {
+  const lineHeight = Math.max(1, text.lineHeight ?? text.fontSize * 1.21);
+  return (row + 0.5) * lineHeight + text.fontSize * 0.36;
+}
+
+/** Figma offsets count Unicode characters, including each line break. */
+export function textRunsByLine(text: TextStyle) {
+  const segments = text.styledSegments ?? [];
+  let offset = 0;
+  let index = 0;
+  return text.characters.split("\n").map((line) => {
+    const runs: { text: string; style?: StyledTextSegment }[] = [];
+    if (!segments.length) return [{ text: line }];
+    for (const ch of line) {
+      while (index < segments.length && segments[index].end <= offset) index++;
+      const style = segments[index]?.start <= offset ? segments[index] : undefined;
+      const prev = runs.at(-1);
+      if (prev && prev.style === style) prev.text += ch;
+      else runs.push(style ? { text: ch, style } : { text: ch });
+      offset++;
+    }
+    offset++;
+    return runs;
+  });
+}
+
+/** Figma maps a point to the stop position a*x/width + b*y/height + offset.
+ * Canvas and SVG use the endpoints of its perpendicular gradient line. */
+export function linearGradientLine(
+  width: number,
+  height: number,
+  transform?: Paint["gradientTransform"]
+): [number, number, number, number] {
+  const fallback: [number, number, number, number] = [0, 0, width, height];
+  if (!transform || width <= 0 || height <= 0) return fallback;
+  const [a, b, offset] = transform;
+  const x = a / width;
+  const y = b / height;
+  const norm = x * x + y * y;
+  if (!norm || !Number.isFinite(norm) || !Number.isFinite(offset)) return fallback;
+  const dx = x / norm;
+  const dy = y / norm;
+  return [-offset * dx || 0, -offset * dy || 0, (1 - offset) * dx, (1 - offset) * dy];
+}
+
+/** Destination rectangle before clipping to the shape of the image layer. */
+export function imageDrawRect(
+  imageWidth: number,
+  imageHeight: number,
+  width: number,
+  height: number,
+  mode?: string | null
+): [number, number, number, number] {
+  const scale = (mode === "FIT" ? Math.min : Math.max)(width / imageWidth, height / imageHeight);
+  const w = imageWidth * scale;
+  const h = imageHeight * scale;
+  return [(width - w) / 2, (height - h) / 2, w, h];
+}
 
 export interface NodeBounds {
   id: string;

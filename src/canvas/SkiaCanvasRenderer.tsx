@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
-import { buildFrameGeometryIndex } from "../lib/figmaGeometry";
+import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, linearGradientLine, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
 import { SpatialRTree } from "./spatialIndex";
@@ -13,7 +13,7 @@ function loadCanvasKitOnce(): Promise<CanvasKit | null> {
     canvasKitPromise = CanvasKitInit({
       locateFile: () => canvaskitWasmUrl,
     }).catch((err) => {
-      console.warn("[FigForge Skia] CanvasKit init fallback to HiDPI Canvas2D:", err);
+      console.warn("[Camadigo Skia] CanvasKit init fallback to HiDPI Canvas2D:", err);
       return null;
     });
   }
@@ -288,11 +288,12 @@ function makeSkiaPaintForFill(
     let shader = null;
     if (grad.paintType === "GRADIENT_RADIAL" || grad.paintType === "GRADIENT_DIAMOND") {
       shader = ck.Shader.MakeRadialGradient(
-        [w / 2, h / 2],
-        Math.max(w, h) / 2,
+        [0.5, 0.5],
+        0.5,
         colors,
         positions,
-        ck.TileMode.Clamp
+        ck.TileMode.Clamp,
+        [w, 0, 0, 0, h, 0, 0, 0, 1]
       );
     } else if (grad.paintType === "GRADIENT_ANGULAR") {
       shader = ck.Shader.MakeSweepGradient(
@@ -303,9 +304,10 @@ function makeSkiaPaintForFill(
         ck.TileMode.Clamp
       );
     } else {
+      const [x1, y1, x2, y2] = linearGradientLine(w, h, grad.gradientTransform);
       shader = ck.Shader.MakeLinearGradient(
-        [0, 0],
-        [w, h],
+        [x1, y1],
+        [x2, y2],
         colors,
         positions,
         ck.TileMode.Clamp
@@ -367,7 +369,7 @@ function paintNodeSkia(
   canvas.translate(x, y);
 
   if (node.rotation && Math.abs(node.rotation) > 0.01) {
-    canvas.rotate(node.rotation, w / 2, h / 2);
+    canvas.rotate(node.rotation, isRoot ? w / 2 : 0, isRoot ? h / 2 : 0);
   }
 
   // Drop Shadows
@@ -437,8 +439,11 @@ function paintNodeSkia(
         sp.setAntiAlias(true);
         sp.setStyle(ck.PaintStyle.Stroke);
         sp.setStrokeWidth(Math.max(node.strokeWeight, 1.5));
+        const cap = strokeCap(vp), join = strokeJoin(vp);
+        sp.setStrokeCap(cap === "round" ? ck.StrokeCap.Round : cap === "square" ? ck.StrokeCap.Square : ck.StrokeCap.Butt);
+        sp.setStrokeJoin(join === "round" ? ck.StrokeJoin.Round : join === "bevel" ? ck.StrokeJoin.Bevel : ck.StrokeJoin.Miter);
         const sc = strokeSolid?.color ?? { r: 0.58, g: 0.64, b: 0.72, a: 1 };
-        sp.setColor(ck.Color4f(sc.r, sc.g, sc.b, sc.a * node.opacity));
+        sp.setColor(ck.Color4f(sc.r, sc.g, sc.b, sc.a * node.opacity * (strokeSolid?.opacity ?? 1)));
         canvas.drawPath(skPath, sp);
         sp.delete();
       }
@@ -528,9 +533,9 @@ function paintNodeOverlay2D(
   ctx.globalAlpha *= node.opacity;
 
   if (node.rotation && Math.abs(node.rotation) > 0.01) {
-    ctx.translate(w / 2, h / 2);
+    if (isRoot) ctx.translate(w / 2, h / 2);
     ctx.rotate((node.rotation * Math.PI) / 180);
-    ctx.translate(-w / 2, -h / 2);
+    if (isRoot) ctx.translate(-w / 2, -h / 2);
   }
 
   // Fallback shape drawing if WebGL2 Skia was unavailable
@@ -539,36 +544,11 @@ function paintNodeOverlay2D(
   }
 
   // Image fills (drawn with full HiDPI scaling + clip)
-  const imgPaint = node.fills.find((p) => p.visible && p.paintType === "IMAGE" && p.imageHash);
-  if (imgPaint?.imageHash) {
-    const img = imageCache.get(imgPaint.imageHash);
-    if (img && img.complete && img.naturalWidth > 0) {
-      ctx.save();
-      traceRoundedPath2D(ctx, w, h, node);
-      ctx.clip();
-      ctx.drawImage(img, 0, 0, w, h);
-      ctx.restore();
-    }
-  }
+  drawImageFill2D(ctx, node, w, h, imageCache);
 
   // Crisp OS-Native Typography (TEXT nodes)
   if (node.nodeType === "TEXT" && node.text && editingTextNodeId !== node.id) {
-    const solid = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
-    const fillCss = solid?.color ? rgbaToCss(solid.color, solid.opacity) : "#F1F5F9";
-    const ts = node.text;
-    ctx.fillStyle = fillCss;
-    ctx.font = `${ts.fontWeight} ${ts.fontSize}px ${ts.fontFamily}, -apple-system, BlinkMacSystemFont, sans-serif`;
-    ctx.textBaseline = "top";
-    const lh = ts.lineHeight ?? ts.fontSize * 1.35;
-    const align =
-      ts.textAlign === "CENTER" ? "center" : ts.textAlign === "RIGHT" ? "right" : "left";
-    ctx.textAlign = align;
-    const tx = align === "center" ? w / 2 : align === "right" ? w : 0;
-
-    const lines = ts.characters.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      ctx.fillText(lines[i], tx, i * lh, w + 4);
-    }
+    drawText2D(ctx, node, w);
   }
 
   // Leaf Instance Label Previews (for `.fig` instances without expanded children)
@@ -584,13 +564,13 @@ function paintNodeOverlay2D(
       ctx.fillStyle = "#F1F5F9";
       ctx.font = "700 20px Inter, -apple-system, sans-serif";
       ctx.fillText(vals[1], 14, h * 0.66, w - 28);
-    } else {
+    } else if (vals.length === 1) {
       const isInput = node.name.includes("Input");
       const isBadge = node.name.includes("Badge");
       ctx.textAlign = isInput ? "left" : "center";
       ctx.fillStyle = isInput ? "#94A3B8" : isBadge ? "#6EE7B7" : "#F8FAFC";
       ctx.font = `${isInput ? 400 : 600} ${isBadge ? 11 : 12}px Inter, -apple-system, sans-serif`;
-      ctx.fillText(vals[0] ?? node.name, isInput ? 14 : w / 2, h / 2, w - 16);
+      ctx.fillText(vals[0], isInput ? 14 : w / 2, h / 2, w - 16);
     }
   }
 
@@ -612,6 +592,59 @@ function paintNodeOverlay2D(
     );
   }
 
+  ctx.restore();
+}
+
+export function drawText2D(ctx: CanvasRenderingContext2D, node: FigNode, width: number) {
+  const ts = node.text;
+  if (!ts) return;
+  const solid = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
+  const color = solid?.color ? rgbaToCss(solid.color, solid.opacity) : "#F1F5F9";
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+  textRunsByLine(ts).forEach((line, row) => {
+    const runs = line.map(({ text, style }) => {
+      const font = `${style?.fontWeight ?? ts.fontWeight} ${style?.fontSize ?? ts.fontSize}px ${style?.fontFamily ?? ts.fontFamily}, -apple-system, sans-serif`;
+      ctx.font = font;
+      return { text, font, color: style?.color ? rgbaToCss(style.color) : color, width: ctx.measureText(text).width };
+    });
+    const length = runs.reduce((sum, run) => sum + run.width, 0);
+    const ratio = length > width ? width / length : 1;
+    const space = width - length * ratio;
+    let x = ts.textAlign === "CENTER" ? space / 2 : ts.textAlign === "RIGHT" ? space : 0;
+    for (const run of runs) {
+      ctx.font = run.font;
+      ctx.fillStyle = run.color;
+      ctx.fillText(run.text, x, textBaseline(ts, row), run.width * ratio);
+      x += run.width * ratio;
+    }
+  });
+}
+
+export function drawImageFill2D(
+  ctx: CanvasRenderingContext2D,
+  node: FigNode,
+  w: number,
+  h: number,
+  images: ReadonlyMap<string, HTMLImageElement>
+) {
+  const paint = node.fills.find((p) => p.visible && p.paintType === "IMAGE" && p.imageHash);
+  if (!paint?.imageHash) return;
+  const img = images.get(paint.imageHash);
+  if (!img?.complete || !img.naturalWidth || !img.naturalHeight) return;
+  ctx.save();
+  ctx.globalAlpha *= paint.opacity;
+  traceRoundedPath2D(ctx, w, h, node);
+  ctx.clip();
+  if (paint.imageScaleMode === "TILE") {
+    const pattern = ctx.createPattern(img, "repeat");
+    if (pattern) {
+      ctx.fillStyle = pattern;
+      ctx.fillRect(0, 0, w, h);
+    }
+  } else {
+    ctx.drawImage(img, ...imageDrawRect(img.naturalWidth, img.naturalHeight, w, h, paint.imageScaleMode));
+  }
   ctx.restore();
 }
 
@@ -638,6 +671,7 @@ export function drawShape2D(
   w: number,
   h: number
 ) {
+  ctx.globalCompositeOperation = figmaBlendMode(node.blendMode) ?? "source-over";
   if (node.nodeType === "LINE") {
     const sp =
       node.strokes.find((p) => p.visible && p.color) ??
@@ -672,12 +706,33 @@ export function drawShape2D(
             ? rgbaToCss(solid.color, solid.opacity)
             : "#94A3B8";
         ctx.lineWidth = Math.max(node.strokeWeight, 1.5);
+        ctx.lineCap = strokeCap(vp);
+        ctx.lineJoin = strokeJoin(vp);
         ctx.stroke(p2d);
       }
     }
     return;
   }
 
+  for (const effect of node.effects) {
+    if (!effect.visible || effect.effectType !== "DROP_SHADOW" || !effect.color) continue;
+    // Canvas shadows use device pixels. Clip out the caster so a translucent
+    // card does not darken, while retaining the full alpha of the shadow.
+    const { a, b, c, d } = ctx.getTransform();
+    const margin = 3 * effect.radius + Math.abs(effect.offsetX) + Math.abs(effect.offsetY) + 1;
+    ctx.save();
+    traceRoundedPath2D(ctx, w, h, node);
+    ctx.rect(-margin, -margin, w + 2 * margin, h + 2 * margin);
+    ctx.clip("evenodd");
+    ctx.shadowColor = rgbaToCss(effect.color);
+    ctx.shadowBlur = effect.radius * Math.hypot(a, b);
+    ctx.shadowOffsetX = a * effect.offsetX + c * effect.offsetY;
+    ctx.shadowOffsetY = b * effect.offsetX + d * effect.offsetY;
+    traceRoundedPath2D(ctx, w, h, node);
+    ctx.fillStyle = "#000";
+    ctx.fill();
+    ctx.restore();
+  }
   traceRoundedPath2D(ctx, w, h, node);
   const grad = node.fills.find(
     (p) =>
@@ -687,15 +742,22 @@ export function drawShape2D(
       p.gradientStops.length >= 2
   );
   if (grad && grad.gradientStops) {
-    const g =
-      grad.paintType === "GRADIENT_RADIAL"
-        ? ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 2)
-        : ctx.createLinearGradient(0, 0, w, h);
+    ctx.save();
+    let g: CanvasGradient;
+    if (grad.paintType === "GRADIENT_RADIAL") {
+      ctx.scale(w, h);
+      g = ctx.createRadialGradient(0.5, 0.5, 0, 0.5, 0.5, 0.5);
+    } else if (grad.paintType === "GRADIENT_ANGULAR") {
+      g = ctx.createConicGradient(0, w / 2, h / 2);
+    } else {
+      g = ctx.createLinearGradient(...linearGradientLine(w, h, grad.gradientTransform));
+    }
     for (const s of grad.gradientStops) {
       g.addColorStop(s.position, rgbaToCss(s.color, grad.opacity));
     }
     ctx.fillStyle = g;
     ctx.fill();
+    ctx.restore();
   } else {
     const solid = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
     if (solid?.color) {

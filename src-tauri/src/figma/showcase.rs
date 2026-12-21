@@ -140,10 +140,12 @@ fn build_icon_blobs() -> Value {
         PathCmd::LineTo(12.0, 22.0),
         PathCmd::LineTo(2.0, 12.0),
         PathCmd::Close,
+        // Keep the cutout when Figma rebuilds fill geometry from the editable network.
+        // Opposite winding works with both nonzero and even-odd fills.
         PathCmd::MoveTo(12.0, 7.0),
-        PathCmd::LineTo(17.0, 12.0),
-        PathCmd::LineTo(12.0, 17.0),
         PathCmd::LineTo(7.0, 12.0),
+        PathCmd::LineTo(12.0, 17.0),
+        PathCmd::LineTo(17.0, 12.0),
         PathCmd::Close,
     ];
 
@@ -668,6 +670,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "fillPaints": [{
                 "type": "IMAGE", "visible": true, "opacity": 1.0,
                 "image": { "hash": avatar_b64, "name": avatar_hex },
+                "originalImageWidth": 80, "originalImageHeight": 80,
                 "imageScaleMode": "FILL"
             }]
         }),
@@ -827,7 +830,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "componentKey": "bl:tile:quick-action",
             "symbolData": { "symbolID": { "sessionID": 10, "localID": 263 }, "componentKey": "bl:tile:quick-action" },
             "visible": true, "opacity": 1.0,
-            "size": { "x": 78.0, "y": 82.0 }, "transform": mat(idx as f64 * 90.0, 0.0),
+            "size": { "x": 78.0, "y": 82.0 }, "transform": mat(idx as f64 * (350.0 - 78.0) / 3.0, 0.0),
             "cornerRadius": 16.0,
             "fillPaints": [solid("#1F1B18", 1.0, Some("color/surface/card"))],
             "strokePaints": [solid("#3A312B", 1.0, Some("color/border/subtle"))],
@@ -842,7 +845,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 20, "localID": tid }, "position": "!000" },
             "type": "VECTOR", "name": format!("Icon/{}", label),
             "visible": true, "opacity": 1.0,
-            "size": { "x": 24.0, "y": 24.0 }, "transform": mat(27.0, 14.0),
+            "size": { "x": 24.0, "y": 24.0 }, "transform": mat(27.0, 17.0),
             "vectorData": {
                 "vectorNetworkBlob": blob_idx + 6,
                 "normalizedSize": { "x": 24.0, "y": 24.0 }
@@ -862,7 +865,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 20, "localID": tid }, "position": "!001" },
             "type": "TEXT", "name": "Label",
             "visible": true, "opacity": 1.0,
-            "size": { "x": 62.0, "y": 16.0 }, "transform": mat(8.0, 50.0),
+            "size": { "x": 62.0, "y": 16.0 }, "transform": mat(8.0, 49.0),
             "fillPaints": [solid("#FAF7F4", 1.0, Some("color/text/primary"))],
             "textData": { "characters": label },
             "fontName": { "family": "Inter", "style": "Medium" },
@@ -1285,7 +1288,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 20, "localID": 310 }, "position": format!("!00{}", i + 1) },
             "type": "FRAME", "name": format!("NavItem/{}", item),
             "visible": true, "opacity": 1.0,
-            "size": { "x": 200.0, "y": 38.0 }, "transform": mat(20.0, 76.0 + i as f64 * 48.0),
+            "size": { "x": 200.0, "y": 38.0 }, "transform": mat(20.0, 74.0 + i as f64 * 52.0),
             "cornerRadius": 10.0,
             "fillPaints": if active { json!([solid("#EC7000", 0.18, Some("color/brand/primary"))]) } else { json!([]) },
             "stackMode": "HORIZONTAL", "stackSpacing": 8.0,
@@ -1394,7 +1397,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "componentKey": "bl:card:surface",
             "symbolData": { "symbolID": { "sessionID": 10, "localID": 261 }, "componentKey": "bl:card:surface" },
             "visible": true, "opacity": 1.0,
-            "size": { "x": 313.0, "y": 122.0 }, "transform": mat(idx as f64 * 331.0, 0.0),
+            "size": { "x": 313.0, "y": 122.0 }, "transform": mat(idx as f64 * (976.0 - 313.0) / 2.0, 0.0),
             "cornerRadius": 16.0,
             "fillPaints": [solid("#1F1B18", 1.0, Some("color/surface/card"))],
             "strokePaints": [solid("#3A312B", 1.0, Some("color/border/subtle"))],
@@ -1432,7 +1435,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 20, "localID": kid }, "position": "!002" },
             "type": "TEXT", "name": "KpiSub",
             "visible": true, "opacity": 1.0,
-            "size": { "x": 270.0, "y": 16.0 }, "transform": mat(20.0, 82.0),
+            "size": { "x": 270.0, "y": 16.0 }, "transform": mat(20.0, 80.0),
             "fillPaints": [solid(if idx == 0 { "#22C55E" } else { "#EC7000" }, 1.0, Some(if idx == 0 { "color/status/success" } else { "color/brand/primary" }))],
             "textData": { "characters": k_sub },
             "fontName": { "family": "Inter", "style": "Medium" },
@@ -1549,7 +1552,7 @@ pub fn generate_showcase_app_fig() -> AppResult<Vec<u8>> {
         "size": { "x": 250.0, "y": 24.0 }, "transform": mat(22.0, 108.0),
         "fillPaints": [solid("#FFFFFF", 1.0, None)],
         "textData": { "characters": "••••  ••••  ••••  4829" },
-        "fontName": { "family": "JetBrains Mono", "style": "SemiBold" },
+        "fontName": { "family": "Inter", "style": "Semi Bold" },
         "fontSize": 16.0, "lineHeight": { "value": 24.0 }, "textAlignHorizontal": "LEFT"
     }));
 

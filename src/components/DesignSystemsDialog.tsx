@@ -27,7 +27,7 @@ interface DesignSystemsDialogProps {
   detectedShadcn: DetectedShadcnConfig | null;
   onClose: () => void;
   onSelectActive: (id: string) => Promise<void>;
-  onCreate: (input: CreateDesignSystemInput) => Promise<void>;
+  onCreate: (input: CreateDesignSystemInput) => Promise<string>;
   onUpdate: (input: UpdateDesignSystemInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onAddComponent: (comp: ScannedComponent) => Promise<void>;
@@ -35,18 +35,12 @@ interface DesignSystemsDialogProps {
 }
 
 const PRIMITIVE_HINT: Record<string, string> = {
-  proprietary:
-    "Primitivos próprios do DS → API exclusiva documentada no Code Connect/Storybook (zero Radix, Base UI ou shadcn).",
-  "material-ui":
-    "Material UI / M3 → `variant` (contained/outlined/text), `slotProps`, `sx` na grade 8px e `theme.palette`.",
-  "radix-ui":
-    "Radix UI → composição polimórfica via `asChild`, estados via `data-[state=...]`.",
-  "base-ui":
-    "Base UI → composição via prop `render` (NÃO usa `asChild`), estados via `data-open` / `data-checked`.",
-  "react-aria":
-    "React Aria → eventos via `onPress`, estados via `data-hovered` / `data-pressed`.",
-  native:
-    "HTML5 / Web Components nativos → elementos semânticos (`<button>`, `<dialog>`, `popover`) sem wrapper externo.",
+  proprietary: "Use a API do Design System documentada no Code Connect e no Storybook.",
+  "material-ui": "Use variant, slotProps, sx e as cores de theme.palette.",
+  "radix-ui": "Use asChild para composição e data-state para os estados.",
+  "base-ui": "Use a prop render para composição e data-open ou data-checked para os estados.",
+  "react-aria": "Use onPress para ações e data-hovered ou data-pressed para os estados.",
+  native: "Use elementos semânticos do navegador, como button e dialog.",
 };
 
 export function DesignSystemsDialog({
@@ -88,7 +82,7 @@ export function DesignSystemsDialog({
 
   // Registry importer & quick-add component
   const [registryInput, setRegistryInput] = useState("");
-  const [importingReg, setImportingReg] = useState(false);
+  const [pending, setPending] = useState(false);
   const [newCompName, setNewCompName] = useState("");
   const [newCompVariants, setNewCompVariants] = useState("primary, secondary");
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -113,6 +107,8 @@ export function DesignSystemsDialog({
 
   useEffect(() => {
     if (mode === "edit" && selectedProfile) {
+      setNewCompName("");
+      setNewCompVariants("primary, secondary");
       setName(selectedProfile.name);
       setDescription(selectedProfile.description);
       setBrandColor(selectedProfile.brandColor);
@@ -125,7 +121,7 @@ export function DesignSystemsDialog({
       setStyling(selectedProfile.styling);
       setPromptGuidelines(selectedProfile.promptGuidelines);
     }
-  }, [mode, selectedProfile]);
+  }, [mode, selectedProfile?.id, open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -211,13 +207,26 @@ export function DesignSystemsDialog({
     setFeedback("Aliases do components.json aplicados ao formulário.");
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const runAction = async (action: () => Promise<void>) => {
+    if (pending) return;
+    setPending(true);
+    setErrorMsg(null);
+    setFeedback(null);
+    try {
+      await action();
+    } catch (err) {
+      setErrorMsg(String(err));
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    setErrorMsg(null);
-    try {
+    void runAction(async () => {
       if (mode === "create") {
-        await onCreate({
+        const createdId = await onCreate({
           name: name.trim(),
           description: description.trim(),
           brandColor,
@@ -230,6 +239,7 @@ export function DesignSystemsDialog({
           promptGuidelines,
           cloneFromId: cloneFromId || null,
         });
+        setSelectedId(createdId);
         setMode("edit");
         setFeedback(`Design System "${name.trim()}" criado e ativado!`);
       } else if (selectedProfile) {
@@ -248,39 +258,32 @@ export function DesignSystemsDialog({
         });
         setFeedback(`Perfil "${name.trim()}" atualizado.`);
       }
-    } catch (err) {
-      setErrorMsg(String(err));
-    }
+    });
   };
 
   const handleImportRegistry = async () => {
     const src = (registryInput || registryUrl).trim();
     if (!src || !selectedProfile) return;
-    setImportingReg(true);
-    setErrorMsg(null);
-    setFeedback(null);
-    try {
-      if (selectedProfile.id !== activeId) {
-        await onSelectActive(selectedProfile.id);
-      }
-      const res = await onImportRegistry(src);
-      setFeedback(
-        `${res.importedCount} componente(s) importado(s) do registry.json${
-          res.detectedPrimitives
-            ? ` · Primitivos detectados: ${res.detectedPrimitives}`
-            : ""
-        }.`
-      );
-    } catch (err) {
-      setErrorMsg(String(err));
-    } finally {
-      setImportingReg(false);
+    if (selectedProfile.id !== activeId) {
+      await onSelectActive(selectedProfile.id);
     }
+    const res = await onImportRegistry(src);
+    setFeedback(
+      `${res.importedCount} componente(s) importado(s) do registry.json${
+        res.detectedPrimitives
+          ? ` · Primitivos detectados: ${res.detectedPrimitives}`
+          : ""
+      }.`
+    );
   };
 
   const handleQuickAddComp = async () => {
-    const clean = newCompName.trim().replace(/[^A-Za-z0-9_]/g, "");
+    const clean = newCompName.trim();
     if (!clean || !selectedProfile) return;
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(clean)) {
+      setErrorMsg("Use um nome de componente válido, como Button ou UserCard.");
+      return;
+    }
     if (selectedProfile.id !== activeId) {
       await onSelectActive(selectedProfile.id);
     }
@@ -334,31 +337,31 @@ export function DesignSystemsDialog({
       className="ff-dialog"
       {...({ closedby: "any" } as Record<string, string>)}
     >
-      <div className="flex items-center justify-between border-b border-[var(--ff-border)] px-5 py-3.5">
+      <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
         <div className="flex items-center gap-2">
-          <Layers className="h-4 w-4 text-indigo-400" aria-hidden="true" />
-          <h1 id={titleId} className="text-sm font-semibold text-slate-100">
-            Perfis de Design System — Modelagem em 3 Camadas
+          <Layers className="h-4 w-4 text-accent" aria-hidden="true" />
+          <h1 id={titleId} className="text-sm font-semibold text-ink">
+            Design Systems
           </h1>
         </div>
         <button
           type="button"
           aria-label="Fechar gerenciador de Design Systems"
           onClick={() => dialogRef.current?.close()}
-          className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-ink"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
       </div>
 
-      <div className="flex min-h-[540px] max-h-[78vh] overflow-hidden">
+      <div aria-busy={pending} inert={pending} className="flex min-h-[540px] max-h-[78vh] overflow-hidden">
         {/* Left Profile List */}
-        <div className="flex w-68 shrink-0 flex-col border-r border-[var(--ff-border)] bg-[#0d1019] p-3">
+        <div className="flex w-68 shrink-0 flex-col border-r border-line bg-workspace p-3">
           <button
             type="button"
             autoFocus
             onClick={() => startCreate()}
-            className="mb-3 flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+            className="mb-3 flex min-h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-action px-3 py-1.5 text-xs font-semibold text-white hover:bg-action-hover"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Novo Design System</span>
@@ -380,32 +383,27 @@ export function DesignSystemsDialog({
                     }}
                     className={`flex w-full flex-col gap-1 rounded-xl border p-2.5 text-left text-xs transition-colors ${
                       isSelected
-                        ? "border-indigo-500/70 bg-indigo-600/15 text-white"
-                        : "border-transparent bg-[#141824] text-slate-300 hover:border-slate-700"
+                        ? "border-accent/70 bg-selected text-accent"
+                        : "border-transparent bg-panel text-body hover:border-edge"
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1.5">
                       <span className="flex min-w-0 items-center gap-2 font-semibold">
                         <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
+                          className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-edge"
                           style={{ backgroundColor: p.brandColor }}
                         />
                         <span className="truncate">{p.name}</span>
                       </span>
                       {isActive && (
-                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-emerald-300">
+                        <span className="rounded bg-success/15 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-success">
                           Ativo
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap gap-1 font-mono text-[9px]">
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">
-                        {p.spec}
-                      </span>
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-violet-300">
-                        {p.primitives}
-                      </span>
-                    </div>
+                    <span className="ml-[18px] text-[11px] text-muted">
+                      {p.spec} · {p.primitives}
+                    </span>
                   </button>
                 </li>
               );
@@ -418,15 +416,33 @@ export function DesignSystemsDialog({
           onSubmit={handleSave}
           className="ff-scroll flex flex-1 flex-col gap-4 overflow-y-auto p-5 text-xs"
         >
+          {feedback && (
+            <div
+              role="status"
+              className="sticky top-0 z-10 break-words rounded-lg border border-success/35 bg-panel px-3 py-2 text-success"
+            >
+              {feedback}
+            </div>
+          )}
+
+          {errorMsg && (
+            <div
+              role="alert"
+              className="sticky top-0 z-10 break-words rounded-lg border border-danger/40 bg-panel px-3 py-2 text-danger"
+            >
+              {errorMsg}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">
+              <h2 className="text-sm font-semibold text-ink">
                 {mode === "create"
-                  ? "Criar Novo Design System"
+                  ? "Novo Design System"
                   : selectedProfile?.name}
               </h2>
-              <p className="text-[11px] text-slate-400">
-                Separe a identidade visual (Marca), a spec de distribuição (ex: shadcn Registry vs NPM) e o motor de primitivos (Radix vs Base UI).
+              <p className="text-[11px] text-muted">
+                Configure a marca, a distribuição e os componentes do projeto.
               </p>
             </div>
 
@@ -435,8 +451,8 @@ export function DesignSystemsDialog({
                 {selectedProfile.id !== activeId && (
                   <button
                     type="button"
-                    onClick={() => onSelectActive(selectedProfile.id)}
-                    className="flex min-h-7 items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                    onClick={() => void runAction(() => onSelectActive(selectedProfile.id))}
+                    className="flex min-h-7 items-center gap-1 rounded-lg bg-action px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-action-hover"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Usar este DS</span>
@@ -445,7 +461,7 @@ export function DesignSystemsDialog({
                 <button
                   type="button"
                   onClick={() => startCreate(selectedProfile)}
-                  className="flex min-h-7 items-center gap-1 rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1 text-[11px] text-slate-200 hover:border-slate-500"
+                  className="flex min-h-7 items-center gap-1 rounded-lg border border-line bg-workspace px-2.5 py-1 text-[11px] text-body hover:border-edge"
                 >
                   <Copy className="h-3 w-3" aria-hidden="true" />
                   <span>Clonar</span>
@@ -453,12 +469,12 @@ export function DesignSystemsDialog({
                 {!selectedProfile.isBuiltin && (
                   <button
                     type="button"
-                    onClick={async () => {
+                    onClick={() => void runAction(async () => {
                       await onDelete(selectedProfile.id);
-                      setSelectedId(profiles[0]?.id ?? "shadcn-ui");
-                    }}
+                      setSelectedId(profiles.find((p) => p.id !== selectedProfile.id)?.id ?? "");
+                    })}
                     aria-label={`Excluir ${selectedProfile.name}`}
-                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-rose-500/35 text-rose-300 hover:bg-rose-500/15"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-danger/35 text-danger hover:bg-danger/8"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -468,48 +484,30 @@ export function DesignSystemsDialog({
           </div>
 
           {detectedShadcn && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-success/30 bg-success/8 px-3 py-2 text-[11px] text-success">
               <span>
                 <code>components.json</code> detectado no repositório (ui: <code>{detectedShadcn.uiAlias}</code>)
               </span>
               <button
                 type="button"
                 onClick={applyDetectedShadcn}
-                className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-500"
+                className="rounded bg-action px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-action-hover"
               >
                 Aplicar aliases
               </button>
             </div>
           )}
 
-          {feedback && (
-            <div
-              role="status"
-              className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-emerald-200"
-            >
-              {feedback}
-            </div>
-          )}
-
-          {errorMsg && (
-            <div
-              role="alert"
-              className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-rose-200"
-            >
-              {errorMsg}
-            </div>
-          )}
-
           {mode === "create" && (
             <div>
-              <label htmlFor="ds-clone" className="block font-medium text-slate-300">
+              <label htmlFor="ds-clone" className="block font-medium text-body">
                 Base inicial (opcional)
               </label>
               <select
                 id="ds-clone"
                 value={cloneFromId}
                 onChange={(e) => setCloneFromId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-2 text-xs text-slate-100"
+                className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-2 text-xs text-ink"
               >
                 <option value="">Começar do zero</option>
                 {profiles.map((p) => (
@@ -522,14 +520,14 @@ export function DesignSystemsDialog({
           )}
 
           {/* LAYER 1: Design System / Visual Brand */}
-          <fieldset className="space-y-3 rounded-xl border border-[var(--ff-border)] bg-[#0d1019] p-3.5">
-            <legend className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
-              Camada 1 · Design System (Marca &amp; Visual)
+          <fieldset className="space-y-3 rounded-xl border border-line bg-workspace p-3.5">
+            <legend className="px-1.5 text-xs font-semibold text-body">
+              Identidade visual
             </legend>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
               <div className="sm:col-span-5">
-                <label htmlFor="ds-name" className="block font-medium text-slate-300">
+                <label htmlFor="ds-name" className="block font-medium text-body">
                   Nome do Design System
                 </label>
                 <input
@@ -538,65 +536,65 @@ export function DesignSystemsDialog({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="ex: Cupertino UI, Banco Laranja DS"
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#141824] px-2.5 py-1.5 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs text-ink"
                 />
               </div>
 
               <div className="sm:col-span-5">
-                <label htmlFor="ds-desc" className="block font-medium text-slate-300">
+                <label htmlFor="ds-desc" className="block font-medium text-body">
                   Descrição
                 </label>
                 <input
                   id="ds-desc"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#141824] px-2.5 py-1.5 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs text-ink"
                 />
               </div>
 
               <div className="sm:col-span-2">
-                <label htmlFor="ds-color" className="block font-medium text-slate-300">
-                  Cor Marca
+                <label htmlFor="ds-color" className="block font-medium text-body">
+                  Cor da marca
                 </label>
                 <input
                   id="ds-color"
                   type="color"
                   value={brandColor}
                   onChange={(e) => setBrandColor(e.target.value)}
-                  className="mt-1 h-8 w-full cursor-pointer rounded border border-[var(--ff-border)] bg-[#141824] p-0.5"
+                  className="mt-1 h-8 w-full cursor-pointer rounded border border-line bg-panel p-0.5"
                 />
               </div>
             </div>
           </fieldset>
 
           {/* LAYER 2: Architecture / Spec */}
-          <fieldset className="space-y-3 rounded-xl border border-[var(--ff-border)] bg-[#0d1019] p-3.5">
-            <legend className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-sky-300">
-              Camada 2 · Arquitetura / Spec de Distribuição
+          <fieldset className="space-y-3 rounded-xl border border-line bg-workspace p-3.5">
+            <legend className="px-1.5 text-xs font-semibold text-body">
+              Distribuição
             </legend>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <div>
-                <label htmlFor="ds-spec" className="block font-medium text-slate-300">
+                <label htmlFor="ds-spec" className="block font-medium text-body">
                   Especificação
                 </label>
                 <select
                   id="ds-spec"
                   value={spec}
                   onChange={(e) => setSpec(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#141824] px-2.5 py-1.5 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs text-ink"
                 >
-                  <option value="proprietary-ds">Stack Proprietária Independente</option>
-                  <option value="material-design">Google Material Design 3 / MUI</option>
-                  <option value="shadcn-registry">shadcn Registry (Open-Code)</option>
-                  <option value="npm-package">Pacote NPM (@org/ui)</option>
-                  <option value="local-custom">Biblioteca Local Custom</option>
+                  <option value="proprietary-ds">Proprietária</option>
+                  <option value="material-design">Material Design 3 / MUI</option>
+                  <option value="shadcn-registry">shadcn Registry</option>
+                  <option value="npm-package">Pacote npm</option>
+                  <option value="local-custom">Biblioteca local</option>
                 </select>
               </div>
 
               <div>
-                <label htmlFor="ds-scope" className="block font-medium text-slate-300">
-                  Prefixo de Import
+                <label htmlFor="ds-scope" className="block font-medium text-body">
+                  Prefixo de importação
                 </label>
                 <input
                   id="ds-scope"
@@ -604,26 +602,26 @@ export function DesignSystemsDialog({
                   value={packageScope}
                   onChange={(e) => setPackageScope(e.target.value)}
                   placeholder="@banco-laranja/ui, @mui/material ou @/components/ui"
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#141824] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 font-mono text-xs text-ink"
                 />
               </div>
 
               <div>
-                <label htmlFor="ds-styling" className="block font-medium text-slate-300">
+                <label htmlFor="ds-styling" className="block font-medium text-body">
                   Estilização
                 </label>
                 <select
                   id="ds-styling"
                   value={styling}
                   onChange={(e) => setStyling(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#141824] px-2.5 py-1.5 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs text-ink"
                 >
-                  <option value="tokens_css">Design Tokens + CSS Próprio (sem Tailwind)</option>
+                  <option value="tokens_css">Tokens e CSS próprio</option>
                   <option value="mui_sx">MUI sx / Emotion Theme</option>
-                  <option value="tailwind">Tailwind CSS v4 (cva / cn)</option>
-                  <option value="css_modules">CSS Modules (*.module.css)</option>
-                  <option value="styled_components">Styled Components / Emotion</option>
-                  <option value="web_components">Web Components / Shadow DOM</option>
+                  <option value="tailwind">Tailwind CSS v4</option>
+                  <option value="css_modules">CSS Modules</option>
+                  <option value="styled_components">Styled Components</option>
+                  <option value="web_components">Web Components</option>
                 </select>
               </div>
             </div>
@@ -631,7 +629,7 @@ export function DesignSystemsDialog({
             {spec === "shadcn-registry" && (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
                 <div className="sm:col-span-8">
-                  <label htmlFor="ds-reg-url" className="block font-medium text-slate-300">
+                  <label htmlFor="ds-reg-url" className="block font-medium text-body">
                     Registry URL / Arquivo <code>registry.json</code>
                   </label>
                   <input
@@ -642,11 +640,11 @@ export function DesignSystemsDialog({
                       setRegistryInput(e.target.value);
                     }}
                     placeholder="https://www.cupertino-ui.com/r/registry.json"
-                    className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#141824] px-2.5 py-1.5 font-mono text-[11px] text-slate-100"
+                    className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 font-mono text-[11px] text-ink"
                   />
                 </div>
                 <div className="sm:col-span-4">
-                  <label htmlFor="ds-utils" className="block font-medium text-slate-300">
+                  <label htmlFor="ds-utils" className="block font-medium text-body">
                     Helper <code>cn()</code>
                   </label>
                   <input
@@ -654,7 +652,7 @@ export function DesignSystemsDialog({
                     value={utilsImport}
                     onChange={(e) => setUtilsImport(e.target.value)}
                     placeholder="@/lib/utils"
-                    className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#141824] px-2.5 py-1.5 font-mono text-[11px] text-slate-100"
+                    className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 font-mono text-[11px] text-ink"
                   />
                 </div>
               </div>
@@ -662,9 +660,9 @@ export function DesignSystemsDialog({
           </fieldset>
 
           {/* LAYER 3: Headless Primitives Engine */}
-          <fieldset className="space-y-2.5 rounded-xl border border-[var(--ff-border)] bg-[#0d1019] p-3.5">
-            <legend className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-violet-300">
-              Camada 3 · Motor de Primitivos Headless
+          <fieldset className="space-y-2.5 rounded-xl border border-line bg-workspace p-3.5">
+            <legend className="px-1.5 text-xs font-semibold text-body">
+              Biblioteca de primitivos
             </legend>
 
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -683,11 +681,12 @@ export function DesignSystemsDialog({
                   <button
                     key={id}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => setPrimitives(id)}
                     className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
                       active
-                        ? "border-violet-500 bg-violet-500/20 text-white"
-                        : "border-[var(--ff-border)] bg-[#141824] text-slate-300 hover:border-slate-600"
+                        ? "border-accent/60 bg-selected text-accent"
+                        : "border-line bg-panel text-body hover:border-edge"
                     }`}
                   >
                     <div className="font-semibold">{label}</div>
@@ -697,8 +696,8 @@ export function DesignSystemsDialog({
               })}
             </div>
 
-            <p className="rounded-lg bg-[#141824] px-2.5 py-1.5 font-mono text-[10px] text-violet-200">
-              Regra automática para o Devin: {PRIMITIVE_HINT[primitives] ?? PRIMITIVE_HINT.native}
+            <p className="text-[11px] leading-relaxed text-muted">
+              {PRIMITIVE_HINT[primitives] ?? PRIMITIVE_HINT.native}
             </p>
           </fieldset>
 
@@ -706,26 +705,26 @@ export function DesignSystemsDialog({
           <div>
             <label
               htmlFor="ds-guidelines"
-              className="flex items-center gap-1.5 font-medium text-slate-200"
+              className="flex items-center gap-1.5 font-medium text-body"
             >
-              <Sparkles className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-              <span>Diretrizes de Marca &amp; Acurácia (injetadas via ACP + MCP)</span>
+              <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+              <span>Diretrizes de marca para o agente</span>
             </label>
             <textarea
               id="ds-guidelines"
               rows={4}
               value={promptGuidelines}
               onChange={(e) => setPromptGuidelines(e.target.value)}
-              className="ff-scroll mt-1 w-full rounded-xl border border-[var(--ff-border)] bg-[#0b0d14] p-2.5 font-mono text-[11px] leading-relaxed text-slate-200"
+              className="ff-scroll mt-1 w-full rounded-xl border border-line bg-workspace p-2.5 font-mono text-[11px] leading-relaxed text-body"
             />
           </div>
 
           {/* Registry Importer & Quick-add Components (in Edit mode) */}
           {mode === "edit" && selectedProfile && (
-            <div className="space-y-3 rounded-xl border border-[var(--ff-border)] bg-[#0d1019] p-3.5">
+            <div className="space-y-3 rounded-xl border border-line bg-workspace p-3.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-slate-300">
-                  Catálogo de Componentes do Perfil ({selectedProfile.catalogComponents.length})
+                <span className="text-[11px] font-semibold text-body">
+                  Componentes ({selectedProfile.catalogComponents.length})
                 </span>
               </div>
 
@@ -733,7 +732,7 @@ export function DesignSystemsDialog({
                 {selectedProfile.catalogComponents.map((c) => (
                   <span
                     key={c.id}
-                    className="rounded-md border border-slate-700 bg-[#161925] px-2 py-0.5 font-mono text-[10px] text-emerald-300"
+                    className="rounded-md border border-edge bg-panel px-2 py-0.5 font-mono text-[10px] text-success"
                   >
                     &lt;{c.name} /&gt;
                   </span>
@@ -741,46 +740,58 @@ export function DesignSystemsDialog({
               </div>
 
               {spec === "shadcn-registry" && (
-                <div className="flex gap-2 border-t border-[var(--ff-border)] pt-2.5">
+                <div className="flex gap-2 border-t border-line pt-2.5">
                   <input
                     aria-label="URL, caminho ou JSON do shadcn registry.json"
                     value={registryInput}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void runAction(handleImportRegistry);
+                      }
+                    }}
                     onChange={(e) => setRegistryInput(e.target.value)}
                     placeholder="Cole URL de registry.json, caminho local ou JSON bruto..."
-                    className="flex-1 rounded-md border border-[var(--ff-border)] bg-[#161925] px-2.5 py-1.5 font-mono text-[11px] text-slate-100"
+                    className="flex-1 rounded-md border border-line bg-panel px-2.5 py-1.5 font-mono text-[11px] text-ink"
                   />
                   <button
                     type="button"
-                    disabled={importingReg || !registryInput.trim()}
-                    onClick={handleImportRegistry}
-                    className="flex shrink-0 items-center gap-1.5 rounded-md bg-sky-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-sky-500 disabled:opacity-40"
+                    disabled={!registryInput.trim() && !registryUrl.trim()}
+                    onClick={() => void runAction(handleImportRegistry)}
+                    className="flex shrink-0 items-center gap-1.5 rounded-md bg-action px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-action-hover disabled:opacity-40"
                   >
                     <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{importingReg ? "Importando..." : "Importar registry.json"}</span>
+                    <span>Importar registry.json</span>
                   </button>
                 </div>
               )}
 
-              <div className="grid grid-cols-12 gap-2 border-t border-[var(--ff-border)] pt-2.5">
+              <div className="grid grid-cols-12 gap-2 border-t border-line pt-2.5"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+                    event.preventDefault();
+                    void runAction(handleQuickAddComp);
+                  }
+                }}>
                 <input
                   aria-label="Nome do novo componente do DS"
                   placeholder="Cadastrar componente manual (ex: Window)"
                   value={newCompName}
                   onChange={(e) => setNewCompName(e.target.value)}
-                  className="col-span-5 rounded-md border border-[var(--ff-border)] bg-[#161925] px-2 py-1.5 font-mono text-[11px]"
+                  className="col-span-5 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px]"
                 />
                 <input
                   aria-label="Variantes separadas por vírgula"
                   placeholder="Variantes (ex: primary, secondary)"
                   value={newCompVariants}
                   onChange={(e) => setNewCompVariants(e.target.value)}
-                  className="col-span-4 rounded-md border border-[var(--ff-border)] bg-[#161925] px-2 py-1.5 font-mono text-[11px]"
+                  className="col-span-4 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px]"
                 />
                 <button
                   type="button"
-                  onClick={handleQuickAddComp}
+                  onClick={() => void runAction(handleQuickAddComp)}
                   disabled={!newCompName.trim()}
-                  className="col-span-3 rounded-md bg-slate-800 px-2 py-1.5 text-[11px] font-semibold text-indigo-300 hover:bg-slate-700 disabled:opacity-40"
+                  className="col-span-3 rounded-md bg-surface px-2 py-1.5 text-[11px] font-semibold text-accent hover:bg-hover disabled:opacity-40"
                 >
                   + Cadastrar
                 </button>
@@ -788,21 +799,21 @@ export function DesignSystemsDialog({
             </div>
           )}
 
-          <div className="mt-auto flex items-center justify-end gap-2 border-t border-[var(--ff-border)] pt-3.5">
+          <div className="mt-auto flex items-center justify-end gap-2 border-t border-line pt-3.5">
             <button
               type="button"
               onClick={() => dialogRef.current?.close()}
-              className="min-h-8 rounded-lg border border-[var(--ff-border)] px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              className="min-h-8 rounded-lg border border-line px-3.5 py-1.5 text-xs text-body hover:bg-surface"
             >
               Fechar
             </button>
             <button
               type="submit"
-              className="min-h-8 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+              className="min-h-8 rounded-lg bg-action px-4 py-1.5 text-xs font-semibold text-white hover:bg-action-hover"
             >
               {mode === "create"
-                ? "Criar e Ativar Design System"
-                : "Salvar Alterações"}
+                ? "Criar e ativar"
+                : "Salvar alterações"}
             </button>
           </div>
         </form>

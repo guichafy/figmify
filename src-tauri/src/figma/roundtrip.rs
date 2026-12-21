@@ -3,10 +3,10 @@
 //! - When saving a `.fig` originally imported from Figma, preserves the original `KiwiSchema`,
 //!   top-level `Message` fields (`blobs`, `sessionID`, etc.), untouched `NodeChange`s, `images/*`,
 //!   and `thumbnail.png`, patching only mutated/created/deleted nodes.
-//! - When saving a brand-new document created inside FigForge, serializes using our
+//! - When saving a brand-new document created inside Camadigo, serializes using our
 //!   Figma-compatible Kiwi schema + ZIP container (`canvas.fig` + `meta.json`).
 //! - Also exports selected nodes as official Figma Clipboard HTML (`<!--(figmeta)...-->` +
-//!   `<!--(figma)...-->`) for copy/paste interoperability with Figma and FigForge.
+//!   `<!--(figma)...-->`) for copy/paste interoperability with Figma and Camadigo.
 
 use crate::error::{AppError, AppResult};
 use crate::figma::compat::{
@@ -29,6 +29,8 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+pub(super) mod variants;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,6 +113,20 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
 
             // Expand deleted_ids to include descendants of any deleted node
             let mut expanded_deleted = deleted_ids.clone();
+            // A variant swap keeps the instance ID but replaces its descendants.
+            // Only retire absent children of an edited, expanded instance.
+            for change in &orig_changes {
+                let Some(parent) = guid_value_to_string(&change["parentIndex"]["guid"]) else { continue };
+                if mutated_ids.contains(&parent)
+                    && flat_map.get(parent.as_str()).is_some_and(|(n, _, _)| n.node_type == "INSTANCE")
+                {
+                    if let Some(id) = guid_value_to_string(&change["guid"]) {
+                        if !flat_map.contains_key(id.as_str()) {
+                            expanded_deleted.insert(id);
+                        }
+                    }
+                }
+            }
             if !expanded_deleted.is_empty() {
                 loop {
                     let before = expanded_deleted.len();
@@ -179,6 +195,18 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                 }
             }
 
+            variants::update_saved_instances(doc, &mut out_changes, mutated_ids);
+            if schema_message_has_field(&raw.schema, "NodeChange", "derivedTextData") {
+                let mut blobs = msg["blobs"].as_array_mut().map(std::mem::take).unwrap_or_default();
+                super::text_layout::add_text_layout(out_changes.iter_mut().filter(|n| {
+                    n["type"] == "TEXT" && guid_value_to_string(&n["guid"]).is_some_and(|id| {
+                        mutated_ids.contains(&id) || !seen_guids.contains(&id)
+                    })
+                }), &mut blobs);
+                if !blobs.is_empty() {
+                    msg["blobs"] = Value::Array(blobs);
+                }
+            }
             if msg.get("nodeChangeOrder").and_then(|v| v.as_str()) == Some("GUID") {
                 sort_node_changes_by_guid(&mut out_changes);
             }
@@ -220,7 +248,7 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                 raw.extra_zip_files.clone(),
             )
         } else {
-            // Brand-new document created inside FigForge — emit 100% real-Figma v101 Kiwi binary!
+            // Brand-new document created inside Camadigo — emit 100% real-Figma v101 Kiwi binary!
             let schema = build_figma_compatible_schema();
             let local_symbols: HashSet<String> = flat_nodes
                 .iter()
@@ -272,9 +300,14 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
             )
         };
 
-    // Also ensure any embedded `doc.images` (data URIs) are included in `images/<hash>` even when archive is None
+    // Preserve the source archive. Only add assets used by current paints,
+    // never extra images kept in memory exclusively for undo/redo.
     let mut all_extra_files = extra_files;
+    let used_images = super::image_recovery::references(doc);
     for (hash, data_uri) in &doc.images {
+        if !used_images.contains(hash.as_str()) {
+            continue;
+        }
         let entry_path = format!("images/{}", hash);
         if !all_extra_files.iter().any(|(n, _)| n == &entry_path) {
             if let Some((_, b64)) = data_uri.split_once(";base64,") {
@@ -341,11 +374,20 @@ pub fn save_document_to_fig_file_with_thumbnail(
 }
 
 /// Export selected nodes from `doc` into official Figma Clipboard HTML (`<!--(figma)...(/figma)-->`)
-/// so users can Copy in FigForge and Paste directly into Figma or back into FigForge!
+/// so users can Copy in Camadigo and Paste directly into Figma or back into Camadigo!
 pub fn export_nodes_to_figma_clipboard(
     doc: &ParsedFigDocument,
     node_ids: &[String],
     archive: Option<&RawFigArchive>,
+) -> AppResult<FigmaClipboardExport> {
+    export_workspace_clipboard(doc, node_ids, archive, &[])
+}
+
+pub fn export_workspace_clipboard(
+    doc: &ParsedFigDocument,
+    node_ids: &[String],
+    archive: Option<&RawFigArchive>,
+    documents: &[ParsedFigDocument],
 ) -> AppResult<FigmaClipboardExport> {
     if node_ids.is_empty() {
         return Err(AppError::InvalidInput(
@@ -391,7 +433,12 @@ pub fn export_nodes_to_figma_clipboard(
     let mut flat: Vec<(&FigNode, Option<String>, String)> = Vec::new();
     let canvas_id = "0:1".to_string();
     for (idx, root) in roots.iter().enumerate() {
-        flatten_node_tree(root, Some(canvas_id.clone()), fractional_position(idx), &mut flat);
+        flatten_node_tree(
+            root,
+            Some(canvas_id.clone()),
+            fractional_position(idx),
+            &mut flat,
+        );
     }
 
     let mut node_changes: Vec<Value> = Vec::with_capacity(flat.len() + 2);
@@ -414,19 +461,81 @@ pub fn export_nodes_to_figma_clipboard(
     maybe_set_phase(&mut canvas_nc, &schema);
     node_changes.push(canvas_nc);
 
+    let originals: HashMap<_, _> = archive
+        .and_then(|raw| raw.raw_message["nodeChanges"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|change| Some((guid_value_to_string(&change["guid"])?, change)))
+        .collect();
     let empty_symbols = HashSet::new();
     for (fig_node, parent_opt, pos) in &flat {
-        node_changes.push(fig_node_to_new_node_change(
+        let mut change = fig_node_to_new_node_change(
             fig_node,
             parent_opt.as_deref(),
             pos,
             &schema,
             &empty_symbols,
-        ));
+        );
+        if let Some(original) = originals.get(&fig_node.id) {
+            if change["type"] == "SYMBOL" {
+                if let Some(flag) = original.get("isSymbolPublishable") {
+                    change["isSymbolPublishable"] = flag.clone();
+                }
+            }
+            for key in ["fillPaints", "strokePaints"] {
+                preserve_image_settings(&mut change[key], &original[key]);
+            }
+            // Rebuild editable properties from the current document, keeping
+            // geometry and rich text that are not represented in the editor.
+            for key in [
+                "vectorData",
+                "fillGeometry",
+                "strokeGeometry",
+                "strokeCap",
+                "strokeJoin",
+                "strokeAlign",
+                "strokeMiterLimit",
+                "dashPattern",
+                "arcData",
+                "effects",
+            ] {
+                if let Some(value) = original.get(key) {
+                    change[key] = value.clone();
+                }
+            }
+            if fig_node.text.is_some()
+                && change["textData"]["characters"] == original["textData"]["characters"]
+            {
+                for key in ["styleOverrideTable", "characterStyleIDs"] {
+                    if let Some(value) = original["textData"].get(key) {
+                        change["textData"][key] = value.clone();
+                    }
+                }
+                // Preserve Figma's original shaping for untouched text, including
+                // fonts unavailable on this computer. Edited runs are laid out below.
+                let same_metrics = ["fontName", "fontSize", "size", "lineHeight", "textAlignHorizontal"]
+                    .iter().all(|key| change[*key] == original[*key]);
+                if same_metrics && original["derivedTextData"]["glyphs"].is_array() {
+                    change["derivedTextData"] = original["derivedTextData"].clone();
+                    if let Some(v) = original.get("textBidiVersion") {
+                        change["textBidiVersion"] = v.clone();
+                    }
+                }
+            }
+        }
+        node_changes.push(change);
     }
 
-    let normalized = normalize_node_changes_for_real_figma(&node_changes);
-    let mut message = json!({ "nodeChanges": normalized });
+    let mut normalized = normalize_node_changes_for_real_figma(&node_changes);
+    let node_count = normalized.iter()
+        .filter(|n| n["type"] != "DOCUMENT" && n["type"] != "CANVAS")
+        .count();
+    let mut blobs = clipboard_blobs(&mut normalized, archive, doc);
+    if schema_message_has_field(&schema, "NodeChange", "derivedTextData") {
+        super::text_layout::add_text_layout(&mut normalized, &mut blobs);
+    }
+    variants::attach_sets(doc, documents, &flat, &schema, &mut normalized, &mut blobs);
+    let mut message = json!({ "nodeChanges": normalized, "blobs": blobs });
     if let Some(obj) = message.as_object_mut() {
         if schema_message_has_field(&schema, &root_name, "type")
             && schema_enum_supports(&schema, "MessageType", "NODE_CHANGES")
@@ -452,7 +561,7 @@ pub fn export_nodes_to_figma_clipboard(
 
     let paste_id = chrono::Utc::now().timestamp_millis() as u64 % 1_000_000_000;
     let meta_json = json!({
-        "fileKey": format!("figforge-{}", &doc.id[..doc.id.len().min(8)]),
+        "fileKey": format!("camadigo-{}", doc.id.chars().take(8).collect::<String>()),
         "pasteID": paste_id,
         "dataType": "scene"
     })
@@ -463,16 +572,101 @@ pub fn export_nodes_to_figma_clipboard(
 
     let names: Vec<&str> = roots.iter().map(|n| n.name.as_str()).collect();
     let plain_text = names.join(", ");
+    let escaped = plain_text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
     let html = format!(
         "<meta charset='utf-8'><div><span data-metadata=\"<!--(figmeta){}(/figmeta)-->\"></span><span data-buffer=\"<!--(figma){}(/figma)-->\"></span></div><span style=\"white-space:pre-wrap;\">{}</span>",
-        meta_b64, buf_b64, plain_text
+        meta_b64, buf_b64, escaped
     );
 
     Ok(FigmaClipboardExport {
         html,
         plain_text,
-        node_count: flat.len(),
+        node_count,
     })
+}
+
+/// Copy only assets referenced by the selection and rebase their indices.
+/// A .fig stores images in the zip, but Figma's pasteboard expects dataBlob.
+fn clipboard_blobs(
+    changes: &mut [Value],
+    archive: Option<&RawFigArchive>,
+    doc: &ParsedFigDocument,
+) -> Vec<Value> {
+    let source = archive.and_then(|raw| raw.raw_message["blobs"].as_array());
+    let mut blobs = Vec::new();
+    let mut remapped = HashMap::new();
+    let mut images = HashMap::new();
+    for change in changes {
+        let mut rebase = |index: &mut Value| {
+            let Some(old) = index.as_u64() else { return };
+            let Some(blob) = source.and_then(|arr| arr.get(old as usize)) else {
+                return;
+            };
+            let new = remapped.entry(old).or_insert_with(|| {
+                blobs.push(blob.clone());
+                blobs.len() - 1
+            });
+            *index = json!(*new);
+        };
+        if let Some(glyphs) = change.get_mut("derivedTextData")
+            .and_then(|data| data["glyphs"].as_array_mut()) {
+            for glyph in glyphs {
+                if let Some(index) = glyph.get_mut("commandsBlob") {
+                    rebase(index);
+                }
+            }
+        }
+        for key in ["fillGeometry", "strokeGeometry"] {
+            let Some(paths) = change.get_mut(key).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for path in paths {
+                if let Some(index) = path.get_mut("commandsBlob") {
+                    rebase(index);
+                }
+            }
+        }
+        if let Some(index) = change
+            .get_mut("vectorData")
+            .and_then(|v| v.get_mut("vectorNetworkBlob"))
+        {
+            rebase(index);
+        }
+
+        for key in ["fillPaints", "strokePaints"] {
+            let Some(paints) = change.get_mut(key).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for paint in paints {
+                let Some(image) = paint.get_mut("image") else {
+                    continue;
+                };
+                let Some(hash) = image["hash"]
+                    .as_str()
+                    .and_then(|v| base64::engine::general_purpose::STANDARD.decode(v).ok())
+                    .map(|bytes| crate::figma::compat::bytes_to_hex(&bytes))
+                else {
+                    continue;
+                };
+                let Some((_, data)) = doc
+                    .images
+                    .get(&hash)
+                    .and_then(|uri| uri.split_once(";base64,"))
+                else {
+                    continue;
+                };
+                let index = images.entry(hash).or_insert_with(|| {
+                    blobs.push(json!({ "bytes": data }));
+                    blobs.len() - 1
+                });
+                image["dataBlob"] = json!(*index);
+            }
+        }
+    }
+    blobs
 }
 
 fn encode_kiwi_canvas_payload(
@@ -708,6 +902,11 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         obj.insert("stackPositioning".into(), Value::String("ABSOLUTE".into()));
     }
     obj.insert("opacity".into(), json!(node.opacity));
+    if schema_message_has_field(schema, "NodeChange", "blendMode")
+        && schema_enum_supports(schema, "BlendMode", &node.blend_mode)
+    {
+        obj.insert("blendMode".into(), json!(node.blend_mode));
+    }
     obj.insert("size".into(), json!({ "x": node.width, "y": node.height }));
 
     // Write 2D affine transform (rotation + translation)
@@ -753,6 +952,27 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         obj.insert("strokeJoin".into(), Value::String("MITER".into()));
     }
 
+    // Reconcile bindings on saved frames as well as on newly copied instances.
+    if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
+        entries.retain(|e| e["pluginID"] != "figforge" ||
+            !matches!(e["key"].as_str(), Some("fillToken" | "strokeToken")));
+    }
+    if curr_type == "FRAME" && node.node_type == "INSTANCE"
+        && schema_message_has_field(schema, "NodeChange", "pluginData")
+    {
+        set_figforge_plugin_data(obj, "role", "INSTANCE");
+        if let Some(link) = &node.instance_ref {
+            if let Some(id) = &link.symbol_id {
+                set_figforge_plugin_data(obj, "symbolId", id);
+            }
+            if let Some(key) = &link.component_key {
+                set_figforge_plugin_data(obj, "componentKey", key);
+            }
+            if !link.overrides.is_empty() {
+                set_figforge_plugin_data(obj, "textOverrides", &json!(link.overrides).to_string());
+            }
+        }
+    }
     // Persist fill/stroke token bindings inside real Figma's official `pluginData`
     if let Some(tok) = node.fills.first().and_then(|f| f.bound_variable.as_deref()) {
         if !tok.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
@@ -765,11 +985,13 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         }
     }
 
-    let fills_val = paints_to_kiwi(&node.fills, schema);
-    obj.insert("fillPaints".into(), fills_val);
-
-    let strokes_val = paints_to_kiwi(&node.strokes, schema);
-    obj.insert("strokePaints".into(), strokes_val);
+    for (key, paints) in [("fillPaints", &node.fills), ("strokePaints", &node.strokes)] {
+        let mut value = paints_to_kiwi(paints, schema);
+        if let Some(original) = obj.get(key) {
+            preserve_image_settings(&mut value, original);
+        }
+        obj.insert(key.into(), value);
+    }
 
     if let Some(ref al) = node.auto_layout {
         if schema_enum_supports(schema, "StackMode", &al.mode) {
@@ -819,6 +1041,12 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
             .and_then(|v| v.as_object())
             .cloned()
             .unwrap_or_default();
+        // The old glyphs and per-character indices describe the old string.
+        if td.get("characters").and_then(Value::as_str) != Some(&ts.characters) {
+            td.remove("characterStyleIDs");
+            td.remove("styleOverrideTable");
+            obj.remove("derivedTextData");
+        }
         td.insert("characters".into(), Value::String(ts.characters.clone()));
         let line_count = ts.characters.split('\n').count().max(1);
         let lines: Vec<Value> = (0..line_count)
@@ -899,7 +1127,7 @@ fn fig_node_to_new_node_change(
 ) -> Value {
     // Real Figma rejects standalone INSTANCE nodes whose symbolID is external/missing or that
     // own direct non-override child NodeChanges. Emit them as valid FRAMEs on the wire while
-    // preserving FigForge instance metadata (`figforgeRole`, `figforgeSymbolId`, `componentKey`).
+    // preserving Camadigo instance metadata (`figforgeRole`, `figforgeSymbolId`, `componentKey`).
     let is_external_or_nested_instance = node.node_type == "INSTANCE"
         && (!node.children.is_empty()
             || node
@@ -964,25 +1192,7 @@ fn fig_node_to_new_node_change(
             obj.insert("isStateGroup".into(), Value::Bool(true));
         }
     }
-    if is_external_or_nested_instance {
-        if let Some(obj) = nc.as_object_mut() {
-            if schema_message_has_field(schema, "NodeChange", "pluginData") {
-                set_figforge_plugin_data(obj, "role", "INSTANCE");
-            }
-            if let Some(ref iref) = node.instance_ref {
-                if let Some(ref sid) = iref.symbol_id {
-                    if schema_message_has_field(schema, "NodeChange", "pluginData") {
-                        set_figforge_plugin_data(obj, "symbolId", sid);
-                    }
-                }
-                if let Some(ref ckey) = iref.component_key {
-                    if schema_message_has_field(schema, "NodeChange", "pluginData") {
-                        set_figforge_plugin_data(obj, "componentKey", ckey);
-                    }
-                }
-            }
-        }
-    } else if let Some(ref iref) = node.instance_ref {
+    if let Some(iref) = node.instance_ref.as_ref().filter(|_| !is_external_or_nested_instance) {
         if let Some(obj) = nc.as_object_mut() {
             let mut sd = Map::new();
             if let Some(ref sid) = iref.symbol_id {
@@ -996,6 +1206,40 @@ fn fig_node_to_new_node_change(
 
     patch_node_change(&mut nc, node, schema);
     nc
+}
+
+/// Retain image-specific properties outside the editor model. Never reuse
+/// a source blob index: the pasteboard has its own selection-local table.
+fn preserve_image_settings(paints: &mut Value, source: &Value) {
+    let (Some(paints), Some(source)) = (paints.as_array_mut(), source.as_array()) else {
+        return;
+    };
+    for (paint, original) in paints.iter_mut().zip(source) {
+        if paint["type"] != "IMAGE"
+            || !paint["image"]["hash"].is_string()
+            || paint["image"]["hash"] != original["image"]["hash"]
+        {
+            continue;
+        }
+        for key in [
+            "originalImageWidth",
+            "originalImageHeight",
+            "scale",
+            "rotation",
+            "blendMode",
+            "imageShouldColorManage",
+            "filterColorAdjust",
+            "paintFilter",
+            "altText",
+        ] {
+            if let Some(value) = original.get(key) {
+                paint[key] = value.clone();
+            }
+        }
+        if let Some(name) = original["image"].get("name") {
+            paint["image"]["name"] = name.clone();
+        }
+    }
 }
 
 fn paints_to_kiwi(paints: &[Paint], schema: &KiwiSchema) -> Value {
@@ -1068,12 +1312,6 @@ fn paints_to_kiwi(paints: &[Paint], schema: &KiwiSchema) -> Value {
                 if schema_message_has_field(schema, "Paint", "scale") {
                     obj.entry("scale").or_insert(json!(1.0));
                 }
-                if schema_message_has_field(schema, "Paint", "originalImageWidth") {
-                    obj.entry("originalImageWidth").or_insert(json!(80));
-                }
-                if schema_message_has_field(schema, "Paint", "originalImageHeight") {
-                    obj.entry("originalImageHeight").or_insert(json!(80));
-                }
             }
             if let Some(ref sm) = p.image_scale_mode {
                 if schema_message_has_field(schema, "Paint", "imageScaleMode")
@@ -1105,6 +1343,622 @@ mod tests {
         parse_fig_bytes_with_archive, parse_figma_clipboard, DocumentRole,
     };
     use crate::figma::sample::generate_sample_screen_fig;
+
+    fn clipboard_source() -> (ParsedFigDocument, RawFigArchive) {
+        let bytes = crate::figma::showcase::generate_showcase_app_fig().unwrap();
+        parse_fig_bytes_with_archive(&bytes, None, "App".into(), DocumentRole::Screen).unwrap()
+    }
+
+    #[test]
+    fn native_clipboard_keeps_the_whole_variant_set_and_instance_overrides() {
+        use crate::editor::components::{list_component_sets, switch_instance_variant};
+        use crate::figma::parser::parse_figma_clipboard_with_archive;
+        let (mut app, raw) = clipboard_source();
+        crate::editor::ops::find_node_mut(&mut app, "20:210").unwrap().corner_radius = 22.;
+        let ds = crate::figma::showcase::generate_showcase_ds_fig().unwrap();
+        let (library, _) = parse_fig_bytes_with_archive(&ds, None, "DS".into(), DocumentRole::DesignSystem).unwrap();
+        let ids = ["20:200".into(), "20:300".into(), "20:500".into()];
+        let clip = export_workspace_clipboard(&app, &ids, Some(&raw), &[library]).unwrap();
+        let (mut pasted, archive) = parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        let changes = archive.raw_message["nodeChanges"].as_array().unwrap();
+        let sets: Vec<_> = changes.iter().filter(|c| c["isStateGroup"] == true).collect();
+        assert_eq!(sets.len(), 1);
+        let set = sets[0];
+        assert_eq!(set["componentPropDefs"].as_array().unwrap().len(), 2);
+        assert!(changes.iter().any(|c| c["internalOnly"] == true && c["guid"] == set["parentIndex"]["guid"]));
+        assert_eq!(changes.iter().filter(|c| c["type"] == "SYMBOL" && c["variantPropSpecs"].as_array().is_some_and(|v|v.len()==2)).count(), 5);
+        let instances: Vec<_> = changes.iter().filter(|c| c["type"] == "INSTANCE").collect();
+        assert_eq!(instances.len(), 4);
+        // A fixed master label clips longer overrides in Desktop, which
+        // ignores size overrides on individual Auto Layout text children.
+        assert_eq!(changes.iter().filter(|n| n["name"] == "Label"
+            && n["stackChildPrimaryGrow"].as_f64() == Some(1.)).count(), 5);
+        for i in instances {
+            assert!(!changes.iter().any(|c| c["parentIndex"]["guid"] == i["guid"]));
+            assert!(changes.iter().any(|c| c["type"] == "SYMBOL" && c["guid"] == i["symbolData"]["symbolID"]));
+            if i["guid"] == parse_guid_to_value("20:210") {
+                let root = &i["symbolData"]["symbolOverrides"][0];
+                // Desktop remaps master GUIDs when the paste crosses files.
+                // Override paths must remain stable across that remap.
+                let master = changes.iter().find(|c| c["guid"] == i["symbolData"]["symbolID"]).unwrap();
+                assert_eq!(root["guidPath"]["guids"][0], master["overrideKey"]);
+                assert!(!changes.iter().any(|c| c["guid"] == master["overrideKey"]));
+                assert_eq!(root["size"], json!({"x":208.,"y":44.}));
+                assert_eq!(root["cornerRadius"], json!(22.));
+            }
+        }
+        assert_eq!(pasted.pages.len(), 1);
+        assert_eq!(pasted.pages[0].children.len(), 3);
+        for (id, frame) in ids.iter().zip(&pasted.pages[0].children) {
+            let original = find_node(&app, id).unwrap();
+            assert_eq!((&frame.id, frame.x, frame.y), (id, original.x, original.y));
+        }
+        assert_eq!(list_component_sets(std::slice::from_ref(&pasted))[0].variants.len(), 5);
+        let label = |d: &ParsedFigDocument| find_node(d, "20:210").unwrap().children[0].text.as_ref().unwrap().characters.clone();
+        assert_eq!(label(&pasted), "Confirmar Pix");
+        let button = crate::editor::ops::find_node_mut(&mut pasted, "20:210").unwrap();
+        assert_eq!(button.name, "LaranjaButton");
+        button.name = "Ação · Confirmar Pix".into();
+        switch_instance_variant(std::slice::from_mut(&mut pasted), 0, "20:210", &HashMap::from([
+            ("variant".into(), "Danger".into()), ("size".into(), "md".into())
+        ])).unwrap();
+        assert_eq!(label(&pasted), "Confirmar Pix");
+        let saved = serialize_document_to_fig_bytes(&pasted, Some(&archive), &HashSet::from(["20:210".into()]), &HashSet::new()).unwrap();
+        let (opened, raw) = parse_fig_bytes_with_archive(&saved, None, "Reopen".into(), DocumentRole::Screen).unwrap();
+        let again = export_nodes_to_figma_clipboard(&opened, &ids, Some(&raw)).unwrap();
+        let back = parse_figma_clipboard(&again.html, None).unwrap();
+        assert_eq!(find_node(&back,"20:210").unwrap().variant_properties["variant"], "Danger");
+        assert_eq!(label(&back), "Confirmar Pix");
+        for doc in [&pasted, &opened, &back] {
+            assert_eq!(find_node(doc, "20:210").unwrap().name, "Ação · Confirmar Pix");
+        }
+        assert_eq!(list_component_sets(&[back])[0].variants.len(), 5);
+    }
+
+    #[test]
+    fn editing_a_title_does_not_snap_the_other_dashboard_cards() {
+        use crate::editor::ops::{apply_ops_to_document, EditorOp, NodePatch, TextPatch};
+        let (mut app, _) = clipboard_source();
+        apply_ops_to_document(&mut app, &[EditorOp::UpdateNode {
+            node_id: "20:201".into(),
+            patch: NodePatch {
+                text: Some(TextPatch { characters: Some("Enviar".into()), ..Default::default() }),
+                ..Default::default()
+            },
+        }]).unwrap();
+        assert_eq!(find_node(&app, "20:352").unwrap().x, 331.5);
+    }
+
+    #[test]
+    fn edited_clipboard_style_swap_preserves_button_bounds_and_radius_but_allows_resizing() {
+        use crate::editor::{components::switch_instance_variant, ops::find_node_mut};
+        let (app, _) = clipboard_source();
+        let ds = crate::figma::showcase::generate_showcase_ds_fig().unwrap();
+        let (library, _) = parse_fig_bytes_with_archive(&ds, None, "DS".into(), DocumentRole::DesignSystem).unwrap();
+        let mut docs = [app, library];
+        find_node_mut(&mut docs[0], "20:506").unwrap().corner_radius = 19.0;
+        switch_instance_variant(&mut docs, 0, "20:506", &HashMap::from([
+            ("variant".into(), "Danger".into()), ("size".into(), "md".into())
+        ])).unwrap();
+        crate::editor::layout::recompute_document_layouts(&mut docs[0]);
+        let button = find_node(&docs[0], "20:506").unwrap();
+        assert_eq!((button.width, button.height, button.corner_radius), (210., 46., 19.));
+        assert_eq!(button.children[0].width, 170.);
+        assert_eq!(button.children[0].doc_id, docs[0].id);
+        assert_eq!(button.children[0].text.as_ref().unwrap().characters, "Arraste-me livremente!");
+        switch_instance_variant(&mut docs, 0, "20:506", &HashMap::from([
+            ("variant".into(), "Primary".into()), ("size".into(), "lg".into())
+        ])).unwrap();
+        let button = find_node(&docs[0], "20:506").unwrap();
+        assert_eq!((button.width, button.height), (196., 50.));
+    }
+
+    #[test]
+    fn edited_clipboard_variant_keeps_one_label_and_the_new_key_after_save() {
+        use crate::editor::components::switch_instance_variant;
+        let (app, source) = clipboard_source();
+        let clip = export_nodes_to_figma_clipboard(&app, &["20:200".into()], Some(&source)).unwrap();
+        let (doc, raw) = crate::figma::parser::parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        let ds = crate::figma::showcase::generate_showcase_ds_fig().unwrap();
+        let (library, _) = parse_fig_bytes_with_archive(&ds, None, "DS".into(), DocumentRole::DesignSystem).unwrap();
+        let mut docs = [doc, library];
+        switch_instance_variant(&mut docs, 0, "20:210", &HashMap::from([
+            ("variant".into(), "Secondary".into()), ("size".into(), "md".into())
+        ])).unwrap();
+        let clip = export_nodes_to_figma_clipboard(&docs[0], &["20:200".into()], Some(&raw)).unwrap();
+        let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
+        let saved = serialize_document_to_fig_bytes_with_thumbnail(&docs[0], Some(&raw),
+            &HashSet::from(["20:210".into()]), &HashSet::new(), None).unwrap();
+        let (reopened, _) = parse_fig_bytes_with_archive(&saved, None, "Edited".into(), DocumentRole::Screen).unwrap();
+        for target in [&pasted, &reopened] {
+            let btn = find_node(target, "20:210").unwrap();
+            assert_eq!(btn.children.len(), 1);
+            assert_eq!(btn.children[0].text.as_ref().unwrap().characters, "Confirmar Pix");
+            let link = btn.instance_ref.as_ref().unwrap();
+            assert_eq!(link.component_key.as_deref(), Some("bl:btn:secondary-md"));
+            assert_eq!(link.symbol_id.as_deref(), Some("10:202"));
+        }
+    }
+
+    #[test]
+    fn figma_promoted_component_beats_old_instance_metadata_on_import_and_recopy() {
+        let (app, source) = clipboard_source();
+        let clip = export_nodes_to_figma_clipboard(&app, &["20:200".into()], Some(&source)).unwrap();
+        let (_, mut raw) = crate::figma::parser::parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        let changes = raw.raw_message["nodeChanges"].as_array_mut().unwrap();
+        let button = changes.iter_mut().find(|n| n["guid"]["localID"] == 210).unwrap();
+        assert_eq!(button["type"], "FRAME");
+        button["type"] = json!("SYMBOL");
+        button["isSymbolPublishable"] = json!(true);
+        let (doc, raw) = decode_clipboard_message(&raw);
+        let clip = export_nodes_to_figma_clipboard(&doc, &["20:200".into()], Some(&raw)).unwrap();
+        let (back, out) = crate::figma::parser::parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        for target in [&doc, &back] {
+            let master = find_node(target, "20:210").unwrap();
+            assert_eq!(master.node_type, "SYMBOL");
+            assert!(master.instance_ref.is_none());
+            assert!(master.component_key.is_none());
+            assert!(target.components.iter().any(|c| c.node_id == "20:210"));
+            assert_eq!(find_node(target, "20:211").unwrap().text.as_ref().unwrap().characters, "Confirmar Pix");
+        }
+        let master = out.raw_message["nodeChanges"].as_array().unwrap().iter()
+            .find(|n| n["guid"]["localID"] == 210).unwrap();
+        assert_eq!(master["isSymbolPublishable"], true);
+    }
+
+    #[test]
+    fn edited_clipboard_title_rebuilds_glyphs_after_save_and_recopy() {
+        let (app, source) = clipboard_source();
+        let clip = export_nodes_to_figma_clipboard(&app, &["20:200".into()], Some(&source)).unwrap();
+        let (mut doc, raw) = crate::figma::parser::parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        let title = crate::editor::ops::find_node_mut(&mut doc, "20:201").unwrap();
+        title.text.as_mut().unwrap().characters = "Olá".into();
+        let saved = serialize_document_to_fig_bytes_with_thumbnail(&doc, Some(&raw),
+            &HashSet::from(["20:201".into()]), &HashSet::new(), None).unwrap();
+        let (again, archive) = parse_fig_bytes_with_archive(&saved, None, "Edited".into(), DocumentRole::Screen).unwrap();
+        let recopy = export_nodes_to_figma_clipboard(&again, &["20:200".into()], Some(&archive)).unwrap();
+        let (_, out) = crate::figma::parser::parse_figma_clipboard_with_archive(&recopy.html, None).unwrap();
+        let t = out.raw_message["nodeChanges"].as_array().unwrap().iter().find(|n| n["name"] == "PixTitle").unwrap();
+        assert_eq!(t["textData"]["characters"], "Olá");
+        assert_eq!(t["derivedTextData"]["glyphs"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn clipboard_complex_selection_preserves_all_three_roots_and_text_layouts() {
+        let (doc, archive) = clipboard_source();
+        let ids = ["20:200".to_owned(), "20:300".to_owned(), "20:500".to_owned()];
+        let clip = export_nodes_to_figma_clipboard(&doc, &ids, Some(&archive)).unwrap();
+        assert_eq!(clip.node_count, 69);
+        let (pasted, raw) =
+            crate::figma::parser::parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        assert_eq!(pasted.pages[0].children.len(), 3);
+        assert_eq!(pasted.name, "Fluxo Pix · Transferência +2");
+        let changes = raw.raw_message["nodeChanges"].as_array().unwrap();
+        let texts: Vec<_> = changes.iter().filter(|n| n["type"] == "TEXT").collect();
+        assert_eq!(texts.len(), 29);
+        for text in texts {
+            let glyphs = text["derivedTextData"]["glyphs"].as_array().unwrap();
+            assert!(!glyphs.is_empty(), "{}", text["name"]);
+            for glyph in glyphs {
+                if let Some(index) = glyph["commandsBlob"].as_u64() {
+                    assert!(raw.raw_message["blobs"][index as usize]["bytes"].is_string());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_complex_legacy_input_gets_one_text_layer_without_id_collisions() {
+        let (mut doc, raw) = clipboard_source();
+        let pix = doc.pages[0].children.iter_mut().find(|n| n.id == "20:200").unwrap();
+        let input = pix.children.iter_mut().find(|n| n.id == "20:203").unwrap();
+        input.children.clear();
+        let clip = export_nodes_to_figma_clipboard(&doc, &["20:200".into()], Some(&raw)).unwrap();
+        let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
+        assert_eq!(clip.node_count, 14);
+        let first = &find_node(&pasted, "20:202").unwrap().children[0];
+        let second = &find_node(&pasted, "20:203").unwrap().children[0];
+        assert_ne!(first.id, second.id);
+        assert_eq!(second.text.as_ref().unwrap().characters, "Valor · R$ 450,00");
+    }
+
+    #[test]
+    fn clipboard_complex_pix_preserves_editable_placeholders_on_recopy() {
+        let (mut doc, mut archive) = clipboard_source();
+        for _ in 0..2 {
+            let clip =
+                export_nodes_to_figma_clipboard(&doc, &["20:200".into()], Some(&archive)).unwrap();
+            (doc, archive) = crate::figma::parser::parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+            for (id, expected) in [
+                ("20:202", "Chave Pix (CPF, e-mail ou celular)"),
+                ("20:203", "Valor · R$ 450,00"),
+            ] {
+                let field = find_node(&doc, id).unwrap();
+                assert_eq!(field.children.len(), 1);
+                let label = &field.children[0];
+                assert_eq!(label.text.as_ref().unwrap().characters, expected);
+                assert_eq!(field.instance_ref.as_ref().unwrap().overrides["placeholder"], expected);
+                assert_eq!((label.x, label.y, label.width), (14., 14., 322.));
+            }
+        }
+    }
+
+    #[test]
+    fn clipboard_complex_edited_placeholder_takes_priority_over_old_metadata() {
+        let (_, mut raw) = clipboard_source();
+        let n = raw.raw_message["nodeChanges"].as_array_mut().unwrap().iter_mut()
+            .find(|n| n["name"] == "placeholder" && n["parentIndex"]["guid"]["localID"] == 203)
+            .unwrap();
+        n["textData"]["characters"] = json!("Valor · R$ 475,00");
+        let (doc, _) = decode_clipboard_message(&raw);
+        let input = find_node(&doc, "20:203").unwrap();
+        assert_eq!(input.instance_ref.as_ref().unwrap().overrides["placeholder"], "Valor · R$ 475,00");
+    }
+
+    #[test]
+    fn clipboard_complex_canvas_preserves_blending_rotation_and_gradient() {
+        let (doc, archive) = clipboard_source();
+        let clip =
+            export_nodes_to_figma_clipboard(&doc, &["20:500".into()], Some(&archive)).unwrap();
+        let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
+        for id in ["20:502", "20:503"] {
+            assert_eq!(find_node(&pasted, id).unwrap().blend_mode, "SCREEN");
+        }
+        let card = find_node(&pasted, "20:504").unwrap();
+        assert_eq!((card.x, card.y, card.rotation), (420., 130., 12.));
+        let wheel = find_node(&pasted, "20:505").unwrap();
+        assert_eq!(wheel.fills[0].paint_type, "GRADIENT_ANGULAR");
+    }
+
+    #[test]
+    fn clipboard_complex_figma_omits_fixed_counter_sizing() {
+        let (_, mut archive) = clipboard_source();
+        for n in archive.raw_message["nodeChanges"].as_array_mut().unwrap() {
+            n.as_object_mut().unwrap().remove("stackCounterSizing");
+        }
+        let (doc, raw) = decode_clipboard_message(&archive);
+        let clip = export_nodes_to_figma_clipboard(&doc, &["20:300".into()], Some(&raw)).unwrap();
+        let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
+        let root = find_node(&pasted, "20:300").unwrap();
+        assert_eq!(root.auto_layout.as_ref().unwrap().counter_sizing, "FIXED");
+    }
+
+    #[test]
+    fn clipboard_complex_dashboard_coordinates_follow_auto_layout() {
+        let (doc, _) = clipboard_source();
+        let sidebar = find_node(&doc, "20:300").unwrap().children.first().unwrap();
+        for pair in sidebar.children.windows(2) {
+            let gap = sidebar.auto_layout.as_ref().unwrap().spacing;
+            assert_eq!(pair[1].y, pair[0].y + pair[0].height + gap);
+        }
+        for i in 0..3 {
+            let card = find_node(&doc, &format!("20:{}", 351 + i)).unwrap();
+            assert_eq!(card.x, 331.5 * i as f64);
+            let value = &card.children[1];
+            assert_eq!(card.children[2].y, value.y + value.height + card.auto_layout.as_ref().unwrap().spacing);
+        }
+    }
+
+    #[test]
+    fn clipboard_complex_open_curve_matches_figma_saved_stroke_outline() {
+        let (doc, mut raw) = clipboard_source();
+        let curve = find_node(&doc, "20:410").unwrap();
+        // The saved .fig has a filled outline in addition to the centerline.
+        // Reuse a closed commands blob to stand in for that derived geometry.
+        let changes = raw.raw_message["nodeChanges"].as_array_mut().unwrap();
+        let outline = changes.iter().find(|n| n["name"] == "BrandMark").unwrap()["fillGeometry"].clone();
+        assert!(outline[0]["commandsBlob"].is_number());
+        let n = changes.iter_mut().find(|n| n["name"] == "TrendCurveVector").unwrap();
+        n["strokeGeometry"] = outline;
+        let (saved, _) = decode_clipboard_message(&raw);
+        let path = &find_node(&saved, "20:410").unwrap().vector_paths[0];
+        assert_eq!(path.data, curve.vector_paths[0].data);
+        assert_eq!(path.stroke_cap.as_deref(), Some("ROUND"));
+        assert_eq!(path.stroke_join.as_deref(), Some("ROUND"));
+        assert!(path.is_stroke);
+    }
+
+    #[test]
+    fn clipboard_complex_dashboard_keeps_open_curve_and_rotated_card() {
+        let (doc, archive) = clipboard_source();
+        let clip =
+            export_nodes_to_figma_clipboard(&doc, &["20:300".into()], Some(&archive)).unwrap();
+        let (pasted, raw) =
+            crate::figma::parser::parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        let curve = find_node(&pasted, "20:410").unwrap();
+        assert!(curve.vector_paths[0].is_stroke);
+        assert_eq!(curve.vector_paths[0].data, find_node(&doc, "20:410").unwrap().vector_paths[0].data);
+        let wire = raw.raw_message["nodeChanges"].as_array().unwrap().iter()
+            .find(|n| n["name"] == "TrendCurveVector").unwrap();
+        assert_eq!(wire["strokeCap"], "ROUND");
+        assert_eq!(wire["strokeJoin"], "ROUND");
+        assert_eq!(find_node(&pasted, "20:421").unwrap().rotation, -3.5);
+        let number = find_node(&pasted, "20:423").unwrap().text.as_ref().unwrap();
+        assert_eq!((&*number.font_family, &*number.font_style), ("Inter", "Semi Bold"));
+    }
+
+    #[test]
+    fn clipboard_keeps_rich_text_images_fonts_and_vector_geometry() {
+        let (doc, archive) = clipboard_source();
+        let clip =
+            export_nodes_to_figma_clipboard(&doc, &["20:100".into()], Some(&archive)).unwrap();
+        let (meta, _) = crate::figma::kiwi::extract_figma_clipboard_bytes(&clip.html).unwrap();
+        assert!(meta.unwrap()["fileKey"]
+            .as_str()
+            .unwrap()
+            .starts_with("camadigo-"));
+        let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
+        assert_eq!(pasted.name, "Home · Conta Digital");
+        assert_eq!(pasted.pages[0].children.len(), 1);
+        let avatar = find_node(&pasted, "20:112").unwrap();
+        let hash = avatar.fills[0].image_hash.as_ref().unwrap();
+        assert_eq!(pasted.images[hash], doc.images[hash]);
+        let title = find_node(&pasted, "20:160").unwrap().text.as_ref().unwrap();
+        assert_eq!(title.font_style, "Semi Bold");
+        assert_eq!(title.font_weight, 600);
+        assert_eq!(title.characters, "Últimas movimentações");
+        let greeting = find_node(&pasted, "20:113").unwrap().text.as_ref().unwrap();
+        // Base style applies to “Olá, ”. Only “Guilherme” has an override.
+        assert_eq!(greeting.styled_segments.len(), 1);
+        let emphasis = &greeting.styled_segments[0];
+        assert_eq!((emphasis.start, emphasis.end), (5, 14));
+        assert_eq!(emphasis.font_weight, Some(700));
+        assert_eq!(emphasis.color.as_ref().unwrap().to_hex(), "#EC7000");
+        let icon = find_node(&pasted, "20:125").unwrap();
+        assert!(icon.vector_network.is_some());
+        assert!(!icon.vector_paths.is_empty());
+    }
+
+    #[test]
+    fn clipboard_preserves_icon_cutout_and_quick_action_layout() {
+        let (doc, archive) = clipboard_source();
+        let clip =
+            export_nodes_to_figma_clipboard(&doc, &["20:100".into()], Some(&archive)).unwrap();
+        let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
+        let pix = find_node(&pasted, "20:141").unwrap();
+        let net = pix.vector_network.as_ref().unwrap();
+        let loops = &net.regions[0].loops;
+        assert_eq!(loops.len(), 2);
+        let signed_area = |indices: &[usize]| {
+            indices
+                .iter()
+                .map(|&i| {
+                    let edge = &net.segments[i];
+                    let a = &net.vertices[edge.start];
+                    let b = &net.vertices[edge.end];
+                    a.x * b.y - a.y * b.x
+                })
+                .sum::<f64>()
+        };
+        assert!(signed_area(&loops[0]) * signed_area(&loops[1]) < 0.0);
+        let row = find_node(&pasted, "20:130").unwrap();
+        for (i, tile) in row.children.iter().enumerate() {
+            let expected_x = i as f64 * (row.width - tile.width) / 3.0;
+            assert!((tile.x - expected_x).abs() < 0.001);
+            let icon = &tile.children[0];
+            let label = &tile.children[1];
+            assert_eq!(label.y - icon.y - icon.height, 8.0);
+            assert_eq!(icon.y, tile.height - label.y - label.height);
+        }
+    }
+
+    #[test]
+    fn clipboard_keeps_translucent_fills_strokes_and_embedded_images() {
+        use crate::figma::parser::parse_figma_clipboard_with_archive;
+        let (doc, source) = clipboard_source();
+        let clip = export_nodes_to_figma_clipboard(
+            &doc,
+            &["20:114".into(), "20:112".into()],
+            Some(&source),
+        )
+        .unwrap();
+        let (pasted, raw) = parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        let badge = find_node(&pasted, "20:114").unwrap();
+        for (paint, opacity) in [(&badge.fills[0], 0.18), (&badge.strokes[0], 0.45)] {
+            assert_eq!(paint.color.as_ref().unwrap().a, 1.0);
+            assert!((paint.opacity - opacity).abs() < 1e-6);
+        }
+        let avatar = raw.raw_message["nodeChanges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["name"] == "UserAvatar")
+            .unwrap();
+        let paint = &avatar["fillPaints"][0];
+        let index = paint["image"]["dataBlob"].as_u64().unwrap() as usize;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(raw.raw_message["blobs"][index]["bytes"].as_str().unwrap())
+            .unwrap();
+        let digest = crate::figma::compat::sha1_bytes(&png);
+        assert_eq!(
+            paint["image"]["hash"],
+            base64::engine::general_purpose::STANDARD.encode(digest)
+        );
+    }
+
+    #[test]
+    fn clipboard_full_frame_preserves_landscape_image_and_crop_after_recopy() {
+        use crate::figma::compat::{encode_png_rgba, sha1_bytes};
+        use crate::figma::parser::parse_figma_clipboard_with_archive;
+        use base64::engine::general_purpose::STANDARD;
+
+        let (_, mut archive) = clipboard_source();
+        let png = encode_png_rgba(160, 96, &[10, 40, 220, 255].repeat(160 * 96)).unwrap();
+        let blobs = archive.raw_message["blobs"].as_array_mut().unwrap();
+        let index = blobs.len();
+        blobs.push(json!({"bytes":STANDARD.encode(&png)}));
+        let image =
+            json!({"name":"foto.png", "hash":STANDARD.encode(sha1_bytes(&png)), "dataBlob":index});
+        let avatar = archive.raw_message["nodeChanges"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["name"] == "UserAvatar")
+            .unwrap();
+        avatar["fillPaints"][0] = json!({
+            "type":"IMAGE", "image":image, "visible":true, "opacity":0.625,
+            "imageScaleMode":"FIT", "originalImageWidth":160, "originalImageHeight":96,
+            "scale":0.75, "rotation":0.5,
+            "transform":{"m00":0.5,"m01":0.,"m02":0.25,"m10":0.,"m11":1.,"m12":0.}
+        });
+        let (mut doc, mut archive) = decode_clipboard_message(&archive);
+        for _ in 0..2 {
+            let clip =
+                export_nodes_to_figma_clipboard(&doc, &["20:100".into()], Some(&archive)).unwrap();
+            assert_eq!(clip.node_count, 43);
+            (doc, archive) = parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+            let raw = &archive.raw_message;
+            let avatar = raw["nodeChanges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["name"] == "UserAvatar")
+                .unwrap();
+            let paint = &avatar["fillPaints"][0];
+            assert_eq!(paint["originalImageWidth"], 160);
+            assert_eq!(paint["originalImageHeight"], 96);
+            assert_eq!(paint["image"]["name"], "foto.png");
+            assert_eq!(paint["scale"], 0.75);
+            assert_eq!(paint["rotation"], 0.5);
+            assert_eq!(paint["opacity"], 0.625);
+            assert_eq!(paint["imageScaleMode"], "FIT");
+            assert_eq!(paint["transform"]["m02"], 0.25);
+            let i = paint["image"]["dataBlob"].as_u64().unwrap() as usize;
+            assert_eq!(raw["blobs"][i]["bytes"], STANDARD.encode(&png));
+        }
+    }
+
+    fn decode_clipboard_message(raw: &RawFigArchive) -> (ParsedFigDocument, RawFigArchive) {
+        use crate::figma::parser::parse_figma_clipboard_with_archive;
+        let payload = encode_kiwi_canvas_payload(
+            &raw.schema,
+            Some(&raw.raw_schema_deflated),
+            &raw.root_name,
+            &raw.magic,
+            raw.figma_version,
+            false,
+            &raw.raw_message,
+        )
+        .unwrap();
+        let html = format!(
+            "<!--(figma){}(/figma)-->",
+            base64::engine::general_purpose::STANDARD.encode(payload)
+        );
+        parse_figma_clipboard_with_archive(&html, None).unwrap()
+    }
+
+    #[test]
+    fn clipboard_embedded_image_without_hash_stays_linked_to_its_layer() {
+        use crate::figma::parser::parse_figma_clipboard_with_archive;
+        let (doc, archive) = clipboard_source();
+        let clip =
+            export_nodes_to_figma_clipboard(&doc, &["20:112".into()], Some(&archive)).unwrap();
+        let (_, mut raw) = parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+        let avatar = raw.raw_message["nodeChanges"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|n| n["name"] == "UserAvatar")
+            .unwrap();
+        avatar["fillPaints"][0]["image"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hash");
+        let (incoming, original) = decode_clipboard_message(&raw);
+        let expected = find_node(&doc, "20:112").unwrap().fills[0]
+            .image_hash
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            find_node(&incoming, "20:112").unwrap().fills[0]
+                .image_hash
+                .as_ref(),
+            Some(expected)
+        );
+        let clip = export_nodes_to_figma_clipboard(&incoming, &["20:112".into()], Some(&original))
+            .unwrap();
+        let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
+        assert_eq!(pasted.images[expected], doc.images[expected]);
+    }
+
+    #[test]
+    fn clipboard_text_is_editable_and_has_renderable_glyphs_after_recopy() {
+        use crate::figma::parser::parse_figma_clipboard_with_archive;
+        let (mut doc, mut archive) = clipboard_source();
+        for _ in 0..2 {
+            let clip =
+                export_nodes_to_figma_clipboard(&doc, &["20:160".into()], Some(&archive)).unwrap();
+            (doc, archive) = parse_figma_clipboard_with_archive(&clip.html, None).unwrap();
+            let raw = &archive.raw_message;
+            let title = raw["nodeChanges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|n| n["name"] == "SectionTitle")
+                .unwrap();
+            assert_eq!(title["type"], "TEXT");
+            assert_eq!(title["textData"]["characters"], "Últimas movimentações");
+            let layout = &title["derivedTextData"];
+            let glyphs = layout["glyphs"].as_array().unwrap();
+            assert_eq!(glyphs.len(), "Últimas movimentações".chars().count());
+            assert!(layout["baselines"][0]["width"].as_f64().unwrap() > 100.);
+            for glyph in glyphs {
+                let index = glyph["commandsBlob"].as_u64().unwrap() as usize;
+                let commands = raw["blobs"][index]["bytes"].as_str().unwrap();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(commands)
+                    .unwrap();
+                if glyph["firstCharacter"] != 7 {
+                    assert!(bytes.contains(&1) && bytes.len() > 20);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn copying_one_vector_rebases_only_its_two_blobs() {
+        use crate::figma::parser::parse_figma_clipboard_with_archive;
+        let (doc, archive) = clipboard_source();
+        let clip =
+            export_nodes_to_figma_clipboard(&doc, &["20:125".into()], Some(&archive)).unwrap();
+        let (pasted, raw) =
+            parse_figma_clipboard_with_archive(&clip.html, Some("Ícone".into())).unwrap();
+        assert_eq!(pasted.name, "Ícone");
+        assert!(pasted.images.is_empty());
+        assert_eq!(raw.raw_message["blobs"].as_array().unwrap().len(), 2);
+        let icon = find_node(&pasted, "20:125").unwrap();
+        assert!(icon.vector_network.is_some());
+        assert_eq!(
+            icon.vector_paths[0].data,
+            find_node(&doc, "20:125").unwrap().vector_paths[0].data
+        );
+    }
+
+    #[test]
+    fn desktop_hash_only_clipboard_resolves_just_the_matching_open_image() {
+        use crate::figma::image_recovery::supply_from_opened_fig;
+        let (mut doc, archive) = clipboard_source();
+        let bytes = std::mem::take(&mut doc.images);
+        let clip =
+            export_nodes_to_figma_clipboard(&doc, &["20:112".into()], Some(&archive)).unwrap();
+        let mut pasted = parse_figma_clipboard(&clip.html, None).unwrap();
+        assert!(pasted.images.is_empty());
+        doc.images = bytes;
+        doc.images.insert("not-selected".into(), "ignored".into());
+        supply_from_opened_fig(&mut pasted, &doc);
+        let hash = pasted.pages[0].children[0].fills[0]
+            .image_hash
+            .as_ref()
+            .unwrap();
+        assert_eq!(pasted.images.len(), 1);
+        assert_eq!(pasted.images[hash], doc.images[hash]);
+
+        // A hash-only selection saved as a .fig may be reopened before its source.
+        pasted.role = DocumentRole::Screen;
+        pasted.images.clear();
+        supply_from_opened_fig(&mut pasted, &doc);
+        assert_eq!(pasted.images.len(), 1);
+    }
 
     #[test]
     fn test_roundtrip_fig_patch_and_clipboard_export() {
@@ -1396,12 +2250,12 @@ mod tests {
                 }
             }
 
-            // Confirm FigForge still sees clean visible pages (Internal Only Canvas filtered out!)
+            // Confirm Camadigo still sees clean visible pages (Internal Only Canvas filtered out!)
             assert!(!reparsed.pages.is_empty());
             assert!(reparsed.pages.iter().all(|p| p.name != "Internal Only Canvas"));
         }
 
-        // Confirm FigForge restored the newly inserted DS button as a real INSTANCE on reload!
+        // Confirm Camadigo restored the newly inserted DS button as a real INSTANCE on reload!
         let (reloaded_app, _) = parse_fig_bytes_with_archive(
             &saved_app,
             None,

@@ -1,17 +1,22 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import logo from "../assets/camadigo.svg";
 import {
+  BookOpen,
   Bot,
+  Braces,
   Check,
   ChevronDown,
   ClipboardPaste,
   FolderGit2,
   FolderOpen,
-  Layers,
+  Frame,
   Library,
   Plus,
   Settings,
-  Sparkles,
+  SwatchBook,
+  type LucideIcon,
 } from "lucide-react";
+import { ThemeSwitch } from "./ThemeSwitch";
 import type { AcpSessionInfo, DesignSystemProfile, StudioTab } from "../types";
 
 interface TopBarProps {
@@ -32,13 +37,24 @@ interface TopBarProps {
   onOpenSettings: () => void;
 }
 
-const NAV_ITEMS: { id: StudioTab; label: string }[] = [
-  { id: "agent", label: "Agent" },
-  { id: "canvas", label: "Canvas & IR" },
-  { id: "code-connect", label: "Code Connect" },
-  { id: "storybook", label: "Storybook" },
-  { id: "tokens", label: "Tokens" },
+const NAV_ITEMS: { id: StudioTab; label: string; icon: LucideIcon }[] = [
+  { id: "agent", label: "Agent", icon: Bot },
+  { id: "canvas", label: "Canvas & IR", icon: Frame },
+  { id: "code-connect", label: "Code Connect", icon: Braces },
+  { id: "storybook", label: "Storybook", icon: BookOpen },
+  { id: "tokens", label: "Tokens", icon: SwatchBook },
 ];
+
+export function StudioBrand() {
+  return (
+    <div className="flex shrink-0 items-center gap-2 text-[18px] font-semibold tracking-[-0.045em] text-ink">
+      <img src={logo} alt="" className="size-7" />
+      <span>Camadigo</span>
+    </div>
+  );
+}
+
+const toolButton = "flex h-8 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium text-body hover:bg-hover hover:text-ink";
 
 export function TopBar({
   activeTab,
@@ -59,48 +75,56 @@ export function TopBar({
 }: TopBarProps) {
   const [dsMenuOpen, setDsMenuOpen] = useState(false);
 
+  const dsTrigger = useRef<HTMLButtonElement>(null);
+
   const repoLabel = targetRepoPath
-    ? targetRepoPath.split("/").filter(Boolean).slice(-1)[0] || targetRepoPath
-    : "Selecionar repo";
+    ? targetRepoPath.split(/[\\/]/).filter(Boolean).at(-1) || targetRepoPath
+    : "Abrir projeto";
 
   return (
-    <header className="relative z-40 flex h-13 shrink-0 items-center justify-between gap-2.5 border-b border-[var(--ff-border)] bg-[var(--ff-panel)] px-3.5">
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-indigo-500 via-violet-500 to-sky-400 text-white shadow-sm">
-            <Sparkles className="h-4 w-4" aria-hidden="true" />
-          </div>
-          <div className="hidden leading-tight xl:block">
-            <span className="text-sm font-semibold tracking-tight text-slate-100">
-              FigForge
-            </span>
-            <span className="ml-1.5 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
-              Studio
-            </span>
-          </div>
-        </div>
+    <header className="relative z-40 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line bg-panel px-4">
+      <div className="flex min-w-0 items-center gap-3 xl:gap-5">
+        <StudioBrand />
+        <span className="h-5 w-px shrink-0 bg-line" aria-hidden="true" />
 
         {/* Active Design System Switcher (Multi-DS: shadcn/ui, Banco Laranja DS, Custom N DS) */}
-        <div className="relative">
+        <div
+          className="relative -mx-2 min-w-0"
+          onBlur={(event) => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setDsMenuOpen(false);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && dsMenuOpen) {
+              event.stopPropagation();
+              setDsMenuOpen(false);
+              dsTrigger.current?.focus();
+            }
+          }}
+        >
           <button
+            ref={dsTrigger}
             type="button"
             disabled={agentBusy}
             aria-expanded={dsMenuOpen}
-            onClick={() => setDsMenuOpen((v) => !v)}
-            className="flex min-h-8 items-center gap-2 rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1 text-xs font-medium text-slate-100 hover:border-indigo-500/60"
+            onClick={(event) => {
+              // WebKit does not focus buttons on pointer clicks.
+              event.currentTarget.focus();
+              setDsMenuOpen((v) => !v);
+            }}
+            className="flex min-h-8 max-w-full items-center gap-2 rounded-lg px-2 text-xs font-medium text-body hover:bg-surface aria-expanded:bg-surface"
             title="Trocar Design System alvo (shadcn/ui, Banco Laranja DS ou perfis customizados)"
           >
             <span
-              className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
+              className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-edge"
               style={{
                 backgroundColor: activeDesignSystem?.brandColor ?? "#6366F1",
               }}
               aria-hidden="true"
             />
-            <span className="max-w-36 truncate">
+            <span className="max-w-28 truncate xl:max-w-36" title={activeDesignSystem?.name}>
               {activeDesignSystem?.name ?? "Design System"}
             </span>
-            <ChevronDown className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
           </button>
 
           {dsMenuOpen && (
@@ -110,12 +134,12 @@ export function TopBar({
                 onClick={() => setDsMenuOpen(false)}
                 className="fixed inset-0 z-40"
               />
-              <div className="absolute left-0 top-10 z-50 w-72 rounded-xl border border-[var(--ff-border)] bg-[#161925] p-1.5 shadow-2xl">
-                <div className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                  Design System Alvo ({designSystems.length})
+              <div className="absolute left-0 top-10 z-50 w-72 rounded-xl border border-line bg-panel p-1.5 shadow-popover">
+                <div className="px-2.5 py-1.5 text-[10px] font-semibold text-muted">
+                  Design Systems ({designSystems.length})
                 </div>
 
-                <div className="space-y-0.5">
+                <div className="max-h-[60vh] space-y-0.5 overflow-y-auto">
                   {designSystems.map((ds) => {
                     const isActive = ds.id === activeDesignSystem?.id;
                     return (
@@ -123,36 +147,36 @@ export function TopBar({
                         key={ds.id}
                         type="button"
                         onClick={() => {
-                          onSelectDesignSystem(ds.id);
+                          if (!isActive) onSelectDesignSystem(ds.id);
                           setDsMenuOpen(false);
                         }}
                         className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
                           isActive
-                            ? "bg-indigo-600/20 text-white ring-1 ring-indigo-500/50"
-                            : "text-slate-300 hover:bg-slate-800/70"
+                            ? "bg-selected text-accent"
+                            : "text-body hover:bg-surface"
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-2">
                           <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
+                            className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-edge"
                             style={{ backgroundColor: ds.brandColor }}
                           />
                           <div className="min-w-0">
                             <div className="truncate font-semibold">{ds.name}</div>
-                            <div className="truncate font-mono text-[10px] text-slate-400">
+                            <div className="truncate font-mono text-[10px] text-muted">
                               {ds.spec} · {ds.primitives} · {ds.codeConnect.entries.length} connect
                             </div>
                           </div>
                         </div>
                         {isActive && (
-                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                          <Check className="h-3.5 w-3.5 shrink-0 text-success" aria-hidden="true" />
                         )}
                       </button>
                     );
                   })}
                 </div>
 
-                <div className="my-1.5 border-t border-[var(--ff-border)]" />
+                <div className="my-1.5 border-t border-line" />
 
                 <button
                   type="button"
@@ -160,7 +184,7 @@ export function TopBar({
                     setDsMenuOpen(false);
                     onOpenDesignSystemsManager();
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-indigo-300 hover:bg-indigo-500/15"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-accent hover:bg-accent/15"
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Criar / Gerenciar Design Systems...</span>
@@ -169,62 +193,51 @@ export function TopBar({
             </>
           )}
         </div>
-
-        <nav
-          aria-label="Workspace views"
-          className="flex items-center gap-1 rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] p-1"
-        >
-          {NAV_ITEMS.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={active ? "page" : undefined}
-                onClick={() => onSelectTab(item.id)}
-                className={`min-h-7 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  active
-                    ? "bg-indigo-600 text-white shadow-sm"
-                    : "text-slate-400 hover:bg-slate-800/70 hover:text-slate-100"
-                }`}
-              >
-                {item.id === "agent" && <Bot className="mr-1 inline h-3.5 w-3.5" />}
-                {item.id === "agent" && permissionCount ? "Permissão" : item.label}
-                {item.id === "agent" && (agentBusy || acpSession.connected) &&
-                  <span className={`ml-1 inline-block h-1.5 w-1.5 rounded-full ${permissionCount ? "bg-amber-300" : agentBusy ? "animate-pulse bg-sky-200" : "bg-emerald-400"}`} />}
-              </button>
-            );
-          })}
-        </nav>
       </div>
 
-      <div className="flex items-center gap-1.5">
-        <div className="flex items-center gap-0.5 rounded-lg border border-[var(--ff-border)] bg-[#0d1019] p-0.5">
+      <nav aria-label="Áreas do projeto" className="flex h-full shrink-0 items-stretch gap-1 min-[1400px]:gap-2">
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
           <button
+            key={id}
             type="button"
-            onClick={onOpenScreenFig}
-            className="flex min-h-7 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
-            title="Abrir arquivo .fig de tela"
+            aria-current={activeTab === id ? "page" : undefined}
+            onClick={() => onSelectTab(id)}
+            className="group relative flex items-center gap-1.5 px-2 text-xs font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:text-accent min-[1400px]:px-2.5 xl:text-[13px]"
           >
-            <FolderOpen className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-            <span className="hidden 2xl:inline">Abrir .fig</span>
+            <Icon className="hidden size-4 min-[1350px]:block" strokeWidth={1.8} aria-hidden="true" />
+            {id === "agent" && permissionCount ? "Permissão" : label}
+            {id === "agent" && (agentBusy || acpSession.connected) && (
+              <span className={`size-1.5 rounded-full ${permissionCount ? "bg-warning" : agentBusy ? "motion-safe:animate-pulse bg-accent" : "bg-success"}`} />
+            )}
+            <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-t bg-transparent group-hover:bg-edge group-aria-[current=page]:bg-accent" />
+          </button>
+        ))}
+      </nav>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex items-center">
+          <button type="button" onClick={onOpenScreenFig} className={toolButton} aria-label="Abrir .fig" title="Abrir arquivo .fig de tela">
+            <FolderOpen size={16} aria-hidden="true" />
+            <span className="hidden xl:inline">Abrir .fig</span>
           </button>
           <button
             type="button"
             onClick={onOpenDsFig}
-            className="flex min-h-7 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
-            title="Carregar .fig de Design System para resolução cruzada offline"
+            className={toolButton}
+            aria-label="Abrir .fig de Design System"
+            title="Abrir biblioteca de Design System (.fig)"
           >
-            <Library className="h-3.5 w-3.5 text-violet-400" aria-hidden="true" />
+            <Library size={16} aria-hidden="true" />
             <span className="hidden 2xl:inline">+ DS .fig</span>
           </button>
           <button
             type="button"
             onClick={onOpenClipboardModal}
-            className="flex min-h-7 items-center gap-1.5 rounded-md px-2 py-1 text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
-            title="Colar payload Kiwi copiado direto do Figma (Cmd+V)"
+            className={toolButton}
+            aria-label="Colar do Figma"
+            title="Colar do Figma (Cmd+V)"
           >
-            <ClipboardPaste className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            <ClipboardPaste size={16} aria-hidden="true" />
             <span className="hidden 2xl:inline">Colar</span>
           </button>
         </div>
@@ -233,27 +246,25 @@ export function TopBar({
           type="button"
           disabled={agentBusy}
           onClick={onSelectRepo}
-          className="flex min-h-8 items-center gap-1.5 rounded-lg border border-[var(--ff-border)] bg-[var(--ff-surface)] px-2.5 py-1 text-xs text-slate-200 hover:border-slate-600"
-          title={targetRepoPath ?? "Selecionar repositório do Design System / Projeto alvo"}
+          className={`${toolButton} border border-line`}
+          title={targetRepoPath ?? "Selecionar repositório do projeto"}
         >
-          <FolderGit2 className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-          <span className="max-w-28 truncate">{repoLabel}</span>
+          <FolderGit2 size={15} aria-hidden="true" />
+          <span className="max-w-20 truncate xl:max-w-28">{repoLabel}</span>
         </button>
-
+        <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
+        <ThemeSwitch />
         <button
           type="button"
           disabled={agentBusy}
           onClick={onOpenSettings}
           aria-label="Configurações do Harness ACP e Workspace"
-          className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--ff-border)] bg-[var(--ff-surface)] text-slate-300 hover:border-slate-600 hover:text-white"
+          title="Configurações"
+          className={toolButton}
         >
-          <Settings className="h-4 w-4" aria-hidden="true" />
+          <Settings size={17} aria-hidden="true" />
         </button>
       </div>
     </header>
   );
-}
-
-export function EmptyBadgeIcon() {
-  return <Layers className="h-3.5 w-3.5" aria-hidden="true" />;
 }

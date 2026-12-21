@@ -90,8 +90,15 @@ export const api = {
     invoke<WorkspaceSnapshot>("load_sample_workspace", { preset: preset ?? null }),
   openFigFile: (path: string, role: DocumentRole) =>
     invoke<WorkspaceSnapshot>("open_fig_file", { path, role }),
-  importFigmaClipboard: (payload: string, name?: string) =>
-    invoke<WorkspaceSnapshot>("import_figma_clipboard", { payload, name: name ?? null }),
+  readFigmaSelection: () => invoke<string | null>("read_figma_selection"),
+  recoverFigImages: (docId: string, path: string) =>
+    invoke<WorkspaceSnapshot>("recover_fig_images", { docId, path }),
+  importImageFiles: (docId: string, nodeId: string | null, files: string[]) =>
+    invoke<WorkspaceSnapshot>("import_image_files", { docId, nodeId, files }),
+  importFigmaClipboard: (payload: string, name?: string, sourcePath: string | null = null) =>
+    invoke<{ workspace: WorkspaceSnapshot; sourceImages: number }>(
+      "import_figma_clipboard", { payload, name: name ?? null, sourcePath }
+    ),
   removeFigDocument: (docId: string) =>
     invoke<WorkspaceSnapshot>("remove_fig_document", { docId }),
   createNewDocument: (name: string, role: DocumentRole = "screen", preset = "desktop") =>
@@ -158,7 +165,7 @@ export const api = {
   setTargetRepository: (repoPath: string) =>
     invoke<WorkspaceSnapshot>("set_target_repository", { repoPath }),
   upsertCodeConnect: (entry: CodeConnectEntry) =>
-    invoke<WorkspaceSnapshot>("upsert_code_connect", { entry }),
+    invoke<[WorkspaceSnapshot, CodeConnectEntry]>("upsert_code_connect", { entry }),
   deleteCodeConnect: (entryId: string) =>
     invoke<WorkspaceSnapshot>("delete_code_connect", { entryId }),
   saveCodeConnectToRepo: () => invoke<string>("save_code_connect_to_repo"),

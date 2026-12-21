@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { figmaBlendMode, linearGradientLine, strokeCap, strokeJoin } from "../lib/figmaGeometry";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
 
@@ -16,7 +17,7 @@ export function paintToCssSolid(paints: Paint[]): string | undefined {
   return rgbaToCss(solid.color, solid.opacity);
 }
 
-export function paintToCssBackground(paints: Paint[]): {
+export function paintToCssBackground(paints: Paint[], width = 1, height = 1): {
   backgroundColor?: string;
   backgroundImage?: string;
 } {
@@ -28,22 +29,24 @@ export function paintToCssBackground(paints: Paint[]): {
       p.gradientStops.length >= 2
   );
   if (grad && grad.gradientStops) {
-    const stops = grad.gradientStops
-      .map((s) => `${rgbaToCss(s.color, grad.opacity)} ${(s.position * 100).toFixed(1)}%`)
+    const stops = (start = 0, span = 1) => grad.gradientStops!
+      .map((s) => `${rgbaToCss(s.color, grad.opacity)} ${((start + span * s.position) * 100).toFixed(3)}%`)
       .join(", ");
     if (grad.paintType === "GRADIENT_RADIAL" || grad.paintType === "GRADIENT_DIAMOND") {
-      return { backgroundImage: `radial-gradient(circle, ${stops})` };
+      return { backgroundImage: `radial-gradient(ellipse closest-side, ${stops()})` };
     }
     if (grad.paintType === "GRADIENT_ANGULAR") {
-      return { backgroundImage: `conic-gradient(${stops})` };
+      return { backgroundImage: `conic-gradient(from 90deg, ${stops()})` };
     }
-    // Derive angle from gradientTransform if available (default 135deg)
-    let angle = 135;
-    if (grad.gradientTransform) {
-      const [m00, , , m10] = grad.gradientTransform;
-      angle = Math.round((Math.atan2(m10, m00) * 180) / Math.PI + 90);
-    }
-    return { backgroundImage: `linear-gradient(${angle}deg, ${stops})` };
+    // CSS measures stops from the first projected corner of the box.
+    const [x1, y1, x2, y2] = linearGradientLine(width, height, grad.gradientTransform);
+    const dx = x2 - x1, dy = y2 - y1;
+    const angle = Math.atan2(dx, -dy) * 180 / Math.PI;
+    const min = Math.min(0, width * dx) + Math.min(0, height * dy);
+    const range = Math.abs(width * dx) + Math.abs(height * dy);
+    const start = (x1 * dx + y1 * dy - min) / range;
+    const span = (dx * dx + dy * dy) / range;
+    return { backgroundImage: `linear-gradient(${angle}deg, ${stops(start, span)})` };
   }
   const solid = paintToCssSolid(visible);
   return solid ? { backgroundColor: solid } : {};
@@ -55,29 +58,7 @@ function findImagePaint(paints: Paint[], images?: Record<string, string>) {
   if (!imgPaint?.imageHash) return null;
   const url = images[imgPaint.imageHash];
   if (!url) return null;
-  return { url, scaleMode: imgPaint.imageScaleMode ?? "FILL" };
-}
-
-function figmaBlendToCss(mode?: string): CSSProperties["mixBlendMode"] {
-  if (!mode || mode === "NORMAL" || mode === "PASS_THROUGH") return undefined;
-  const map: Record<string, CSSProperties["mixBlendMode"]> = {
-    MULTIPLY: "multiply",
-    SCREEN: "screen",
-    OVERLAY: "overlay",
-    DARKEN: "darken",
-    LIGHTEN: "lighten",
-    COLOR_DODGE: "color-dodge",
-    COLOR_BURN: "color-burn",
-    HARD_LIGHT: "hard-light",
-    SOFT_LIGHT: "soft-light",
-    DIFFERENCE: "difference",
-    EXCLUSION: "exclusion",
-    HUE: "hue",
-    SATURATION: "saturation",
-    COLOR: "color",
-    LUMINOSITY: "luminosity",
-  };
-  return map[mode];
+  return { url, scaleMode: imgPaint.imageScaleMode ?? "FILL", opacity: imgPaint.opacity };
 }
 
 /**
@@ -146,7 +127,7 @@ function NodeSurface({
   const height = Math.max(isOpt ? optimisticRect.height : node.height, 2);
 
   const solidFill = paintToCssSolid(node.fills);
-  const bgStyle = paintToCssBackground(node.fills);
+  const bgStyle = paintToCssBackground(node.fills, width, height);
   const imgPaint = findImagePaint(node.fills, images);
   const borderColor = paintToCssSolid(node.strokes);
 
@@ -221,6 +202,7 @@ function NodeSurface({
       (p) => p.visible && p.paintType.startsWith("GRADIENT_") && (p.gradientStops?.length ?? 0) >= 2
     );
     const gradId = `vgrad-${node.id.replace(/[^a-zA-Z0-9]/g, "_")}`;
+    const [x1, y1, x2, y2] = linearGradientLine(width, height, gradPaint?.gradientTransform);
     return (
       <svg
         viewBox={`0 0 ${Math.max(width, 1)} ${Math.max(height, 1)}`}
@@ -232,15 +214,15 @@ function NodeSurface({
           height,
           opacity: node.opacity,
           transform: rotationCss,
-          transformOrigin: "center",
-          mixBlendMode: figmaBlendToCss(node.blendMode),
+          transformOrigin: isRoot ? "center" : "0 0",
+          mixBlendMode: figmaBlendMode(node.blendMode),
           filter: layerBlur ? `blur(${layerBlur.radius}px)` : undefined,
           overflow: "visible",
         }}
       >
         {gradPaint?.gradientStops && (
           <defs>
-            <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1={x1} y1={y1} x2={x2} y2={y2}>
               {gradPaint.gradientStops.map((s, idx) => (
                 <stop
                   key={idx}
@@ -265,8 +247,8 @@ function NodeSurface({
             }
             stroke={vp.isStroke || borderColor ? borderColor ?? solidFill ?? "#94A3B8" : "none"}
             strokeWidth={vp.isStroke || borderColor ? Math.max(node.strokeWeight, 1.5) : 0}
-            strokeLinecap="round"
-            strokeLinejoin="round"
+            strokeLinecap={strokeCap(vp)}
+            strokeLinejoin={strokeJoin(vp)}
           />
         ))}
       </svg>
@@ -280,21 +262,7 @@ function NodeSurface({
     width,
     height,
     backgroundColor: node.nodeType === "TEXT" ? "transparent" : bgStyle.backgroundColor,
-    backgroundImage:
-      node.nodeType === "TEXT"
-        ? undefined
-        : imgPaint
-          ? `url(${imgPaint.url})`
-          : bgStyle.backgroundImage,
-    backgroundSize: imgPaint
-      ? imgPaint.scaleMode === "FIT"
-        ? "contain"
-        : imgPaint.scaleMode === "TILE"
-          ? "auto"
-          : "cover"
-      : undefined,
-    backgroundRepeat: imgPaint?.scaleMode === "TILE" ? "repeat" : "no-repeat",
-    backgroundPosition: imgPaint ? "center" : undefined,
+    backgroundImage: node.nodeType === "TEXT" ? undefined : bgStyle.backgroundImage,
     border: node.isComponentSet
       ? "1.5px dashed rgba(151, 71, 255, 0.85)"
       : borderColor
@@ -303,8 +271,8 @@ function NodeSurface({
     borderRadius,
     opacity: node.opacity,
     transform: rotationCss,
-    transformOrigin: "center",
-    mixBlendMode: figmaBlendToCss(node.blendMode),
+    transformOrigin: isRoot ? "center" : "0 0",
+    mixBlendMode: figmaBlendMode(node.blendMode),
     boxShadow: shadows || undefined,
     filter: layerBlur ? `blur(${layerBlur.radius}px)` : undefined,
     backdropFilter: bgBlur ? `blur(${bgBlur.radius}px)` : undefined,
@@ -316,6 +284,19 @@ function NodeSurface({
 
   return (
     <div style={style}>
+      {imgPaint && node.nodeType !== "TEXT" && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute", inset: 0, borderRadius: "inherit", pointerEvents: "none",
+            opacity: imgPaint.opacity,
+            backgroundImage: `url(${imgPaint.url})`,
+            backgroundSize: imgPaint.scaleMode === "FIT" ? "contain" : imgPaint.scaleMode === "TILE" ? "auto" : "cover",
+            backgroundRepeat: imgPaint.scaleMode === "TILE" ? "repeat" : "no-repeat",
+            backgroundPosition: imgPaint.scaleMode === "TILE" ? "top left" : "center",
+          }}
+        />
+      )}
       {/* Text Node Rendering with Styled Segments Support */}
       {node.nodeType === "TEXT" && node.text && !isEditingThisText && (
         <div
@@ -324,7 +305,7 @@ function NodeSurface({
             fontFamily: node.text.fontFamily ? `${node.text.fontFamily}, system-ui, sans-serif` : undefined,
             fontSize: node.text.fontSize,
             fontWeight: node.text.fontWeight,
-            lineHeight: node.text.lineHeight ? `${node.text.lineHeight}px` : "1.35",
+            lineHeight: node.text.lineHeight ? `${node.text.lineHeight}px` : "1.21",
             letterSpacing: node.text.letterSpacing ? `${node.text.letterSpacing}px` : undefined,
             textAlign:
               node.text.textAlign === "CENTER"
@@ -343,7 +324,7 @@ function NodeSurface({
       )}
 
       {/* Leaf Instance Preview */}
-      {node.nodeType === "INSTANCE" && node.children.length === 0 && (
+      {node.nodeType === "INSTANCE" && node.children.length === 0 && overrideValues.length > 0 && (
         <div className="flex h-full w-full flex-col justify-center overflow-hidden px-3.5 py-2">
           {overrideValues.length >= 2 ? (
             <>
@@ -364,7 +345,7 @@ function NodeSurface({
                     : "text-center text-slate-100"
               }`}
             >
-              {overrideValues[0] ?? node.name}
+              {overrideValues[0]}
             </span>
           )}
         </div>

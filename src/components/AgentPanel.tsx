@@ -15,7 +15,6 @@ import {
   Layers,
   Link2,
   LoaderCircle,
-  MessageSquareText,
   Paintbrush,
   Plug,
   Settings2,
@@ -36,6 +35,7 @@ import type {
   AgentMode,
   DesignIRDocument,
   FigNode,
+  PermissionOption,
   ProjectSkill,
   VisualIssue,
   WorkspaceSnapshot,
@@ -54,12 +54,61 @@ interface Props {
   onSelect: (docId: string, frameId: string) => void;
   onOpenSettings: () => void;
   onSelectRepo: () => void;
+  onOpenFig: () => void;
   onCanvas: () => void;
   onSave: () => void;
   onCopy: () => void;
   onUndo: () => void;
   onRedo: () => void;
   notify: (message: string) => void;
+}
+
+function PermissionActions({ options, respond }: {
+  options: PermissionOption[];
+  respond: (optionId: string | null) => Promise<void>;
+}) {
+  const [pending, setPending] = useState(false);
+  const once = options.filter((o) => o.kind.endsWith("_once"));
+  const other = options.filter((o) => !o.kind.endsWith("_once"));
+  const choose = async (id: string | null) => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await respond(id);
+    } finally {
+      setPending(false);
+    }
+  };
+  const action = (option: PermissionOption) => (
+    <button
+      key={option.optionId}
+      disabled={pending}
+      data-permission={option.kind}
+      className={option.kind === "allow_once" ? "primary" : "text-left"}
+      onClick={() => void choose(option.optionId)}
+    >
+      {option.kind === "allow_once" && /^allow( once)?$/i.test(option.name)
+        ? "Permitir uma vez"
+        : option.kind === "reject_once" && /^(reject|deny)( once)?$/i.test(option.name)
+          ? "Recusar"
+          : option.name}
+    </button>
+  );
+
+  return (
+    <div className="mt-2 flex flex-wrap gap-1">
+      {once.map(action)}
+      {!options.some((o) => o.kind === "reject_once") && (
+        <button disabled={pending} onClick={() => void choose(null)}>Recusar</button>
+      )}
+      {other.length > 0 && (
+        <details className="w-full text-body">
+          <summary className="py-1 text-xs">Outras opções de permissão</summary>
+          <div className="flex flex-col items-start gap-1">{other.map(action)}</div>
+        </details>
+      )}
+    </div>
+  );
 }
 
 const suggestions = [
@@ -128,9 +177,9 @@ function TurnMessage({ turn, name, edit }: { turn: Turn; name: string; edit: (te
       {turn.tools.map((tool) => (
         <div className="agent-tool" key={tool.id}>
           {tool.status === "completed" ? (
-            <Check className="text-emerald-300" />
+            <Check className="text-success" />
           ) : tool.status === "failed" ? (
-            <CircleAlert className="text-amber-300" />
+            <CircleAlert className="text-warning" />
           ) : !result && !error ? (
             <LoaderCircle className="animate-spin" />
           ) : (
@@ -140,14 +189,14 @@ function TurnMessage({ turn, name, edit }: { turn: Turn; name: string; edit: (te
         </div>
       ))}
       {turn.files.map((file) => (
-        <div className="agent-tool text-emerald-300" key={file}>
+        <div className="agent-tool text-success" key={file}>
           <FileCheck2 />
           {file}
         </div>
       ))}
       {text && <p>{text}</p>}
       {error && (
-        <div role="alert" className="text-rose-300">
+        <div role="alert" className="text-danger">
           {error} <button onClick={() => edit(turn.request)}>Editar pedido</button>
         </div>
       )}
@@ -171,7 +220,7 @@ function TurnMessage({ turn, name, edit }: { turn: Turn; name: string; edit: (te
             <span className="block">Skills no pedido · {result.appliedSkills.join(", ")}</span>
           )}
           {result.warnings.map((w) => (
-            <span key={w} className="text-amber-300">
+            <span key={w} className="text-warning">
               {w}
             </span>
           ))}
@@ -193,6 +242,7 @@ export function AgentPanel({
   onSelect,
   onOpenSettings,
   onSelectRepo,
+  onOpenFig,
   onCanvas,
   onSave,
   onCopy,
@@ -386,14 +436,14 @@ export function AgentPanel({
               />
             ) : tab === "skills" ? (
               <>
-                <p className="mb-5 text-slate-400">
+                <p className="mb-5 text-muted">
                   {ds?.name} · {targetRepoPath?.split("/").pop()}
                 </p>
                 <p>
                   Execuções reais com ferramentas ou arquivos e sem falhas reforçam verificações da
                   auditoria. Revisões feitas em Comparar ficam salvas de imediato.
                 </p>
-                <p className="mt-3 text-slate-400">
+                <p className="mt-3 text-muted">
                   Só contagens e preferências ficam no computador. Desative para impedir o uso. Uma skill
                   excluída pode ser aprendida novamente.
                 </p>
@@ -435,7 +485,7 @@ export function AgentPanel({
                 </div>
               ))
             ) : (
-              <p className="text-slate-400">Conecte o agente para acompanhar a sessão.</p>
+              <p className="text-muted">Conecte o agente para acompanhar a sessão.</p>
             )}
           </div>
         ) : (
@@ -472,9 +522,18 @@ export function AgentPanel({
                 ))
               ) : (
                 <div className="agent-welcome">
-                  <div className="agent-mark">
-                    <MessageSquareText />
-                  </div>
+                  <svg className="agent-mark" viewBox="0 0 68 56" fill="none" aria-hidden="true">
+                    <g stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+                      <path d="M4 12h47v34H4z" strokeDasharray="3 3" opacity=".5" />
+                      <rect x="14" y="5" width="44" height="33" fill="var(--color-selected)" />
+                      <path
+                        d="M11 2h6v6h-6zm44 0h6v6h-6zM11 35h6v6h-6z"
+                        fill="var(--color-panel)"
+                      />
+                      <path d="m49 30 17 9-7 2 4 8-4 2-4-8-5 5z" fill="currentColor" />
+                    </g>
+                    {design ? <Paintbrush x="26" y="11" size={20} /> : <CodeXml x="26" y="11" size={20} />}
+                  </svg>
                   <h2>{design ? "O que vamos desenhar?" : "O que vamos construir?"}</h2>
                   <p>
                     {design
@@ -483,7 +542,7 @@ export function AgentPanel({
                         : "Crie um frame editável no Canvas local. Revise o resultado e copie para o Figma ou gere o código."
                       : mock
                         ? "Teste o fluxo com a seleção do Figma. O simulador gera uma demonstração local."
-                        : "Descreva a mudança ou comece com uma sugestão. O agente recebe a seleção e as regras do Design System."}
+                        : "O agente usa a seleção do Figma e as regras do Design System para gerar o código."}
                   </p>
                   {!presets && (
                     <div className="agent-suggestions">
@@ -512,7 +571,7 @@ export function AgentPanel({
               )}
             </div>
             {permissions.length > 0 && (
-              <div role="alert" className="agent-permissions ff-scroll">
+              <div role="alert" className="agent-permissions ff-scroll space-y-4">
                 {permissions.map((p) => (
                   <section key={p.request_id}>
                     <strong className="flex items-center gap-2">
@@ -524,20 +583,10 @@ export function AgentPanel({
                         {p.description}
                       </pre>
                     )}
-                    <div className="flex flex-wrap gap-1">
-                      {p.options.map((o) => (
-                        <button
-                          key={o.optionId}
-                          className={o.kind.startsWith("allow") ? "primary" : ""}
-                          onClick={() => agent.respond(p.request_id, o.optionId)}
-                        >
-                          {o.name}
-                        </button>
-                      ))}
-                      {!p.options.length && (
-                        <button onClick={() => agent.respond(p.request_id, null)}>Recusar</button>
-                      )}
-                    </div>
+                    <PermissionActions
+                      options={p.options}
+                      respond={(optionId) => agent.respond(p.request_id, optionId)}
+                    />
                   </section>
                 ))}
               </div>
@@ -625,7 +674,7 @@ export function AgentPanel({
                   <p>
                     {ir.audit.unmappedInstances} sem vínculo · {ir.audit.hardcodedValuesCount} valores fixos
                   </p>
-                  <p className="text-slate-400">
+                  <p className="text-muted">
                     A IR pode ser resumida no envio. Desmarcar Anexar retira a seleção do pedido e mantém o
                     MCP configurado.
                   </p>
@@ -661,14 +710,14 @@ export function AgentPanel({
                     <WandSparkles />
                   </button>
                   <span
-                    title="Servidor de contexto do FigForge"
-                    className={mcp ? "text-indigo-300" : "text-slate-500"}
+                    title="Servidor de contexto do Camadigo"
+                    className={mcp ? "text-accent" : "text-muted"}
                   >
                     MCP{" "}
                     {mcp
                       ? session.connected && !session.mcpLive
                         ? "só leitura"
-                        : "FigForge"
+                        : session.connected ? "conectado" : "configurado"
                       : "desativado"}
                   </span>
                   {busy ? (
@@ -754,10 +803,12 @@ export function AgentPanel({
           key={frameKey(docId ?? "", node?.id ?? "")}
           node={node}
           images={doc?.images}
-          target={target}
+          target={attach ? target : null}
           turns={turns}
           busy={busy}
           onIssue={report}
+          onOpenFig={onOpenFig}
+          onCanvas={onCanvas}
           notify={notify}
         />
       </div>

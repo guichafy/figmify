@@ -1,7 +1,7 @@
 //! Async Tokio Agent Client Protocol (ACP v1) JSON-RPC 2.0 Client over `stdio`.
 //!
-//! Spawns `devin acp` (or any ACP-compatible agent binary, or FigForge's built-in `--acp-mock-agent`)
-//! as a child process, performs `initialize` -> `session/new` (attaching FigForge's embedded MCP
+//! Spawns `devin acp` (or any ACP-compatible agent binary, or Camadigo's built-in `--acp-mock-agent`)
+//! as a child process, performs `initialize` -> `session/new` (attaching Camadigo's embedded MCP
 //! server), streams `session/update` notifications to the Tauri UI, and handles bidirectional
 //! Agent -> Client requests (`session/request_permission`, `fs/read_text_file`, `fs/write_text_file`).
 
@@ -28,26 +28,52 @@ use super::files::read_scoped_file;
 pub(crate) use super::files::write_scoped_file;
 
 #[derive(Default)]
+struct ToolCall {
+    title: Option<String>,
+    status: String,
+}
+
+#[derive(Default)]
 struct Turn {
     cancelled: bool,
     design_only: bool,
     files: BTreeSet<String>,
-    tools: HashMap<String, String>,
+    tools: HashMap<String, ToolCall>,
 }
 
 impl Turn {
     fn record(&mut self, update: &Value) {
-        if let (Some(id), Some(status)) = (update["toolCallId"].as_str(), update["status"].as_str())
-        {
-            self.tools.insert(id.to_owned(), status.to_owned());
+        let Some(id) = update["toolCallId"].as_str() else {
+            return;
+        };
+        let call = self.tools.entry(id.to_owned()).or_default();
+        if let Some(status) = update["status"].as_str() {
+            call.status = status.to_owned();
         }
+        if let Some(title) = update["title"].as_str().filter(|t| !t.trim().is_empty()) {
+            call.title = Some(title.to_owned());
+        }
+    }
+
+    // Devin may send only the call ID when requesting permission, even for
+    // multiple concurrent calls. Never guess from the most recent tool.
+    fn permission_title<'a>(&'a self, tool: &'a Value) -> Option<&'a str> {
+        tool["title"]
+            .as_str()
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                self.tools
+                    .get(tool["toolCallId"].as_str()?)?
+                    .title
+                    .as_deref()
+            })
     }
 
     fn summary(&self) -> Value {
         json!({
             "filesWritten": self.files,
-            "completedTools": self.tools.values().filter(|s| *s == "completed").count(),
-            "failedTools": self.tools.values().filter(|s| *s == "failed").count()
+            "completedTools": self.tools.values().filter(|call| call.status == "completed").count(),
+            "failedTools": self.tools.values().filter(|call| call.status == "failed").count()
         })
     }
 }
@@ -329,8 +355,8 @@ impl Connection {
                         "session": {"configOptions":{"boolean":{}}}
                     },
                     "clientInfo": {
-                        "name": "figforge-studio",
-                        "title": "FigForge Studio",
+                        "name": "camadigo",
+                        "title": "Camadigo",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }),
@@ -571,9 +597,11 @@ impl Connection {
             request_id: key,
             session_id: state.info.session_id.clone().unwrap_or_default(),
             tool_call_id: tool["toolCallId"].as_str().map(str::to_owned),
-            title: tool["title"]
-                .as_str()
-                .unwrap_or("Agent tool execution")
+            title: state
+                .turn
+                .as_ref()
+                .and_then(|turn| turn.permission_title(tool))
+                .unwrap_or("Execução de ferramenta do agente")
                 .into(),
             description: tool
                 .get("rawInput")
@@ -775,4 +803,30 @@ fn handle_session_update(params: &Value, emitter: &EventEmitter) {
         tool_status,
         raw,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn permissions_match_their_own_call_even_after_interleaved_updates() {
+        let mut turn = Turn::default();
+        turn.record(&json!({"toolCallId":"a","title":"List frames"}));
+        turn.record(&json!({"toolCallId":"b","title":"Compose frame"}));
+        turn.record(&json!({"toolCallId":"a","status":"in_progress"}));
+        assert_eq!(
+            turn.permission_title(&json!({"toolCallId":"a"})),
+            Some("List frames")
+        );
+        assert_eq!(
+            turn.permission_title(&json!({"toolCallId":"b","title":" " })),
+            Some("Compose frame")
+        );
+        assert_eq!(
+            turn.permission_title(&json!({"toolCallId":"b","title":"Edit"})),
+            Some("Edit")
+        );
+        assert!(turn.permission_title(&json!({"toolCallId":"c"})).is_none());
+    }
 }

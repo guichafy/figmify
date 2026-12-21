@@ -15,6 +15,8 @@ pub struct VectorPathData {
     /// "nonzero" | "evenodd"
     pub winding_rule: String,
     pub is_stroke: bool,
+    pub stroke_cap: Option<String>,
+    pub stroke_join: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -540,6 +542,8 @@ pub fn vector_network_to_svg_paths(net: &VectorNetwork) -> Vec<VectorPathData> {
                     data: d_parts.join(" "),
                     winding_rule: region.winding_rule.clone(),
                     is_stroke: false,
+                    stroke_cap: None,
+                    stroke_join: None,
                 });
             }
         }
@@ -569,6 +573,8 @@ pub fn vector_network_to_svg_paths(net: &VectorNetwork) -> Vec<VectorPathData> {
                 data: d_parts.join(" "),
                 winding_rule: "nonzero".into(),
                 is_stroke: true,
+                stroke_cap: None,
+                stroke_join: None,
             });
         }
     }

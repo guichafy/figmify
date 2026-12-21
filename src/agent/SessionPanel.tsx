@@ -19,7 +19,7 @@ export function SessionBar({ session, config, open, toggle }: Props & { open: bo
     <button className="session-bar" aria-expanded={open} onClick={toggle} title="Ver detalhes da sessão ACP">
       <Cpu />
       <span className="truncate">{label}</span>
-      <span className="ml-auto shrink-0 text-slate-400">
+      <span className="ml-auto shrink-0 text-muted">
         {context?.percent != null ? `Contexto ${context.percent}%` : "Detalhes"}
       </span>
       <ChevronDown className={open ? "rotate-180" : ""} />
@@ -67,7 +67,7 @@ function OptionDetails({ option }: { option: AcpSetting }) {
           {filtered.map((choice) => (
             <li key={choice.value}>
               <span>{choice.group && choice.group + " · "}{choice.name}</span>
-              {choice.value === option.current && <Check aria-label="Atual" className="text-emerald-300" />}
+              {choice.value === option.current && <Check aria-label="Atual" className="text-success" />}
               {choice.name !== choice.value && <small>{choice.value}</small>}
             </li>
           ))}
@@ -224,14 +224,14 @@ export function SessionPanel({ session, config, busy, connect, settings, project
         </>
       )}
       <section>
-        <h3>FigForge</h3>
+        <h3>Camadigo</h3>
         <div className="session-line">MCP integrado <strong>
           {!mcp ? "Desativado" : !connected ? "Configurado" : session.mcpLive ? "Ponte ao vivo" : "Só leitura"}
         </strong></div>
         {mcp && connected && (
           <details>
             <summary>Ferramentas oferecidas <strong>{mcpTools.length}</strong></summary>
-            <small>figforge-design-studio</small>
+            <small>Servidor MCP integrado</small>
             {session.mcpLive && <small>Escrita no Canvas apenas durante “Criar no Figma”.</small>}
             <ul>{mcpTools.map((t) => <li key={t}>{t}</li>)}</ul>
           </details>
@@ -239,7 +239,7 @@ export function SessionPanel({ session, config, busy, connect, settings, project
         {projectSkills ? (
           <details>
             <summary>Skills do projeto habilitadas <strong>{projectSkills.length}</strong></summary>
-            <small>O FigForge inclui as verificações relevantes ao anexar uma seleção.</small>
+            <small>O Camadigo inclui as verificações relevantes ao anexar uma seleção.</small>
             <ul>{projectSkills.map((title) => <li key={title}>{title}</li>)}</ul>
           </details>
         ) : <small>Skills do projeto indisponíveis. Confira a aba Skills.</small>}

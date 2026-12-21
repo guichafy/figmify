@@ -103,13 +103,10 @@ export function FigmaMiniPreview({
 }: FigmaMiniPreviewProps) {
   if (!node) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-700 bg-[#0b0d14]/70 px-6 py-5 text-center">
-        <span className="font-mono text-xs text-slate-400">
-          {fallbackLabel || "Nenhum nó .fig correspondente"}
-        </span>
-        <span className="mt-1 text-[10px] text-slate-500">
-          Carregue o .fig do Design System ou selecione uma instância do frame
-        </span>
+      <div className="max-w-56 text-center text-xs leading-relaxed text-muted">
+        {fallbackLabel
+          ? "Nenhuma camada correspondente nos arquivos abertos."
+          : "Abra uma biblioteca ou selecione uma camada no Canvas."}
       </div>
     );
   }

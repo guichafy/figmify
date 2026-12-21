@@ -3,8 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
-    <title>FigForge Studio — Figma (.fig) to Design System Code</title>
+    <meta name="color-scheme" content="light" />
+    <script>
+      // Resolve the app appearance before loading styles or rendering the workspace.
+      try {
+        if (localStorage.getItem("figforge.theme") === "dark") {
+          document.documentElement.dataset.theme = "dark";
+          document.querySelector('meta[name="color-scheme"]').content = "dark";
+        }
+      } catch {
+        // Storage may be disabled. Keep the light default.
+      }
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/src/assets/camadigo.svg" />
+    <title>Camadigo — Do design ao código</title>
   </head>
   <body>
     <div id="root"></div>

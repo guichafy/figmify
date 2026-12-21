@@ -1,10 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main FigForge Studio window",
+  "description": "Capability for the main Camadigo window",
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "core:app:allow-set-app-theme",
     "dialog:default",
     "opener:default"
   ]

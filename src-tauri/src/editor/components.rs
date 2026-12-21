@@ -76,7 +76,7 @@ pub fn convert_node_to_component(
         is_component_set: false,
         width: target.width,
         height: target.height,
-        description: Some("Created in FigForge Studio".into()),
+        description: Some("Created in Camadigo".into()),
         variant_properties: target.variant_properties.keys().cloned().collect(),
     };
     upsert_catalog_entry(doc, entry);
@@ -341,6 +341,7 @@ pub fn switch_instance_variant(
     // 2. Locate the Component Set containing this symbol across all loaded documents
     let matched_variant = find_matching_variant_across_docs(
         documents,
+        doc_idx,
         current_sym_id.as_deref(),
         current_key.as_deref(),
         target_props,
@@ -350,13 +351,20 @@ pub fn switch_instance_variant(
     })?;
 
     let (source_doc_id, variant_sym) = matched_variant;
+    let previous_radius = documents.iter()
+        .find(|doc| doc.id == source_doc_id)
+        .and_then(|doc| crate::figma::parser::find_node(doc, current_sym_id.as_deref()?)
+            .or_else(|| doc.internal_sets.iter().flat_map(|set| &set.children)
+                .find(|n| Some(n.id.as_str()) == current_sym_id.as_deref())))
+        .filter(|master| master.component_key == current_key)
+        .map(|master| master.corner_radius);
     let doc = &mut documents[doc_idx];
     let mut next_local = next_local_counter_pub(doc);
 
     let mut swapped = variant_sym.clone();
     reassign_guids_recursive_pub(&mut swapped, &mut next_local);
     swapped.id = node_id.to_string();
-    swapped.doc_id = doc.id.clone();
+    assign_document(&mut swapped, &doc.id);
     swapped.node_type = "INSTANCE".into();
     swapped.x = saved_x;
     swapped.y = saved_y;
@@ -380,9 +388,38 @@ pub fn switch_instance_variant(
     });
 
     if let Some(target) = find_node_mut(doc, node_id) {
+        // The layer name belongs to the instance. Only a name inherited
+        // from the old master should follow the new variant.
+        let inherited_name = target.instance_ref.as_ref().and_then(|r| r.component_name.as_deref());
+        if inherited_name != Some(target.name.as_str()) && !target.name.is_empty() {
+            swapped.name.clone_from(&target.name);
+        }
+        // A style-only swap should not resize a customized fixed-size button
+        // or squeeze its label into the library's example text box.
+        if let Some(size) = target.variant_properties.get("size") {
+            if swapped.variant_properties.get("size") == Some(size) {
+                swapped.width = target.width;
+                swapped.height = target.height;
+                if let ([old], [new]) = (target.children.as_slice(), swapped.children.as_mut_slice()) {
+                    if old.name == new.name && old.text.is_some() && new.text.is_some() {
+                        new.width = old.width;
+                    }
+                }
+            }
+        }
+        if previous_radius.is_some_and(|r| r != target.corner_radius) {
+            swapped.corner_radius = target.corner_radius;
+        }
         *target = swapped;
     }
     Ok(())
+}
+
+fn assign_document(node: &mut FigNode, doc_id: &str) {
+    node.doc_id = doc_id.to_owned();
+    for child in &mut node.children {
+        assign_document(child, doc_id);
+    }
 }
 
 /// Detach an `INSTANCE` into an independent editable `FRAME`.
@@ -497,7 +534,7 @@ pub fn list_component_sets(documents: &[ParsedFigDocument]) -> Vec<ComponentSetI
         }
     }
     for doc in documents {
-        for p in &doc.pages {
+        for p in doc.pages.iter().chain(&doc.internal_sets) {
             walk(p, &doc.id, &mut out);
         }
     }
@@ -506,6 +543,7 @@ pub fn list_component_sets(documents: &[ParsedFigDocument]) -> Vec<ComponentSetI
 
 fn find_matching_variant_across_docs(
     documents: &[ParsedFigDocument],
+    doc_idx: usize,
     current_sym_id: Option<&str>,
     current_key: Option<&str>,
     target_props: &HashMap<String, String>,
@@ -519,8 +557,10 @@ fn find_matching_variant_across_docs(
     ) -> Option<(String, FigNode)> {
         if node.is_component_set {
             let contains_current = node.children.iter().any(|c| {
-                (current_sym_id.is_some() && current_sym_id == Some(c.id.as_str()))
-                    || (current_key.is_some() && current_key == c.component_key.as_deref())
+                current_key.map_or_else(
+                    || current_sym_id == Some(c.id.as_str()),
+                    |key| Some(key) == c.component_key.as_deref(),
+                )
             });
             if contains_current {
                 // Score variants by matching properties
@@ -548,8 +588,10 @@ fn find_matching_variant_across_docs(
         None
     }
 
-    for doc in documents {
-        for p in &doc.pages {
+    // A native paste carries its own masters. Prefer those exact definitions
+    // over a similarly named library already open in the workspace.
+    for doc in std::iter::once(&documents[doc_idx]).chain(documents.iter().filter(|d| d.id != documents[doc_idx].id)) {
+        for p in doc.pages.iter().chain(&doc.internal_sets) {
             if let Some(found) = search_node(p, &doc.id, current_sym_id, current_key, target_props) {
                 return Some(found);
             }

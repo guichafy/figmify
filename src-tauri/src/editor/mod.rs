@@ -2,6 +2,7 @@
 
 pub mod components;
 pub mod history;
+pub mod images;
 pub mod layout;
 pub mod modes;
 pub mod ops;
@@ -216,6 +217,7 @@ pub fn create_blank_document(
         magic: "fig-kiwi".into(),
         node_count: 3,
         pages: vec![page],
+        internal_sets: Vec::new(),
         components: vec![],
         variables: vec![],
         variable_collections: vec![],

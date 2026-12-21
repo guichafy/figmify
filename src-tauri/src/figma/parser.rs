@@ -2,6 +2,7 @@
 //! cross-file Design System resolution.
 
 use crate::error::{AppError, AppResult};
+use crate::figma::compat::get_figforge_plugin_data;
 use crate::figma::kiwi::{
     decode_binary_schema, decode_message, extract_figma_clipboard_bytes, KiwiSchema,
 };
@@ -291,6 +292,9 @@ pub struct ParsedFigDocument {
     pub magic: String,
     pub node_count: usize,
     pub pages: Vec<FigNode>,
+    /// Native variant definitions carried on the internal Figma canvas.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) internal_sets: Vec<FigNode>,
     pub components: Vec<ComponentCatalogEntry>,
     pub variables: Vec<RawFigmaVariable>,
     #[serde(default)]
@@ -304,6 +308,8 @@ pub struct ParsedFigDocument {
 /// so saving edited files performs lossless Round-Trip Patching using the original Kiwi schema.
 #[derive(Debug, Clone)]
 pub struct RawFigArchive {
+    /// A paste with an explicit source is self-contained. Session only, never serialized.
+    pub(crate) file_only: bool,
     pub magic: String,
     pub figma_version: u32,
     pub chunk1_is_zstd: bool,
@@ -350,14 +356,30 @@ pub fn parse_figma_clipboard_with_archive(
     payload: &str,
     name: Option<String>,
 ) -> AppResult<(ParsedFigDocument, RawFigArchive)> {
-    let (meta, bytes) = extract_figma_clipboard_bytes(payload)?;
-    let doc_name = name.unwrap_or_else(|| {
-        meta.as_ref()
-            .and_then(|m| m.get("fileKey").and_then(|v| v.as_str()))
-            .map(|k| format!("Clipboard ({})", &k[..k.len().min(8)]))
-            .unwrap_or_else(|| "Figma Clipboard Paste".to_string())
-    });
-    parse_fig_bytes_with_archive(&bytes, None, doc_name, DocumentRole::Clipboard)
+    let (_, bytes) = extract_figma_clipboard_bytes(payload)?;
+    let (mut doc, archive) = parse_fig_bytes_with_archive(
+        &bytes,
+        None,
+        "Seleção do Figma".into(),
+        DocumentRole::Clipboard,
+    )?;
+    let mut roots = doc.pages.iter().flat_map(|page| &page.children);
+    let first = roots.next().ok_or_else(|| {
+        AppError::FigmaParse(
+            "A seleção não contém camadas visíveis. Copie um frame ou uma camada no Figma.".into(),
+        )
+    })?;
+    let other_count = roots.count();
+    if let Some(custom) = name.filter(|n| !n.trim().is_empty()) {
+        doc.name = custom;
+    } else if !first.name.trim().is_empty() {
+        let title = first.name.replace(['/', '\\', ':'], " · ");
+        doc.name = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if other_count > 0 {
+            doc.name.push_str(&format!(" +{other_count}"));
+        }
+    }
+    Ok((doc, archive))
 }
 
 /// Parse raw `.fig` bytes (auto-detects ZIP archive vs raw `fig-kiwi` / `fig-jam.`).
@@ -452,13 +474,15 @@ pub fn parse_fig_bytes_with_archive(
     )
 }
 
-fn detect_image_mime(bytes: &[u8]) -> &'static str {
+pub(crate) fn detect_image_mime(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         "image/png"
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         "image/jpeg"
     } else if bytes.starts_with(b"RIFF") && bytes.len() >= 12 && &bytes[8..12] == b"WEBP" {
         "image/webp"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
     } else if bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
         "image/svg+xml"
     } else {
@@ -562,7 +586,7 @@ fn parse_canvas_kiwi(
             .ok_or_else(|| AppError::FigmaParse("Empty Kiwi schema".into()))?
     };
 
-    let message = decode_message(&schema, &root_name, &chunks[1])?;
+    let mut message = decode_message(&schema, &root_name, &chunks[1])?;
     let doc_id = Uuid::new_v4().to_string();
     let doc = build_document_from_message(
         doc_id,
@@ -571,11 +595,12 @@ fn parse_canvas_kiwi(
         role,
         version,
         magic.clone(),
-        &message,
+        &mut message,
         images,
         thumbnail_data_uri,
     )?;
     let archive = RawFigArchive {
+        file_only: false,
         magic,
         figma_version: version,
         chunk1_is_zstd,
@@ -750,8 +775,8 @@ fn parse_effects(v: Option<&Value>) -> Vec<Effect> {
         .collect()
 }
 
-fn infer_font_weight(style: &str) -> u32 {
-    let s = style.to_lowercase();
+pub(super) fn infer_font_weight(style: &str) -> u32 {
+    let s = style.to_lowercase().replace(' ', "");
     if s.contains("thin") || s.contains("hairline") {
         100
     } else if s.contains("extralight") || s.contains("ultralight") {
@@ -780,17 +805,10 @@ fn build_document_from_message(
     role: DocumentRole,
     figma_version: u32,
     magic: String,
-    message: &Value,
+    message: &mut Value,
     images: HashMap<String, String>,
     thumbnail_data_uri: Option<String>,
 ) -> AppResult<ParsedFigDocument> {
-    let node_changes = message
-        .get("nodeChanges")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| {
-            AppError::FigmaParse("Decoded Kiwi message does not contain 'nodeChanges' array".into())
-        })?;
-
     // Extract binary blobs (`Message.blobs[i].bytes` -> raw bytes for commandsBlob & vectorNetworkBlob)
     let blobs: Vec<Vec<u8>> = message
         .get("blobs")
@@ -807,6 +825,56 @@ fn build_document_from_message(
         })
         .unwrap_or_default();
 
+    let node_changes = message
+        .get_mut("nodeChanges")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(|| {
+            AppError::FigmaParse("Decoded Kiwi message does not contain 'nodeChanges' array".into())
+        })?;
+    let mut images = images;
+    // Clipboard messages embed image bytes in Message.blobs instead of a
+    // separate images/ directory. Resolve only the paints used by the nodes.
+    for nc in node_changes.iter_mut() {
+        for key in ["fillPaints", "strokePaints"] {
+            let Some(paints) = nc.get_mut(key).and_then(Value::as_array_mut) else {
+                continue;
+            };
+            for paint in paints {
+                let Some(image) = paint.get_mut("image") else {
+                    continue;
+                };
+                let Some(bytes) = image["dataBlob"]
+                    .as_u64()
+                    .and_then(|i| blobs.get(i as usize))
+                else {
+                    continue;
+                };
+                let mime = detect_image_mime(bytes);
+                if mime == "application/octet-stream" {
+                    continue;
+                }
+                let digest = image["hash"]
+                    .as_str()
+                    .and_then(decode_blob_base64)
+                    .filter(|raw| raw.len() == 20)
+                    .unwrap_or_else(|| {
+                        // An inline blob may be the only reference. Assign its
+                        // ID to the paint too, so the next copy can find it.
+                        let hash = crate::figma::compat::sha1_bytes(bytes);
+                        image["hash"] =
+                            Value::String(base64::engine::general_purpose::STANDARD.encode(hash));
+                        hash.to_vec()
+                    });
+                let hash = crate::figma::compat::bytes_to_hex(&digest);
+                images.entry(hash).or_insert_with(|| {
+                    format!(
+                        "data:{mime};base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(bytes)
+                    )
+                });
+            }
+        }
+    }
     let mut raw_nodes: HashMap<String, &Value> = HashMap::new();
     let mut children_by_parent: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut variable_sets: HashMap<String, String> = HashMap::new();
@@ -815,7 +883,7 @@ fn build_document_from_message(
     let mut symbol_names: HashMap<String, (String, Option<String>)> = HashMap::new();
 
     // First pass: index nodes, parent-child links, variable sets/modes, and symbols
-    for nc in node_changes {
+    for nc in node_changes.iter() {
         let Some(id) = nc.get("guid").and_then(guid_to_string) else {
             continue;
         };
@@ -865,17 +933,7 @@ fn build_document_from_message(
                 modes,
             });
         } else if node_type == "SYMBOL" {
-            let ckey = nc
-                .get("componentKey")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .or_else(|| {
-                    get_figforge_plugin_data(nc, "componentKey")
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                });
-            symbol_names.insert(id.clone(), (name.clone(), ckey));
+            symbol_names.insert(id.clone(), (name.clone(), component_key_for_node(nc)));
         }
 
         if let Some(parent_idx) = nc.get("parentIndex") {
@@ -1081,6 +1139,7 @@ fn build_document_from_message(
             magic,
             node_count: raw_nodes.len(),
             pages: vec![page],
+            internal_sets: Vec::new(),
             components,
             variables,
             variable_collections,
@@ -1107,6 +1166,20 @@ fn build_document_from_message(
         }
     }
 
+    // Internal masters are dependencies, not additional pasted layers.
+    let mut internal_sets = Vec::new();
+    for (id, change) in &raw_nodes {
+        if change["isStateGroup"] != true { continue; }
+        let internal = guid_to_string(&change["parentIndex"]["guid"])
+            .and_then(|key| raw_nodes.get(&key)).is_some_and(|parent| parent["internalOnly"] == true);
+        if internal {
+            if let Some(set) = reconstruct_node(id, &doc_id, &doc_name, &raw_nodes,
+                &children_by_parent, &symbol_names, &var_name_by_id, &blobs, &mut Vec::new(), 0) {
+                internal_sets.push(set);
+            }
+        }
+    }
+    super::roundtrip::variants::expand_instances(&mut pages, &internal_sets, &raw_nodes);
     Ok(ParsedFigDocument {
         id: doc_id,
         name: doc_name,
@@ -1116,6 +1189,7 @@ fn build_document_from_message(
         magic,
         node_count: raw_nodes.len(),
         pages,
+        internal_sets,
         components,
         variables,
         variable_collections,
@@ -1152,22 +1226,6 @@ fn extract_variable_value(val_obj: &Value) -> Value {
     val_obj.clone()
 }
 
-fn get_figforge_plugin_data<'a>(nc: &'a Value, key: &str) -> Option<&'a str> {
-    nc.get("pluginData")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter().find_map(|item| {
-                if item.get("pluginID").and_then(|v| v.as_str()) == Some("figforge")
-                    && item.get("key").and_then(|v| v.as_str()) == Some(key)
-                {
-                    item.get("value").and_then(|v| v.as_str())
-                } else {
-                    None
-                }
-            })
-        })
-}
-
 #[allow(clippy::too_many_arguments)]
 fn reconstruct_node(
     id: &str,
@@ -1189,8 +1247,7 @@ fn reconstruct_node(
         .get("type")
         .and_then(|v| v.as_str())
         .unwrap_or("FRAME");
-    let is_ff_instance = get_figforge_plugin_data(nc, "role") == Some("INSTANCE")
-        || nc.get("figforgeRole").and_then(|v| v.as_str()) == Some("INSTANCE");
+    let is_ff_instance = raw_node_type == "FRAME" && has_instance_metadata(nc);
     let node_type = if is_ff_instance {
         "INSTANCE".to_string()
     } else {
@@ -1339,7 +1396,8 @@ fn reconstruct_node(
             counter_sizing: match nc
                 .get("stackCounterSizing")
                 .and_then(|v| v.as_str())
-                .unwrap_or("AUTO")
+                // Desktop omits FIXED on the cross axis when saving or copying.
+                .unwrap_or("FIXED")
             {
                 "RESIZE_TO_FIT" | "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" => "AUTO".to_string(),
                 other => other.to_string(),
@@ -1404,16 +1462,7 @@ fn reconstruct_node(
         None
     };
 
-    let component_key = nc
-        .get("componentKey")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .or_else(|| {
-            get_figforge_plugin_data(nc, "componentKey")
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-        });
+    let component_key = component_key_for_node(nc);
     let is_component_set = nc
         .get("isStateGroup")
         .and_then(|v| v.as_bool())
@@ -1444,7 +1493,7 @@ fn reconstruct_node(
         }
     }
 
-    let instance_ref = if node_type == "INSTANCE" {
+    let mut instance_ref = if node_type == "INSTANCE" {
         let sym_id = nc
             .get("symbolData")
             .and_then(|sd| sd.get("symbolID"))
@@ -1544,6 +1593,8 @@ fn reconstruct_node(
                         data,
                         winding_rule,
                         is_stroke,
+                        stroke_cap: None,
+                        stroke_join: None,
                     });
                 }
             }
@@ -1563,9 +1614,21 @@ fn reconstruct_node(
                         .and_then(|raw| decode_vector_network_blob(&raw))
                 })
         });
-    if vector_paths.is_empty() {
-        if let Some(ref net) = vector_network {
+    if let Some(ref net) = vector_network {
+        // A saved strokeGeometry describes the *outline*. Stroking it a
+        // second time doubles the line. Prefer the same unscaled centerline
+        // that Desktop sends on copy, leaving filled regions untouched.
+        let unscaled = nc["vectorData"]["normalizedSize"] == nc["size"];
+        let open_stroke = unscaled && net.regions.is_empty() && !net.segments.is_empty()
+            && vector_paths.iter().all(|p| p.is_stroke);
+        if vector_paths.is_empty() || open_stroke {
             vector_paths = vector_network_to_svg_paths(net);
+        }
+    }
+    for path in &mut vector_paths {
+        if path.is_stroke || !strokes.is_empty() {
+            path.stroke_cap = nc["strokeCap"].as_str().map(str::to_owned);
+            path.stroke_join = nc["strokeJoin"].as_str().map(str::to_owned);
         }
     }
 
@@ -1599,6 +1662,20 @@ fn reconstruct_node(
                 depth + 1,
             ) {
                 children.push(child_node);
+            }
+        }
+    }
+
+    // Figma edits the visible TEXT layer without updating Camadigo plugin data.
+    // Keep the component property in sync when the field comes back.
+    if is_ff_instance {
+        if let Some(instance) = &mut instance_ref {
+            for child in &children {
+                if let Some(text) = &child.text {
+                    if child.name == "placeholder" || instance.overrides.contains_key(&child.name) {
+                        instance.overrides.insert(child.name.clone(), Value::String(text.characters.clone()));
+                    }
+                }
             }
         }
     }
@@ -1661,6 +1738,26 @@ fn reconstruct_node(
         variant_properties,
         children,
     })
+}
+
+fn has_instance_metadata(nc: &Value) -> bool {
+    get_figforge_plugin_data(nc, "role") == Some("INSTANCE")
+        || nc["figforgeRole"] == "INSTANCE"
+}
+
+fn component_key_for_node(nc: &Value) -> Option<String> {
+    if let Some(key) = get_figforge_plugin_data(nc, "variantKey") {
+        return Some(key.to_owned());
+    }
+    // Figma keeps the frame's plugin data when the user promotes it to a
+    // main component. That component no longer belongs to the old library.
+    nc["componentKey"].as_str().filter(|key| !key.is_empty()).or_else(|| {
+        if nc["type"] == "SYMBOL" && has_instance_metadata(nc) {
+            None
+        } else {
+            get_figforge_plugin_data(nc, "componentKey").filter(|key| !key.is_empty())
+        }
+    }).map(str::to_owned)
 }
 
 fn parse_styled_text_segments(chars: &str, text_data: Option<&Value>) -> Vec<StyledTextSegment> {

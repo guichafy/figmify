@@ -230,7 +230,7 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
             return Ok("end_turn");
         }
         let selection = prompt.lines().find_map(|line| {
-            serde_json::from_str::<Value>(line.strip_prefix("FigForge target: ")?).ok()
+            serde_json::from_str::<Value>(line.strip_prefix("Camadigo target: ")?).ok()
         });
         if selection.is_none() && prompt.starts_with("Pedido do usuário\n") {
             self.stream("Para testar o simulador, selecione um frame e marque Anexar. O Devin também pode trabalhar sem uma seleção.")?;

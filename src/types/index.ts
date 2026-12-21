@@ -78,6 +78,8 @@ export interface VectorPathData {
   data: string;
   windingRule: "nonzero" | "evenodd" | string;
   isStroke: boolean;
+  strokeCap?: string | null;
+  strokeJoin?: string | null;
 }
 
 export interface VectorVertex {
@@ -198,6 +200,7 @@ export interface ParsedFigDocument {
   magic: string;
   nodeCount: number;
   pages: FigNode[];
+  internalSets?: FigNode[];
   components: ComponentCatalogEntry[];
   variables: RawFigmaVariable[];
   variableCollections?: VariableCollection[];
@@ -327,6 +330,8 @@ export interface StorybookStoryEntry {
   importPath: string | null;
   tags: string[];
   iframeUrl: string;
+  externalPreviewOnly?: boolean;
+  componentPath?: string | null;
 }
 
 export interface ComponentPropSpec {

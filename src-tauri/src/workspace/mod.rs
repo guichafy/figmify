@@ -17,7 +17,9 @@ use crate::figma::parser::{
 use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
 use crate::figma::showcase::{generate_showcase_app_fig, generate_showcase_ds_fig};
 use crate::mcp_server::persist_read_only_snapshot;
-use crate::storybook::{ScannedComponent, StorybookCatalog};
+use crate::storybook::{
+    match_story, scan_repository_components, ScannedComponent, StorybookCatalog,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,6 +60,47 @@ pub struct WorkspaceState {
     pub acp_config: AcpHarnessConfig,
     pub devin_detected: bool,
     pub devin_path: Option<String>,
+}
+
+/// Read everything before disconnecting the agent or changing the workspace.
+/// A repository without a saved profile must never inherit another project's edits.
+pub(crate) struct Repository {
+    path: PathBuf,
+    components: Vec<ScannedComponent>,
+    shadcn: Option<DetectedShadcnConfig>,
+    profiles: Option<DesignSystemStore>,
+    mappings: Option<CodeConnectRegistry>,
+}
+
+impl Repository {
+    pub fn load(path: PathBuf) -> AppResult<Self> {
+        Ok(Self {
+            components: scan_repository_components(&path)?,
+            shadcn: detect_shadcn_components_json(&path),
+            profiles: DesignSystemStore::load_from_path(&path)?,
+            mappings: CodeConnectRegistry::load_from_repo(&path)?,
+            path,
+        })
+    }
+
+    pub fn apply(self, ws: &mut WorkspaceState) {
+        if ws.target_repo_path.as_ref() != Some(&self.path) {
+            let mut fresh = DesignSystemStore::with_builtin_presets();
+            // Preserve the chosen built-in preset, never its project-specific contents.
+            let _ = fresh.set_active(&ws.active_ds().id);
+            ws.design_systems = fresh;
+            ws.clear_storybook();
+        }
+        ws.target_repo_path = Some(self.path);
+        ws.detected_shadcn = self.shadcn;
+        ws.repo_scanned_components = self.components;
+        if let Some(store) = self.profiles {
+            ws.design_systems = store;
+        }
+        if let Some(mappings) = self.mappings {
+            ws.active_ds_mut().code_connect = mappings;
+        }
+    }
 }
 
 impl WorkspaceState {
@@ -132,14 +175,24 @@ impl WorkspaceState {
             acp_config.use_mock_agent = true;
         }
 
-        let cwd = std::env::current_dir().ok();
+        // Finder can launch a bundle with the filesystem root as its cwd.
+        let cwd = std::env::current_dir()
+            .ok()
+            .filter(|path| path.parent().is_some());
         let detected_shadcn = cwd.as_deref().and_then(detect_shadcn_components_json);
         let mut design_systems = cwd
             .as_deref()
             .and_then(|d| DesignSystemStore::load_from_path(d).ok().flatten())
-            .unwrap_or_else(DesignSystemStore::with_builtin_presets);
-        let target_ds = if is_acme { "acme-ds" } else { "banco-laranja" };
-        let _ = design_systems.set_active(target_ds);
+            .unwrap_or_else(|| {
+                let mut presets = DesignSystemStore::with_builtin_presets();
+                let _ = presets.set_active(if is_acme { "acme-ds" } else { "banco-laranja" });
+                presets
+            });
+        if let Some(repo) = cwd.as_deref() {
+            if let Ok(Some(mappings)) = CodeConnectRegistry::load_from_repo(repo) {
+                design_systems.active_mut().code_connect = mappings;
+            }
+        }
 
         Self {
             mcp_read_only: false,
@@ -157,6 +210,12 @@ impl WorkspaceState {
             devin_detected,
             devin_path,
         }
+    }
+
+    pub(crate) fn clear_storybook(&mut self) {
+        self.storybook_mode = "workbench".into();
+        self.storybook_url = None;
+        self.external_stories.clear();
     }
 
     pub fn active_ds(&self) -> &DesignSystemProfile {
@@ -177,6 +236,13 @@ impl WorkspaceState {
                 .any(|c| c.name.eq_ignore_ascii_case(&profile_comp.name))
             {
                 merged.push(profile_comp.clone());
+            }
+        }
+        if !self.external_stories.is_empty() {
+            for component in &mut merged {
+                if let Some(story) = match_story(component, &self.external_stories) {
+                    component.storybook_id = Some(story.id.clone());
+                }
             }
         }
         StorybookCatalog {
@@ -265,4 +331,43 @@ fn detect_devin_binary() -> (bool, Option<String>) {
         }
     }
     (false, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_repositories_isolates_profiles_mappings_and_storybook() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let mut ws = WorkspaceState::initialize_with_sample();
+        Repository::load(first.path().into())
+            .unwrap()
+            .apply(&mut ws);
+        ws.active_ds_mut().name = "First project".into();
+        ws.active_ds_mut().code_connect.version = "first-only".into();
+        ws.design_systems.save_to_path(first.path()).unwrap();
+        ws.storybook_url = Some("http://localhost:6006".into());
+        ws.storybook_mode = "hybrid".into();
+        ws.external_stories = crate::storybook::parse_storybook_index_json(
+            &serde_json::json!({"entries":{"first":{}}}),
+            "http://localhost:6006",
+        )
+        .unwrap();
+
+        Repository::load(second.path().into())
+            .unwrap()
+            .apply(&mut ws);
+        assert_ne!(ws.active_ds().name, "First project");
+        assert_ne!(ws.active_ds().code_connect.version, "first-only");
+        assert!(ws.storybook_url.is_none() && ws.external_stories.is_empty());
+        assert_eq!(ws.storybook_mode, "workbench");
+
+        Repository::load(first.path().into())
+            .unwrap()
+            .apply(&mut ws);
+        assert_eq!(ws.active_ds().name, "First project");
+        assert_eq!(ws.active_ds().code_connect.version, "first-only");
+    }
 }

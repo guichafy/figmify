@@ -3,24 +3,25 @@ import {
   BookOpen,
   Code2,
   Copy,
-  ExternalLink,
   Plug,
   Sliders,
   Unplug,
 } from "lucide-react";
+import { OpenStory, StoryPreview } from "./StoryPreview";
 import { DesignSystemPreview } from "./DesignSystemPreview";
+import { componentJsx, withImport } from "../lib/componentSnippet";
 import type {
   DesignSystemProfile,
   ScannedComponent,
   StorybookCatalog,
-  StorybookStoryEntry,
 } from "../types";
 
 interface StorybookViewProps {
   onUseInAgent: (text: string) => void;
   activeDesignSystem: DesignSystemProfile | null;
   catalog: StorybookCatalog;
-  onConnectStorybook: (url: string) => Promise<void>;
+  onSelectRepo: () => void;
+  onConnectStorybook: (url: string) => Promise<StorybookCatalog>;
   onDisconnectStorybook: () => Promise<void>;
 }
 
@@ -28,23 +29,24 @@ export function StorybookView({
   onUseInAgent,
   activeDesignSystem,
   catalog,
+  onSelectRepo,
   onConnectStorybook,
   onDisconnectStorybook,
 }: StorybookViewProps) {
   const [urlInput, setUrlInput] = useState(
     catalog.connectedUrl ?? "http://localhost:6006"
   );
-  const [connecting, setConnecting] = useState(false);
+  const [pending, setPending] = useState<"connect" | "disconnect" | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeMode, setActiveMode] = useState<"workbench" | "external">(
-    catalog.externalStories.length > 0 ? "external" : "workbench"
+    catalog.connectedUrl ? "external" : "workbench"
   );
   const [selectedCompId, setSelectedCompId] = useState<string | null>(
     catalog.localComponents[0]?.id ?? null
   );
-  const [selectedStory, setSelectedStory] = useState<StorybookStoryEntry | null>(
-    catalog.externalStories[0] ?? null
-  );
+  const [selectedStoryId, setSelectedStoryId] = useState<string | null>(null);
+  const selectedStory = catalog.externalStories.find((story) => story.id === selectedStoryId)
+    ?? catalog.externalStories[0];
   const [propValues, setPropValues] = useState<Record<string, string>>({});
   const [copiedJsx, setCopiedJsx] = useState(false);
 
@@ -55,6 +57,9 @@ export function StorybookView({
       null,
     [catalog.localComponents, selectedCompId]
   );
+
+  const hasRepoComponents = catalog.localComponents.some((comp) => comp.id.startsWith("repo-"));
+  const linkedStory = catalog.externalStories.find((story) => story.id === selectedComp?.storybookId);
 
   const effectiveProps = useMemo(() => {
     const out: Record<string, string> = {};
@@ -67,61 +72,50 @@ export function StorybookView({
 
   const handleSelectComp = (comp: ScannedComponent) => {
     setSelectedCompId(comp.id);
-    const defaults: Record<string, string> = {};
-    for (const p of comp.props) {
-      defaults[p.name] = p.defaultValue ?? p.options[0] ?? "";
-    }
-    setPropValues(defaults);
+    setPropValues({});
+    setCopiedJsx(false);
   };
 
-  const handleConnect = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setConnecting(true);
+  const changeConnection = async (action: "connect" | "disconnect") => {
+    if (pending) return;
+    setPending(action);
     setErrorMsg(null);
     try {
-      await onConnectStorybook(urlInput);
-      setActiveMode("external");
+      if (action === "connect") {
+        const url = new URL(urlInput.trim());
+        const previousUrl = catalog.connectedUrl;
+        const connected = await onConnectStorybook(urlInput.trim());
+        const storyId = url.searchParams.get("id") ??
+          url.searchParams.get("path")?.match(/^\/(?:story|docs)\/([^/]+)/)?.[1];
+        setSelectedStoryId(storyId ?? (connected.connectedUrl === previousUrl ? selectedStoryId : null));
+        setUrlInput(connected.connectedUrl ?? urlInput);
+        setActiveMode("external");
+      } else {
+        await onDisconnectStorybook();
+        setSelectedStoryId(null);
+        setActiveMode("workbench");
+      }
     } catch (err) {
       setErrorMsg(String(err));
     } finally {
-      setConnecting(false);
+      setPending(null);
     }
   };
 
-  const generatedJsx = useMemo(() => {
-    if (!selectedComp) return "";
-    const propsAttrs = selectedComp.props
-      .filter((p) => p.name !== "children" && effectiveProps[p.name])
-      .map((p) => {
-        const val = effectiveProps[p.name];
-        if (p.propType === "boolean") {
-          return val === "true" ? p.name : "";
-        }
-        return `${p.name}="${val}"`;
-      })
-      .filter(Boolean)
-      .join(" ");
-
-    const children = effectiveProps["children"];
-    const openTag = propsAttrs
-      ? `<${selectedComp.name} ${propsAttrs}>`
-      : `<${selectedComp.name}>`;
-    return children
-      ? `${openTag}${children}</${selectedComp.name}>`
-      : propsAttrs
-        ? `<${selectedComp.name} ${propsAttrs} />`
-        : `<${selectedComp.name} />`;
-  }, [selectedComp, effectiveProps]);
+  const generatedJsx = selectedComp
+    ? componentJsx(selectedComp.name, effectiveProps, selectedComp.props)
+    : "";
 
   const copySnippet = async () => {
     if (!selectedComp) return;
-    const imp =
-      selectedComp.exportType === "default"
-        ? `import ${selectedComp.name} from '${selectedComp.importPath}';`
-        : `import { ${selectedComp.name} } from '${selectedComp.importPath}';`;
-    await navigator.clipboard.writeText(`${imp}\n\n${generatedJsx}`);
-    setCopiedJsx(true);
-    setTimeout(() => setCopiedJsx(false), 1500);
+    setErrorMsg(null);
+    try {
+      await navigator.clipboard.writeText(withImport(selectedComp, generatedJsx));
+      setCopiedJsx(true);
+      setTimeout(() => setCopiedJsx(false), 1500);
+    } catch {
+      setErrorMsg("Não foi possível copiar o JSX. Selecione o código e copie manualmente.");
+    }
   };
 
   return (
@@ -130,66 +124,69 @@ export function StorybookView({
       className="flex flex-1 flex-col overflow-hidden"
     >
       {/* Hybrid Storybook Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ff-border)] bg-[var(--ff-panel)] px-5 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-panel px-5 py-3">
         <div className="flex items-center gap-3">
-          <h1 className="text-sm font-semibold text-slate-100">
-            Storybook &amp; Component Workbench
+          <h1 className="text-sm font-semibold text-ink">
+            Storybook
           </h1>
-          <div className="flex rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] p-0.5 text-xs">
+          <div className="flex rounded-lg bg-surface p-1 text-xs">
             <button
               type="button"
+              aria-pressed={activeMode === "workbench"}
               onClick={() => setActiveMode("workbench")}
               className={`rounded-md px-2.5 py-1 font-medium ${
                 activeMode === "workbench"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-slate-200"
+                  ? "bg-panel text-ink shadow-control"
+                  : "text-muted hover:text-body"
               }`}
             >
-              Workbench Embutido ({catalog.localComponents.length})
+              Componentes ({catalog.localComponents.length})
             </button>
             <button
               type="button"
+              aria-pressed={activeMode === "external"}
               onClick={() => setActiveMode("external")}
               className={`rounded-md px-2.5 py-1 font-medium ${
                 activeMode === "external"
-                  ? "bg-indigo-600 text-white"
-                  : "text-slate-400 hover:text-slate-200"
+                  ? "bg-panel text-ink shadow-control"
+                  : "text-muted hover:text-body"
               }`}
             >
-              Storybook Externo ({catalog.externalStories.length})
+              Stories ({catalog.externalStories.length})
             </button>
           </div>
         </div>
 
-        <form onSubmit={handleConnect} className="flex items-center gap-2">
+        <form onSubmit={(e) => { e.preventDefault(); void changeConnection("connect"); }} className="flex items-center gap-2">
           <label htmlFor="sb-url-input" className="visually-hidden">
             URL do servidor Storybook
           </label>
           <input
             id="sb-url-input"
+            required
+            disabled={!!pending}
             type="url"
             value={urlInput}
             onChange={(e) => setUrlInput(e.target.value)}
             placeholder="http://localhost:6006"
-            className="w-56 rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 font-mono text-xs text-slate-200"
+            className="w-56 rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs text-body"
           />
           <button
             type="submit"
-            disabled={connecting}
-            className="flex min-h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+            disabled={!!pending || !urlInput.trim()}
+            className="flex min-h-8 items-center gap-1.5 rounded-lg bg-action px-3 py-1.5 text-xs font-semibold text-white hover:bg-action-hover disabled:opacity-50"
           >
             <Plug className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{connecting ? "Conectando..." : "Conectar Storybook"}</span>
+            <span>{pending === "connect" ? "Conectando…" : catalog.connectedUrl === urlInput.trim() ? "Atualizar" : "Conectar"}</span>
           </button>
           {catalog.connectedUrl && (
             <button
               type="button"
-              onClick={() => {
-                onDisconnectStorybook();
-                setActiveMode("workbench");
-              }}
+              onClick={() => void changeConnection("disconnect")}
+              disabled={!!pending}
+              title="Desconectar"
               aria-label="Desconectar Storybook externo"
-              className="flex min-h-8 items-center gap-1 rounded-lg border border-[var(--ff-border)] px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+              className="flex min-h-8 items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-xs text-body hover:bg-surface"
             >
               <Unplug className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -200,7 +197,7 @@ export function StorybookView({
       {errorMsg && (
         <div
           role="alert"
-          className="border-b border-rose-500/30 bg-rose-500/10 px-5 py-2 text-xs text-rose-200"
+          className="border-b border-danger/30 bg-danger/8 px-5 py-2 text-xs text-danger"
         >
           {errorMsg}
         </div>
@@ -209,13 +206,13 @@ export function StorybookView({
       {/* Mode A: External Storybook Live Iframe + Index Tree */}
       {activeMode === "external" ? (
         <div className="flex flex-1 overflow-hidden">
-          <aside className="ff-scroll w-72 shrink-0 overflow-y-auto border-r border-[var(--ff-border)] bg-[var(--ff-panel)] p-3">
-            <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Stories ({catalog.externalStories.length})
+          <aside className="ff-scroll w-72 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
+            <h2 className="mb-2 text-[11px] font-semibold text-muted">
+              Stories externas
             </h2>
             {catalog.externalStories.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                Informe a URL do seu Storybook rodando (ex.: <code>http://localhost:6006</code>) acima para ingerir <code>index.json</code> e renderizar suas stories reais aqui.
+              <p className="text-xs text-muted">
+                Nenhuma story disponível.
               </p>
             ) : (
               <ul className="space-y-1">
@@ -225,14 +222,15 @@ export function StorybookView({
                     <li key={story.id}>
                       <button
                         type="button"
-                        onClick={() => setSelectedStory(story)}
+                        aria-pressed={active}
+                        onClick={() => setSelectedStoryId(story.id)}
                         className={`flex w-full flex-col rounded-lg px-2.5 py-2 text-left text-xs ${
                           active
-                            ? "bg-indigo-600/25 text-white ring-1 ring-indigo-500/50"
-                            : "text-slate-300 hover:bg-slate-800/60"
+                            ? "bg-selected text-accent"
+                            : "text-body hover:bg-surface"
                         }`}
                       >
-                        <span className="text-[10px] text-slate-400">{story.title}</span>
+                        <span className="text-[10px] text-muted">{story.title}</span>
                         <span className="font-medium">{story.name}</span>
                       </button>
                     </li>
@@ -242,42 +240,36 @@ export function StorybookView({
             )}
           </aside>
 
-          <div className="flex flex-1 flex-col bg-[#080a10]">
+          <div className="flex min-w-0 flex-1 flex-col bg-workspace">
             {selectedStory ? (
               <>
-                <div className="flex items-center justify-between border-b border-[var(--ff-border)] px-4 py-2 text-xs">
-                  <span className="font-mono text-slate-300">
-                    {selectedStory.title} / {selectedStory.name} ({selectedStory.id})
+                <div className="flex items-center gap-3 border-b border-line px-4 py-2 text-xs">
+                  <span className="flex-1 truncate font-medium text-body" title={selectedStory.id}>
+                    {selectedStory.title} / {selectedStory.name}
                   </span>
-                  <button className="rounded-lg bg-indigo-500/15 px-3 py-2 text-xs text-indigo-200"
+                  <button className="rounded-lg bg-selected px-3 py-2 text-xs text-accent"
                     onClick={() => onUseInAgent(`Implemente a seleção usando a story “${selectedStory.title} / ${selectedStory.name}” (ID ${selectedStory.id}) como referência. Valide as props no projeto.`)}>
                     Usar no Agent
                   </button>
-                  <a
-                    href={selectedStory.iframeUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-1 text-indigo-300 hover:text-indigo-200"
-                  >
-                    <span>Abrir iframe</span>
-                    <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                  </a>
+                  {!selectedStory.externalPreviewOnly && (
+                    <OpenStory key={selectedStory.iframeUrl} story={selectedStory} />
+                  )}
                 </div>
-                <iframe
-                  title={`Storybook preview: ${selectedStory.title} - ${selectedStory.name}`}
-                  src={selectedStory.iframeUrl}
+                <StoryPreview
+                  story={selectedStory}
                   className="h-full w-full flex-1 border-0 bg-white"
                 />
               </>
             ) : (
               <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-                <BookOpen className="h-10 w-10 text-slate-600" aria-hidden="true" />
-                <p className="mt-3 text-sm font-medium text-slate-300">
-                  Nenhum Storybook conectado ainda
+                <BookOpen className="h-10 w-10 text-muted" aria-hidden="true" />
+                <p className="mt-3 text-sm font-medium text-body">
+                  {catalog.connectedUrl ? "O Storybook está vazio" : "Conecte seu Storybook"}
                 </p>
-                <p className="mt-1 max-w-md text-xs text-slate-400">
-                  Você pode conectar seu Storybook existente ou usar a aba{" "}
-                  <strong>Workbench Embutido</strong> para explorar e testar os componentes escaneados do repositório sem precisar instalar Storybook.
+                <p className="mt-1 max-w-md text-xs text-muted">
+                  {catalog.connectedUrl
+                    ? "Confira a publicação das stories e atualize o catálogo."
+                    : "Informe o endereço do servidor acima ou explore os componentes locais."}
                 </p>
               </div>
             )}
@@ -286,8 +278,8 @@ export function StorybookView({
       ) : (
         /* Mode B: Built-in Lightweight Component Workbench */
         <div className="flex flex-1 overflow-hidden">
-          <aside className="ff-scroll w-68 shrink-0 overflow-y-auto border-r border-[var(--ff-border)] bg-[var(--ff-panel)] p-3">
-            <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          <aside className="ff-scroll w-68 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
+            <h2 className="mb-2 text-[11px] font-semibold text-muted">
               Componentes do Design System
             </h2>
             <ul className="space-y-1">
@@ -297,15 +289,21 @@ export function StorybookView({
                   <li key={comp.id}>
                     <button
                       type="button"
+                      aria-pressed={active}
                       onClick={() => handleSelectComp(comp)}
                       className={`flex w-full flex-col rounded-lg px-2.5 py-2 text-left text-xs ${
                         active
-                          ? "bg-indigo-600/25 text-white ring-1 ring-indigo-500/60"
-                          : "text-slate-300 hover:bg-slate-800/60"
+                          ? "bg-selected text-accent"
+                          : "text-body hover:bg-surface"
                       }`}
                     >
-                      <span className="font-mono font-semibold">{comp.name}</span>
-                      <span className="truncate font-mono text-[10px] text-slate-400">
+                      <span className="flex w-full items-center justify-between gap-2">
+                        <span className="truncate font-mono font-semibold">{comp.name}</span>
+                        {hasRepoComponents && !comp.id.startsWith("repo-") && (
+                          <span className="text-[10px] text-muted">Perfil</span>
+                        )}
+                      </span>
+                      <span className="max-w-full truncate font-mono text-[10px] text-muted">
                         {comp.importPath}
                       </span>
                     </button>
@@ -315,39 +313,61 @@ export function StorybookView({
             </ul>
           </aside>
 
-          {selectedComp && (
-            <div className="ff-scroll flex flex-1 flex-col gap-5 overflow-y-auto p-6">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-mono text-lg font-bold text-slate-100">
+          {!selectedComp ? (
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <Code2 className="mb-3 size-8 text-muted" aria-hidden="true" />
+              <h2 className="text-sm font-medium text-ink">Nenhum componente local</h2>
+              <p className="mt-1 text-xs text-muted">Selecione um projeto React para explorar e testar seus componentes.</p>
+              <button type="button" onClick={onSelectRepo}
+                className="mt-4 rounded-lg bg-action px-3 py-2 text-xs font-semibold text-white hover:bg-action-hover">
+                Selecionar repositório
+              </button>
+            </div>
+          ) : (
+            <div className="ff-scroll flex min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
+              <div className="flex flex-wrap items-start gap-2">
+                <div className="min-w-0 flex-1 break-words">
+                  <h2 className="font-mono text-lg font-bold text-ink">
                     &lt;{selectedComp.name} /&gt;
                   </h2>
                   {selectedComp.description && (
-                    <p className="mt-1 text-xs text-slate-400">
+                    <p className="mt-1 text-xs text-muted">
                       {selectedComp.description}
                     </p>
                   )}
-                  <p className="mt-1 font-mono text-[11px] text-indigo-300">
+                  <p className="mt-1 font-mono text-[11px] text-accent">
                     {selectedComp.filePath}
                   </p>
                 </div>
 
-                <button className="rounded-lg bg-indigo-500/15 px-3 py-2 text-xs text-indigo-200"
+                {linkedStory && (
+                  <button
+                    type="button"
+                    className="rounded-lg px-3 py-2 text-xs text-accent hover:bg-selected"
+                    onClick={() => {
+                      setSelectedStoryId(linkedStory.id);
+                      setActiveMode("external");
+                    }}
+                  >
+                    Ver story
+                  </button>
+                )}
+                <button className="rounded-lg bg-selected px-3 py-2 text-xs text-accent"
                   onClick={() => onUseInAgent(`Implemente a seleção com o componente de ${selectedComp.importPath}. Confira a API local e utilize esta configuração do Workbench como referência.\n${generatedJsx}`)}>
                   Usar no Agent
                 </button>
                 <button
                   type="button"
                   onClick={copySnippet}
-                  className="flex min-h-8 items-center gap-1.5 rounded-lg border border-[var(--ff-border)] bg-[var(--ff-surface)] px-3 py-1.5 text-xs text-slate-200 hover:border-indigo-500/60"
+                  className="flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-body hover:border-accent/60"
                 >
                   <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{copiedJsx ? "Copiado!" : "Copiar JSX + Import"}</span>
+                  <span>{copiedJsx ? "Copiado!" : "Copiar JSX"}</span>
                 </button>
               </div>
 
               {/* Interactive Live Preview Stage */}
-              <div className="ff-canvas-grid flex min-h-48 items-center justify-center rounded-2xl border border-[var(--ff-border)] p-8">
+              <div className="ff-canvas-grid flex min-h-48 items-center justify-center rounded-2xl border border-line p-8">
                 <DesignSystemPreview
                   componentName={selectedComp.name}
                   props={effectiveProps}
@@ -358,14 +378,14 @@ export function StorybookView({
 
               {/* Interactive Props Controls + JSX Snippet */}
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                <div className="rounded-xl border border-[var(--ff-border)] bg-[var(--ff-panel)] p-4">
-                  <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                    <Sliders className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-                    <span>Controles de Props ({selectedComp.props.length})</span>
+                <div className="rounded-xl border border-line bg-panel p-4">
+                  <div className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-muted">
+                    <Sliders className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    <span>Props ({selectedComp.props.length})</span>
                   </div>
 
                   {selectedComp.props.length === 0 ? (
-                    <p className="text-xs text-slate-400">
+                    <p className="text-xs text-muted">
                       Nenhuma interface <code>{selectedComp.name}Props</code> detectada automaticamente.
                     </p>
                   ) : (
@@ -378,12 +398,12 @@ export function StorybookView({
                             <div className="flex items-center justify-between">
                               <label
                                 htmlFor={fieldId}
-                                className="font-mono text-xs font-medium text-slate-200"
+                                className="font-mono text-xs font-medium text-body"
                               >
                                 {p.name}
-                                {p.required && <span className="ml-1 text-rose-400">*</span>}
+                                {p.required && <span className="ml-1 text-danger">*</span>}
                               </label>
-                              <span className="font-mono text-[10px] text-slate-500">
+                              <span className="font-mono text-[10px] text-muted">
                                 {p.propType}
                               </span>
                             </div>
@@ -398,7 +418,7 @@ export function StorybookView({
                                     [p.name]: e.target.value,
                                   }))
                                 }
-                                className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                                className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs text-ink"
                               >
                                 {p.options.map((opt) => (
                                   <option key={opt} value={opt}>
@@ -420,7 +440,7 @@ export function StorybookView({
                                   }
                                   className="h-4 w-4 rounded"
                                 />
-                                <span className="text-xs text-slate-400">
+                                <span className="text-xs text-muted">
                                   {value === "true" ? "true" : "false"}
                                 </span>
                               </div>
@@ -435,7 +455,7 @@ export function StorybookView({
                                     [p.name]: e.target.value,
                                   }))
                                 }
-                                className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 text-xs text-slate-100"
+                                className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 text-xs text-ink"
                               />
                             )}
                           </div>
@@ -445,17 +465,17 @@ export function StorybookView({
                   )}
                 </div>
 
-                <div className="flex flex-col gap-3 rounded-xl border border-[var(--ff-border)] bg-[var(--ff-panel)] p-4">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                    <Code2 className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
-                    <span>Uso JSX &amp; Código-Fonte</span>
+                <div className="flex flex-col gap-3 rounded-xl border border-line bg-panel p-4">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-muted">
+                    <Code2 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                    <span>JSX e código-fonte</span>
                   </div>
 
-                  <pre className="ff-scroll overflow-x-auto rounded-lg border border-[var(--ff-border)] bg-[#080a10] p-3 font-mono text-xs text-emerald-300">
+                  <pre className="ff-scroll overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-line bg-workspace p-3 font-mono text-xs text-success">
                     {generatedJsx}
                   </pre>
 
-                  <pre className="ff-scroll max-h-56 overflow-auto rounded-lg border border-[var(--ff-border)] bg-[#080a10] p-3 font-mono text-[11px] text-slate-300">
+                  <pre className="ff-scroll max-h-56 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-line bg-workspace p-3 font-mono text-[11px] text-body">
                     {selectedComp.sourcePreview}
                   </pre>
                 </div>

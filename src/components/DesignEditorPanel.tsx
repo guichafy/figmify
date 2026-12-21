@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import { paintToHex } from "../lib/figmaGeometry";
+import { ImagePicker, type ImportImages } from "./ImagePicker";
 import type {
   AutoLayout,
   ComponentSetInfo,
@@ -36,6 +37,7 @@ import type {
 } from "../types";
 
 interface DesignEditorPanelProps {
+  onImportImages: ImportImages;
   node: FigNode;
   isRootFrame: boolean;
   parentHasAutoLayout: boolean;
@@ -72,6 +74,7 @@ function isHexColor(val: string): boolean {
 }
 
 export function DesignEditorPanel({
+  onImportImages,
   node,
   isRootFrame,
   parentHasAutoLayout,
@@ -120,7 +123,7 @@ export function DesignEditorPanel({
   };
 
   return (
-    <div className="divide-y divide-[var(--ff-border)] text-xs">
+    <div className="divide-y divide-line text-xs">
       {/* 1. Layer Identity & Quick Actions */}
       <section className="space-y-2.5 p-3.5">
         <div className="flex items-center gap-1.5">
@@ -139,16 +142,16 @@ export function DesignEditorPanel({
                 (e.target as HTMLInputElement).blur();
               }
             }}
-            className="min-w-0 flex-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-xs font-medium text-slate-100 focus:border-[#0D99FF] focus:outline-none"
+            className="min-w-0 flex-1 rounded-md border border-line bg-workspace px-2 py-1 text-xs font-medium text-ink focus:border-accent focus:outline-none"
           />
           <button
             type="button"
             onClick={() => patchNode("Alternar visibilidade", { visible: !node.visible })}
             title={node.visible ? "Ocultar camada" : "Mostrar camada"}
             aria-label="Alternar visibilidade"
-            className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] p-1.5 text-slate-300 hover:border-slate-500 hover:text-white"
+            className="rounded-md border border-line bg-workspace p-1.5 text-body hover:border-edge hover:text-ink"
           >
-            {node.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5 text-slate-500" />}
+            {node.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5 text-muted" />}
           </button>
           <button
             type="button"
@@ -157,8 +160,8 @@ export function DesignEditorPanel({
             aria-label="Alternar bloqueio"
             className={`rounded-md border p-1.5 ${
               node.locked
-                ? "border-amber-500/50 bg-amber-500/15 text-amber-300"
-                : "border-[var(--ff-border)] bg-[#0f121b] text-slate-300 hover:border-slate-500 hover:text-white"
+                ? "border-warning/50 bg-warning/8 text-warning"
+                : "border-line bg-workspace text-body hover:border-edge hover:text-ink"
             }`}
           >
             {node.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
@@ -174,7 +177,7 @@ export function DesignEditorPanel({
                   { op: "duplicate_nodes", nodeIds: [node.id], offsetX: 24, offsetY: 24 },
                 ])
               }
-              className="flex items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[10px] text-slate-300 hover:border-slate-500 hover:text-white"
+              className="flex items-center gap-1 rounded-md border border-line bg-workspace px-2 py-1 text-[10px] text-body hover:border-edge hover:text-ink"
             >
               <Copy className="h-3 w-3" /> Duplicar
             </button>
@@ -185,7 +188,7 @@ export function DesignEditorPanel({
                   { op: "group_nodes", nodeIds: [node.id], name: `${node.name} Group` },
                 ])
               }
-              className="flex items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[10px] text-slate-300 hover:border-slate-500 hover:text-white"
+              className="flex items-center gap-1 rounded-md border border-line bg-workspace px-2 py-1 text-[10px] text-body hover:border-edge hover:text-ink"
             >
               <Group className="h-3 w-3" /> Agrupar
             </button>
@@ -197,7 +200,7 @@ export function DesignEditorPanel({
                     { op: "ungroup_node", nodeId: node.id },
                   ])
                 }
-                className="flex items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[10px] text-slate-300 hover:border-slate-500 hover:text-white"
+                className="flex items-center gap-1 rounded-md border border-line bg-workspace px-2 py-1 text-[10px] text-body hover:border-edge hover:text-ink"
               >
                 <Ungroup className="h-3 w-3" /> Desagrupar
               </button>
@@ -209,7 +212,7 @@ export function DesignEditorPanel({
                   { op: "delete_nodes", nodeIds: [node.id] },
                 ])
               }
-              className="ml-auto flex items-center gap-1 rounded-md border border-rose-500/30 bg-rose-500/10 px-2 py-1 text-[10px] text-rose-300 hover:bg-rose-500/20"
+              className="ml-auto flex items-center gap-1 rounded-md border border-danger/30 bg-danger/8 px-2 py-1 text-[10px] text-danger hover:bg-danger/15"
             >
               <Trash2 className="h-3 w-3" /> Excluir
             </button>
@@ -220,16 +223,16 @@ export function DesignEditorPanel({
       {/* 2. Frame Geometry (Scrubbable X / Y / W / H / Radius / Opacity) */}
       <section className="space-y-2 p-3.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-[11px] font-semibold text-slate-300">Layout & Geometria</h3>
+          <h3 className="text-[11px] font-semibold text-body">Layout & Geometria</h3>
           {(node.nodeType === "FRAME" || node.nodeType === "INSTANCE") && (
-            <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-slate-400">
+            <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-muted">
               <input
                 type="checkbox"
                 checked={!!node.clipsContent}
                 onChange={(e) =>
                   patchNode("Alternar Clip Content", { clipsContent: e.target.checked })
                 }
-                className="accent-[#0D99FF]"
+                className="accent-action"
               />
               <Scissors className="h-3 w-3" /> Clip
             </label>
@@ -238,11 +241,11 @@ export function DesignEditorPanel({
 
         {/* Auto Layout Child Positioning Mode (Figma "Ignore Auto Layout / Absolute Position") */}
         {parentHasAutoLayout && !isRootFrame && (
-          <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-2 py-1.5">
-            <span className="text-[10px] font-medium text-indigo-200">
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-accent/30 bg-selected px-2 py-1.5">
+            <span className="text-[10px] font-medium text-accent">
               Pai com Auto Layout
             </span>
-            <div className="flex rounded-md border border-[var(--ff-border)] bg-[#0f121b] p-0.5">
+            <div className="flex rounded-md border border-line bg-workspace p-0.5">
               <button
                 type="button"
                 onClick={() =>
@@ -250,8 +253,8 @@ export function DesignEditorPanel({
                 }
                 className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                   node.layoutPositioning !== "ABSOLUTE"
-                    ? "bg-[#0D99FF] text-white"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-action text-white"
+                    : "text-muted hover:text-body"
                 }`}
               >
                 Fluxo
@@ -264,7 +267,7 @@ export function DesignEditorPanel({
                 className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                   node.layoutPositioning === "ABSOLUTE"
                     ? "bg-amber-500 text-slate-950"
-                    : "text-slate-400 hover:text-slate-200"
+                    : "text-muted hover:text-body"
                 }`}
               >
                 Livre
@@ -346,7 +349,7 @@ export function DesignEditorPanel({
             aria-label="Blend Mode"
             value={node.blendMode ?? "NORMAL"}
             onChange={(e) => patchNode("Alterar Blend Mode", { blendMode: e.target.value })}
-            className="h-7 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-1.5 font-mono text-[10px] text-slate-200"
+            className="h-7 rounded-md border border-line bg-workspace px-1.5 font-mono text-[10px] text-body"
           >
             {["NORMAL", "MULTIPLY", "SCREEN", "OVERLAY", "DARKEN", "LIGHTEN", "DIFFERENCE"].map(
               (bm) => (
@@ -363,8 +366,8 @@ export function DesignEditorPanel({
       <section className="space-y-2.5 p-3.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
-            <Component className="h-3.5 w-3.5 text-[#c084fc]" />
-            <h3 className="text-[11px] font-semibold text-slate-300">
+            <Component className="h-3.5 w-3.5 text-component" />
+            <h3 className="text-[11px] font-semibold text-body">
               Componentes, Variantes &amp; Modes
             </h3>
           </div>
@@ -373,16 +376,16 @@ export function DesignEditorPanel({
         {/* Live Variable Mode Switcher on Frames/Pages */}
         {(node.nodeType === "FRAME" || node.nodeType === "CANVAS" || node.isComponentSet) &&
           availableModes.length > 0 && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1.5">
-              <span className="flex items-center gap-1 text-[10px] text-slate-400">
-                <SunMoon className="h-3 w-3 text-amber-300" />
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2 py-1.5">
+              <span className="flex items-center gap-1 text-[10px] text-muted">
+                <SunMoon className="h-3 w-3 text-warning" />
                 Mode
               </span>
               <select
                 aria-label="Variable Mode ativo"
                 value={node.activeModeId ?? "dark"}
                 onChange={(e) => onApplyVariableMode(node.id, e.target.value)}
-                className="rounded border border-[var(--ff-border)] bg-[#161925] px-1.5 py-0.5 text-[10px] text-slate-100"
+                className="rounded border border-line bg-panel px-1.5 py-0.5 text-[10px] text-ink"
               >
                 {availableModes.map((m) => (
                   <option key={m.modeId} value={m.modeId}>
@@ -406,7 +409,7 @@ export function DesignEditorPanel({
                     { op: "create_component", nodeId: node.id, name: node.name },
                   ])
                 }
-                className="flex flex-1 items-center justify-center gap-1 rounded-md border border-[#9747FF]/45 bg-[#9747FF]/15 px-2 py-1 text-[10px] font-medium text-[#d8b4fe] hover:bg-[#9747FF]/25"
+                className="flex flex-1 items-center justify-center gap-1 rounded-md border border-component/30 bg-component/8 px-2 py-1 text-[10px] font-medium text-component hover:bg-component/15"
               >
                 <Component className="h-3 w-3" /> Componente
               </button>
@@ -417,7 +420,7 @@ export function DesignEditorPanel({
                     { op: "create_component_set", nodeId: node.id, name: node.name },
                   ])
                 }
-                className="flex flex-1 items-center justify-center gap-1 rounded-md border border-indigo-500/45 bg-indigo-500/15 px-2 py-1 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+                className="flex flex-1 items-center justify-center gap-1 rounded-md border border-accent/45 bg-selected px-2 py-1 text-[10px] font-medium text-accent hover:bg-accent/15"
               >
                 <Plus className="h-3 w-3" /> Set Variantes
               </button>
@@ -426,15 +429,15 @@ export function DesignEditorPanel({
 
         {/* Component Set Controls: Add Variants & Instantiate */}
         {node.isComponentSet && (
-          <div className="space-y-2 rounded-lg border border-[#9747FF]/40 bg-[#9747FF]/10 p-2">
-            <div className="flex items-center justify-between text-[10px] text-[#e9d5ff]">
+          <div className="space-y-2 rounded-lg border border-component/30 bg-component/8 p-2">
+            <div className="flex items-center justify-between text-[10px] text-component">
               <span className="font-semibold">
                 Component Set ({node.children.length} variantes)
               </span>
               <button
                 type="button"
                 onClick={() => onInstantiateComponent(node.docId, node.id)}
-                className="rounded bg-[#9747FF] px-1.5 py-0.5 text-[9px] font-semibold text-white hover:bg-[#a855f7]"
+                className="rounded bg-action px-1.5 py-0.5 text-[9px] font-semibold text-white hover:bg-action-hover"
               >
                 + Instanciar
               </button>
@@ -445,12 +448,12 @@ export function DesignEditorPanel({
                 value={newVariantLabel}
                 onChange={(e) => setNewVariantLabel(e.target.value)}
                 placeholder="variant (ex: Danger)"
-                className="min-w-0 flex-1 rounded border border-[var(--ff-border)] bg-[#0f121b] px-1.5 py-1 text-[10px] text-slate-100"
+                className="min-w-0 flex-1 rounded border border-line bg-workspace px-1.5 py-1 text-[10px] text-ink"
               />
               <select
                 value={newVariantSize}
                 onChange={(e) => setNewVariantSize(e.target.value)}
-                className="rounded border border-[var(--ff-border)] bg-[#0f121b] px-1 py-1 text-[10px] text-slate-200"
+                className="rounded border border-line bg-workspace px-1 py-1 text-[10px] text-body"
               >
                 <option value="sm">sm</option>
                 <option value="md">md</option>
@@ -470,7 +473,7 @@ export function DesignEditorPanel({
                     },
                   ])
                 }
-                className="rounded bg-indigo-600 px-2 py-1 text-[10px] font-semibold text-white hover:bg-indigo-500"
+                className="rounded bg-action px-2 py-1 text-[10px] font-semibold text-white hover:bg-action-hover"
               >
                 + Var
               </button>
@@ -483,7 +486,7 @@ export function DesignEditorPanel({
           <button
             type="button"
             onClick={() => onInstantiateComponent(node.docId, node.id)}
-            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-[#9747FF]/50 bg-[#9747FF]/15 px-2.5 py-1.5 text-[10px] font-semibold text-[#e9d5ff] hover:bg-[#9747FF]/25"
+            className="flex w-full items-center justify-center gap-1.5 rounded-md border border-component/30 bg-component/8 px-2.5 py-1.5 text-[10px] font-semibold text-component hover:bg-component/15"
           >
             <Plus className="h-3 w-3" /> Criar Instância deste Master no Canvas
           </button>
@@ -494,25 +497,25 @@ export function DesignEditorPanel({
           const symId = node.instanceRef?.symbolId;
           const ckey = node.componentKey ?? node.instanceRef?.componentKey;
           const matchedSet = componentSets.find((cs) =>
-            cs.variants.some(
-              (v) =>
-                (symId && v.symbolId === symId) ||
-                (ckey && v.componentKey === ckey)
-            )
+            cs.docId === node.instanceRef?.sourceDocId &&
+            cs.variants.some((v) => v.symbolId === symId && (!ckey || v.componentKey === ckey))
+          ) ?? componentSets.find((cs) =>
+            ckey && cs.variants.some((v) => v.componentKey === ckey)
           );
           const currentProps = node.variantProperties ?? {};
           return (
-            <div className="space-y-2 rounded-lg border border-[#9747FF]/35 bg-[#12101f] p-2">
+            <div className="space-y-2 rounded-lg border border-component/30 bg-workspace p-2">
               {matchedSet ? (
                 <>
-                  <div className="text-[10px] font-semibold text-[#d8b4fe]">
+                  <div className="text-[10px] font-semibold text-component">
                     Variantes · {matchedSet.setName}
                   </div>
                   <div className="space-y-1.5">
                     {Object.entries(matchedSet.properties).map(([propName, values]) => (
                       <div key={propName} className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] text-slate-400">{propName}</span>
+                        <span className="font-mono text-[10px] text-muted">{propName}</span>
                         <select
+                          aria-label={`Propriedade ${propName}`}
                           value={currentProps[propName] ?? values[0] ?? ""}
                           onChange={(e) =>
                             onSwitchVariant(node.id, {
@@ -520,7 +523,7 @@ export function DesignEditorPanel({
                               [propName]: e.target.value,
                             })
                           }
-                          className="rounded border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[10px] text-slate-100"
+                          className="rounded border border-line bg-workspace px-2 py-0.5 text-[10px] text-ink"
                         >
                           {values.map((v) => (
                             <option key={v} value={v}>
@@ -540,7 +543,7 @@ export function DesignEditorPanel({
                       { op: "create_component_set", nodeId: node.id, name: node.name },
                     ])
                   }
-                  className="flex w-full items-center justify-center gap-1 rounded border border-[#9747FF]/40 bg-[#9747FF]/15 px-2 py-1 text-[10px] font-medium text-[#e9d5ff] hover:bg-[#9747FF]/25"
+                  className="flex w-full items-center justify-center gap-1 rounded border border-component/30 bg-component/8 px-2 py-1 text-[10px] font-medium text-component hover:bg-component/15"
                 >
                   <Plus className="h-3 w-3" /> Converter em Component Set (Variantes)
                 </button>
@@ -553,7 +556,7 @@ export function DesignEditorPanel({
                     { op: "detach_instance", nodeId: node.id },
                   ])
                 }
-                className="flex w-full items-center justify-center gap-1 rounded border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[10px] text-slate-400 hover:border-amber-500/40 hover:text-amber-300"
+                className="flex w-full items-center justify-center gap-1 rounded border border-line bg-workspace px-2 py-1 text-[10px] text-muted hover:border-warning/40 hover:text-warning"
               >
                 <Unlink className="h-3 w-3" /> Detach Instance
               </button>
@@ -566,10 +569,10 @@ export function DesignEditorPanel({
       <section className="space-y-2.5 p-3.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
-            <LayoutGrid className="h-3.5 w-3.5 text-indigo-400" />
-            <h3 className="text-[11px] font-semibold text-slate-300">Auto Layout</h3>
+            <LayoutGrid className="h-3.5 w-3.5 text-accent" />
+            <h3 className="text-[11px] font-semibold text-body">Auto Layout</h3>
             {node.autoLayout && (
-              <span className="rounded bg-indigo-500/15 px-1 py-px font-mono text-[9px] text-indigo-300">
+              <span className="rounded bg-selected px-1 py-px font-mono text-[9px] text-accent">
                 taffy
               </span>
             )}
@@ -583,7 +586,7 @@ export function DesignEditorPanel({
                 ])
               }
               title="Remover Auto Layout"
-              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+              className="rounded p-1 text-muted hover:bg-surface hover:text-danger"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -595,7 +598,7 @@ export function DesignEditorPanel({
                   { op: "toggle_auto_layout", nodeId: node.id, enabled: true },
                 ])
               }
-              className="flex items-center gap-1 rounded-md border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 text-[10px] font-medium text-indigo-200 hover:bg-indigo-500/25"
+              className="flex items-center gap-1 rounded-md border border-accent/40 bg-selected px-2 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/15"
             >
               <Plus className="h-3 w-3" /> Ativar (⇧A)
             </button>
@@ -606,14 +609,14 @@ export function DesignEditorPanel({
           <div className="space-y-2.5">
             {/* Direction & Wrap */}
             <div className="flex items-center gap-1.5">
-              <div className="flex flex-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] p-0.5">
+              <div className="flex flex-1 rounded-md border border-line bg-workspace p-0.5">
                 <button
                   type="button"
                   onClick={() => updateAutoLayout({ mode: "HORIZONTAL" }, "Auto Layout Horizontal")}
                   className={`flex flex-1 items-center justify-center gap-1 rounded py-1 text-[10px] font-medium ${
                     node.autoLayout.mode === "HORIZONTAL"
-                      ? "bg-[#0D99FF] text-white"
-                      : "text-slate-400 hover:text-slate-200"
+                      ? "bg-action text-white"
+                      : "text-muted hover:text-body"
                   }`}
                 >
                   <ArrowRight className="h-3 w-3" /> Row
@@ -623,8 +626,8 @@ export function DesignEditorPanel({
                   onClick={() => updateAutoLayout({ mode: "VERTICAL" }, "Auto Layout Vertical")}
                   className={`flex flex-1 items-center justify-center gap-1 rounded py-1 text-[10px] font-medium ${
                     node.autoLayout.mode === "VERTICAL"
-                      ? "bg-[#0D99FF] text-white"
-                      : "text-slate-400 hover:text-slate-200"
+                      ? "bg-action text-white"
+                      : "text-muted hover:text-body"
                   }`}
                 >
                   <ArrowDown className="h-3 w-3" /> Col
@@ -635,8 +638,8 @@ export function DesignEditorPanel({
                 onClick={() => updateAutoLayout({ wrap: !node.autoLayout!.wrap })}
                 className={`rounded-md border px-2 py-1 text-[10px] font-medium ${
                   node.autoLayout.wrap
-                    ? "border-[#0D99FF] bg-[#0D99FF]/20 text-[#7dd3fc]"
-                    : "border-[var(--ff-border)] bg-[#0f121b] text-slate-400 hover:text-slate-200"
+                    ? "border-accent bg-selected text-accent"
+                    : "border-line bg-workspace text-muted hover:text-body"
                 }`}
               >
                 Wrap
@@ -673,8 +676,8 @@ export function DesignEditorPanel({
                   }
                   className={`w-full rounded-md border px-2 py-1 text-[10px] font-medium ${
                     node.autoLayout.primaryAlign === "SPACE_BETWEEN"
-                      ? "border-indigo-400 bg-indigo-500/20 text-indigo-200"
-                      : "border-[var(--ff-border)] bg-[#0f121b] text-slate-400 hover:text-slate-200"
+                      ? "border-accent bg-selected text-accent"
+                      : "border-line bg-workspace text-muted hover:text-body"
                   }`}
                 >
                   Space Between
@@ -713,11 +716,11 @@ export function DesignEditorPanel({
             {/* Sizing Modes */}
             <div className="grid grid-cols-2 gap-1.5">
               <div>
-                <div className="mb-1 text-[10px] text-slate-500">Eixo Principal</div>
+                <div className="mb-1 text-[10px] text-muted">Eixo Principal</div>
                 <select
                   value={node.autoLayout.primarySizing}
                   onChange={(e) => updateAutoLayout({ primarySizing: e.target.value })}
-                  className="w-full rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[11px] text-slate-200"
+                  className="w-full rounded-md border border-line bg-workspace px-2 py-1 text-[11px] text-body"
                 >
                   <option value="FIXED">Fixed</option>
                   <option value="AUTO">Hug</option>
@@ -725,11 +728,11 @@ export function DesignEditorPanel({
                 </select>
               </div>
               <div>
-                <div className="mb-1 text-[10px] text-slate-500">Eixo Secundário</div>
+                <div className="mb-1 text-[10px] text-muted">Eixo Secundário</div>
                 <select
                   value={node.autoLayout.counterSizing}
                   onChange={(e) => updateAutoLayout({ counterSizing: e.target.value })}
-                  className="w-full rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[11px] text-slate-200"
+                  className="w-full rounded-md border border-line bg-workspace px-2 py-1 text-[11px] text-body"
                 >
                   <option value="FIXED">Fixed</option>
                   <option value="AUTO">Hug</option>
@@ -744,9 +747,13 @@ export function DesignEditorPanel({
       {/* 4. Fill & Design System Token Binding */}
       <section className="space-y-2.5 p-3.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-[11px] font-semibold text-slate-300">
+          <h3 className="text-[11px] font-semibold text-body">
             {node.nodeType === "TEXT" ? "Cor do Texto" : "Fill & Tokens do DS"}
           </h3>
+          {!node.locked && node.nodeType !== "TEXT" && node.nodeType !== "LINE" && (
+            <ImagePicker label={primaryFill?.paintType === "IMAGE" ? "Trocar imagem" : "Usar imagem"}
+              nodeId={node.id} onImport={onImportImages} />
+          )}
           {!primaryFill && (
             <button
               type="button"
@@ -764,7 +771,7 @@ export function DesignEditorPanel({
                   ],
                 })
               }
-              className="flex items-center gap-1 text-[10px] text-indigo-300 hover:text-indigo-200"
+              className="flex items-center gap-1 text-[10px] text-accent hover:underline"
             >
               <Plus className="h-3 w-3" /> Fill
             </button>
@@ -772,40 +779,58 @@ export function DesignEditorPanel({
         </div>
 
         {primaryFill && (
-          <div className="flex items-center gap-2 rounded-lg border border-[var(--ff-border)] bg-[#0f121b] p-1.5">
-            <input
-              type="color"
-              aria-label="Cor de preenchimento"
-              value={primaryFillHex.slice(0, 7)}
-              onChange={(e) => {
-                const next = [...node.fills];
-                next[0] = {
-                  ...next[0],
-                  visible: true,
-                  color: hexToRgba(e.target.value, next[0].color?.a ?? 1),
-                  boundVariable: null,
-                };
-                patchNode("Alterar cor", { fills: next }, `fill:${node.id}`);
-              }}
-              className="h-6 w-7 cursor-pointer rounded border border-white/15 bg-transparent p-0"
-            />
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-mono text-[11px] text-slate-200">
-                {primaryFill.boundVariable ? (
-                  <span className="inline-flex items-center gap-1 text-emerald-300">
-                    <Link2 className="h-3 w-3" />
-                    {primaryFill.boundVariable}
-                  </span>
-                ) : (
-                  primaryFillHex
-                )}
-              </div>
-            </div>
+          <div className="flex items-center gap-2 rounded-lg border border-line bg-workspace p-1.5">
+            {primaryFill.paintType === "IMAGE" ? (
+              <select
+                className="min-w-0 flex-1 rounded border border-line bg-panel p-1 text-xs text-ink"
+                aria-label="Ajuste da imagem"
+                value={primaryFill.imageScaleMode ?? "FILL"}
+                onChange={(e) => patchNode("Ajustar imagem", {
+                  fills: [{ ...primaryFill, imageScaleMode: e.target.value }, ...node.fills.slice(1)],
+                })}
+              >
+                <option value="FILL">Preencher</option>
+                <option value="FIT">Ajustar</option>
+                {primaryFill.imageScaleMode && !["FILL", "FIT"].includes(primaryFill.imageScaleMode) &&
+                  <option value={primaryFill.imageScaleMode}>{primaryFill.imageScaleMode}</option>}
+              </select>
+            ) : (
+              <>
+                <input
+                  type="color"
+                  aria-label="Cor de preenchimento"
+                  value={primaryFillHex.slice(0, 7)}
+                  onChange={(e) => {
+                    const next = [...node.fills];
+                    next[0] = {
+                      ...next[0],
+                      visible: true,
+                      color: hexToRgba(e.target.value, next[0].color?.a ?? 1),
+                      boundVariable: null,
+                    };
+                    patchNode("Alterar cor", { fills: next }, `fill:${node.id}`);
+                  }}
+                  className="h-6 w-7 cursor-pointer rounded border border-edge bg-transparent p-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-mono text-[11px] text-body">
+                    {primaryFill.boundVariable ? (
+                      <span className="inline-flex items-center gap-1 text-success">
+                        <Link2 className="h-3 w-3" />
+                        {primaryFill.boundVariable}
+                      </span>
+                    ) : (
+                      primaryFillHex
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
             <button
               type="button"
-              onClick={() => patchNode("Remover preenchimento", { fills: [] })}
+              onClick={() => patchNode("Remover preenchimento", { fills: node.fills.slice(1) })}
               title="Remover Fill"
-              className="rounded p-1 text-slate-500 hover:text-rose-400"
+              className="rounded p-1 text-muted hover:text-danger"
             >
               <X className="h-3 w-3" />
             </button>
@@ -813,11 +838,11 @@ export function DesignEditorPanel({
         )}
 
         {/* Quick DS Token Swatch Binder */}
-        {colorTokens.length > 0 && (
+        {primaryFill?.paintType !== "IMAGE" && colorTokens.length > 0 && (
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-[10px] text-slate-400">
+            <div className="mb-1.5 flex items-center justify-between text-[10px] text-muted">
               <span>Vincular Token ({activeDesignSystem?.name ?? "DS"})</span>
-              <span className="font-mono text-[9px] text-slate-500">{colorTokens.length}</span>
+              <span className="font-mono text-[9px] text-muted">{colorTokens.length}</span>
             </div>
             <div className="flex flex-wrap gap-1.5">
               {colorTokens.slice(0, 14).map((tk) => {
@@ -839,12 +864,12 @@ export function DesignEditorPanel({
                     }
                     className={`flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] transition-colors ${
                       active
-                        ? "border-emerald-400 bg-emerald-500/15 text-emerald-200"
-                        : "border-[var(--ff-border)] bg-[#0f121b] text-slate-300 hover:border-slate-500"
+                        ? "border-success bg-success/8 text-success"
+                        : "border-line bg-workspace text-body hover:border-edge"
                     }`}
                   >
                     <span
-                      className="h-2.5 w-2.5 shrink-0 rounded-sm border border-white/20"
+                      className="h-2.5 w-2.5 shrink-0 rounded-sm border border-edge"
                       style={{ backgroundColor: tk.value }}
                     />
                     <span className="max-w-20 truncate font-mono text-[9px]">
@@ -861,7 +886,7 @@ export function DesignEditorPanel({
       {/* 5. Stroke */}
       <section className="space-y-2 p-3.5">
         <div className="flex items-center justify-between">
-          <h3 className="text-[11px] font-semibold text-slate-300">Borda / Stroke</h3>
+          <h3 className="text-[11px] font-semibold text-body">Borda / Stroke</h3>
           {!primaryStroke && (
             <button
               type="button"
@@ -880,7 +905,7 @@ export function DesignEditorPanel({
                   strokeWeight: 1,
                 })
               }
-              className="flex items-center gap-1 text-[10px] text-indigo-300 hover:text-indigo-200"
+              className="flex items-center gap-1 text-[10px] text-accent hover:underline"
             >
               <Plus className="h-3 w-3" /> Stroke
             </button>
@@ -889,7 +914,7 @@ export function DesignEditorPanel({
 
         {primaryStroke && (
           <div className="flex items-center gap-2">
-            <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-[var(--ff-border)] bg-[#0f121b] p-1">
+            <div className="flex flex-1 items-center gap-1.5 rounded-lg border border-line bg-workspace p-1">
               <input
                 type="color"
                 aria-label="Cor da borda"
@@ -899,9 +924,9 @@ export function DesignEditorPanel({
                   next[0] = { ...next[0], visible: true, color: hexToRgba(e.target.value) };
                   patchNode("Alterar borda", { strokes: next }, `stroke:${node.id}`);
                 }}
-                className="h-5 w-6 cursor-pointer rounded border border-white/15 bg-transparent p-0"
+                className="h-5 w-6 cursor-pointer rounded border border-edge bg-transparent p-0"
               />
-              <span className="font-mono text-[10px] text-slate-300">{primaryStrokeHex}</span>
+              <span className="font-mono text-[10px] text-body">{primaryStrokeHex}</span>
             </div>
             <div className="w-20">
               <ScrubNumberField
@@ -918,7 +943,7 @@ export function DesignEditorPanel({
               type="button"
               onClick={() => patchNode("Remover borda", { strokes: [], strokeWeight: 0 })}
               title="Remover borda"
-              className="rounded p-1 text-slate-500 hover:text-rose-400"
+              className="rounded p-1 text-muted hover:text-danger"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -929,7 +954,7 @@ export function DesignEditorPanel({
       {/* 6. Typography Editor (TEXT nodes) */}
       {node.nodeType === "TEXT" && node.text && (
         <section className="space-y-2.5 p-3.5">
-          <h3 className="text-[11px] font-semibold text-slate-300">Tipografia</h3>
+          <h3 className="text-[11px] font-semibold text-body">Tipografia</h3>
           <textarea
             rows={2}
             aria-label="Conteúdo do texto"
@@ -938,7 +963,7 @@ export function DesignEditorPanel({
               setTextDraft(e.target.value);
               patchNode("Editar texto", { text: { characters: e.target.value } }, `txt:${node.id}`);
             }}
-            className="w-full rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1.5 text-xs text-slate-100 focus:border-[#0D99FF] focus:outline-none"
+            className="w-full rounded-md border border-line bg-workspace px-2 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
           />
 
           <div className="grid grid-cols-2 gap-1.5">
@@ -946,7 +971,7 @@ export function DesignEditorPanel({
               aria-label="Família tipográfica"
               value={node.text.fontFamily}
               onChange={(e) => patchNode("Alterar fonte", { text: { fontFamily: e.target.value } })}
-              className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[11px] text-slate-200"
+              className="rounded-md border border-line bg-workspace px-2 py-1 text-[11px] text-body"
             >
               {["Inter", "SF Pro Display", "Roboto", "Plus Jakarta Sans", "JetBrains Mono", "System UI"].map(
                 (f) => (
@@ -971,7 +996,7 @@ export function DesignEditorPanel({
                   text: { fontWeight: fw, fontStyle: styleMap[fw] ?? "Regular" },
                 });
               }}
-              className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-1 text-[11px] text-slate-200"
+              className="rounded-md border border-line bg-workspace px-2 py-1 text-[11px] text-body"
             >
               <option value={400}>Regular (400)</option>
               <option value={500}>Medium (500)</option>
@@ -999,7 +1024,7 @@ export function DesignEditorPanel({
                 patchNode("Altura de linha", { text: { lineHeight: Math.max(10, val) } }, `lh:${node.id}`)
               }
             />
-            <div className="flex rounded-md border border-[var(--ff-border)] bg-[#0f121b] p-0.5">
+            <div className="flex rounded-md border border-line bg-workspace p-0.5">
               {(
                 [
                   ["LEFT", AlignLeft],
@@ -1013,8 +1038,8 @@ export function DesignEditorPanel({
                   onClick={() => patchNode("Alinhamento de texto", { text: { textAlign: align } })}
                   className={`flex flex-1 items-center justify-center rounded ${
                     node.text?.textAlign === align
-                      ? "bg-[#0D99FF] text-white"
-                      : "text-slate-400 hover:text-white"
+                      ? "bg-action text-white"
+                      : "text-muted hover:text-ink"
                   }`}
                 >
                   <Icon className="h-3 w-3" />
@@ -1028,28 +1053,28 @@ export function DesignEditorPanel({
       {/* 7. Quick Export Layer (PNG @2x / SVG / PDF) */}
       <section className="space-y-2 p-3.5">
         <div className="flex items-center gap-1.5">
-          <Download className="h-3.5 w-3.5 text-sky-400" />
-          <h3 className="text-[11px] font-semibold text-slate-300">Exportar Camada</h3>
+          <Download className="h-3.5 w-3.5 text-accent" />
+          <h3 className="text-[11px] font-semibold text-body">Exportar Camada</h3>
         </div>
         <div className="grid grid-cols-3 gap-1.5">
           <button
             type="button"
             onClick={() => onExportAsset(node, "png", 2)}
-            className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] py-1.5 font-mono text-[10px] font-semibold text-slate-200 hover:border-sky-500/60 hover:text-white"
+            className="rounded-md border border-line bg-workspace py-1.5 font-mono text-[10px] font-semibold text-body hover:border-accent/60 hover:text-ink"
           >
             PNG @2x
           </button>
           <button
             type="button"
             onClick={() => onExportAsset(node, "svg", 1)}
-            className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] py-1.5 font-mono text-[10px] font-semibold text-slate-200 hover:border-sky-500/60 hover:text-white"
+            className="rounded-md border border-line bg-workspace py-1.5 font-mono text-[10px] font-semibold text-body hover:border-accent/60 hover:text-ink"
           >
             SVG
           </button>
           <button
             type="button"
             onClick={() => onExportAsset(node, "pdf", 2)}
-            className="rounded-md border border-[var(--ff-border)] bg-[#0f121b] py-1.5 font-mono text-[10px] font-semibold text-slate-200 hover:border-sky-500/60 hover:text-white"
+            className="rounded-md border border-line bg-workspace py-1.5 font-mono text-[10px] font-semibold text-body hover:border-accent/60 hover:text-ink"
           >
             PDF
           </button>
@@ -1108,15 +1133,15 @@ function ScrubNumberField({
 
   return (
     <div
-      className={`flex h-7 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-1.5 ${
-        disabled ? "opacity-50" : "focus-within:border-[#0D99FF]"
+      className={`flex h-7 items-center gap-1 rounded-md border border-line bg-workspace px-1.5 ${
+        disabled ? "opacity-50" : "focus-within:border-accent"
       }`}
     >
       <span
         onPointerDown={startScrub}
         title="Arraste para ajustar valor"
-        className={`select-none font-mono text-[10px] text-slate-500 ${
-          disabled ? "" : "cursor-ew-resize hover:text-slate-200"
+        className={`select-none font-mono text-[10px] text-muted ${
+          disabled ? "" : "cursor-ew-resize hover:text-body"
         }`}
       >
         {label}
@@ -1130,7 +1155,7 @@ function ScrubNumberField({
           const parsed = Number(e.target.value);
           if (!Number.isNaN(parsed)) onChange(clamp(parsed));
         }}
-        className="w-full min-w-0 bg-transparent text-right font-mono text-[11px] text-slate-100 outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        className="w-full min-w-0 bg-transparent text-right font-mono text-[11px] text-ink outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
       />
     </div>
   );
@@ -1149,7 +1174,7 @@ function AutoLayoutAlignMatrix({
   return (
     <div
       aria-label="Grade de alinhamento Auto Layout 3x3"
-      className="grid h-16 w-16 shrink-0 grid-cols-3 grid-rows-3 gap-1 rounded-lg border border-[var(--ff-border)] bg-[#0f121b] p-1.5"
+      className="grid h-16 w-16 shrink-0 grid-cols-3 grid-rows-3 gap-1 rounded-lg border border-line bg-workspace p-1.5"
     >
       {alignKeys.map((rowKey) =>
         alignKeys.map((colKey) => {
@@ -1163,11 +1188,11 @@ function AutoLayoutAlignMatrix({
               type="button"
               onClick={() => onSelect(primary, counter)}
               title={`Alinhar: ${primary} / ${counter}`}
-              className="flex items-center justify-center rounded-sm hover:bg-slate-800"
+              className="flex items-center justify-center rounded-sm hover:bg-surface"
             >
               <span
                 className={`rounded-full transition-all ${
-                  active ? "h-2 w-2 bg-[#0D99FF]" : "h-1 w-1 bg-slate-600"
+                  active ? "h-2 w-2 bg-accent" : "h-1 w-1 bg-edge"
                 }`}
               />
             </button>

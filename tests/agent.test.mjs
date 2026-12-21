@@ -52,6 +52,17 @@ test("outputs stay with their document and selection, skipping failed, design an
   assert.deepEqual(outputsFor(turns, null), []);
 });
 
+test("unattached requests have a separate code and preview history", () => {
+  const response = "```tsx\nexport default function Button() {}\n```\n```html\n<button>Pay</button>\n```";
+  const detached = { ...base, target: null, response };
+  const turns = [{ ...base, response, id: "attached" }, detached];
+  const outputs = outputsFor(turns, null);
+  assert.deepEqual(outputs.map(({ turn }) => turn.id), [detached.id]);
+  assert.equal(outputs[0].code[0].language, "tsx");
+  assert.equal(outputs[0].html, "<button>Pay</button>");
+  assert.deepEqual(outputsFor(turns, target).map(({ turn }) => turn.id), ["attached"]);
+});
+
 test("local server URLs are limited to loopback ports, excluding the app origin", () => {
   const parse = (input) => localPreviewUrl(input, "http://localhost:1420");
   for (const bad of [

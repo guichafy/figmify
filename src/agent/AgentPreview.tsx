@@ -1,5 +1,5 @@
 import { confirm } from "@tauri-apps/plugin-dialog";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Braces,
   Check,
@@ -36,6 +36,8 @@ interface Props {
   target: Target | null;
   turns: Turn[];
   busy: boolean;
+  onOpenFig: () => void;
+  onCanvas: () => void;
   onIssue: (issue: VisualIssue) => void;
   notify: (message: string) => void;
 }
@@ -124,7 +126,7 @@ function Code({
   );
 }
 
-export function AgentPreview({ design, node, target, images, turns, busy, onIssue, notify }: Props) {
+export function AgentPreview({ design, node, target, images, turns, busy, onIssue, onOpenFig, onCanvas, notify }: Props) {
   const [view, setView] = useState<View>("design");
   const [version, setVersion] = useState("");
   const [address, setAddress] = useState("");
@@ -161,12 +163,16 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
     else setView("design");
   }, [latest?.turn.id, latestVisual]);
 
-  useEffect(() => {
-    if (!stage.current) return;
-    const resize = new ResizeObserver(([e]) =>
-      setSpace({ w: e.contentRect.width, h: e.contentRect.height }),
-    );
-    resize.observe(stage.current);
+  useLayoutEffect(() => {
+    const board = stage.current;
+    if (!board) return;
+    const measure = () => {
+      const { width: w, height: h } = board.getBoundingClientRect();
+      setSpace((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(board);
     return () => resize.disconnect();
   }, [view, !!node, design]);
   useEffect(
@@ -199,7 +205,9 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
         <div className="agent-bar">
           <div className="agent-tabs">
             {views.map(([id, title, Icon]) => {
-              const disabled = id === "code" ? !code.length : id !== "design" && !visual;
+              const disabled = id === "code" ? !code.length
+                : id === "compare" ? !node || !visual
+                : id === "preview" && !visual;
               return (
                 <button
                   key={id}
@@ -310,7 +318,7 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
           {connect ? (
             <>
               <input
-                className="min-w-0 flex-1 rounded-md bg-slate-800 px-3 py-1.5"
+                className="min-w-0 flex-1 rounded-md bg-surface px-3 py-1.5"
                 type="url"
                 required
                 placeholder="http://localhost:5173/minha-tela"
@@ -352,15 +360,32 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
           )}
         </form>
       )}
-      {!node ? (
-        <p className="m-auto text-slate-400">Abra um .fig ou selecione um frame no Canvas.</p>
-      ) : current === "code" ? (
-        <Code key={output?.turn.id} blocks={code} name={node.name} notify={notify} />
+      {current === "code" ? (
+        <Code key={output?.turn.id} blocks={code} name={target?.name ?? "Screen"} notify={notify} />
+      ) : !node && current === "preview" && html ? (
+        <iframe sandbox="" title={label} srcDoc={html} className="w-full flex-1 border-0" />
+      ) : !node ? (
+        <div className="m-auto text-center">
+          <Frame className="mx-auto mb-3 text-accent" aria-hidden="true" />
+          <p className="text-sm font-semibold text-ink">Selecione um frame para começar</p>
+          <div className="mt-4 flex justify-center gap-2">
+            <button className="primary" onClick={onOpenFig}>Abrir .fig</button>
+            <button onClick={onCanvas}>Ir ao Canvas</button>
+          </div>
+        </div>
       ) : (
         <>
-          <div className="agent-board ff-scroll" ref={stage}>
-            <div className="agent-paper" style={{ width: w * scale, height: h * scale }}>
+          <div className="agent-board ff-canvas-grid ff-scroll" ref={stage}>
+            <div
+              className="agent-paper"
+              style={{
+                width: w * scale,
+                height: h * scale,
+                borderRadius: current === "design" ? node.cornerRadius * scale : 0,
+              }}
+            >
               <div className="agent-caption">
+                <Frame size={13} aria-hidden="true" />
                 {current === "design" ? "Figma" : current === "compare" ? "Figma + " + label : label}
                 <span>
                   {Math.round(w)} × {Math.round(h)}
@@ -425,7 +450,7 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
             </div>
           </div>
           {current !== "design" && warning && (
-            <p role="alert" className="px-4 py-2 text-xs text-amber-300">
+            <p role="alert" className="px-4 py-2 text-xs text-warning">
               {warning}
             </p>
           )}

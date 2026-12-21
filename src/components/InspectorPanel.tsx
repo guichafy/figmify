@@ -25,6 +25,7 @@ import {
   tokenToCssVar,
 } from "../lib/figmaGeometry";
 import { DesignEditorPanel } from "./DesignEditorPanel";
+import type { ImportImages } from "./ImagePicker";
 import { DesignSystemPreview } from "./DesignSystemPreview";
 import type {
   AutoLayout,
@@ -40,6 +41,8 @@ import type {
 } from "../types";
 
 interface InspectorPanelProps {
+  onImportImages: ImportImages;
+  notify: (message: string) => void;
   activeDesignSystem: DesignSystemProfile | null;
   selectedNode: FigNode | null;
   isRootFrame: boolean;
@@ -68,6 +71,8 @@ type InspectorTab = "inspect" | "design" | "ir";
 type CodeFormat = "tailwind" | "css" | "tsx";
 
 export function InspectorPanel({
+  onImportImages,
+  notify,
   activeDesignSystem,
   selectedNode,
   isRootFrame,
@@ -110,7 +115,12 @@ export function InspectorPanel({
   );
 
   const copyValue = async (key: string, text: string) => {
-    await navigator.clipboard.writeText(text);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      notify("Não foi possível copiar para a área de transferência.");
+      return;
+    }
     setCopiedKey(key);
     setTimeout(() => {
       setCopiedKey((curr) => (curr === key ? null : curr));
@@ -144,10 +154,10 @@ export function InspectorPanel({
   return (
     <aside
       aria-label="Inspetor de propriedades estilo Figma Dev Mode"
-      className="flex w-[340px] shrink-0 flex-col border-l border-[var(--ff-border)] bg-[#161925]"
+      className="flex w-[340px] shrink-0 flex-col border-l border-line bg-panel"
     >
       {/* Top Figma Segmented Inspector Tabs */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--ff-border)] px-2.5">
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-2.5">
         <div role="tablist" aria-label="Modo do inspetor" className="flex items-center gap-1">
           {(
             [
@@ -166,13 +176,13 @@ export function InspectorPanel({
                 onClick={() => setTab(id)}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
                   active
-                    ? "bg-[#242a3d] text-white"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-selected text-accent"
+                    : "text-muted hover:text-body"
                 }`}
               >
                 {label}
                 {id === "ir" && frameIr && frameIr.audit.unmappedInstances > 0 && (
-                  <span className="ml-1.5 rounded-full bg-amber-500/20 px-1.5 py-px font-mono text-[9px] text-amber-300">
+                  <span className="ml-1.5 rounded-full bg-warning/15 px-1.5 py-px font-mono text-[9px] text-warning">
                     {frameIr.audit.unmappedInstances}
                   </span>
                 )}
@@ -184,8 +194,8 @@ export function InspectorPanel({
         <span
           className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
             tab === "design"
-              ? "bg-[#0D99FF]/20 text-[#7dd3fc]"
-              : "bg-emerald-500/15 text-emerald-300"
+              ? "bg-selected text-accent"
+              : "bg-success/8 text-success"
           }`}
         >
           {tab === "design" ? "Edit" : "</> Dev"}
@@ -194,18 +204,18 @@ export function InspectorPanel({
 
       {/* Selected Layer Identity Header */}
       {selectedNode && (
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--ff-border)] px-3.5 py-2.5">
+        <div className="flex items-center justify-between gap-2 border-b border-line px-3.5 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             {compLike ? (
-              <Component className="h-3.5 w-3.5 shrink-0 text-[#c084fc]" aria-hidden="true" />
+              <Component className="h-3.5 w-3.5 shrink-0 text-component" aria-hidden="true" />
             ) : selectedNode.nodeType === "TEXT" ? (
-              <Type className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+              <Type className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
             ) : (
-              <Frame className="h-3.5 w-3.5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+              <Frame className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
             )}
             <h2
               className={`truncate text-xs font-semibold ${
-                compLike ? "text-[#d8b4fe]" : "text-slate-100"
+                compLike ? "text-component" : "text-ink"
               }`}
             >
               {selectedNode.name}
@@ -216,7 +226,7 @@ export function InspectorPanel({
             type="button"
             onClick={() => copyValue("guid", selectedNode.id)}
             title="Copiar Node GUID"
-            className="flex shrink-0 items-center gap-1 rounded bg-[#0f121b] px-1.5 py-0.5 font-mono text-[10px] text-slate-400 hover:text-slate-100"
+            className="flex shrink-0 items-center gap-1 rounded bg-workspace px-1.5 py-0.5 font-mono text-[10px] text-muted hover:text-ink"
           >
             <span>{copiedKey === "guid" ? "Copiado" : selectedNode.id}</span>
           </button>
@@ -226,27 +236,27 @@ export function InspectorPanel({
       {/* Scrollable Tab Body */}
       <div className="ff-scroll flex-1 overflow-y-auto">
         {!selectedNode ? (
-          <div className="p-6 text-center text-xs text-slate-400">
+          <div className="p-6 text-center text-xs text-muted">
             Clique em qualquer camada no canvas para inspecionar suas propriedades, tokens e código.
           </div>
         ) : tab === "inspect" ? (
-          <div className="divide-y divide-[var(--ff-border)]">
+          <div className="divide-y divide-line">
             {/* 1. Code Connect (Figma Dev Mode Top Card) */}
             {selectedNode.instanceRef && (
               <section className="p-3.5">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-slate-300">
+                  <span className="text-[11px] font-semibold text-body">
                     Code Connect
                   </span>
-                  <span className="rounded bg-[#0f121b] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                  <span className="rounded bg-workspace px-1.5 py-0.5 font-mono text-[10px] text-muted">
                     {selectedNode.instanceRef.resolution}
                   </span>
                 </div>
 
                 {matchedEntry ? (
-                  <div className="rounded-xl border border-[#9747FF]/35 bg-[#9747FF]/10 p-2.5">
+                  <div className="rounded-xl border border-component/30 bg-component/8 p-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-300">
+                      <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-success">
                         <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>&lt;{matchedEntry.componentName} /&gt;</span>
                       </div>
@@ -260,20 +270,20 @@ export function InspectorPanel({
                               : `import { ${matchedEntry.componentName} } from '${matchedEntry.importPath}';`
                           )
                         }
-                        className="flex items-center gap-1 rounded bg-[#161925] px-1.5 py-0.5 text-[10px] text-slate-300 hover:text-white"
+                        className="flex items-center gap-1 rounded bg-panel px-1.5 py-0.5 text-[10px] text-body hover:text-ink"
                       >
                         {copiedKey === "cc-import" ? (
-                          <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                          <Check className="h-3 w-3 text-success" aria-hidden="true" />
                         ) : (
                           <Copy className="h-3 w-3" aria-hidden="true" />
                         )}
                         <span>Import</span>
                       </button>
                     </div>
-                    <p className="mt-1 truncate font-mono text-[10px] text-slate-300">
+                    <p className="mt-1 truncate font-mono text-[10px] text-body">
                       {matchedEntry.importPath}
                     </p>
-                    <div className="ff-canvas-grid mt-2.5 flex items-center justify-center rounded-lg border border-[var(--ff-border)] p-3">
+                    <div className="ff-canvas-grid mt-2.5 flex items-center justify-center rounded-lg border border-line p-3">
                       <DesignSystemPreview
                         componentName={matchedEntry.componentName}
                         props={matchedPreviewProps}
@@ -284,22 +294,22 @@ export function InspectorPanel({
                     <button
                       type="button"
                       onClick={() => onJumpToCodeConnect(matchedEntry.id)}
-                      className="mt-2 flex items-center gap-1 text-[11px] font-medium text-[#c084fc] hover:text-white"
+                      className="mt-2 flex items-center gap-1 text-[11px] font-medium text-component hover:text-ink"
                     >
                       <Link2 className="h-3 w-3" aria-hidden="true" />
                       <span>Comparar lado a lado no Code Connect</span>
                     </button>
                   </div>
                 ) : (
-                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-2.5">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-amber-200">
+                  <div className="rounded-xl border border-warning/35 bg-warning/8 p-2.5">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-warning">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>Instância não conectada ao DS</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => onCreateMappingForNode(selectedNode)}
-                      className="mt-2 rounded-lg bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
+                      className="mt-2 rounded-lg bg-warning/8 px-2.5 py-1 text-[11px] font-semibold text-warning hover:bg-warning/15"
                     >
                       + Mapear no Code Connect
                     </button>
@@ -311,8 +321,8 @@ export function InspectorPanel({
             {/* 2. Figma Layout & Position Readout Grid */}
             <section className="p-3.5">
               <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-[11px] font-semibold text-slate-300">Layout</h3>
-                <span className="text-[10px] text-slate-500">Clique p/ copiar</span>
+                <h3 className="text-[11px] font-semibold text-body">Layout</h3>
+                <span className="text-[10px] text-muted">Clique p/ copiar</span>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
@@ -374,16 +384,16 @@ export function InspectorPanel({
             {selectedNode.text && (
               <section className="p-3.5">
                 <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-[11px] font-semibold text-slate-300">
+                  <h3 className="text-[11px] font-semibold text-body">
                     Typography
                   </h3>
                   <button
                     type="button"
                     onClick={() => copyValue("txt", selectedNode.text!.characters)}
-                    className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-slate-400 hover:bg-slate-800 hover:text-white"
+                    className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted hover:bg-hover hover:text-ink"
                   >
                     {copiedKey === "txt" ? (
-                      <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                      <Check className="h-3 w-3 text-success" aria-hidden="true" />
                     ) : (
                       <Copy className="h-3 w-3" aria-hidden="true" />
                     )}
@@ -391,7 +401,7 @@ export function InspectorPanel({
                   </button>
                 </div>
 
-                <div className="rounded-lg border border-[var(--ff-border)] bg-[#0f121b] p-2 text-xs text-slate-200">
+                <div className="rounded-lg border border-line bg-workspace p-2 text-xs text-body">
                   “{selectedNode.text.characters}”
                 </div>
 
@@ -440,7 +450,7 @@ export function InspectorPanel({
             {/* 4. Colors (Fills & Strokes in Figma Swatch Style) */}
             {(selectedNode.fills.length > 0 || selectedNode.strokes.length > 0) && (
               <section className="p-3.5">
-                <h3 className="mb-2 text-[11px] font-semibold text-slate-300">
+                <h3 className="mb-2 text-[11px] font-semibold text-body">
                   Colors &amp; Tokens
                 </h3>
                 <div className="space-y-1.5">
@@ -474,12 +484,12 @@ export function InspectorPanel({
             <section className="p-3.5">
               <div className="mb-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
-                  <Code2 className="h-3.5 w-3.5 text-[#38bdf8]" aria-hidden="true" />
-                  <h3 className="text-[11px] font-semibold text-slate-300">Code</h3>
+                  <Code2 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+                  <h3 className="text-[11px] font-semibold text-body">Code</h3>
                 </div>
 
                 <div className="flex items-center gap-1">
-                  <div className="flex rounded-md bg-[#0f121b] p-0.5 text-[10px]">
+                  <div className="flex rounded-md bg-workspace p-0.5 text-[10px]">
                     {(
                       [
                         ["tailwind", "TW"],
@@ -493,8 +503,8 @@ export function InspectorPanel({
                         onClick={() => setCodeFormat(id)}
                         className={`rounded px-1.5 py-0.5 font-medium ${
                           codeFormat === id
-                            ? "bg-[#0D99FF] text-white"
-                            : "text-slate-400 hover:text-slate-200"
+                            ? "bg-action text-white"
+                            : "text-muted hover:text-body"
                         }`}
                       >
                         {label}
@@ -505,10 +515,10 @@ export function InspectorPanel({
                     type="button"
                     aria-label="Copiar código da camada"
                     onClick={() => copyValue("code", codeSnippet)}
-                    className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                    className="rounded p-1 text-muted hover:bg-hover hover:text-ink"
                   >
                     {copiedKey === "code" ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                      <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
@@ -516,7 +526,7 @@ export function InspectorPanel({
                 </div>
               </div>
 
-              <pre className="ff-scroll max-h-44 overflow-auto rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] p-2.5 font-mono text-[11px] leading-relaxed text-sky-200">
+              <pre className="ff-scroll max-h-44 overflow-auto rounded-lg border border-line bg-workspace p-2.5 font-mono text-[11px] leading-relaxed text-accent">
                 {codeSnippet || "/* Sem estilos explícitos */"}
               </pre>
             </section>
@@ -524,6 +534,7 @@ export function InspectorPanel({
         ) : tab === "design" ? (
           /* Live Editable Figma Design Properties Tab */
           <DesignEditorPanel
+            onImportImages={onImportImages}
             node={selectedNode}
             isRootFrame={isRootFrame}
             parentHasAutoLayout={parentHasAutoLayout}
@@ -539,22 +550,22 @@ export function InspectorPanel({
           />
         ) : (
           /* IR & Design System Audit Tab */
-          <div className="divide-y divide-[var(--ff-border)]">
+          <div className="divide-y divide-line">
             {frameIr && (
               <>
                 <section className="p-3.5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-[11px] font-semibold text-slate-300">
+                    <h3 className="text-[11px] font-semibold text-body">
                       Cobertura do Design System
                     </h3>
-                    <span className="font-mono text-xs font-bold text-emerald-300">
+                    <span className="font-mono text-xs font-bold text-success">
                       {frameIr.audit.coveragePercent.toFixed(1)}%
                     </span>
                   </div>
 
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface">
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-[#0D99FF] to-emerald-400 transition-all"
+                      className="h-full rounded-full bg-success transition-all"
                       style={{
                         width: `${Math.min(100, frameIr.audit.coveragePercent)}%`,
                       }}
@@ -562,29 +573,29 @@ export function InspectorPanel({
                   </div>
 
                   <div className="mt-2.5 grid grid-cols-3 gap-1.5 text-center">
-                    <div className="rounded-lg bg-[#0f121b] p-2">
-                      <div className="font-mono text-sm font-bold text-emerald-300">
+                    <div className="rounded-lg bg-workspace p-2">
+                      <div className="font-mono text-sm font-bold text-success">
                         {frameIr.audit.mappedInstances}
                       </div>
-                      <div className="text-[10px] text-slate-400">Mapeados</div>
+                      <div className="text-[10px] text-muted">Mapeados</div>
                     </div>
-                    <div className="rounded-lg bg-[#0f121b] p-2">
-                      <div className="font-mono text-sm font-bold text-amber-300">
+                    <div className="rounded-lg bg-workspace p-2">
+                      <div className="font-mono text-sm font-bold text-warning">
                         {frameIr.audit.unmappedInstances}
                       </div>
-                      <div className="text-[10px] text-slate-400">Sem Connect</div>
+                      <div className="text-[10px] text-muted">Sem Connect</div>
                     </div>
-                    <div className="rounded-lg bg-[#0f121b] p-2">
-                      <div className="font-mono text-sm font-bold text-rose-300">
+                    <div className="rounded-lg bg-workspace p-2">
+                      <div className="font-mono text-sm font-bold text-danger">
                         {frameIr.audit.hardcodedValuesCount}
                       </div>
-                      <div className="text-[10px] text-slate-400">Token Drift</div>
+                      <div className="text-[10px] text-muted">Token Drift</div>
                     </div>
                   </div>
 
                   {frameIr.audit.unmappedComponents.length > 0 && (
                     <div className="mt-3">
-                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-amber-300">
+                      <div className="mb-1.5 text-[10px] font-semibold text-warning">
                         Instâncias sem Code Connect (clique p/ focar)
                       </div>
                       <div className="space-y-1">
@@ -593,10 +604,10 @@ export function InspectorPanel({
                             key={u.nodeId}
                             type="button"
                             onClick={() => onSelectNode(u.nodeId)}
-                            className="flex w-full items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-left text-[11px] text-amber-100 hover:bg-amber-500/20"
+                            className="flex w-full items-center justify-between rounded-lg border border-warning/30 bg-warning/8 px-2.5 py-1.5 text-left text-[11px] text-warning hover:bg-warning/15"
                           >
                             <span className="truncate font-medium">{u.figmaName}</span>
-                            <span className="font-mono text-[10px] text-amber-300">
+                            <span className="font-mono text-[10px] text-warning">
                               {u.nodeId}
                             </span>
                           </button>
@@ -607,7 +618,7 @@ export function InspectorPanel({
 
                   {frameIr.audit.driftFindings.length > 0 && (
                     <div className="mt-3">
-                      <div className="mb-1.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-rose-300">
+                      <div className="mb-1.5 flex items-center gap-1 text-[10px] font-semibold text-danger">
                         <Sparkles className="h-3 w-3" aria-hidden="true" />
                         <span>Token Drift ({frameIr.audit.driftFindings.length})</span>
                       </div>
@@ -617,16 +628,16 @@ export function InspectorPanel({
                             key={`${d.nodeId}-${idx}`}
                             type="button"
                             onClick={() => onSelectNode(d.nodeId)}
-                            className="flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--ff-border)] bg-[#0f121b] px-2.5 py-1.5 text-left text-[11px] hover:border-rose-400/50"
+                            className="flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2.5 py-1.5 text-left text-[11px] hover:border-danger/50"
                           >
                             <span className="flex min-w-0 items-center gap-1.5">
                               <span
-                                className="h-3 w-3 shrink-0 rounded border border-white/20"
+                                className="h-3 w-3 shrink-0 rounded border border-edge"
                                 style={{ backgroundColor: d.rawValue }}
                               />
-                              <span className="truncate text-slate-200">{d.nodeName}</span>
+                              <span className="truncate text-body">{d.nodeName}</span>
                             </span>
-                            <span className="shrink-0 font-mono text-[10px] text-rose-300">
+                            <span className="shrink-0 font-mono text-[10px] text-danger">
                               {d.rawValue}
                             </span>
                           </button>
@@ -638,7 +649,7 @@ export function InspectorPanel({
 
                 <section className="p-3.5">
                   <div className="mb-2 flex items-center justify-between">
-                    <h3 className="text-[11px] font-semibold text-slate-300">
+                    <h3 className="text-[11px] font-semibold text-body">
                       Semantic Design IR (ACP/MCP)
                     </h3>
                     <div className="flex items-center gap-1">
@@ -647,8 +658,8 @@ export function InspectorPanel({
                         onClick={() => setIrView("markdown")}
                         className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                           irView === "markdown"
-                            ? "bg-[#0D99FF] text-white"
-                            : "text-slate-400 hover:bg-slate-800"
+                            ? "bg-action text-white"
+                            : "text-muted hover:bg-surface"
                         }`}
                       >
                         MD
@@ -658,8 +669,8 @@ export function InspectorPanel({
                         onClick={() => setIrView("json")}
                         className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                           irView === "json"
-                            ? "bg-[#0D99FF] text-white"
-                            : "text-slate-400 hover:bg-slate-800"
+                            ? "bg-action text-white"
+                            : "text-muted hover:bg-surface"
                         }`}
                       >
                         JSON
@@ -675,10 +686,10 @@ export function InspectorPanel({
                               : JSON.stringify(frameIr.root, null, 2)
                           )
                         }
-                        className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        className="rounded p-1 text-muted hover:bg-hover hover:text-ink"
                       >
                         {copiedKey === "ir" ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                          <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
                         ) : (
                           <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
@@ -686,7 +697,7 @@ export function InspectorPanel({
                     </div>
                   </div>
 
-                  <pre className="ff-scroll max-h-72 overflow-auto rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] p-2.5 font-mono text-[10px] leading-relaxed text-slate-300">
+                  <pre className="ff-scroll max-h-72 overflow-auto rounded-lg border border-line bg-workspace p-2.5 font-mono text-[10px] leading-relaxed text-body">
                     {irView === "markdown"
                       ? frameIr.llmMarkdown
                       : JSON.stringify(frameIr.root, null, 2)}
@@ -699,12 +710,12 @@ export function InspectorPanel({
       </div>
 
       {/* Pinned Footer Action Bar */}
-      <div className="shrink-0 border-t border-[var(--ff-border)] bg-[#131620] p-3">
+      <div className="shrink-0 border-t border-line bg-panel p-3">
         <button
           type="button"
           onClick={onGenerateWithDevin}
           disabled={!frameIr}
-          className="flex w-full min-h-9 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-2 text-xs font-semibold text-white shadow-md shadow-indigo-950/50 transition hover:from-indigo-500 hover:to-violet-500 disabled:opacity-40"
+          className="flex w-full min-h-9 items-center justify-center gap-2 rounded-xl bg-action px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-action-hover disabled:opacity-40"
         >
           <Bot className="h-4 w-4" aria-hidden="true" />
           <span>Gerar código React via Devin (ACP)</span>
@@ -729,10 +740,10 @@ function FigmaMetricField({
     <button
       type="button"
       onClick={onCopy}
-      className="flex h-7 items-center justify-between gap-2 rounded-md border border-transparent bg-[#0f121b] px-2 text-left transition-colors hover:border-slate-700"
+      className="flex h-7 items-center justify-between gap-2 rounded-md border border-transparent bg-workspace px-2 text-left transition-colors hover:border-edge"
     >
-      <span className="font-mono text-[10px] text-slate-500">{prefix}</span>
-      <span className="truncate font-mono text-[11px] text-slate-200">
+      <span className="font-mono text-[10px] text-muted">{prefix}</span>
+      <span className="truncate font-mono text-[11px] text-body">
         {copied ? "✓" : value}
       </span>
     </button>
@@ -763,9 +774,9 @@ function FigmaBoxModelDiagram({
         : 0;
 
   return (
-    <div className="mt-3 rounded-xl border border-[var(--ff-border)] bg-[#0f121b] p-2.5">
+    <div className="mt-3 rounded-xl border border-line bg-workspace p-2.5">
       <div className="mb-2 flex items-center justify-between text-[10px]">
-        <span className="flex items-center gap-1 font-medium text-sky-300">
+        <span className="flex items-center gap-1 font-medium text-accent">
           {isVert ? (
             <ArrowDown className="h-3 w-3" aria-hidden="true" />
           ) : (
@@ -773,27 +784,27 @@ function FigmaBoxModelDiagram({
           )}
           Auto Layout · {isVert ? "Vertical" : "Horizontal"}
         </span>
-        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-slate-300">
+        <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-body">
           gap {Math.round(autoLayout.spacing)}
         </span>
       </div>
 
       {/* Concentric Figma Dev Mode Box Model */}
       <div className="flex items-center gap-2.5">
-        <div className="relative flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-[#0D99FF]/50 bg-[#0D99FF]/5 px-6 py-4 font-mono text-[10px] text-slate-400">
-          <span className="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] text-sky-300">
+        <div className="relative flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-accent/50 bg-accent/5 px-6 py-4 font-mono text-[10px] text-muted">
+          <span className="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] text-accent">
             {Math.round(autoLayout.paddingTop)}
           </span>
-          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 text-[9px] text-sky-300">
+          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 text-[9px] text-accent">
             {Math.round(autoLayout.paddingBottom)}
           </span>
-          <span className="absolute top-1/2 left-1.5 -translate-y-1/2 text-[9px] text-sky-300">
+          <span className="absolute top-1/2 left-1.5 -translate-y-1/2 text-[9px] text-accent">
             {Math.round(autoLayout.paddingLeft)}
           </span>
-          <span className="absolute top-1/2 right-1.5 -translate-y-1/2 text-[9px] text-sky-300">
+          <span className="absolute top-1/2 right-1.5 -translate-y-1/2 text-[9px] text-accent">
             {Math.round(autoLayout.paddingRight)}
           </span>
-          <div className="rounded border border-[#0D99FF]/60 bg-[#161925] px-2.5 py-1 text-[10px] font-semibold text-slate-100">
+          <div className="rounded border border-accent/60 bg-panel px-2.5 py-1 text-[10px] font-semibold text-ink">
             {Math.round(width)} × {Math.round(height)}
           </div>
         </div>
@@ -801,7 +812,7 @@ function FigmaBoxModelDiagram({
         {/* Miniature 3x3 Figma Alignment Matrix */}
         <div
           aria-label={`Alinhamento ${autoLayout.primaryAlign} / ${autoLayout.counterAlign}`}
-          className="grid h-12 w-12 shrink-0 grid-cols-3 grid-rows-3 place-items-center rounded-lg border border-[var(--ff-border)] bg-[#161925] p-1"
+          className="grid h-12 w-12 shrink-0 grid-cols-3 grid-rows-3 place-items-center rounded-lg border border-line bg-panel p-1"
         >
           {[0, 1, 2].map((r) =>
             [0, 1, 2].map((c) => {
@@ -812,7 +823,7 @@ function FigmaBoxModelDiagram({
                 <span
                   key={`${r}-${c}`}
                   className={`h-1.5 w-1.5 rounded-full ${
-                    active ? "bg-[#0D99FF]" : "bg-slate-700"
+                    active ? "bg-accent" : "bg-hover"
                   }`}
                 />
               );
@@ -846,32 +857,32 @@ function ColorSwatchRow({
     <button
       type="button"
       onClick={() => onCopy(copyVal)}
-      className="flex w-full items-center justify-between gap-2 rounded-lg border border-transparent bg-[#0f121b] px-2 py-1.5 text-left transition-colors hover:border-slate-700"
+      className="flex w-full items-center justify-between gap-2 rounded-lg border border-transparent bg-workspace px-2 py-1.5 text-left transition-colors hover:border-edge"
     >
       <div className="flex min-w-0 items-center gap-2">
         <span
-          className="h-4 w-4 shrink-0 rounded border border-white/20 shadow-inner"
+          className="h-4 w-4 shrink-0 rounded border border-edge shadow-inner"
           style={{ backgroundColor: css }}
         />
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="font-mono text-[11px] font-medium text-slate-100">
+            <span className="font-mono text-[11px] font-medium text-ink">
               {copied ? "Copiado!" : hex}
             </span>
-            <span className="text-[10px] text-slate-500">{opacityPct}%</span>
+            <span className="text-[10px] text-muted">{opacityPct}%</span>
           </div>
           {paint.boundVariable ? (
-            <span className="mt-0.5 inline-block truncate rounded bg-indigo-500/15 px-1.5 py-px font-mono text-[9px] text-indigo-300">
+            <span className="mt-0.5 inline-block truncate rounded bg-selected px-1.5 py-px font-mono text-[9px] text-accent">
               {paint.boundVariable}
             </span>
           ) : (
-            <span className="mt-0.5 inline-block text-[9px] text-amber-300/90">
+            <span className="mt-0.5 inline-block text-[9px] text-warning">
               {label} · Hardcoded
             </span>
           )}
         </div>
       </div>
-      <Copy className="h-3 w-3 shrink-0 text-slate-500" aria-hidden="true" />
+      <Copy className="h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
     </button>
   );
 }

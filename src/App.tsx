@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentPanel } from "./components/AgentPanel";
 import { useAgent } from "./agent/useAgent";
 import { CanvasViewport } from "./components/CanvasViewport";
+import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, missingImageCount } from "./lib/figmaClipboard";
+import { readImageFile, type ImportImages } from "./components/ImagePicker";
 import { ClipboardDialog } from "./components/ClipboardDialog";
 import { CodeConnectView } from "./components/CodeConnectView";
 import { DesignSystemsDialog } from "./components/DesignSystemsDialog";
@@ -11,7 +13,8 @@ import { LayerTree } from "./components/LayerTree";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { StorybookView } from "./components/StorybookView";
 import { TokensView } from "./components/TokensView";
-import { TopBar } from "./components/TopBar";
+import { ThemeSwitch } from "./components/ThemeSwitch";
+import { StudioBrand, TopBar } from "./components/TopBar";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import {
   api,
@@ -88,6 +91,9 @@ export default function App() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [frameIr, setFrameIr] = useState<DesignIRDocument | null>(null);
+  const [startupError, setStartupError] = useState<string | null>(null);
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const tokenRequest = useRef(0);
   const [tokensBundle, setTokensBundle] = useState<TokenExportBundle | null>(null);
   const [draftCodeConnect, setDraftCodeConnect] = useState<CodeConnectEntry | null>(null);
   const [selectedCodeConnectId, setSelectedCodeConnectId] = useState<string | null>(null);
@@ -95,6 +101,8 @@ export default function App() {
   const [designSystemsOpen, setDesignSystemsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
+  const [clipboardSourcePath, setClipboardSourcePath] = useState<string | null>(null);
+  const [readingSource, setReadingSource] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = useCallback((msg: string) => {
@@ -104,39 +112,41 @@ export default function App() {
     }, 3500);
   }, []);
 
+  const catalogKey = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId]);
   const scope = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId,
     workspace?.acpConfig.binary, workspace?.acpConfig.args, workspace?.acpConfig.useMockAgent]);
   const agent = useAgent(scope, notify);
 
   const refreshTokens = useCallback(async () => {
     if (!isTauriRuntime()) return;
+    const request = ++tokenRequest.current;
+    setTokenError(null);
+    setTokensBundle(null);
     try {
       const bundle = await api.getDesignTokens();
-      setTokensBundle(bundle);
-    } catch {
-      // ignore if empty
+      if (request === tokenRequest.current) setTokensBundle(bundle);
+    } catch (err) {
+      if (request === tokenRequest.current) setTokenError(String(err));
     }
   }, []);
 
-  // Initial Bootstrap
-  useEffect(() => {
-    if (!isTauriRuntime()) {
-      return;
+  const loadWorkspace = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    setStartupError(null);
+    try {
+      const snap = await api.getWorkspaceState();
+      setWorkspace(snap);
+      const init = pickInitialSelection(snap.documents);
+      setSelectedDocId(init.docId);
+      setSelectedFrameId(init.frameId);
+      setSelectedNodeId(init.nodeId);
+      await refreshTokens();
+    } catch (err) {
+      setStartupError(String(err));
     }
-    (async () => {
-      try {
-        const snap = await api.getWorkspaceState();
-        setWorkspace(snap);
-        const init = pickInitialSelection(snap.documents);
-        setSelectedDocId(init.docId);
-        setSelectedFrameId(init.frameId);
-        setSelectedNodeId(init.nodeId);
-        await refreshTokens();
-      } catch (err) {
-        notify(`Erro ao inicializar workspace: ${String(err)}`);
-      }
-    })();
-  }, [notify, refreshTokens]);
+  }, [refreshTokens]);
+
+  useEffect(() => { void loadWorkspace(); }, [loadWorkspace]);
 
   // Subscribe to real-time workspace updates pushed by Rust (e.g., Devin live MCP canvas writes!)
   useEffect(() => {
@@ -172,9 +182,33 @@ export default function App() {
     };
   }, [selectedDocId, selectedFrameId, workspace?.codeConnect, workspace?.documents]);
 
+  const handleImportClipboard = useCallback(async (payload: string, name?: string) => {
+    const { workspace: snap, sourceImages } = await api.importFigmaClipboard(payload, name, clipboardSourcePath);
+    setWorkspace(snap);
+    const added = snap.documents[snap.documents.length - 1];
+    const firstFrame = added?.pages.flatMap((p) => p.children)[0];
+    if (added && firstFrame) {
+      setActiveTab((tab) => tab === "agent" ? tab : "canvas");
+      setSelectedDocId(added.id);
+      setSelectedFrameId(firstFrame.id);
+      setSelectedNodeId(firstFrame.id);
+    }
+    await refreshTokens();
+    const source = clipboardSource(payload);
+    if (added && hasMissingImages(added)) {
+      notify("Faltam imagens na seleção. Escolha o .fig de origem para recuperá-las.");
+    } else if (sourceImages > 0) {
+      const count = sourceImages === 1 ? "1 imagem recuperada" : `${sourceImages} imagens recuperadas`;
+      notify(`Seleção colada · ${count} ${clipboardSourcePath ? "do .fig de origem" : "dos .fig abertos"}.`);
+    } else {
+      notify(`Seleção colada${source ? ` do ${source}` : ""} · ${added?.name ?? "Novo documento"}`);
+    }
+  }, [notify, refreshTokens, clipboardSourcePath]);
+
   // Global Figma Clipboard Paste listener (Cmd+V anywhere when not focused on an input)
   useEffect(() => {
     const onPaste = async (e: ClipboardEvent) => {
+      if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -184,34 +218,61 @@ export default function App() {
       ) {
         return;
       }
-      const html = e.clipboardData?.getData("text/html") ?? "";
-      if (html.includes("<!--(figma)") && isTauriRuntime()) {
-        e.preventDefault();
-        try {
-          const snap = await api.importFigmaClipboard(html);
-          setWorkspace(snap);
-          const latest = snap.documents[snap.documents.length - 1];
-          const firstFrame = latest?.pages.flatMap((p) => p.children)[0];
-          if (latest && firstFrame) {
-            setSelectedDocId(latest.id);
-            setSelectedFrameId(firstFrame.id);
-            setSelectedNodeId(firstFrame.id);
-          }
-          await refreshTokens();
-          notify(`Frame colado do Figma (${latest?.name}) decodificado via Kiwi!`);
-        } catch (err) {
-          notify(`Erro ao importar clipboard Figma: ${String(err)}`);
-        }
+      if (!isTauriRuntime()) return;
+      const selection = figmaSelection(e.clipboardData);
+      if (selection) e.preventDefault();
+      try {
+        const payload = selection ?? (e.isTrusted ? await api.readFigmaSelection() : null);
+        if (payload) await handleImportClipboard(payload);
+      } catch (err) {
+        notify(`Erro ao colar do Figma. ${clipboardError(err)}`);
       }
     };
     window.addEventListener("paste", onPaste);
     return () => window.removeEventListener("paste", onPaste);
-  }, [notify, refreshTokens]);
+  }, [notify, handleImportClipboard]);
 
   const selectedDoc = useMemo(
     () => workspace?.documents.find((d) => d.id === selectedDocId) ?? null,
     [workspace, selectedDocId]
   );
+
+  const missingImages = useMemo(() => selectedDoc ? missingImageCount(selectedDoc) : 0, [selectedDoc]);
+  const reportRecovery = (snap: WorkspaceSnapshot) => {
+    setWorkspace(snap);
+    const doc = snap.documents.find(d => d.id === selectedDoc?.id);
+    if (!doc) return;
+    const restored = missingImages - missingImageCount(doc);
+    if (restored <= 0) {
+      notify("Nenhuma imagem correspondente. Escolha outra cópia local do .fig de origem.");
+    } else {
+      notify(missingImages === 1 ? "Imagem recuperada." : `${restored} de ${missingImages} imagens recuperadas.`);
+    }
+  };
+  const handleImageSource = async () => {
+    if (!selectedDoc || readingSource) return;
+    setReadingSource(true);
+    try {
+      const path = await pickFigFileDialog("Recuperar imagens do .fig de origem");
+      if (path) reportRecovery(await api.recoverFigImages(selectedDoc.id, path));
+    } catch (err) {
+      notify(`Não foi possível ler o .fig de origem. ${String(err)}`);
+    } finally {
+      setReadingSource(false);
+    }
+  };
+  const handleImageFiles: ImportImages = async (nodeId, files) => {
+    if (!selectedDoc || !nodeId) return;
+    try {
+      const encoded = [];
+      for (const file of files) encoded.push(await readImageFile(file));
+      const snap = await api.importImageFiles(selectedDoc.id, nodeId, encoded);
+      setWorkspace(snap);
+      notify("Imagem aplicada à camada.");
+    } catch (err) {
+      notify(`Falha ao carregar imagem. ${String(err)}`);
+    }
+  };
 
   const rootFrame = useMemo(() => {
     if (!selectedDoc || !selectedFrameId) return null;
@@ -256,17 +317,13 @@ export default function App() {
   );
 
   const handleSelectDesignSystem = async (profileId: string) => {
-    try {
-      const snap = await api.setActiveDesignSystem(profileId);
-      setWorkspace(snap);
-      setDraftCodeConnect(null);
-      setSelectedCodeConnectId(null);
-      await refreshTokens();
-      const chosen = snap.designSystems.find((d) => d.id === profileId);
-      notify(`Design System ativo: ${chosen?.name ?? profileId}`);
-    } catch (err) {
-      notify(`Erro ao trocar Design System: ${String(err)}`);
-    }
+    const snap = await api.setActiveDesignSystem(profileId);
+    setWorkspace(snap);
+    setDraftCodeConnect(null);
+    setSelectedCodeConnectId(null);
+    await refreshTokens();
+    const chosen = snap.designSystems.find((d) => d.id === profileId);
+    notify(`Design System ativo: ${chosen?.name ?? profileId}`);
   };
 
   // Actions
@@ -294,30 +351,20 @@ export default function App() {
     }
   };
 
-  const handleImportClipboard = async (payload: string, name?: string) => {
-    const snap = await api.importFigmaClipboard(payload, name);
-    setWorkspace(snap);
-    const added = snap.documents[snap.documents.length - 1];
-    const firstFrame = added?.pages.flatMap((p) => p.children)[0];
-    if (added && firstFrame) {
-      setSelectedDocId(added.id);
-      setSelectedFrameId(firstFrame.id);
-      setSelectedNodeId(firstFrame.id);
-    }
-    await refreshTokens();
-    notify(`Clipboard Figma importado: ${added?.name}`);
-  };
-
   const handleRemoveDoc = async (docId: string) => {
-    const snap = await api.removeFigDocument(docId);
-    setWorkspace(snap);
-    if (selectedDocId === docId) {
-      const next = pickInitialSelection(snap.documents);
-      setSelectedDocId(next.docId);
-      setSelectedFrameId(next.frameId);
-      setSelectedNodeId(next.nodeId);
+    try {
+      const snap = await api.removeFigDocument(docId);
+      setWorkspace(snap);
+      if (selectedDocId === docId) {
+        const next = pickInitialSelection(snap.documents);
+        setSelectedDocId(next.docId);
+        setSelectedFrameId(next.frameId);
+        setSelectedNodeId(next.nodeId);
+      }
+      await refreshTokens();
+    } catch (err) {
+      notify(`Erro ao fechar documento: ${String(err)}`);
     }
-    await refreshTokens();
   };
 
   const handleCreateNewDocument = async (preset: "desktop" | "mobile" = "desktop") => {
@@ -342,6 +389,7 @@ export default function App() {
     try {
       if (agent.busy) { notify("Aguarde o agente antes de trocar de projeto."); return; }
       const snap = await api.loadSampleWorkspace(preset);
+      setClipboardSourcePath(null);
       setWorkspace(snap);
       const init = pickInitialSelection(snap.documents);
       setSelectedDocId(init.docId);
@@ -542,46 +590,64 @@ export default function App() {
   );
 
   const handleCopyAsFigma = useCallback(
-    async (nodeId: string) => {
-      if (!selectedDocId) return;
+    async (selection: string | { docId: string; nodeIds: string[] }) => {
+      const { docId, nodeIds } = typeof selection === "string"
+        ? { docId: selectedDocId, nodeIds: [selection] }
+        : selection;
+      const doc = workspace?.documents.find(d => d.id === docId);
+      if (!doc || !nodeIds.length) return;
       try {
-        const exp = await api.exportFigmaClipboard(selectedDocId, [nodeId]);
+        const pending = api.exportFigmaClipboard(doc.id, nodeIds);
         if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+          // Start writing within the click gesture. WebKit can drop user
+          // activation while waiting for the native export to finish.
+          const asBlob = (type: string) => pending.then(({ html }) => new Blob([html], { type }));
           const item = new ClipboardItem({
-            "text/html": new Blob([exp.html], { type: "text/html" }),
-            "text/plain": new Blob([exp.html], { type: "text/plain" }),
+            "text/html": asBlob("text/html"),
+            "text/plain": asBlob("text/plain"),
           });
           await navigator.clipboard.write([item]);
         } else {
-          await navigator.clipboard.writeText(exp.html);
+          await navigator.clipboard.writeText((await pending).html);
+        }
+        const exp = await pending;
+        const ids = new Set(nodeIds);
+        const roots = typeof selection === "string"
+          ? doc.pages.map(page => findNodeInTree(page, selection)).filter((n): n is FigNode => !!n)
+          : doc.pages.flatMap(page => page.children.filter(child => ids.has(child.id)));
+        if (hasMissingImages({ pages: roots, images: doc.images })) {
+          notify("Faltam imagens na seleção copiada. Use o .fig de origem e copie novamente.");
+          return;
         }
         notify(
-          `Copiado no formato Figma (${exp.nodeCount} nó${exp.nodeCount > 1 ? "s" : ""}) — cole com Cmd+V no Figma ou FigForge!`
+          `${exp.nodeCount === 1 ? "1 camada copiada" : `${exp.nodeCount} camadas copiadas`} para colar no Figma ou no Camadigo.`
         );
       } catch (err) {
         notify(`Erro ao copiar como Figma: ${String(err)}`);
       }
     },
-    [selectedDocId, notify]
+    [selectedDocId, workspace?.documents, notify]
   );
 
   const handleSelectRepo = async () => {
     if (agent.busy) { notify("Aguarde o agente antes de trocar de projeto."); return; }
-    const dir = await pickDirectoryDialog("Selecionar repositório React / Design System");
-    if (!dir) return;
     try {
+      const dir = await pickDirectoryDialog("Selecionar repositório React / Design System");
+      if (!dir) return;
       const snap = await api.setTargetRepository(dir);
+      void refreshTokens();
+      setDraftCodeConnect(null);
+      setSelectedCodeConnectId(null);
       setWorkspace(snap);
-      notify(
-        `Repositório carregado (${snap.storybook.localComponents.length} componentes React escaneados).`
-      );
+      const count = snap.storybook.localComponents.filter((comp) => comp.id.startsWith("repo-")).length;
+      notify(`Projeto aberto · ${count} ${count === 1 ? "componente encontrado" : "componentes encontrados"} no código.`);
     } catch (err) {
       notify(`Erro ao escanear repositório: ${String(err)}`);
     }
   };
 
   const handleSaveAcpConfig = async (cfg: AcpHarnessConfig) => {
-    if (agent.busy) { notify("Aguarde o agente antes de reconfigurar a sessão."); return; }
+    if (agent.busy) throw new Error("Aguarde o agente antes de reconfigurar a sessão.");
     const updated = await api.updateAcpConfig(cfg);
     setWorkspace((prev) => (prev ? { ...prev, acpConfig: updated } : prev));
     notify("Configuração ACP atualizada.");
@@ -589,6 +655,7 @@ export default function App() {
 
   const handleCreateMappingForNode = (node: FigNode) => {
     const name = node.instanceRef?.componentName ?? node.name;
+    setSelectedCodeConnectId(null);
     setDraftCodeConnect({
       id: "",
       figmaComponentKey: node.componentKey ?? node.instanceRef?.componentKey ?? "",
@@ -644,23 +711,49 @@ export default function App() {
 
   if (!isTauriRuntime()) {
     return (
-      <main className="flex h-full flex-col items-center justify-center bg-[#0b0d14] p-8 text-center text-slate-200">
-        <h1 className="text-xl font-bold">FigForge Studio (Desktop Tauri App)</h1>
-        <p className="mt-2 max-w-md text-xs text-slate-400">
-          Execute com <code>pnpm tauri:dev</code> para iniciar o backend nativo em Rust (parser binário <code>.fig</code> Kiwi, cliente ACP para <code>devin acp</code> e servidor MCP embutido).
-        </p>
+      <main className="ff-canvas-grid flex h-full items-center justify-center p-6">
+        <div className="absolute top-5 right-5"><ThemeSwitch /></div>
+        <section className="max-w-md rounded-2xl border border-line bg-panel p-8 shadow-popover">
+          <StudioBrand />
+          <h1 className="mt-8 text-xl font-semibold tracking-tight">Abra o aplicativo desktop</h1>
+          <p className="mt-2 text-sm leading-relaxed text-muted">
+            O editor de arquivos .fig e a conexão com o agente usam o ambiente nativo do Tauri.
+            Para iniciar o Camadigo, execute este comando na pasta do projeto.
+          </p>
+          <pre className="mt-5 rounded-lg bg-surface px-4 py-3 text-sm text-body"><code>pnpm tauri:dev</code></pre>
+        </section>
+      </main>
+    );
+  }
+
+  if (!workspace) {
+    return (
+      <main className="flex h-screen flex-col items-center justify-center gap-4 bg-workspace text-sm text-body">
+        <StudioBrand />
+        {startupError ? (
+          <>
+            <p className="max-w-lg break-words text-center text-danger" role="alert">
+              Não foi possível abrir o projeto. {startupError}
+            </p>
+            <button onClick={loadWorkspace} className="rounded-lg bg-action px-4 py-2 text-white hover:bg-action-hover">
+              Tentar novamente
+            </button>
+          </>
+        ) : <p role="status">Abrindo o projeto…</p>}
       </main>
     );
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[var(--ff-bg)] text-[var(--ff-text)]">
+    <div className="flex h-screen flex-col overflow-hidden bg-workspace text-ink">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         designSystems={workspace?.designSystems ?? []}
         activeDesignSystem={activeDesignSystem}
-        onSelectDesignSystem={handleSelectDesignSystem}
+        onSelectDesignSystem={(id) => {
+          void handleSelectDesignSystem(id).catch((err) => notify(`Erro ao trocar Design System: ${String(err)}`));
+        }}
         onOpenDesignSystemsManager={() => setDesignSystemsOpen(true)}
         targetRepoPath={workspace?.targetRepoPath ?? null}
         acpSession={agent.session}
@@ -674,14 +767,41 @@ export default function App() {
       />
 
       {/* Centralized Polite Live Region for notifications */}
-      <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50">
+      <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50 max-w-lg break-words">
         {toast && (
-          <div className="rounded-xl border border-indigo-500/50 bg-[#151929] px-4 py-2.5 text-xs font-medium text-slate-100 shadow-2xl">
+          <div className="rounded-xl border border-accent/50 bg-panel px-4 py-2.5 text-xs font-medium text-ink shadow-popover">
             {toast}
           </div>
         )}
       </div>
 
+      {clipboardSourcePath && (
+        <div className="flex items-center justify-center gap-2 border-b border-line bg-selected px-4 py-1.5 text-xs text-body">
+          <span className="truncate" title={clipboardSourcePath}>
+            Imagens das colagens · Somente {clipboardSourcePath.split(/[/\\]/).pop()}
+          </span>
+          <button type="button" className="shrink-0 font-medium text-accent hover:underline"
+            onClick={() => setClipboardOpen(true)}>Trocar origem</button>
+          <button type="button" className="shrink-0 text-muted hover:underline"
+            onClick={() => setClipboardSourcePath(null)}>Voltar ao automático</button>
+        </div>
+      )}
+      {activeTab === "canvas" && missingImages > 0 && (
+        <div role="status" className="flex flex-wrap items-center justify-center gap-3 border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-xs text-body">
+          <span>
+            {missingImages === 1 ? "Falta uma imagem neste documento." : `Faltam ${missingImages} imagens neste documento.`}
+          </span>
+          <button
+            type="button"
+            className="shrink-0 rounded-md bg-action px-2.5 py-1 text-[11px] font-medium text-white hover:bg-action-hover disabled:opacity-60"
+            title="Escolha uma cópia local salva pelo Figma para recuperar as imagens sem abrir outro documento"
+            disabled={readingSource}
+            onClick={handleImageSource}
+          >
+            {readingSource ? "Lendo arquivo…" : "Usar .fig de origem"}
+          </button>
+        </div>
+      )}
       <main className="flex flex-1 overflow-hidden">
         {activeTab === "canvas" && workspace && (
           <>
@@ -703,6 +823,7 @@ export default function App() {
               }}
               onHoverNode={setHoveredNodeId}
               onRemoveDocument={handleRemoveDoc}
+              onCopyPage={handleCopyAsFigma}
               onCreateNewDocument={(preset) => void handleCreateNewDocument(preset)}
               onLoadShowcase={(preset) => void handleLoadShowcase(preset)}
               onDispatchOps={handleDispatchOps}
@@ -731,6 +852,8 @@ export default function App() {
               onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
             <InspectorPanel
+              onImportImages={handleImageFiles}
+              notify={notify}
               activeDesignSystem={activeDesignSystem}
               selectedNode={selectedNode}
               isRootFrame={!!selectedNode && selectedNode.id === rootFrame?.id}
@@ -765,6 +888,10 @@ export default function App() {
 
         {activeTab === "code-connect" && workspace && (
           <CodeConnectView
+            key={catalogKey}
+            onSelectRepo={handleSelectRepo}
+            onOpenLibrary={() => handleOpenFig("design_system")}
+            notify={notify}
             activeDesignSystem={activeDesignSystem}
             documents={workspace.documents}
             registry={workspace.codeConnect}
@@ -777,8 +904,11 @@ export default function App() {
               setSelectedCodeConnectId(null);
             }}
             onUpsert={async (entry) => {
-              const snap = await api.upsertCodeConnect(entry);
+              const [snap, saved] = await api.upsertCodeConnect(entry);
               setWorkspace(snap);
+              setDraftCodeConnect(null);
+              setSelectedCodeConnectId(saved.id);
+              return saved;
             }}
             onDelete={async (id) => {
               const snap = await api.deleteCodeConnect(id);
@@ -790,29 +920,36 @@ export default function App() {
             }}
             onAutoDiscover={() => api.autoDiscoverCodeConnect()}
             onAskDevinToCreateComponent={handleAskDevinToCreateComponent}
-            onOpenDesignSystemsManager={() => setDesignSystemsOpen(true)}
           />
         )}
 
         {activeTab === "storybook" && workspace && (
           <StorybookView
+            key={catalogKey}
+            onSelectRepo={handleSelectRepo}
             onUseInAgent={requestImplementation}
             activeDesignSystem={activeDesignSystem}
             catalog={workspace.storybook}
             onConnectStorybook={async (url) => {
               const cat = await api.connectStorybook(url);
-              setWorkspace((prev) => (prev ? { ...prev, storybook: cat } : prev));
+              setWorkspace((prev) => prev && prev.targetRepoPath === workspace.targetRepoPath &&
+                prev.activeDesignSystemId === workspace.activeDesignSystemId ? { ...prev, storybook: cat } : prev);
               notify(`Storybook conectado (${cat.externalStories.length} stories).`);
+              return cat;
             }}
             onDisconnectStorybook={async () => {
               const cat = await api.disconnectStorybook();
-              setWorkspace((prev) => (prev ? { ...prev, storybook: cat } : prev));
+              setWorkspace((prev) => prev && prev.targetRepoPath === workspace.targetRepoPath &&
+                prev.activeDesignSystemId === workspace.activeDesignSystemId ? { ...prev, storybook: cat } : prev);
             }}
           />
         )}
 
         {activeTab === "tokens" && (
           <TokensView
+            error={tokenError}
+            onRetry={refreshTokens}
+            notify={notify}
             onUseInAgent={() => {
               setSelectedNodeId(selectedFrameId);
               requestImplementation("Revise os desvios de cor do frame em audit_ds_coverage. Aplique os tokens corretos à implementação, preserve os valores visuais e sinalize cores sem correspondência.");
@@ -833,6 +970,7 @@ export default function App() {
               key={scope}
               onSelectRepo={handleSelectRepo}
               onCanvas={() => setActiveTab("canvas")}
+              onOpenFig={() => handleOpenFig("screen")}
               onSave={() => void handleSaveFig(true)}
               onCopy={() => { if (selectedNode) void handleCopyAsFigma(selectedNode.id); }}
               onUndo={handleUndo}
@@ -869,7 +1007,9 @@ export default function App() {
             const snap = await api.createDesignSystem(input);
             setWorkspace(snap);
             await refreshTokens();
-            notify(`Design System "${input.name}" criado e ativado!`);
+            setDraftCodeConnect(null);
+            setSelectedCodeConnectId(null);
+            return snap.activeDesignSystemId;
           }}
           onUpdate={async (input) => {
             const snap = await api.updateDesignSystem(input);
@@ -881,6 +1021,8 @@ export default function App() {
             const snap = await api.deleteDesignSystem(id);
             setWorkspace(snap);
             await refreshTokens();
+            setDraftCodeConnect(null);
+            setSelectedCodeConnectId(null);
             notify("Perfil de Design System removido.");
           }}
           onAddComponent={async (comp) => {
@@ -912,6 +1054,8 @@ export default function App() {
 
       <ClipboardDialog
         open={clipboardOpen}
+        sourcePath={clipboardSourcePath}
+        onSourceChange={setClipboardSourcePath}
         onClose={() => setClipboardOpen(false)}
         onImport={handleImportClipboard}
       />

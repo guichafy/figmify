@@ -1,21 +1,67 @@
-# FigForge Studio
+# Camadigo
 
-Aplicativo desktop construído com **Tauri v2 (Rust + React 19 + TypeScript + Tailwind CSS v4)** para converter projetos Figma em código aderente a **múltiplos Design Systems** de forma 100% independente da API/Dev Mode da Figma — decodificando diretamente arquivos `.fig` (formato binário **Kiwi**) e payloads do clipboard da Figma, com experiência de canvas estilo Figma Dev Mode, **Local Code Connect visual lado a lado**, **Storybook Híbrido / Workbench** e geração de código via **Agent Client Protocol (ACP v1)** conectado ao **Devin CLI (`devin acp`)**.
+**Camadigo** une *camada* e *código*. Abra um arquivo `.fig` ou cole uma seleção do Figma para explorar as camadas, associá-las aos componentes do seu Design System e gerar código.
+
+O aplicativo usa Tauri v2, Rust, React 19, TypeScript e Tailwind CSS v4. A leitura do formato Kiwi é local e dispensa a API do Figma. O Code Connect, o Storybook e a integração com o Devin CLI via ACP completam o fluxo.
+
+A mudança de nome preserva o identificador do aplicativo, as preferências, os metadados dos documentos e os arquivos `figforge.connect.json` existentes.
+
+## Aparência
+
+O Camadigo abre em modo claro no primeiro uso. Use o sol ou a lua na barra superior para trocar de tema. A preferência fica salva neste computador. Os arquivos `.fig` mantêm suas próprias cores. Para alterar o tema de um frame, use **Mode** no Canvas.
 
 ## Do pedido à tela
 
-O aplicativo abre no **Agent**. Escolha o repositório na barra superior, selecione o Design System e abra um arquivo `.fig`. Para experimentar sem credenciais, ative **Simulador ACP Local** nas configurações e use o projeto LaranjaPay incluído.
+O aplicativo abre no **Agent**. Escolha o repositório na barra superior, selecione o Design System e abra um arquivo `.fig`. Para experimentar sem credenciais, ative **Usar simulador local** nas configurações e use o projeto LaranjaPay incluído.
 
-1. Em **Criar no Figma**, peça “Crie uma tela de login”. O agente usa a ponte MCP para editar o Canvas do FigForge. A criação com `compose_frame` insere até 128 camadas em uma transação. Confira o resultado, desfaça ou refaça a operação e ajuste no Canvas. **Copiar para Figma** copia a seleção. **Salvar .fig** exporta o documento local. A integração não publica no Figma online.
+1. Em **Criar no Figma**, peça “Crie uma tela de login”. O agente usa a ponte MCP para editar o Canvas do Camadigo. A criação com `compose_frame` insere até 128 camadas em uma transação. Confira o resultado, desfaça ou refaça a operação e ajuste no Canvas. **Copiar para Figma** copia a seleção. **Salvar .fig** exporta o documento local. A integração não publica no Figma online.
 2. Clique em **Implementar** para preparar um pedido em **Design para código** com a seleção atual. Revise o pedido antes de enviar. Também é possível iniciar pelo Inspector, Code Connect, Storybook ou Tokens. O agente recebe o perfil ativo, a IR da seleção anexada e as skills relevantes. Clique na linha de camadas e tokens para inspecionar o contexto. Desmarcar **Anexar** omite a seleção do prompt. O servidor MCP continua disponível se estiver habilitado.
-3. Acompanhe as ferramentas, o plano, as solicitações de permissão e a resposta. Use **Enter** para enviar e **Shift+Enter** para uma nova linha. A aba **Código** apresenta os blocos retornados pelo agente. O agente pode editar o projeto sem incluir blocos na resposta.
+3. Acompanhe as ferramentas, o plano, as solicitações de permissão e a resposta. Para autorizar só a ação exibida, escolha **Permitir uma vez**. Use **Enter** para enviar e **Shift+Enter** para uma nova linha. A aba **Código** apresenta os blocos retornados pelo agente. O agente pode editar o projeto sem incluir blocos na resposta.
 4. Em **Preview**, confira a origem do resultado. O agente recebe um caminho exclusivo em `.figforge/preview-<id>.png` para uma captura a 1x da interface renderizada (até 8 MiB e 32 megapixels). Se não puder capturar, pode retornar uma aproximação HTML isolada e sem scripts. A lista de versões é temporária e separada por seleção. As capturas no repositório permanecem no disco. Ignore `.figforge/` no Git se não quiser versioná-las.
 5. Para ver a aplicação real, inicie seu servidor e use **Local** com uma URL de loopback com porta, por exemplo `http://localhost:5173/checkout`. Use apenas servidores de confiança. O iframe roda scripts do projeto e pode ser bloqueado pelas políticas do servidor. Também é possível importar um PNG ou JPEG.
 6. Em **Comparar**, alterne a opacidade ou use **Diferença**. Preto representa pixels iguais no tamanho exibido. Confira em 100% e observe avisos de redimensionamento. A referência é a renderização local do arquivo, sujeita à disponibilidade de fontes e assets. Compare também o comportamento responsivo e os estados do componente no projeto.
 
+### Copiar e colar entre o Figma e o Camadigo no macOS
+
+No Figma, selecione um frame ou uma camada e pressione **⌘C**. No Camadigo, clique no Canvas e pressione **⌘V**, ou use **Colar do Figma** para escolher o nome da seleção. O Camadigo cria um documento separado. Se estiver editando um texto, pressione **Esc** antes de copiar a camada.
+
+Para enviar de volta, selecione a camada no Canvas do Camadigo e use **⌘C** ou **Copiar p/ Figma**. Cole com **⌘V** no canvas do Figma. Para conferir o resultado, expanda o frame em **Layers** e selecione um texto para editar.
+
+Para levar vários frames juntos, limpe o filtro de camadas e clique em **Copiar** ao lado do nome da página em **Layers**. O número indica quantos itens de nível superior serão copiados. Cole uma vez no Figma para manter a distância e o alinhamento entre os frames.
+
+#### Colar usando apenas o arquivo de origem
+
+1. Salve uma cópia local do projeto no Figma. No Camadigo, abra **Colar do Figma**, clique em **Usar somente um .fig** e escolha a cópia.
+2. Cole na janela de importação ou feche a janela e use **⌘V** no Canvas. A faixa superior mostra qual arquivo está ativo. Esse modo usa o conteúdo da seleção e procura as imagens ausentes exclusivamente no arquivo indicado, sem recorrer ao cache, a arquivos avulsos ou a outros documentos abertos.
+3. Se faltarem imagens no arquivo escolhido, a importação é interrompida antes de criar o documento. Troque a origem e repita a colagem. Salve o documento importado para incorporar as imagens ao novo `.fig`.
+
+A escolha vale para as próximas colagens nesta sessão até clicar em **Voltar ao automático**, carregar outro projeto de exemplo ou reiniciar o Camadigo. A abertura normal de arquivos continua com a busca automática.
+
+#### Busca automática
+
+A integração com o Figma usa os dados da seleção e os arquivos `.fig` locais. O Camadigo não consulta a API do Figma, não requer token e não lê nem grava cache de imagens. Quando a origem exclusiva está desativada, a busca automática lê diretamente os arquivos `.fig` abertos e confere cada imagem pelo conteúdo. Uma seleção anterior, uma alteração em memória ou um PNG avulso na mesma pasta não servem de fonte.
+
+Se o aviso de imagens ausentes continuar, salve uma cópia local no Figma e clique em **Usar .fig de origem** no Camadigo. Escolha o `.fig` que contém as imagens. O Camadigo pode ler as imagens de variantes sem abrir outro documento nem alterar o original. Salve o documento recuperado para incorporar as imagens ao `.fig`. Uma referência sozinha não contém os pixels da imagem.
+
+#### Imagens e componentes
+
+Para substituir um preenchimento, selecione a camada no painel **Design** e use **Usar imagem** ou **Trocar imagem**. Escolha **Preencher** para cobrir a área ou **Ajustar** para mostrar a imagem inteira. As alterações aceitam desfazer e refazer.
+
+Ao copiar uma instância com seu conjunto de variantes disponível no Camadigo, o conjunto acompanha a seleção no canvas interno do Figma. Use os seletores de variante no painel **Design**. O conjunto também volta com a instância para o Camadigo. Isso mantém as opções locais sem publicar uma biblioteca na conta do Figma. O Figma pode oferecer **Restore Component** para colocar o mestre no canvas. Quando o conjunto está ausente ou a estrutura dos filhos diverge do mestre, o Camadigo conserva as camadas como frames editáveis com a referência de origem. Se você usar **Create component** no Figma, o novo componente mestre tem prioridade sobre a referência anterior.
+
+O Camadigo mantém os textos editáveis e reaproveita os glifos originais quando o texto e suas métricas são preservados. Quando precisa recalculá-los, usa a [Inter 3.19](https://github.com/rsms/inter/releases/tag/v3.19) incluída no aplicativo sob a [licença SIL Open Font License](src-tauri/fonts/Inter-LICENSE.txt). Outras fontes e quebras automáticas de linha podem ter diferenças visuais.
+
+### Conectar o projeto ao Storybook
+
+Selecione a pasta do projeto e inicie o Storybook. Na aba **Storybook**, cole a URL do servidor ou o link de uma story e clique em **Conectar**. Em **Componentes**, use **Ver story** para abrir a versão publicada de um componente identificado no repositório. O **Code Connect** usa o ID da story encontrada no catálogo.
+
+Se o Storybook restringir a exibição dentro do aplicativo, clique em **Abrir no navegador**. Para comparar lado a lado no app, use o **Workbench** ou conecte a publicação estática do Storybook servida por HTTP com permissão para incorporar a prévia.
+
+Ao trocar de repositório, o Camadigo desconecta o Storybook anterior e carrega os perfis e vínculos do novo projeto. Arquivos de design abertos continuam no espaço de trabalho.
+
 ### Skills e revisão
 
-O FigForge mantém verificações locais por repositório e Design System. Ao concluir uma execução real com seleção anexada, atividade de ferramentas ou escrita de arquivos e sem falhas de ferramentas reportadas, registra os sinais da auditoria da seleção. Sinais recorrentes reforçam verificações de mapeamentos, cores, tokens e layout em pedidos futuros. Isso mede recorrência e não certifica a qualidade do código.
+O Camadigo mantém verificações locais por repositório e Design System. Ao concluir uma execução real com seleção anexada, atividade de ferramentas ou escrita de arquivos e sem falhas de ferramentas reportadas, registra os sinais da auditoria da seleção. Sinais recorrentes reforçam verificações de mapeamentos, cores, tokens e layout em pedidos futuros. Isso mede recorrência e não certifica a qualidade do código.
 
 Em **Comparar**, registrar **Layout**, **Tipografia** ou **Cor** salva uma preferência de revisão imediata e prepara uma correção no chat. A aba **Skills** permite inspecionar a origem, desativar ou excluir cada regra. Regras excluídas podem ser aprendidas novamente. O histórico guarda contagens, preferências e datas na pasta de dados locais do aplicativo em `dev.figforge.studio/skills-v1`. As instruções vêm de um catálogo controlado. O histórico de skills não armazena código, prompts ou imagens.
 
@@ -24,9 +70,9 @@ Em **Comparar**, registrar **Layout**, **Tipografia** ou **Cor** salva uma prefe
 Em **Agent**, selecione o repositório e clique na faixa **Sessão ACP** abaixo da barra do agente. Use **Conectar agente** para consultar a sessão sem enviar um pedido. Depois de conectar, a faixa mostra o modelo informado pelo agente e, quando disponível, a porcentagem de contexto ocupada.
 
 - **Opções da sessão** mostra a configuração atual e as alternativas que o agente anunciou. Expanda **Modelo** para buscar por nome ou ID. Modo do agente, raciocínio, velocidade e outras opções dependem da versão, da conta e do agente. O modo do agente é independente da escolha entre **Criar no Figma** e **Design para código**.
-- **Janela de contexto** mostra uso e capacidade em tokens quando o ACP envia `usage_update`. Se houver apenas uma opção de tamanho, o painel mostra esse valor. Sem esses dados, o tamanho fica indisponível. Os tokens de entrada e saída da resposta aparecem separadamente na conversa, junto do modelo selecionado ao enviar e das skills do FigForge que entraram no pedido.
+- **Janela de contexto** mostra uso e capacidade em tokens quando o ACP envia `usage_update`. Se houver apenas uma opção de tamanho, o painel mostra esse valor. Sem esses dados, o tamanho fica indisponível. Os tokens de entrada e saída da resposta aparecem separadamente na conversa, junto do modelo selecionado ao enviar e das skills do Camadigo que entraram no pedido.
 - **Recursos da sessão** reúne os comandos, skills por comando, plugins ativos e capacidades anunciadas. **Devin CLI local** consulta `devin skills list --json` e `devin mcp list --json` no diretório da sessão. Use **Atualizar** após mudar a configuração local. Uma skill listada pode nunca ter sido invocada. Um MCP habilitado pode estar indisponível. A consulta local fica desativada no Cloud, no simulador e em outros agentes.
-- **FigForge** mostra as ferramentas oferecidas pelo MCP integrado e as verificações habilitadas no projeto. Gerencie essas verificações em **Skills**. O painel omite argumentos de servidores, URLs, variáveis de ambiente e credenciais do inventário.
+- **Camadigo** mostra as ferramentas oferecidas pelo MCP integrado e as verificações habilitadas no projeto. Gerencie essas verificações em **Skills**. O painel omite argumentos de servidores, URLs, variáveis de ambiente e credenciais do inventário.
 - **Conexão** distingue o modelo solicitado do modelo confirmado pela sessão. Em **Configurar**, o campo **Modelo solicitado** sugere IDs anunciados pela conexão atual. Salvar desconecta o agente. Reconecte para verificar como o CLI resolveu a solicitação. No Devin Cloud, as opções locais de modelo e tipo de agente são ignoradas.
 
 ### Conexão e limites
@@ -42,6 +88,7 @@ A ponte ao vivo só permite edição durante uma execução de design. Os callba
   - Suporta múltiplos `.fig` simultâneos no mesmo workspace (ex.: `DesignSystem.fig` + `Screens.fig`) com resolução cruzada local de instâncias por `componentKey` e nome canônico, além de colar direto da Figma (`Cmd+V` com `<!--(figma)...(/figma)-->`).
 - **Canvas & IR estilo Figma Dev Mode (`src/components/CanvasViewport.tsx`, `InspectorPanel.tsx`, `LayerTree.tsx`)**
   - Canvas infinito 2D com cursores dedicados (`V` Select, `H`/Espaço Hand Pan, `M`/Alt Redlines de distância em `#FF3366`, `Z` Zoom no cursor), réguas de pixels (`Shift+R`), alças de seleção nítidas, breadcrumb clicável e sincronia bidirecional de hover com a árvore de camadas.
+  - O Canvas abre com os mapeamentos ocultos. Para exibir os vínculos do Code Connect sobre o design, clique na porcentagem de cobertura do DS, use o ícone de olho ou pressione `Shift+O`.
   - Inspetor lateral com abas **`Inspect`**, **`Design`** e **`IR & Audit`**, Box Model visual do Auto Layout, swatches de cores/tokens e snippets adaptados à stack (`CSS`, `TSX` ou `Tailwind`).
 - **Multi-Design System em 3 Camadas (`src-tauri/src/design_systems/`)**
   - Separa **1. Design System (Marca/Visual)**, **2. Arquitetura/Spec** (`proprietary-ds`, `material-design`, `shadcn-registry`, `npm-package`, `local-custom`) e **3. Primitivos Headless** (`proprietary`, `material-ui`, `radix-ui`, `base-ui`, `react-aria`, `native`).
@@ -88,3 +135,17 @@ pnpm test:agent
 # Build desktop nativo
 pnpm tauri:build
 ```
+
+### Testar com arquivos e componentes reais
+
+Os testes opcionais em [integrations.rs](src-tauri/tests/integrations.rs) abrem e salvam uma cópia temporária de um arquivo `.fig`, leem o HTML de uma seleção copiada do Figma e verificam se um componente React do repositório tem uma story acessível. Use um Storybook em execução com pelo menos uma story de um componente `.tsx`. Ajuste os caminhos para os seus arquivos antes de executar.
+
+```bash
+export CAMADIGO_FIG="/caminho/para/design.fig"
+export CAMADIGO_CLIPBOARD="/caminho/para/selecao.clipboard.html"
+export CAMADIGO_REPO="/caminho/para/projeto-react"
+export CAMADIGO_STORYBOOK="http://localhost:6006"
+cargo test --manifest-path src-tauri/Cargo.toml --test integrations -- --ignored
+```
+
+Para executar apenas uma verificação, insira `external_fig_round_trip`, `external_clipboard` ou `published_story_matches_local_component` antes de `-- --ignored`. Esses testes dispensam credenciais do Devin.

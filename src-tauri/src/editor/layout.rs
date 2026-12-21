@@ -30,6 +30,9 @@ pub fn recompute_node_layout(node: &mut FigNode) {
     // For an Auto Layout root, build a complete Taffy tree for the entire subtree so
     // nested Auto Layout containers hug/fill cooperatively in a single layout pass.
     let mut tree: TaffyTree<()> = TaffyTree::new();
+    // Design coordinates are fractional. Pixel snapping here moves evenly
+    // spaced siblings whenever an unrelated edit triggers another layout.
+    tree.disable_rounding();
     let mut node_map: Vec<(NodeId, Vec<usize>)> = Vec::new();
     let root_tid = build_taffy_subtree(&mut tree, node, None, &mut vec![], &mut node_map);
 

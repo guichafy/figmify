@@ -1,18 +1,63 @@
 @import "tailwindcss";
 
+/* Studio chrome only. Figma paints and the exported design tokens belong to the document. */
+@theme static {
+  --color-workspace: #f6f7f9;
+  --color-panel: #ffffff;
+  --color-surface: #f2f4f7;
+  --color-hover: #e9edf3;
+  --color-line: #e0e4eb;
+  --color-edge: #c8cfdb;
+  --color-ink: #191e29;
+  --color-body: #364154;
+  --color-muted: #5d687a;
+  --color-accent: #2055d6;
+  --color-action: #245be0;
+  --color-action-hover: #184ac4;
+  --color-selected: #eaf1ff;
+  --color-component: #7541bf;
+  --color-success: #087454;
+  --color-warning: #915000;
+  --color-danger: #bb2b45;
+  --color-canvas: #f2f4f8;
+  --color-dot: #cdd3de;
+  --shadow-popover: 0 12px 32px #15223c1a, 0 2px 6px #15223c0a;
+  --shadow-control: 0 1px 3px #12213c16, 0 0 0 1px #15223c09;
+}
+
 :root {
+  color-scheme: light;
+  accent-color: var(--color-action);
+  --scrollbar-thumb: #848e9f;
+  --scrollbar-track: transparent;
+  --backdrop: rgb(17 26 46 / 30%);
+}
+
+:root[data-theme="dark"] {
   color-scheme: dark;
-  --ff-bg: #0b0d14;
-  --ff-panel: #11141f;
-  --ff-surface: #171b29;
-  --ff-border: #252b3d;
-  --ff-accent: #6366f1;
-  --ff-accent-soft: rgba(99, 102, 241, 0.16);
-  --ff-text: #f1f5f9;
-  --ff-muted: #94a3b8;
-  --scrollbar-thumb: #475569;
-  --scrollbar-track: #0f131f;
-  accent-color: var(--ff-accent);
+  --color-workspace: #17181b;
+  --color-panel: #202125;
+  --color-surface: #292b30;
+  --color-hover: #34373e;
+  --color-line: #373a40;
+  --color-edge: #50555f;
+  --color-ink: #f4f5f7;
+  --color-body: #d6dae1;
+  --color-muted: #a6aebb;
+  --color-accent: #98baff;
+  --color-action: #3464db;
+  --color-action-hover: #2b56c3;
+  --color-selected: #283959;
+  --color-component: #c5a6ff;
+  --color-success: #6dddb5;
+  --color-warning: #ffc37b;
+  --color-danger: #ff95a5;
+  --color-canvas: #191a1e;
+  --color-dot: #363a41;
+  --shadow-popover: 0 14px 38px #0005, 0 2px 6px #0002;
+  --shadow-control: 0 1px 3px #0004, 0 0 0 1px #ffffff0a;
+  --scrollbar-thumb: #778090;
+  --backdrop: rgb(0 0 0 / 54%);
 }
 
 html,
@@ -20,10 +65,25 @@ body,
 #root {
   height: 100%;
   margin: 0;
-  background-color: var(--ff-bg);
-  color: var(--ff-text);
-  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background-color: var(--color-workspace);
+  color: var(--color-ink);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+@layer base {
+  button:enabled, select:enabled, summary {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  input::placeholder, textarea::placeholder {
+    color: var(--color-muted);
+  }
 }
 
 /* Modern scrollbar styling with accessible >= 3:1 contrast and legacy WebKit fallback */
@@ -50,8 +110,8 @@ body,
 }
 
 /* Accessible high-contrast focus indicators */
-:where(button, a, input, select, textarea, [tabindex="0"]):focus-visible {
-  outline: 2px solid #818cf8;
+:where(button, a, input, select, textarea, summary, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--color-accent);
   outline-offset: 2px;
 }
 
@@ -59,14 +119,14 @@ body,
 dialog.ff-dialog {
   margin: auto;
   padding: 0;
-  border: 1px solid var(--ff-border);
+  border: 1px solid var(--color-line);
   border-radius: 16px;
-  background: var(--ff-panel);
-  color: var(--ff-text);
+  background: var(--color-panel);
+  color: var(--color-ink);
   max-width: min(680px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   width: 100%;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  box-shadow: var(--shadow-popover);
 }
 
 dialog.ff-dialog[open] {
@@ -79,8 +139,8 @@ dialog.ff-dialog:modal {
 }
 
 dialog.ff-dialog::backdrop {
-  background: rgba(5, 7, 13, 0.72);
-  backdrop-filter: blur(4px);
+  background: var(--backdrop);
+  backdrop-filter: blur(3px);
   overflow: hidden;
   overscroll-behavior: contain;
 }
@@ -100,8 +160,8 @@ dialog.ff-dialog::backdrop {
 
 /* Subtle dot grid for Figma canvas viewport */
 .ff-canvas-grid {
-  background-color: #111319;
-  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-color: var(--color-canvas);
+  background-image: radial-gradient(var(--color-dot) 0.8px, transparent 1px);
   background-size: 20px 20px;
 }
 

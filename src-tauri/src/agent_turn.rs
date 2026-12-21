@@ -97,15 +97,18 @@ pub fn prompt(
     let mut out = format!("Pedido do usuário\n{request}\n\n{ds_header}\n");
     if mode == Mode::Design {
         out.insert_str(0, crate::acp::DESIGN_PREFIX);
-        out.push_str("Trabalhe exclusivamente no Canvas local do FigForge via MCP. Não escreva código ou arquivos, nem use terminal. Consulte list_frames, get_active_design_system e get_design_tokens. Use a seleção como referência. Para nova tela, preserve o original e use compose_frame com docId e parentId da página de telas, nome, dimensões em px e elements de componentes do DS e camadas editáveis. Se faltar uma página de telas, use create_document. Para ajustes solicitados na seleção, use as ferramentas de edição e preserve as demais camadas. Confira o resultado com get_implementation_context e informe o nome e ID do frame, alterações e pendências.\n");
+        out.push_str("Trabalhe exclusivamente no Canvas local do Camadigo via MCP. Não escreva código ou arquivos, nem use terminal. Consulte list_frames, get_active_design_system e get_design_tokens. Use a seleção como referência. Para nova tela, preserve o original e use compose_frame com docId e parentId da página de telas, nome, dimensões em px e elements de componentes do DS e camadas editáveis. Se faltar uma página de telas, use create_document. Para ajustes solicitados na seleção, use as ferramentas de edição e preserve as demais camadas. Confira o resultado com get_implementation_context e informe o nome e ID do frame, alterações e pendências.\n");
     } else {
         out.push_str("Modo Design para código. Trabalhe no repositório selecionado. Use o MCP apenas para leitura.\n");
+        // Applies to detached prompts too. A preset or a story is not evidence
+        // that the project can resolve the corresponding package or alias.
+        out.push_str("Confirme os imports no projeto antes de usá-los. O catálogo, o Code Connect e as diretrizes do perfil podem conter exemplos de pacotes ausentes. Se não puder verificar uma dependência ou se ela não existir, use componentes locais confirmados ou HTML semântico com CSS e valores de fallback para os tokens. Preserve a aparência e informe qualquer adaptação.\n");
     }
     let Some((doc_id, ir)) = target else {
         return out;
     };
     let ids = json!({"docId": doc_id, "nodeId": ir.frame_id});
-    out.push_str(&format!("\nFigForge target: {ids}\n"));
+    out.push_str(&format!("\nCamadigo target: {ids}\n"));
     if mcp {
         out.push_str("Consulte get_implementation_context com estes IDs e percorra nextOffset como offset até null. Priorize as medidas exatas sobre as classes aproximadas da IR. Use render_frame_svg como referência auxiliar e get_image_asset para imagens incorporadas.\n");
     }
@@ -152,9 +155,11 @@ mod tests {
         assert_eq!(ir.frame_id, child.id);
         assert!(selection(&ws, &doc.id, "missing").is_err());
         let design = prompt(Mode::Design, "pedido", "DS", None, true, "", None);
-        assert!(design.starts_with("FigForge mode: design\nPedido do usuário\npedido"));
+        assert!(design.starts_with("Camadigo mode: design\nPedido do usuário\npedido"));
         assert!(design.contains("compose_frame"));
         assert!(!design.contains("preview-"));
+        let detached = prompt(Mode::Code, "pedido", "DS", None, true, "", None);
+        assert!(detached.contains("Confirme os imports no projeto"));
         let input = prompt(
             Mode::Code,
             "pedido",
@@ -184,10 +189,11 @@ mod tests {
             None
         )
         .contains("get_implementation_context"));
-        assert_eq!(
-            prompt(Mode::Code, "pedido", "DS", None, true, "", None),
-            "Pedido do usuário\npedido\n\nDS\nModo Design para código. Trabalhe no repositório selecionado. Use o MCP apenas para leitura.\n"
-        );
+        assert!(detached.starts_with("Pedido do usuário\npedido\n\nDS\nModo Design para código."));
+        assert!(detached.contains("Use o MCP apenas para leitura."));
+        assert!(!detached.contains("Camadigo target:"));
+        assert!(!detached.contains("get_implementation_context"));
+        assert!(!detached.contains(&doc.id));
     }
 
     #[test]

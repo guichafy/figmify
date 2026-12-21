@@ -2,7 +2,7 @@
 //! - Pure-Rust SHA-1 (FIPS 180-4) for Figma `images/<40-hex-sha1>` asset hashing
 //! - Pure-Rust RGBA PNG encoder (IHDR + zlib IDAT + IEND + CRC32) for embedded images & `thumbnail.png`
 //! - Real-Figma `meta.json` generator (`client_meta`, `background_color`, `thumbnail_size`, `render_coordinates`)
-//! - `NodeChange` normalizer ensuring every synthetic / FigForge-authored `.fig` satisfies
+//! - `NodeChange` normalizer ensuring every synthetic / Camadigo-authored `.fig` satisfies
 //!   real Figma Desktop & Web import validation (`MessageType::NODE_CHANGES`, `NodePhase::CREATED`,
 //!   3-field `FontName`, 2-field `Number`, `Struct ColorStop`, `Enum` types, `Internal Only Canvas`,
 //!   and safe standalone serialization of cross-file `INSTANCE`s).
@@ -151,6 +151,9 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> AppResult<Vec<u8
     ihdr.push(0); // filter
     ihdr.push(0); // interlace
     write_png_chunk(&mut png, b"IHDR", &ihdr);
+    // Generated graphics use sRGB. Imported files retain their original bytes
+    // and profiles, as Figma identifies each asset by its exact file contents.
+    write_png_chunk(&mut png, b"sRGB", &[0]);
     write_png_chunk(&mut png, b"IDAT", &idat);
     write_png_chunk(&mut png, b"IEND", &[]);
     Ok(png)
@@ -306,13 +309,32 @@ fn ensure_font_name(obj: &mut Map<String, Value>) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("Inter")
                 .to_string();
-            let style = fn_obj
+            let mut style = fn_obj
                 .get("style")
                 .and_then(|v| v.as_str())
                 .unwrap_or("Regular")
                 .to_string();
-            fn_obj.entry("family").or_insert(Value::String(family.clone()));
-            fn_obj.entry("style").or_insert(Value::String(style.clone()));
+            // Inter's Figma style is "Semi Bold", while its PostScript name
+            // is "Inter-SemiBold". An unspaced style triggers Missing fonts.
+            if family == "Inter" {
+                for (alias, canonical) in [
+                    ("SemiBold", "Semi Bold"),
+                    ("ExtraBold", "Extra Bold"),
+                    ("ExtraLight", "Extra Light"),
+                ] {
+                    if style == alias || style == format!("{alias} Italic") {
+                        style = style.replacen(alias, canonical, 1);
+                        fn_obj.insert("style".into(), Value::String(style.clone()));
+                        break;
+                    }
+                }
+            }
+            fn_obj
+                .entry("family")
+                .or_insert(Value::String(family.clone()));
+            fn_obj
+                .entry("style")
+                .or_insert(Value::String(style.clone()));
             if !fn_obj.contains_key("postscript") {
                 fn_obj.insert(
                     "postscript".into(),
@@ -350,7 +372,23 @@ pub(crate) fn symbol_text_overrides(symbol_data: &Value) -> BTreeMap<String, Str
     text
 }
 
-/// Append or update a FigForge entry inside real Figma's official `NodeChange.pluginData` array.
+pub(crate) fn get_figforge_plugin_data<'a>(nc: &'a Value, key: &str) -> Option<&'a str> {
+    nc.get("pluginData")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| {
+            arr.iter().find_map(|item| {
+                if item.get("pluginID").and_then(|v| v.as_str()) == Some("figforge")
+                    && item.get("key").and_then(|v| v.as_str()) == Some(key)
+                {
+                    item.get("value").and_then(|v| v.as_str())
+                } else {
+                    None
+                }
+            })
+        })
+}
+
+/// Append or update a Camadigo entry inside real Figma's official `NodeChange.pluginData` array.
 pub fn set_figforge_plugin_data(obj: &mut Map<String, Value>, key: &str, value: &str) {
     let entries = obj
         .entry("pluginData")
@@ -401,14 +439,21 @@ fn normalize_paints(val: &mut Value) -> Option<String> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("SOLID")
                 .to_string();
+            // Desktop resets the alpha of solid RGB colors on paste. Express
+            // their combined alpha in the paint, leaving gradient stops alone.
+            if ptype == "SOLID" {
+                if let Some(alpha) = obj.get("color").and_then(|c| c["a"].as_f64()) {
+                    let opacity = obj["opacity"].as_f64().unwrap_or(1.0);
+                    obj["opacity"] = json!((alpha * opacity).clamp(0.0, 1.0));
+                    obj["color"]["a"] = json!(1.0);
+                }
+            }
             if ptype.starts_with("GRADIENT_") && !obj.contains_key("transform") {
                 obj.insert("transform".into(), identity_matrix());
             }
             if ptype == "IMAGE" {
                 obj.entry("transform").or_insert_with(identity_matrix);
                 obj.entry("scale").or_insert(json!(1.0));
-                obj.entry("originalImageWidth").or_insert(json!(80));
-                obj.entry("originalImageHeight").or_insert(json!(80));
             }
         }
     }
@@ -522,9 +567,42 @@ pub fn sort_node_changes_by_guid(nodes: &mut [Value]) {
     });
 }
 
-/// Normalize a stream of synthetic / FigForge `NodeChange`s so the resulting `canvas.fig`
+// Detached inputs no longer inherit their component's text. Emit the same
+// placeholder as the canvas preview, including for older Camadigo documents.
+fn input_placeholder(node: &Value, local_symbols: &HashSet<String>) -> Option<Value> {
+    let text = if node["type"] == "INSTANCE" {
+        let data = &node["symbolData"];
+        if guid_key(&data["symbolID"]).is_some_and(|id| local_symbols.contains(&id)) {
+            return None;
+        }
+        symbol_text_overrides(data).remove("placeholder")?
+    } else if node["type"] == "FRAME" && get_figforge_plugin_data(node, "role") == Some("INSTANCE") {
+        let raw = get_figforge_plugin_data(node, "textOverrides")?;
+        serde_json::from_str::<Value>(raw).ok()?["placeholder"].as_str()?.to_owned()
+    } else {
+        return None;
+    };
+    let width = node["size"]["x"].as_f64()?;
+    let height = node["size"]["y"].as_f64()?;
+    if text.is_empty() || width <= 28. || height <= 0. {
+        return None;
+    }
+    Some(json!({
+        "type": "TEXT", "name": "placeholder", "visible": true, "opacity": 1.,
+        "parentIndex": { "guid": node["guid"], "position": "!" },
+        "size": { "x": width - 28., "y": 20. },
+        "transform": { "m00": 1., "m01": 0., "m02": 14., "m10": 0., "m11": 1., "m12": (height - 20.) / 2. },
+        "fillPaints": [{ "type": "SOLID", "visible": true, "opacity": 1.,
+            "color": { "r": 148./255., "g": 163./255., "b": 184./255., "a": 1. } }],
+        "fontName": { "family": "Inter", "style": "Regular" },
+        "fontSize": 12., "lineHeight": { "value": 20. },
+        "textData": { "characters": text }
+    }))
+}
+
+/// Normalize a stream of synthetic / Camadigo `NodeChange`s so the resulting `canvas.fig`
 /// strictly adheres to real Figma v101 Desktop & Web import invariants while preserving full
-/// FigForge semantic metadata inside official Figma `NodeChange.pluginData`.
+/// Camadigo semantic metadata inside official Figma `NodeChange.pluginData`.
 pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
     let mut local_symbols: HashSet<String> = HashSet::new();
     let mut parents_with_children: HashSet<String> = HashSet::new();
@@ -565,7 +643,23 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
     let mut mode_guid_map: HashMap<String, Value> = HashMap::new();
     let mut out: Vec<Value> = Vec::with_capacity(nodes.len() + 1);
 
-    for raw in nodes {
+    let mut labels = Vec::new();
+    let mut next_local = 1;
+    for node in nodes {
+        let Some(id) = guid_key(&node["guid"]) else { continue };
+        if parents_with_children.contains(&id) {
+            continue;
+        }
+        if let Some(mut label) = input_placeholder(node, &local_symbols) {
+            while !used_guids.insert(format!("1:{next_local}")) {
+                next_local += 1;
+            }
+            label["guid"] = json!({ "sessionID": 1, "localID": next_local });
+            labels.push(label);
+        }
+    }
+
+    for raw in nodes.iter().chain(&labels) {
         let mut nc = raw.clone();
         let Some(obj) = nc.as_object_mut() else {
             out.push(nc);
@@ -675,7 +769,7 @@ pub fn normalize_node_changes_for_real_figma(nodes: &[Value]) -> Vec<Value> {
             infer_var_data_types(vd);
         }
 
-        // Migrate any legacy non-schema FigForge fields into official Figma `pluginData`
+        // Migrate any legacy non-schema Camadigo fields into official Figma `pluginData`
         if let Some(r) = obj
             .remove("figforgeRole")
             .and_then(|v| v.as_str().map(|s| s.to_string()))
@@ -896,6 +990,7 @@ mod tests {
 
         let (png, hex, b64) = generate_laranja_avatar_png();
         assert_eq!(&png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        assert!(png.windows(5).any(|part| part == b"sRGB\0"));
         assert_eq!(hex.len(), 40);
         let decoded = base64::engine::general_purpose::STANDARD.decode(&b64).unwrap();
         assert_eq!(decoded.len(), 20);

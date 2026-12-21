@@ -32,6 +32,9 @@ export function SettingsDialog({
   const [attachMcp, setAttachMcp] = useState(config.attachMcpServer);
   const [apiKey, setApiKey] = useState(config.env["WINDSURF_API_KEY"] ?? "");
 
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
   const args = argsText.trim().split(/\s+/).filter(Boolean);
   const launch = launchOptions({ ...config, binary: binary.trim() || "devin", args, useMockAgent: useMock });
   const modelArg = args.some((arg) => arg === "--model" || arg.startsWith("--model="));
@@ -55,6 +58,7 @@ export function SettingsDialog({
     if (!dialog) return;
 
     if (open && !dialog.open) {
+      setError(null);
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
@@ -106,22 +110,31 @@ export function SettingsDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError(null);
     const env: Record<string, string> = { ...config.env };
     if (apiKey.trim()) {
       env["WINDSURF_API_KEY"] = apiKey.trim();
     } else {
       delete env["WINDSURF_API_KEY"];
     }
-    await onSave({
-      binary: binary.trim() || "devin",
-      args,
-      model: modelArg ? null : model.trim() || null,
-      agentType: typeArg ? null : agentType.trim() || null,
-      useMockAgent: useMock,
-      attachMcpServer: attachMcp,
-      env,
-    });
-    dialogRef.current?.close();
+    try {
+      await onSave({
+        binary: binary.trim() || "devin",
+        args,
+        model: modelArg ? null : model.trim() || null,
+        agentType: typeArg ? null : agentType.trim() || null,
+        useMockAgent: useMock,
+        attachMcpServer: attachMcp,
+        env,
+      });
+      dialogRef.current?.close();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -131,15 +144,15 @@ export function SettingsDialog({
       className="ff-dialog"
       {...({ closedby: "any" } as Record<string, string>)}
     >
-      <div className="flex items-center justify-between border-b border-[var(--ff-border)] px-5 py-4">
-        <h1 id={titleId} className="text-sm font-semibold text-slate-100">
+      <div className="flex items-center justify-between border-b border-line px-5 py-4">
+        <h1 id={titleId} className="text-sm font-semibold text-ink">
           Agente e contexto do projeto
         </h1>
         <button
           type="button"
           aria-label="Fechar configurações"
           onClick={() => dialogRef.current?.close()}
-          className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white"
+          className="flex h-7 w-7 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-ink"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -147,30 +160,31 @@ export function SettingsDialog({
 
       <form onSubmit={handleSubmit} className="ff-scroll space-y-4 overflow-y-auto p-5 text-xs">
         {session.connected && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-indigo-500/10 px-3 py-2 text-indigo-200">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-selected px-3 py-2 text-accent">
             <strong>Sessão atual · {modelName(session) ?? "Modelo não informado"}</strong>
             <span>{session.isMock ? "Sem inferência" : contextWindow(session)?.label ?? "Contexto não informado"}</span>
           </div>
         )}
-        <div className="rounded-xl border border-[var(--ff-border)] bg-[#0b0d14] p-3">
+        <div className="rounded-xl border border-line bg-workspace p-3">
           <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-200">Status do Devin CLI</span>
+            <span className="font-semibold text-body">Status do Devin CLI</span>
             <span
-              className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
+              title={devinPath ?? undefined}
+              className={`max-w-[65%] truncate rounded-full px-2 py-0.5 font-mono text-[10px] ${
                 devinDetected
-                  ? "bg-emerald-500/15 text-emerald-300"
-                  : "bg-amber-500/15 text-amber-300"
+                  ? "bg-success/8 text-success"
+                  : "bg-warning/8 text-warning"
               }`}
             >
               {devinDetected ? `Detectado: ${devinPath}` : "Não encontrado no PATH"}
             </span>
           </div>
-          <p className="mt-1 text-[11px] text-slate-400">
-            O FigForge conecta via <strong>Agent Client Protocol (ACP v1 / JSON-RPC 2.0 sobre stdio)</strong> usando <code>devin acp</code> por padrão. Para outro agente ACP, ajuste o executável e os argumentos. Salvar encerra a sessão atual.
+          <p className="mt-1 text-[11px] text-muted">
+            O Camadigo usa <code>devin acp</code> por padrão. Para trocar de agente, ajuste o executável e os argumentos. Salvar encerra a sessão atual.
           </p>
         </div>
 
-        <label className="flex items-start gap-2.5 rounded-xl border border-[var(--ff-border)] bg-[#0b0d14] p-3">
+        <label className="flex items-start gap-2.5 rounded-xl border border-line bg-workspace p-3">
           <input
             type="checkbox"
             autoFocus
@@ -179,18 +193,18 @@ export function SettingsDialog({
             className="mt-0.5 h-4 w-4 rounded"
           />
           <div>
-            <div className="font-semibold text-slate-100">
-              Usar Simulador ACP Local (<code>--acp-mock-agent</code>)
+            <div className="font-semibold text-ink">
+              Usar simulador local
             </div>
-            <p className="mt-0.5 text-[11px] text-slate-400">
-              Executa um subprocesso ACP v1 real sobre stdio (com streaming, permissões e escrita de arquivos) para testar sem credenciais ou sem <code>devin-cli</code> instalado.
+            <p className="mt-0.5 text-[11px] text-muted">
+              Teste o fluxo sem credenciais do Devin. O simulador pode solicitar permissões e gravar arquivos.
             </p>
           </div>
         </label>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label htmlFor="cfg-binary" className="block font-medium text-slate-300">
+            <label htmlFor="cfg-binary" className="block font-medium text-body">
               Executável ACP
             </label>
             <input
@@ -199,13 +213,13 @@ export function SettingsDialog({
               onChange={(e) => setBinary(e.target.value)}
               disabled={useMock}
               placeholder="devin"
-              className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-2 font-mono text-xs text-slate-100 disabled:opacity-45"
+              className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-2 font-mono text-xs text-ink disabled:opacity-45"
             />
           </div>
 
           <div>
-            <label htmlFor="cfg-args" className="block font-medium text-slate-300">
-              Subcomando / Args
+            <label htmlFor="cfg-args" className="block font-medium text-body">
+              Argumentos
             </label>
             <input
               id="cfg-args"
@@ -213,12 +227,12 @@ export function SettingsDialog({
               onChange={(e) => setArgsText(e.target.value)}
               disabled={useMock}
               placeholder="acp"
-              className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-2 font-mono text-xs text-slate-100 disabled:opacity-45"
+              className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-2 font-mono text-xs text-ink disabled:opacity-45"
             />
           </div>
 
           <div>
-            <label htmlFor="cfg-model" className="block font-medium text-slate-300">
+            <label htmlFor="cfg-model" className="block font-medium text-body">
               Modelo solicitado <code>--model</code>
             </label>
             <input
@@ -228,7 +242,7 @@ export function SettingsDialog({
               onChange={(e) => setModel(e.target.value)}
               disabled={useMock || modelArg || launch.cloud}
               placeholder={modelArg ? "Definido nos argumentos" : "Padrão do agente"}
-              className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-2 font-mono text-xs text-slate-100 disabled:opacity-45"
+              className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-2 font-mono text-xs text-ink disabled:opacity-45"
             />
             <datalist id="cfg-models">
               {models?.map((choice) => (
@@ -238,7 +252,7 @@ export function SettingsDialog({
           </div>
 
           <div>
-            <label htmlFor="cfg-agent-type" className="block font-medium text-slate-300">
+            <label htmlFor="cfg-agent-type" className="block font-medium text-body">
               Tipo de agente <code>--agent-type</code>
             </label>
             <input
@@ -248,7 +262,7 @@ export function SettingsDialog({
               onChange={(e) => setAgentType(e.target.value)}
               disabled={useMock || typeArg || launch.cloud}
               placeholder={typeArg ? "Definido nos argumentos" : "Padrão do agente"}
-              className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-2 font-mono text-xs text-slate-100 disabled:opacity-45"
+              className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-2 font-mono text-xs text-ink disabled:opacity-45"
             />
             <datalist id="cfg-agent-types">
               {launch.devin && ["review", "summarizer", "codemap", "lister"].map((type) => <option key={type} value={type} />)}
@@ -257,10 +271,10 @@ export function SettingsDialog({
         </div>
 
         {launch.cloud && (
-          <p className="text-amber-200">O Devin Cloud ignora as opções locais de modelo e tipo de agente. Consulte os valores da sessão após conectar.</p>
+          <p className="text-warning">O Devin Cloud ignora as opções locais de modelo e tipo de agente. Consulte os valores da sessão após conectar.</p>
         )}
         <div>
-          <label htmlFor="cfg-apikey" className="block font-medium text-slate-300">
+          <label htmlFor="cfg-apikey" className="block font-medium text-body">
             <code>WINDSURF_API_KEY</code> (opcional — usa <code>devin auth login</code> se vazio)
           </label>
           <input
@@ -271,11 +285,11 @@ export function SettingsDialog({
             onChange={(e) => setApiKey(e.target.value)}
             disabled={useMock}
             placeholder="Deixe vazio para usar sessão autenticada do Devin CLI"
-            className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-2 font-mono text-xs text-slate-100 disabled:opacity-45"
+            className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-2 font-mono text-xs text-ink disabled:opacity-45"
           />
         </div>
 
-        <label className="flex items-start gap-2.5 rounded-xl border border-[var(--ff-border)] bg-[#0b0d14] p-3">
+        <label className="flex items-start gap-2.5 rounded-xl border border-line bg-workspace p-3">
           <input
             type="checkbox"
             checked={attachMcp}
@@ -283,28 +297,30 @@ export function SettingsDialog({
             className="mt-0.5 h-4 w-4 rounded"
           />
           <div>
-            <div className="font-semibold text-slate-100">
-              Anexar Servidor MCP Embutido (<code>session/new.mcpServers</code>)
+            <div className="font-semibold text-ink">
+              Conectar o servidor MCP do Camadigo
             </div>
-            <p className="mt-0.5 text-[11px] text-slate-400">
+            <p className="mt-0.5 text-[11px] text-muted">
               Em Design para código, o agente consulta camadas, imagens, tokens, Code Connect e skills. Criar no Figma permite editar o Canvas pela ponte local. O executável externo mantém suas próprias permissões no computador.
             </p>
           </div>
         </label>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--ff-border)] pt-4">
+        {error && <p role="alert" className="break-words text-danger">{error}</p>}
+        <div className="flex items-center justify-end gap-2 border-t border-line pt-4">
           <button
             type="button"
             onClick={() => dialogRef.current?.close()}
-            className="min-h-8 rounded-lg border border-[var(--ff-border)] px-3.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            className="min-h-8 rounded-lg border border-line px-3.5 py-1.5 text-xs text-body hover:bg-surface"
           >
             Cancelar
           </button>
           <button
             type="submit"
-            className="min-h-8 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+            disabled={saving}
+            className="min-h-8 rounded-lg bg-action px-4 py-1.5 text-xs font-semibold text-white hover:bg-action-hover"
           >
-            Salvar Configuração
+            {saving ? "Salvando…" : "Salvar configuração"}
           </button>
         </div>
       </form>

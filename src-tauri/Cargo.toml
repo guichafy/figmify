@@ -1,8 +1,8 @@
 [package]
-name = "figforge"
+name = "camadigo"
 version = "0.1.0"
-description = "FigForge Studio — Offline Figma (.fig / Kiwi) to Design System code converter via ACP & Devin CLI"
-authors = ["FigForge"]
+description = "Camadigo — Offline Figma (.fig / Kiwi) to Design System code converter via ACP & Devin CLI"
+authors = ["Camadigo"]
 edition = "2021"
 
 [lib]
@@ -34,3 +34,7 @@ taffy = "0.7"
 dirs = "7"
 sha2 = "0.11"
 tempfile = "3"
+rustybuzz = "0.20.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }

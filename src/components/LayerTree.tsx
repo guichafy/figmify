@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  ClipboardCopy,
   Component,
   Eye,
   EyeOff,
@@ -20,6 +21,7 @@ import {
   Unlock,
 } from "lucide-react";
 import { isComponentLike } from "../lib/figmaGeometry";
+import { pageClipboardSelection } from "../lib/figmaClipboard";
 import type {
   CodeConnectRegistry,
   DesignSystemProfile,
@@ -43,6 +45,7 @@ interface LayerTreeProps {
   onSelectNode: (docId: string, nodeId: string, rootFrameId?: string) => void;
   onHoverNode: (nodeId: string | null) => void;
   onRemoveDocument: (docId: string) => void;
+  onCopyPage: (selection: { docId: string; nodeIds: string[] }) => void;
   onCreateNewDocument: (preset: "desktop" | "mobile") => void;
   onLoadShowcase?: (preset: "laranjapay" | "acme") => void;
   onDispatchOps: (
@@ -74,15 +77,15 @@ function nodeMatchesQuery(node: FigNode, query: string): boolean {
 
 function NodeIcon({ node }: { node: FigNode }) {
   if (isComponentLike(node)) {
-    return <Component className="h-3.5 w-3.5 shrink-0 text-[#c084fc]" aria-hidden="true" />;
+    return <Component className="h-3.5 w-3.5 shrink-0 text-component" aria-hidden="true" />;
   }
   switch (node.nodeType) {
     case "TEXT":
-      return <Type className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />;
+      return <Type className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />;
     case "CANVAS":
-      return <Layers className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />;
+      return <Layers className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />;
     default:
-      return <Frame className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden="true" />;
+      return <Frame className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />;
   }
 }
 
@@ -99,6 +102,7 @@ export function LayerTree({
   onSelectNode,
   onHoverNode,
   onRemoveDocument,
+  onCopyPage,
   onCreateNewDocument,
   onLoadShowcase,
   onDispatchOps,
@@ -182,10 +186,10 @@ export function LayerTree({
   return (
     <aside
       aria-label="Arquivos Figma, camadas e biblioteca de Assets do Design System"
-      className="flex w-68 shrink-0 flex-col border-r border-[var(--ff-border)] bg-[#161925]"
+      className="flex w-68 shrink-0 flex-col border-r border-line bg-panel"
     >
       {/* Top Figma-style Segmented Layers / Assets Switcher */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-[var(--ff-border)] px-2">
+      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-2">
         <div role="tablist" aria-label="Painel esquerdo" className="flex items-center gap-1">
           <button
             type="button"
@@ -194,8 +198,8 @@ export function LayerTree({
             onClick={() => setSidebarTab("layers")}
             className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
               sidebarTab === "layers"
-                ? "bg-[#242a3d] text-white"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-selected text-accent"
+                : "text-muted hover:text-body"
             }`}
           >
             Layers ({documents.length})
@@ -207,11 +211,11 @@ export function LayerTree({
             onClick={() => setSidebarTab("assets")}
             className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
               sidebarTab === "assets"
-                ? "bg-[#242a3d] text-white"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-selected text-accent"
+                : "text-muted hover:text-body"
             }`}
           >
-            <Sparkles className="h-3 w-3 text-indigo-400" aria-hidden="true" />
+            <Sparkles className="h-3 w-3 text-accent" aria-hidden="true" />
             <span>Assets</span>
           </button>
         </div>
@@ -223,11 +227,11 @@ export function LayerTree({
             title="Criar arquivo .fig ou trocar projeto Showcase"
             aria-label="Novo arquivo .fig ou Showcase"
             aria-expanded={newMenuOpen}
-            className="flex items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-1.5 py-0.5 text-[10px] font-medium text-slate-300 hover:border-indigo-500/60 hover:text-white"
+            className="flex items-center gap-1 rounded-md border border-line bg-workspace px-1.5 py-0.5 text-[10px] font-medium text-body hover:border-accent/60 hover:text-ink"
           >
-            <FilePlus2 className="h-3 w-3 text-indigo-400" aria-hidden="true" />
+            <FilePlus2 className="h-3 w-3 text-accent" aria-hidden="true" />
             <span>Novo</span>
-            <ChevronDown className="h-2.5 w-2.5 text-slate-500" aria-hidden="true" />
+            <ChevronDown className="h-2.5 w-2.5 text-muted" aria-hidden="true" />
           </button>
 
           {newMenuOpen && (
@@ -236,8 +240,8 @@ export function LayerTree({
                 className="fixed inset-0 z-30"
                 onClick={() => setNewMenuOpen(false)}
               />
-              <div className="absolute top-full right-0 z-40 mt-1.5 w-56 rounded-xl border border-[var(--ff-border)] bg-[#141826] p-1.5 shadow-2xl">
-                <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-slate-500 uppercase">
+              <div className="absolute top-full right-0 z-40 mt-1.5 w-56 rounded-xl border border-line bg-panel p-1.5 shadow-popover">
+                <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-muted uppercase">
                   Criar .fig em branco
                 </div>
                 <button
@@ -246,10 +250,10 @@ export function LayerTree({
                     setNewMenuOpen(false);
                     onCreateNewDocument("desktop");
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-slate-200 hover:bg-white/5"
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-body hover:bg-hover"
                 >
                   <span>Tela Desktop</span>
-                  <span className="font-mono text-[9px] text-slate-500">1440×900</span>
+                  <span className="font-mono text-[9px] text-muted">1440×900</span>
                 </button>
                 <button
                   type="button"
@@ -257,15 +261,15 @@ export function LayerTree({
                     setNewMenuOpen(false);
                     onCreateNewDocument("mobile");
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-slate-200 hover:bg-white/5"
+                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-body hover:bg-hover"
                 >
                   <span>Tela Mobile</span>
-                  <span className="font-mono text-[9px] text-slate-500">390×844</span>
+                  <span className="font-mono text-[9px] text-muted">390×844</span>
                 </button>
                 {onLoadShowcase && (
                   <>
-                    <div className="my-1 border-t border-[var(--ff-border)]" />
-                    <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-slate-500 uppercase">
+                    <div className="my-1 border-t border-line" />
+                    <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-muted uppercase">
                       Projetos Showcase (.fig)
                     </div>
                     <button
@@ -274,17 +278,17 @@ export function LayerTree({
                         setNewMenuOpen(false);
                         onLoadShowcase("laranjapay");
                       }}
-                      className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-[#EC7000]/15"
+                      className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-orange-300">
+                        <span className="text-[11px] font-semibold text-warning">
                           LaranjaPay SuperApp
                         </span>
-                        <span className="rounded bg-orange-500/20 px-1 py-0.5 font-mono text-[9px] text-orange-300">
+                        <span className="rounded bg-warning/15 px-1 py-0.5 font-mono text-[9px] text-warning">
                           Completo
                         </span>
                       </div>
-                      <span className="text-[9px] text-slate-400">
+                      <span className="text-[9px] text-muted">
                         4 telas · Variantes · Modos · Vetores · Blend
                       </span>
                     </button>
@@ -294,15 +298,15 @@ export function LayerTree({
                         setNewMenuOpen(false);
                         onLoadShowcase("acme");
                       }}
-                      className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-white/5"
+                      className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-medium text-slate-200">
+                        <span className="text-[11px] font-medium text-body">
                           Acme Checkout Demo
                         </span>
-                        <span className="font-mono text-[9px] text-slate-500">Simples</span>
+                        <span className="font-mono text-[9px] text-muted">Simples</span>
                       </div>
-                      <span className="text-[9px] text-slate-400">
+                      <span className="text-[9px] text-muted">
                         1 tela · AcmeDesignSystem.fig
                       </span>
                     </button>
@@ -315,10 +319,10 @@ export function LayerTree({
       </div>
 
       {/* Filter Input */}
-      <div className="border-b border-[var(--ff-border)] px-2.5 py-2">
+      <div className="border-b border-line px-2.5 py-2">
         <div className="relative">
           <Search
-            className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
+            className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
             aria-hidden="true"
           />
           <label htmlFor="layer-filter-input" className="visually-hidden">
@@ -334,24 +338,24 @@ export function LayerTree({
                 ? "Filtrar camadas..."
                 : `Buscar em ${activeDesignSystem?.name ?? "DS"}...`
             }
-            className="w-full rounded-md border border-[var(--ff-border)] bg-[#0f121b] py-1 pr-2 pl-7 text-[11px] text-slate-200 placeholder:text-slate-500"
+            className="w-full rounded-md border border-line bg-workspace py-1 pr-2 pl-7 text-[11px] text-body placeholder:text-muted"
           />
         </div>
       </div>
 
       {sidebarTab === "assets" ? (
         <div className="ff-scroll flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
-          <div className="flex items-center justify-between rounded-lg border border-[var(--ff-border)] bg-[#10131e] px-2.5 py-2">
+          <div className="flex items-center justify-between rounded-lg border border-line bg-workspace px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-2">
               <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
+                className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-edge"
                 style={{ backgroundColor: activeDesignSystem?.brandColor ?? "#6366F1" }}
               />
               <div className="min-w-0">
-                <div className="truncate text-[11px] font-semibold text-slate-100">
+                <div className="truncate text-[11px] font-semibold text-ink">
                   {activeDesignSystem?.name ?? "Design System"}
                 </div>
-                <div className="truncate font-mono text-[9px] text-slate-400">
+                <div className="truncate font-mono text-[9px] text-muted">
                   Arraste para o Canvas ou clique em +
                 </div>
               </div>
@@ -380,16 +384,16 @@ export function LayerTree({
                     );
                     e.dataTransfer.effectAllowed = "copy";
                   }}
-                  className="group flex cursor-grab items-center justify-between gap-2 rounded-lg border border-[var(--ff-border)] bg-[#10131e] px-2 py-2 transition-colors hover:border-indigo-500/60 active:cursor-grabbing"
+                  className="group flex cursor-grab items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2 py-2 transition-colors hover:border-accent/60 active:cursor-grabbing"
                 >
                   <div className="flex min-w-0 items-center gap-1.5">
-                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-600 group-hover:text-slate-400" />
-                    <Component className="h-3.5 w-3.5 shrink-0 text-[#c084fc]" />
+                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-ink" />
+                    <Component className="h-3.5 w-3.5 shrink-0 text-component" />
                     <div className="min-w-0">
-                      <div className="truncate text-[11px] font-semibold text-slate-100">
+                      <div className="truncate text-[11px] font-semibold text-ink">
                         &lt;{asset.componentName} /&gt;
                       </div>
-                      <div className="truncate font-mono text-[9px] text-slate-500">
+                      <div className="truncate font-mono text-[9px] text-muted">
                         {asset.figmaName}
                       </div>
                     </div>
@@ -399,7 +403,7 @@ export function LayerTree({
                     onClick={() => handleQuickInsertAsset(asset)}
                     disabled={!selectedFrameId}
                     title={`Inserir ${asset.componentName} no frame atual`}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500 hover:text-white disabled:opacity-40"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-accent/40 bg-selected text-accent hover:bg-accent/15 disabled:opacity-40"
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
@@ -411,23 +415,24 @@ export function LayerTree({
       ) : (
         <div className="ff-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-2">
           {documents.map((doc) => {
+            const fileName = doc.filePath?.split(/[/\\]/).pop() || doc.name;
             const isDs = doc.role === "design_system";
             const isClip = doc.role === "clipboard";
             const isDirty = !!historyByDoc[doc.id]?.dirty;
             return (
               <div
                 key={doc.id}
-                className="rounded-xl border border-[var(--ff-border)] bg-[#10131e]"
+                className="border-b border-line pb-2 last:border-0"
               >
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--ff-border)]/70 px-2.5 py-1.5">
+                <div className="flex items-center justify-between gap-2 rounded-lg bg-surface px-2.5 py-1.5">
                   <div className="flex min-w-0 items-center gap-1.5">
                     {isDs ? (
-                      <Library className="h-3.5 w-3.5 shrink-0 text-[#c084fc]" aria-hidden="true" />
+                      <Library className="h-3.5 w-3.5 shrink-0 text-component" aria-hidden="true" />
                     ) : (
-                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[#38bdf8]" aria-hidden="true" />
+                      <FileCode2 className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                     )}
-                    <span className="truncate text-[11px] font-semibold text-slate-200">
-                      {doc.name}
+                    <span className="truncate text-[11px] font-semibold text-body" title={doc.filePath ?? doc.name}>
+                      {fileName}
                     </span>
                     {isDirty && (
                       <span
@@ -440,10 +445,10 @@ export function LayerTree({
                     <span
                       className={`rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
                         isDs
-                          ? "bg-[#9747FF]/20 text-[#d8b4fe]"
+                          ? "bg-component/8 text-component"
                           : isClip
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : "bg-[#0D99FF]/15 text-[#7dd3fc]"
+                            ? "bg-success/8 text-success"
+                            : "bg-selected text-accent"
                       }`}
                     >
                       {isDs ? "DS" : isClip ? "Clip" : "Tela"}
@@ -452,8 +457,8 @@ export function LayerTree({
                       <button
                         type="button"
                         onClick={() => onRemoveDocument(doc.id)}
-                        aria-label={`Remover documento ${doc.name}`}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-800 hover:text-rose-400"
+                        aria-label={`Remover documento ${fileName}`}
+                        className="rounded p-1 text-muted hover:bg-surface hover:text-danger"
                       >
                         <Trash2 className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -464,8 +469,22 @@ export function LayerTree({
                 <div className="p-1">
                   {doc.pages.map((page) => (
                     <div key={page.id} className="mb-1">
-                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                        {page.name}
+                      <div className="flex items-center justify-between gap-2 px-2 py-2 text-[11px] font-semibold text-muted">
+                        <span className="min-w-0 truncate" title={page.name}>{page.name}</span>
+                        {page.children.length > 1 && !query && (
+                          <button type="button"
+                            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-medium text-accent hover:bg-selected"
+                            aria-label={`Copiar página ${page.name} de ${fileName} para o Figma`}
+                            title="Copiar todos os itens da página para o Figma preservando as posições relativas"
+                            onClick={() => {
+                              const selection = pageClipboardSelection(doc, page.id);
+                              if (selection) onCopyPage(selection);
+                            }}
+                          >
+                            <ClipboardCopy className="size-3" aria-hidden="true" />
+                            Copiar {page.children.length}
+                          </button>
+                        )}
                       </div>
                       <ul className="space-y-0.5">
                         {page.children
@@ -628,16 +647,14 @@ function TreeRow({
           !node.visible ? "opacity-45" : ""
         } ${
           isDropTarget
-            ? "bg-indigo-500/25 ring-1 ring-indigo-400"
+            ? "bg-selected ring-1 ring-accent"
             : isSelected
               ? compLike
-                ? "bg-[#9747FF]/25 text-[#f3e8ff] ring-1 ring-[#9747FF]/60"
-                : "bg-[#0D99FF]/25 text-white ring-1 ring-[#0D99FF]/60"
+                ? "bg-component/15 text-component ring-1 ring-component/30"
+                : "bg-selected text-accent ring-1 ring-accent/40"
               : isHovered
-                ? "bg-[#0D99FF]/12 text-slate-100"
-                : compLike
-                  ? "text-[#d8b4fe]/90 hover:bg-slate-800/60"
-                  : "text-slate-300 hover:bg-slate-800/60"
+                ? "bg-selected text-ink"
+                : "text-body hover:bg-surface"
         }`}
         style={{ paddingLeft: `${depth * 11 + 4}px` }}
       >
@@ -646,7 +663,7 @@ function TreeRow({
             type="button"
             onClick={() => onToggle(node.id)}
             aria-label={isCollapsed ? `Expandir ${node.name}` : `Recolher ${node.name}`}
-            className="flex h-6 w-4 shrink-0 items-center justify-center rounded text-slate-500 hover:text-slate-200"
+            className="flex h-6 w-4 shrink-0 items-center justify-center rounded text-muted hover:text-body"
           >
             {isCollapsed ? (
               <ChevronRight className="h-3 w-3" aria-hidden="true" />
@@ -678,7 +695,7 @@ function TreeRow({
         {/* Quick Visibility & Lock toggles on hover or when active */}
         <div
           className={`flex shrink-0 items-center gap-0.5 ${
-            !node.visible || node.locked ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+            !node.visible || node.locked ? "opacity-100" : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
           }`}
         >
           <button
@@ -688,10 +705,10 @@ function TreeRow({
               onToggleLock(node.id, !node.locked);
             }}
             aria-label={node.locked ? "Desbloquear camada" : "Bloquear camada"}
-            className="rounded p-0.5 text-slate-500 hover:text-slate-200"
+            className="rounded p-0.5 text-muted hover:text-body"
           >
             {node.locked ? (
-              <Lock className="h-2.5 w-2.5 text-amber-400" />
+              <Lock className="h-2.5 w-2.5 text-warning" />
             ) : (
               <Unlock className="h-2.5 w-2.5" />
             )}
@@ -703,12 +720,12 @@ function TreeRow({
               onToggleVisible(node.id, !node.visible);
             }}
             aria-label={node.visible ? "Ocultar camada" : "Mostrar camada"}
-            className="rounded p-0.5 text-slate-500 hover:text-slate-200"
+            className="rounded p-0.5 text-muted hover:text-body"
           >
             {node.visible ? (
               <Eye className="h-2.5 w-2.5" />
             ) : (
-              <EyeOff className="h-2.5 w-2.5 text-slate-400" />
+              <EyeOff className="h-2.5 w-2.5 text-muted" />
             )}
           </button>
         </div>

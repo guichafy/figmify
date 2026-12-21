@@ -365,6 +365,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn editing_the_returned_mapping_reuses_the_assigned_id() {
+        let mut registry = CodeConnectRegistry::default();
+        let mut draft = CodeConnectRegistry::sample_acme_registry().entries.remove(0);
+        draft.id.clear();
+        let mut saved = registry.upsert_entry(draft);
+        assert!(!saved.id.is_empty());
+        saved.component_name = "NewButton".into();
+        registry.upsert_entry(saved.clone());
+        assert_eq!(registry.entries.len(), 1);
+        assert_eq!(registry.entries[0].id, saved.id);
+        assert_eq!(registry.entries[0].component_name, "NewButton");
+    }
+
+    #[test]
     fn test_code_connect_priority_matching() {
         let reg = CodeConnectRegistry::sample_acme_registry();
         let m1 = reg

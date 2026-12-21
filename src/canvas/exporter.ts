@@ -1,5 +1,6 @@
 import type { FigNode, RgbaColor } from "../types";
-import { drawShape2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
+import { drawImageFill2D, drawShape2D, drawText2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
+import { figmaBlendMode, linearGradientLine, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 
 function rgbaToCss(c: RgbaColor, opacity = 1): string {
   const r = Math.round(c.r * 255);
@@ -35,9 +36,7 @@ export function exportNodeToSvg(
     h: number
   ): string | null => {
     if (!p.gradientStops || p.gradientStops.length < 2) return null;
-    const key = `${p.paintType}:${p.gradientStops
-      .map((s) => `${s.position.toFixed(2)}:${rgbaToCss(s.color, p.opacity)}`)
-      .join("|")}`;
+    const key = JSON.stringify([p.paintType, p.gradientTransform, w, h, p.opacity, p.gradientStops]);
     const existing = defsMap.get(key);
     if (existing) return existing;
 
@@ -54,8 +53,9 @@ export function exportNodeToSvg(
     if (p.paintType === "GRADIENT_RADIAL" || p.paintType === "GRADIENT_DIAMOND") {
       defs.push(`<radialGradient id="${id}" cx="50%" cy="50%" r="50%">${stopsXml}</radialGradient>`);
     } else {
+      const [x1, y1, x2, y2] = linearGradientLine(w, h, p.gradientTransform);
       defs.push(
-        `<linearGradient id="${id}" x1="0" y1="0" x2="${w}" y2="${h}" gradientUnits="userSpaceOnUse">${stopsXml}</linearGradient>`
+        `<linearGradient id="${id}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" gradientUnits="userSpaceOnUse">${stopsXml}</linearGradient>`
       );
     }
     defsMap.set(key, id);
@@ -72,9 +72,11 @@ export function exportNodeToSvg(
     const transforms: string[] = [];
     if (x !== 0 || y !== 0) transforms.push(`translate(${x} ${y})`);
     if (node.rotation && Math.abs(node.rotation) > 0.01) {
-      transforms.push(`rotate(${node.rotation} ${w / 2} ${h / 2})`);
+      transforms.push(isRoot ? `rotate(${node.rotation} ${w / 2} ${h / 2})` : `rotate(${node.rotation})`);
     }
     const tfAttr = transforms.length ? ` transform="${transforms.join(" ")}"` : "";
+    const blend = figmaBlendMode(node.blendMode);
+    const blendAttr = blend ? ` style="mix-blend-mode:${blend}"` : "";
     const opAttr = node.opacity < 0.999 ? ` opacity="${node.opacity.toFixed(3)}"` : "";
 
     const gradPaint = node.fills.find(
@@ -93,6 +95,19 @@ export function exportNodeToSvg(
       if (gid) fillAttr = `url(#${gid})`;
     } else if (solidFill?.color) {
       fillAttr = rgbaToCss(solidFill.color, solidFill.opacity);
+    }
+
+    if (imgPaint?.imageHash && images?.[imgPaint.imageHash]) {
+      // A pattern follows the actual shape, including ellipse avatars and rounded corners.
+      const id = `ff-image-${defSeq++}`;
+      const fit = imgPaint.imageScaleMode === "FIT" ? "meet" : "slice";
+      const src = escapeXml(images[imgPaint.imageHash]);
+      defs.push(
+        `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${w}" height="${h}">` +
+        `<image href="${src}" width="${w}" height="${h}" opacity="${imgPaint.opacity}" preserveAspectRatio="xMidYMid ${fit}" />` +
+        `</pattern>`
+      );
+      fillAttr = `url(#${id})`;
     }
 
     const strokeAttr =
@@ -121,23 +136,26 @@ export function exportNodeToSvg(
       node.vectorPaths.length > 0
     ) {
       for (const vp of node.vectorPaths) {
+        const lineStyle = strokeAttr ? ` stroke-linecap="${strokeCap(vp)}" stroke-linejoin="${strokeJoin(vp)}"` : "";
         body += `<path d="${escapeXml(vp.data)}" fill-rule="${vp.windingRule}" fill="${
           vp.isStroke ? "none" : fillAttr
-        }"${strokeAttr} />`;
+        }"${strokeAttr}${lineStyle} />`;
       }
     } else if (node.nodeType === "TEXT" && node.text) {
       const ts = node.text;
       const anchor =
         ts.textAlign === "CENTER" ? "middle" : ts.textAlign === "RIGHT" ? "end" : "start";
       const tx = anchor === "middle" ? w / 2 : anchor === "end" ? w : 0;
-      const lh = ts.lineHeight ?? ts.fontSize * 1.35;
-      const lines = ts.characters.split("\n");
       const textFill = fillAttr !== "none" ? fillAttr : "#F1F5F9";
-      const tspans = lines
-        .map(
-          (ln, i) =>
-            `<tspan x="${tx}" dy="${i === 0 ? ts.fontSize : lh}">${escapeXml(ln)}</tspan>`
-        )
+      const tspans = textRunsByLine(ts)
+        .map((line, i) => {
+          const content = line.map(({ text, style }) => {
+            if (!style) return escapeXml(text);
+            const fill = style.color ? rgbaToCss(style.color) : textFill;
+            return `<tspan fill="${fill}" font-family="${escapeXml(style.fontFamily ?? ts.fontFamily)}" font-size="${style.fontSize ?? ts.fontSize}" font-weight="${style.fontWeight ?? ts.fontWeight}">${escapeXml(text)}</tspan>`;
+          }).join("");
+          return `<tspan x="${tx}" y="${textBaseline(ts, i)}">${content}</tspan>`;
+        })
         .join("");
       body += `<text fill="${textFill}" font-family="${escapeXml(
         ts.fontFamily
@@ -149,15 +167,12 @@ export function exportNodeToSvg(
     } else {
       const rx = Math.min(node.cornerRadius || 0, Math.min(w, h) / 2);
       body += `<rect width="${w}" height="${h}" rx="${rx}" fill="${fillAttr}"${strokeAttr} />`;
-      if (imgPaint?.imageHash && images?.[imgPaint.imageHash]) {
-        body += `<image href="${images[imgPaint.imageHash]}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid slice" />`;
-      }
       if (node.nodeType === "INSTANCE" && node.children.length === 0) {
         const vals = Object.values(node.instanceRef?.overrides ?? {}).filter(
           (v): v is string => typeof v === "string"
         );
-        const label = vals[0] ?? node.name;
-        body += `<text x="${w / 2}" y="${h / 2 + 4}" fill="#F8FAFC" font-family="Inter, sans-serif" font-size="12" font-weight="600" text-anchor="middle">${escapeXml(
+        const label = vals[0];
+        if (label) body += `<text x="${w / 2}" y="${h / 2 + 4}" fill="#F8FAFC" font-family="Inter, sans-serif" font-size="12" font-weight="600" text-anchor="middle">${escapeXml(
           label
         )}</text>`;
       }
@@ -180,7 +195,7 @@ export function exportNodeToSvg(
 
     return `<g data-id="${escapeXml(node.id)}" data-name="${escapeXml(
       node.name
-    )}"${tfAttr}${opAttr}>${body}${wrappedChildren}</g>`;
+    )}"${tfAttr}${opAttr}${blendAttr}>${body}${wrappedChildren}</g>`;
   };
 
   const w = Math.max(Math.round(root.width), 1);
@@ -260,55 +275,18 @@ export async function renderNodeToDataUrl(
     ctx.translate(x, y);
     ctx.globalAlpha *= node.opacity;
     if (node.rotation && Math.abs(node.rotation) > 0.01) {
-      ctx.translate(w / 2, h / 2);
+      if (isRoot) ctx.translate(w / 2, h / 2);
       ctx.rotate((node.rotation * Math.PI) / 180);
-      ctx.translate(-w / 2, -h / 2);
-    }
-
-    // Shadows
-    for (const ef of node.effects) {
-      if (ef.visible && ef.effectType === "DROP_SHADOW" && ef.color) {
-        ctx.save();
-        ctx.shadowColor = rgbaToCss(ef.color);
-        ctx.shadowBlur = ef.radius;
-        ctx.shadowOffsetX = ef.offsetX;
-        ctx.shadowOffsetY = ef.offsetY;
-        traceRoundedPath2D(ctx, w, h, node);
-        ctx.fillStyle = "rgba(0,0,0,0.01)";
-        ctx.fill();
-        ctx.restore();
-      }
+      if (isRoot) ctx.translate(-w / 2, -h / 2);
     }
 
     if (node.nodeType !== "TEXT") {
       drawShape2D(ctx, node, w, h);
     }
 
-    const imgPaint = node.fills.find((p) => p.visible && p.paintType === "IMAGE" && p.imageHash);
-    if (imgPaint?.imageHash) {
-      const im = imgMap.get(imgPaint.imageHash);
-      if (im) {
-        ctx.save();
-        traceRoundedPath2D(ctx, w, h, node);
-        ctx.clip();
-        ctx.drawImage(im, 0, 0, w, h);
-        ctx.restore();
-      }
-    }
+    drawImageFill2D(ctx, node, w, h, imgMap);
 
-    if (node.nodeType === "TEXT" && node.text) {
-      const solid = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
-      ctx.fillStyle = solid?.color ? rgbaToCss(solid.color, solid.opacity) : "#F1F5F9";
-      const ts = node.text;
-      ctx.font = `${ts.fontWeight} ${ts.fontSize}px ${ts.fontFamily}, -apple-system, sans-serif`;
-      ctx.textBaseline = "top";
-      const align =
-        ts.textAlign === "CENTER" ? "center" : ts.textAlign === "RIGHT" ? "right" : "left";
-      ctx.textAlign = align;
-      const tx = align === "center" ? w / 2 : align === "right" ? w : 0;
-      const lh = ts.lineHeight ?? ts.fontSize * 1.35;
-      ts.characters.split("\n").forEach((line, i) => ctx.fillText(line, tx, i * lh, w + 4));
-    }
+    if (node.nodeType === "TEXT") drawText2D(ctx, node, w);
 
     if (node.nodeType === "INSTANCE" && node.children.length === 0) {
       const vals = Object.values(node.instanceRef?.overrides ?? {}).filter(
@@ -318,7 +296,7 @@ export async function renderNodeToDataUrl(
       ctx.textAlign = "center";
       ctx.fillStyle = "#F8FAFC";
       ctx.font = "600 12px Inter, -apple-system, sans-serif";
-      ctx.fillText(vals[0] ?? node.name, w / 2, h / 2, w - 16);
+      if (vals[0]) ctx.fillText(vals[0], w / 2, h / 2, w - 16);
     }
 
     if (node.clipsContent && node.nodeType !== "TEXT") {

@@ -3,7 +3,7 @@
 //! - Mode A: Connect to an existing Storybook dev server or static build (`index.json` / `stories.json`).
 //! - Mode B: Scan any React + TypeScript repository directly (extracting exported components,
 //!   TypeScript props/union variants, JSDoc descriptions, and `.stories.tsx` files) to power
-//!   FigForge's built-in Component Workbench when no Storybook is configured.
+//!   Camadigo's built-in Component Workbench when no Storybook is configured.
 
 use crate::error::{AppError, AppResult};
 use regex::Regex;
@@ -21,8 +21,11 @@ pub struct StorybookStoryEntry {
     pub name: String,
     pub entry_type: String,
     pub import_path: Option<String>,
+    pub component_path: Option<String>,
     pub tags: Vec<String>,
     pub iframe_url: String,
+    #[serde(default)]
+    pub external_preview_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,15 +261,84 @@ export function TextField({ label, placeholder, error }: TextFieldProps) {
     }
 }
 
-/// Connect to a live Storybook server (e.g. `http://localhost:6006`) by fetching `index.json` or `stories.json`.
-pub async fn fetch_storybook_index(base_url: &str) -> AppResult<Vec<StorybookStoryEntry>> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return Err(AppError::Storybook(
-            "Storybook URL must start with http:// or https://".into(),
-        ));
+/// A copied Storybook link can point to the manager, a specific story or
+/// the preview iframe. Keep any deployment subdirectory in all three cases.
+pub fn storybook_base_url(input: &str) -> AppResult<String> {
+    let invalid = || AppError::Storybook("Informe uma URL HTTP ou HTTPS do Storybook.".into());
+    let mut url = reqwest::Url::parse(input.trim()).map_err(|_| invalid())?;
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() {
+        return Err(invalid());
     }
+    url.set_fragment(None);
+    url.set_query(None);
+    if matches!(
+        url.path().rsplit('/').next(),
+        Some("iframe.html" | "index.html" | "stories.json" | "index.json")
+    ) {
+        url.path_segments_mut().map_err(|_| invalid())?.pop();
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
 
+// A UI hint only. The WebView always enforces the original response headers.
+fn preview_needs_browser(
+    app: &reqwest::Url,
+    preview: &reqwest::Url,
+    headers: &reqwest::header::HeaderMap,
+) -> bool {
+    let same_origin = app.origin() == preview.origin();
+    let host = format!("{}://{}", app.scheme(), app.host_str().unwrap_or_default());
+    let app_origin = app
+        .port()
+        .map_or_else(|| host.clone(), |port| format!("{host}:{port}"));
+    let mut has_ancestors = false;
+    for header in headers.get_all("content-security-policy") {
+        let Ok(value) = header.to_str() else { continue };
+        for directive in value.split(';') {
+            let mut sources = directive.split_ascii_whitespace();
+            if !sources
+                .next()
+                .is_some_and(|key| key.eq_ignore_ascii_case("frame-ancestors"))
+            {
+                continue;
+            }
+            has_ancestors = true;
+            let allowed = sources.any(|source| {
+                let source = source.trim_end_matches('/').to_ascii_lowercase();
+                match source.as_str() {
+                    "'self'" => same_origin,
+                    "*" => matches!(app.scheme(), "http" | "https"),
+                    "'none'" => false,
+                    _ if source.ends_with(":*") => source.trim_end_matches(":*") == host,
+                    _ => source == app_origin || source == format!("{}:", app.scheme()),
+                }
+            });
+            if !allowed {
+                return true;
+            }
+        }
+    }
+    !has_ancestors
+        && headers
+            .get("x-frame-options")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|rule| {
+                rule.eq_ignore_ascii_case("DENY")
+                    || (!same_origin && rule.eq_ignore_ascii_case("SAMEORIGIN"))
+            })
+}
+
+pub async fn fetch_storybook_index(base_url: &str) -> AppResult<Vec<StorybookStoryEntry>> {
+    fetch_storybook_catalog(base_url, None)
+        .await
+        .map(|(_, stories)| stories)
+}
+
+pub(crate) async fn fetch_storybook_catalog(
+    base_url: &str,
+    app_url: Option<&reqwest::Url>,
+) -> AppResult<(String, Vec<StorybookStoryEntry>)> {
+    let trimmed = storybook_base_url(base_url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(6))
         .build()
@@ -287,16 +359,36 @@ pub async fn fetch_storybook_index(base_url: &str) -> AppResult<Vec<StorybookSto
 
     let root = payload.ok_or_else(|| {
         AppError::Storybook(format!(
-            "Could not fetch index.json or stories.json from {}. Make sure Storybook is running.",
+            "Não foi possível obter o índice em {}. Confira se o Storybook está em execução.",
             trimmed
         ))
     })?;
 
-    parse_storybook_index_json(&root, trimmed)
+    let mut stories = parse_storybook_index_json(&root, &trimmed)?;
+    // All stories share the same iframe document. Probe it once, since a
+    // blocked cross-origin iframe can still fire "load" in the WebView.
+    if let (Some(app), Some(first)) = (app_url, stories.first()) {
+        let response = client
+            .get(&first.iframe_url)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await;
+        if let Ok(preview) = response {
+            if preview_needs_browser(app, preview.url(), preview.headers()) {
+                for story in &mut stories {
+                    story.external_preview_only = true;
+                }
+            }
+        }
+    }
+    Ok((trimmed, stories))
 }
 
-/// Parse Storybook `index.json` (v7/v8) or `stories.json` (v6) from JSON.
-pub fn parse_storybook_index_json(root: &Value, base_url: &str) -> AppResult<Vec<StorybookStoryEntry>> {
+/// Parse modern Storybook indices and legacy stories.json.
+pub fn parse_storybook_index_json(
+    root: &Value,
+    base_url: &str,
+) -> AppResult<Vec<StorybookStoryEntry>> {
     let entries_map = root
         .get("entries")
         .or_else(|| root.get("stories"))
@@ -336,7 +428,11 @@ pub fn parse_storybook_index_json(root: &Value, base_url: &str) -> AppResult<Vec
             })
             .unwrap_or_default();
 
-        let view_mode = if entry_type == "docs" { "docs" } else { "story" };
+        let view_mode = if entry_type == "docs" {
+            "docs"
+        } else {
+            "story"
+        };
         let iframe_url = format!("{}/iframe.html?id={}&viewMode={}", base_url, id, view_mode);
 
         stories.push(StorybookStoryEntry {
@@ -345,13 +441,57 @@ pub fn parse_storybook_index_json(root: &Value, base_url: &str) -> AppResult<Vec
             name,
             entry_type,
             import_path,
+            component_path: item["componentPath"].as_str().map(str::to_owned),
             tags,
             iframe_url,
+            external_preview_only: false,
         });
     }
 
     stories.sort_by(|a, b| a.title.cmp(&b.title).then_with(|| a.name.cmp(&b.name)));
     Ok(stories)
+}
+
+/// Use the ID published by Storybook. A story filename does not determine
+/// its title hierarchy, export name or whether it has a Default example.
+pub(crate) fn match_story<'a>(
+    component: &ScannedComponent,
+    stories: &'a [StorybookStoryEntry],
+) -> Option<&'a StorybookStoryEntry> {
+    stories
+        .iter()
+        .filter(|story| story.entry_type == "story")
+        .filter_map(|story| {
+            let exact_id = component.storybook_id.as_deref() == Some(story.id.as_str());
+            let same_file = story
+                .component_path
+                .as_deref()
+                .is_some_and(|path| path.trim_start_matches("./") == component.file_path);
+            let same_story = component
+                .story_file
+                .as_deref()
+                .zip(story.import_path.as_deref())
+                .is_some_and(|(file, path)| path.trim_start_matches("./") == file);
+            let same_name = story
+                .title
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.trim().eq_ignore_ascii_case(&component.name));
+            if !exact_id && !same_file && !same_story && !same_name {
+                return None;
+            }
+            let rank = (
+                exact_id,
+                same_file,
+                same_story,
+                same_name,
+                story.id.ends_with("--default"),
+                story.id.ends_with("--primary"),
+            );
+            Some((rank, story))
+        })
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, story)| story)
 }
 
 /// Scan a local React + TypeScript repository to discover components, props, and story files.
@@ -363,16 +503,15 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
         )));
     }
 
-    let fn_re = Regex::new(
-        r"(?m)export\s+(default\s+)?(?:function|const)\s+([A-Z][A-Za-z0-9_]*)\b",
-    )
-    .unwrap();
+    let fn_re =
+        Regex::new(r"(?m)export\s+(default\s+)?(?:function|const)\s+([A-Z][A-Za-z0-9_]*)\b")
+            .unwrap();
     let iface_re = Regex::new(
-        r"(?s)(?:export\s+)?(?:interface|type)\s+([A-Z][A-Za-z0-9_]*Props)\s*(?:=\s*)?\{([^}]*)\}",
+        r"(?s)(?:export\s+)?(?:interface|type)\s+([A-Z][A-Za-z0-9_]*Props)\s*(?:extends\s+[^{}]+|=\s*)?\{([^}]*)\}",
     )
     .unwrap();
     let prop_line_re = Regex::new(
-        r"(?m)^\s*([a-zA-Z_][a-zA-Z0-9_]*)(\?)?\s*:\s*([^;\n]+)",
+        r"(?m)(?:^|[;,])\s*(?:readonly\s+)?([a-zA-Z_][a-zA-Z0-9_]*)(\?)?\s*:\s*([^;,\n]+)",
     )
     .unwrap();
     let union_lit_re = Regex::new(r#"['"]([^'"]+)['"]"#).unwrap();
@@ -388,7 +527,15 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
             let name = e.file_name().to_string_lossy();
             !matches!(
                 name.as_ref(),
-                "node_modules" | ".git" | "dist" | "build" | "target" | ".next" | "coverage"
+                "node_modules"
+                    | ".git"
+                    | ".worktrees"
+                    | "dist"
+                    | "build"
+                    | "target"
+                    | ".next"
+                    | "coverage"
+                    | "storybook-static"
             )
         })
         .flatten()
@@ -476,10 +623,6 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
             let props_key = format!("{}Props", comp_name);
             let props = props_by_name.remove(&props_key).unwrap_or_default();
             let story_file = story_files.get(&comp_name.to_lowercase()).cloned();
-            let storybook_id = story_file
-                .as_ref()
-                .map(|_| format!("components-{}--default", comp_name.to_lowercase()));
-
             components.push(ScannedComponent {
                 id: format!("repo-{}-{}", comp_name.to_lowercase(), components.len()),
                 name: comp_name,
@@ -489,7 +632,7 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
                 description: extract_leading_jsdoc(&content),
                 props,
                 story_file,
-                storybook_id,
+                storybook_id: None,
                 source_preview: preview.clone(),
             });
         }
@@ -527,4 +670,98 @@ fn extract_leading_jsdoc(content: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_links_keep_the_storybook_mount_point() {
+        for link in [
+            "http://localhost:16006/ui/?path=/story/store--pay",
+            "http://localhost:16006/ui/iframe.html?id=store--pay&viewMode=story",
+            "http://localhost:16006/ui/index.json",
+            "http://localhost:16006/ui/index.html#anchor",
+        ] {
+            assert_eq!(
+                storybook_base_url(link).unwrap(),
+                "http://localhost:16006/ui"
+            );
+        }
+        assert!(storybook_base_url("file:///tmp/storybook").is_err());
+    }
+
+    #[test]
+    fn storybook_dev_server_allows_http_loopback_but_not_native_origin() {
+        let preview = reqwest::Url::parse("http://127.0.0.1:6006/iframe.html").unwrap();
+        let native = reqwest::Url::parse("tauri://localhost/").unwrap();
+        let dev = reqwest::Url::parse("http://localhost:1420/").unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert!(!preview_needs_browser(&native, &preview, &headers));
+        headers.insert(
+            "content-security-policy",
+            "frame-ancestors 'self' http://localhost:* http://*.localhost:* http://127.0.0.1:*"
+                .parse()
+                .unwrap(),
+        );
+        assert!(!preview_needs_browser(&dev, &preview, &headers));
+        assert!(preview_needs_browser(&native, &preview, &headers));
+        headers.insert(
+            "content-security-policy",
+            "frame-ancestors 'self' tauri://localhost".parse().unwrap(),
+        );
+        assert!(!preview_needs_browser(&native, &preview, &headers));
+        headers.remove("content-security-policy");
+        headers.insert("x-frame-options", "SAMEORIGIN".parse().unwrap());
+        assert!(preview_needs_browser(&native, &preview, &headers));
+        assert!(!preview_needs_browser(&preview, &preview, &headers));
+    }
+
+    #[test]
+    fn real_index_paths_resolve_stories_without_guessing_default_ids() {
+        let repo = tempfile::tempdir().unwrap();
+        let src = repo.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(
+            src.join("Checkout.tsx"),
+            r#"
+            interface CheckoutProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+                label: string;
+                disabled?: boolean;
+                tone?: "pay" | "cancel";
+            }
+            export function Checkout(props: CheckoutProps) { return null; }
+            type TotalProps = { label: string; count: number; visible?: boolean };
+            export const Total = () => null;
+        "#,
+        )
+        .unwrap();
+        std::fs::write(src.join("Checkout.stories.tsx"), "").unwrap();
+        let components = scan_repository_components(repo.path()).unwrap();
+        assert_eq!(components.len(), 2);
+        let checkout = &components[0];
+        assert_eq!(checkout.props.len(), 3);
+        assert_eq!(checkout.props[2].options, ["pay", "cancel"]);
+        assert!(checkout.props[0].required && !checkout.props[1].required);
+        assert_eq!(components[1].props.len(), 3);
+        assert_eq!(components[1].props[1].prop_type, "number");
+        assert!(checkout.storybook_id.is_none());
+        let index = serde_json::json!({"v":5,"entries":{
+            "store--docs":{"type":"docs","componentPath":"./src/Checkout.tsx"},
+            "store--pay":{"type":"story","title":"Store/Pay","importPath":"./src/Checkout.stories.tsx","componentPath":"./src/Checkout.tsx"},
+            "other--default":{"type":"story","title":"Other/Checkout"}
+        }});
+        let stories = parse_storybook_index_json(&index, "http://localhost:6006").unwrap();
+        assert_eq!(match_story(checkout, &stories).unwrap().id, "store--pay");
+        let legacy = serde_json::json!({"stories":{
+            "shop--checkout":{"title":"Store/Checkout","name":"Pay"}
+        }});
+        let stories = parse_storybook_index_json(&legacy, "http://localhost:6006").unwrap();
+        assert_eq!(
+            match_story(checkout, &stories).unwrap().id,
+            "shop--checkout"
+        );
+        assert!(match_story(&components[1], &stories).is_none());
+    }
 }

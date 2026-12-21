@@ -12,17 +12,13 @@ pub mod workspace;
 
 use crate::acp::client::{AcpClientManager, EventEmitter};
 use crate::acp::protocol::{AcpHarnessConfig, AcpSessionInfo, AcpUiEvent};
-use crate::code_connect::{CodeConnectEntry, CodeConnectRegistry};
-use crate::design_systems::registry::{
-    detect_shadcn_components_json, load_shadcn_registry_source,
-};
+use crate::code_connect::CodeConnectEntry;
+use crate::design_systems::registry::load_shadcn_registry_source;
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput};
 use crate::editor::components::{
     instantiate_symbol_in_doc, reconcile_instances_for_mutated_symbols, switch_instance_variant,
 };
-use crate::editor::modes::{
-    apply_variable_mode_to_node, refresh_active_modes_for_design_system,
-};
+use crate::editor::modes::{apply_variable_mode_to_node, refresh_active_modes_for_design_system};
 use crate::editor::{
     create_blank_document, execute_transaction, redo_document, undo_document, TransactionRequest,
     TransactionResponse,
@@ -35,15 +31,13 @@ use crate::figma::parser::{
     resolve_cross_file_references, DocumentRole,
 };
 use crate::figma::roundtrip::{
-    export_nodes_to_figma_clipboard, save_document_to_fig_file_with_thumbnail,
+    export_workspace_clipboard, save_document_to_fig_file_with_thumbnail,
     FigmaClipboardExport, SaveFigResult,
 };
 use crate::figma::tokens::{extract_design_tokens_with_profile, TokenExportBundle};
 use crate::mcp_server::{start_guarded_mcp_bridge, LiveBridgeEndpoint};
-use crate::storybook::{
-    fetch_storybook_index, scan_repository_components, ScannedComponent, StorybookCatalog,
-};
-use crate::workspace::{WorkspaceSnapshot, WorkspaceState};
+use crate::storybook::{fetch_storybook_catalog, ScannedComponent, StorybookCatalog};
+use crate::workspace::{Repository, WorkspaceSnapshot, WorkspaceState};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -93,14 +87,27 @@ async fn load_sample_workspace(
     Ok(snap)
 }
 
+fn open_fig_paths(state: &ManagedAppState, except: Option<&str>) -> Vec<String> {
+    state.workspace.lock().documents.iter()
+        .filter_map(|d| d.file_path.as_deref())
+        .filter(|path| Some(*path) != except)
+        .map(str::to_owned)
+        .collect()
+}
+
 #[tauri::command]
 fn open_fig_file(
     path: String,
     role: DocumentRole,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
-    let (parsed, archive) = parse_fig_file_with_archive(&PathBuf::from(&path), role)?;
+    let (mut parsed, archive) = parse_fig_file_with_archive(&PathBuf::from(&path), role)?;
+    let paths = open_fig_paths(&state, Some(&path));
+    figma::image_recovery::recover_from_files(&mut parsed, &paths);
     let mut ws = state.workspace.lock();
+    for target in &mut ws.documents {
+        figma::image_recovery::supply_from_opened_fig(target, &parsed);
+    }
     ws.raw_archives.insert(parsed.id.clone(), archive);
     if let Some(pos) = ws
         .documents
@@ -119,16 +126,105 @@ fn open_fig_file(
 }
 
 #[tauri::command]
-fn import_figma_clipboard(
+fn read_figma_selection() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        // WebKit can strip the data-buffer attribute from cross-app pastes.
+        // Only expose Figma selections, never the user's ordinary HTML/text.
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML};
+        let pasteboard = NSPasteboard::generalPasteboard();
+        // SAFETY: NSPasteboardTypeHTML is an immutable AppKit constant.
+        let html = pasteboard.stringForType(unsafe { NSPasteboardTypeHTML })?.to_string();
+        if html.contains("<!--(figma)") && html.contains("(/figma)-->") {
+            return Some(html);
+        }
+    }
+    None
+}
+
+#[tauri::command]
+async fn import_figma_clipboard(
     payload: String,
     name: Option<String>,
+    source_path: Option<String>,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
-    let (parsed, archive) = parse_figma_clipboard_with_archive(&payload, name)?;
+) -> AppResult<ClipboardImport> {
+    let (mut parsed, mut archive) = parse_figma_clipboard_with_archive(&payload, name)?;
+    let source_images = if let Some(path) = source_path {
+        figma::image_recovery::recover_from_source(&mut parsed, &mut archive, std::path::Path::new(&path))?
+    } else {
+        figma::image_recovery::recover_from_files(&mut parsed, &open_fig_paths(&state, None))
+    };
     let mut ws = state.workspace.lock();
+    let base = parsed.name.clone();
+    let mut suffix = 2;
+    while ws.documents.iter().any(|doc| doc.name == parsed.name) {
+        parsed.name = format!("{base} ({suffix})");
+        suffix += 1;
+    }
+    let file_only = archive.file_only;
     ws.raw_archives.insert(parsed.id.clone(), archive);
     ws.documents.push(parsed);
-    resolve_cross_file_references(&mut ws.documents);
+    if !file_only {
+        resolve_cross_file_references(&mut ws.documents);
+    }
+    Ok(ClipboardImport { workspace: ws.to_snapshot(), source_images })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardImport {
+    workspace: WorkspaceSnapshot,
+    source_images: usize,
+}
+
+#[tauri::command]
+async fn recover_fig_images(
+    doc_id: String,
+    path: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    use figma::image_recovery::{missing, read_fig_images};
+    let not_found = || AppError::NotFound("Documento não encontrado".into());
+    let hashes = {
+        let ws = state.workspace.lock();
+        let doc = ws.documents.iter().find(|d| d.id == doc_id).ok_or_else(not_found)?;
+        missing(doc)
+    };
+    // Reading the source must not block workspace edits or replace an open document.
+    let mut images = tauri::async_runtime::spawn_blocking(move || {
+        read_fig_images(std::path::Path::new(&path), &hashes)
+    })
+    .await
+    .map_err(|e| AppError::FigmaParse(e.to_string()))??;
+    let mut ws = state.workspace.lock();
+    let doc = ws.documents.iter_mut().find(|d| d.id == doc_id).ok_or_else(not_found)?;
+    let pending = missing(doc);
+    images.retain(|hash, _| pending.contains(hash));
+    if !images.is_empty() {
+        doc.images.extend(images);
+        resolve_cross_file_references(&mut ws.documents);
+    }
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn import_image_files(
+    doc_id: String,
+    node_id: Option<String>,
+    files: Vec<String>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let bytes = files.into_iter().map(|file| {
+        STANDARD.decode(file).map_err(|_| AppError::InvalidInput("Imagem inválida".into()))
+    }).collect::<AppResult<Vec<_>>>()?;
+    let mut ws = state.workspace.lock();
+    let WorkspaceState { documents, history, .. } = &mut *ws;
+    let doc = documents.iter_mut().find(|doc| doc.id == doc_id)
+        .ok_or_else(|| AppError::NotFound("Documento não encontrado".into()))?;
+    crate::editor::images::import_images(doc, history, node_id.as_deref(), bytes)?;
+    resolve_cross_file_references(documents);
     Ok(ws.to_snapshot())
 }
 
@@ -427,7 +523,10 @@ fn export_figma_clipboard(
         .find(|d| d.id == doc_id)
         .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
     let archive = ws.raw_archives.get(&doc_id);
-    export_nodes_to_figma_clipboard(doc, &node_ids, archive)
+    if archive.is_some_and(|raw| raw.file_only) {
+        return export_workspace_clipboard(doc, &node_ids, archive, &[]);
+    }
+    export_workspace_clipboard(doc, &node_ids, archive, &ws.documents)
 }
 
 #[tauri::command]
@@ -462,16 +561,37 @@ async fn set_active_design_system(
     Ok(ws.to_snapshot())
 }
 
+// Publish the profile changes in memory only after the repository accepts them.
+fn commit_design_systems(ws: &mut WorkspaceState, next: DesignSystemStore) -> AppResult<()> {
+    if let Some(repo) = &ws.target_repo_path {
+        next.save_to_path(repo)?;
+    }
+    ws.design_systems = next;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn failed_profile_write_preserves_the_current_workspace() {
+    let mut ws = WorkspaceState::initialize_with_sample();
+    let original = ws.design_systems.active_id.clone();
+    // A regular file cannot contain a .figforge subdirectory.
+    ws.target_repo_path = Some(std::env::current_exe().unwrap());
+    let mut next = ws.design_systems.clone();
+    next.active_id = "other".into();
+    assert!(commit_design_systems(&mut ws, next).is_err());
+    assert_eq!(ws.design_systems.active_id, original);
+}
+
 #[tauri::command]
 fn create_design_system(
     input: CreateDesignSystemInput,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
-    ws.design_systems.create_profile(input)?;
-    if let Some(ref repo) = ws.target_repo_path {
-        let _ = ws.design_systems.save_to_path(repo);
-    }
+    let mut next = ws.design_systems.clone();
+    next.create_profile(input)?;
+    commit_design_systems(&mut ws, next)?;
     Ok(ws.to_snapshot())
 }
 
@@ -481,10 +601,9 @@ fn update_design_system(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
-    ws.design_systems.update_profile(input)?;
-    if let Some(ref repo) = ws.target_repo_path {
-        let _ = ws.design_systems.save_to_path(repo);
-    }
+    let mut next = ws.design_systems.clone();
+    next.update_profile(input)?;
+    commit_design_systems(&mut ws, next)?;
     Ok(ws.to_snapshot())
 }
 
@@ -494,10 +613,9 @@ fn delete_design_system(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
-    ws.design_systems.delete_profile(&profile_id)?;
-    if let Some(ref repo) = ws.target_repo_path {
-        let _ = ws.design_systems.save_to_path(repo);
-    }
+    let mut next = ws.design_systems.clone();
+    next.delete_profile(&profile_id)?;
+    commit_design_systems(&mut ws, next)?;
     Ok(ws.to_snapshot())
 }
 
@@ -507,10 +625,9 @@ fn add_ds_component(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
-    ws.design_systems.add_component_to_active(component)?;
-    if let Some(ref repo) = ws.target_repo_path {
-        let _ = ws.design_systems.save_to_path(repo);
-    }
+    let mut next = ws.design_systems.clone();
+    next.add_component_to_active(component)?;
+    commit_design_systems(&mut ws, next)?;
     Ok(ws.to_snapshot())
 }
 
@@ -527,24 +644,36 @@ async fn import_shadcn_registry(
     source: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<ImportRegistryResponse> {
-    let (profile_id, scope) = {
+    let (profile_id, scope, repo) = {
         let ws = state.workspace.lock();
         let ds = ws.active_ds();
-        (ds.id.clone(), ds.package_scope.clone())
+        (
+            ds.id.clone(),
+            ds.package_scope.clone(),
+            ws.target_repo_path.clone(),
+        )
     };
 
     let result = load_shadcn_registry_source(&source, &profile_id, &scope).await?;
     let is_url = source.trim().starts_with("http://") || source.trim().starts_with("https://");
 
     let mut ws = state.workspace.lock();
-    let added = ws.design_systems.merge_registry_components_into_active(
+    if ws.target_repo_path != repo || ws.active_ds().id != profile_id {
+        return Err(AppError::InvalidInput(
+            "O projeto ou Design System mudou durante a importação. Tente novamente.".into(),
+        ));
+    }
+    let mut next = ws.design_systems.clone();
+    let added = next.merge_registry_components_into_active(
         result.components,
         result.detected_primitives.clone(),
-        if is_url { Some(source.trim().to_string()) } else { None },
+        if is_url {
+            Some(source.trim().to_string())
+        } else {
+            None
+        },
     );
-    if let Some(ref repo) = ws.target_repo_path {
-        let _ = ws.design_systems.save_to_path(repo);
-    }
+    commit_design_systems(&mut ws, next)?;
 
     Ok(ImportRegistryResponse {
         workspace: ws.to_snapshot(),
@@ -557,7 +686,9 @@ async fn import_shadcn_registry(
 fn save_design_systems_to_repo(state: State<'_, ManagedAppState>) -> AppResult<String> {
     let ws = state.workspace.lock();
     let repo = ws.target_repo_path.as_ref().ok_or_else(|| {
-        AppError::InvalidInput("Selecione um repositório alvo antes de salvar perfis de Design System".into())
+        AppError::InvalidInput(
+            "Selecione um repositório alvo antes de salvar perfis de Design System".into(),
+        )
     })?;
     let path = ws.design_systems.save_to_path(repo)?;
     Ok(path.to_string_lossy().into_owned())
@@ -576,22 +707,18 @@ async fn set_target_repository(
         )));
     }
 
-    let scanned = scan_repository_components(&dir)?;
-    let detected_shadcn = detect_shadcn_components_json(&dir);
-    let loaded_profiles = DesignSystemStore::load_from_path(&dir)?;
-    let loaded_cc = CodeConnectRegistry::load_from_repo(&dir)?;
+    if dir.parent().is_none() {
+        return Err(AppError::InvalidInput(
+            "Selecione a pasta do projeto, não a raiz do disco.".into(),
+        ));
+    }
+    let repo = tokio::task::spawn_blocking(move || Repository::load(dir))
+        .await
+        .map_err(|error| AppError::InvalidInput(error.to_string()))??;
 
     state.acp.disconnect().await;
     let mut ws = state.workspace.lock();
-    ws.target_repo_path = Some(dir);
-    ws.detected_shadcn = detected_shadcn;
-    ws.repo_scanned_components = scanned;
-    if let Some(store) = loaded_profiles {
-        ws.design_systems = store;
-    }
-    if let Some(cc) = loaded_cc {
-        ws.active_ds_mut().code_connect = cc;
-    }
+    repo.apply(&mut ws);
     Ok(ws.to_snapshot())
 }
 
@@ -599,10 +726,10 @@ async fn set_target_repository(
 fn upsert_code_connect(
     entry: CodeConnectEntry,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<(WorkspaceSnapshot, CodeConnectEntry)> {
     let mut ws = state.workspace.lock();
-    ws.active_ds_mut().code_connect.upsert_entry(entry);
-    Ok(ws.to_snapshot())
+    let saved = ws.active_ds_mut().code_connect.upsert_entry(entry);
+    Ok((ws.to_snapshot(), saved))
 }
 
 #[tauri::command]
@@ -620,7 +747,7 @@ fn save_code_connect_to_repo(state: State<'_, ManagedAppState>) -> AppResult<Str
     let ws = state.workspace.lock();
     let repo = ws.target_repo_path.as_ref().ok_or_else(|| {
         AppError::InvalidInput(
-            "Select a target repository before saving figforge.connect.json".into(),
+            "Selecione um repositório antes de exportar figforge.connect.json".into(),
         )
     })?;
     let _ = ws.design_systems.save_to_path(repo);
@@ -647,12 +774,20 @@ fn auto_discover_code_connect(
 #[tauri::command]
 async fn connect_storybook(
     url: String,
+    window: tauri::WebviewWindow,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<StorybookCatalog> {
-    let stories = fetch_storybook_index(&url).await?;
+    let repo = state.workspace.lock().target_repo_path.clone();
+    let app_url = window.url().ok();
+    let (base_url, stories) = fetch_storybook_catalog(&url, app_url.as_ref()).await?;
     let mut ws = state.workspace.lock();
+    if repo != ws.target_repo_path {
+        return Err(AppError::InvalidInput(
+            "O projeto mudou. Reconecte o Storybook.".into(),
+        ));
+    }
     ws.storybook_mode = "hybrid".into();
-    ws.storybook_url = Some(url);
+    ws.storybook_url = Some(base_url);
     ws.external_stories = stories;
     Ok(ws.merged_storybook_catalog())
 }
@@ -660,9 +795,7 @@ async fn connect_storybook(
 #[tauri::command]
 fn disconnect_storybook(state: State<'_, ManagedAppState>) -> AppResult<StorybookCatalog> {
     let mut ws = state.workspace.lock();
-    ws.storybook_mode = "workbench".into();
-    ws.storybook_url = None;
-    ws.external_stories.clear();
+    ws.clear_storybook();
     Ok(ws.merged_storybook_catalog())
 }
 
@@ -951,6 +1084,9 @@ pub fn run() {
             load_sample_workspace,
             open_fig_file,
             import_figma_clipboard,
+            import_image_files,
+            recover_fig_images,
+            read_figma_selection,
             remove_fig_document,
             create_new_document,
             dispatch_editor_ops,
@@ -993,5 +1129,5 @@ pub fn run() {
             write_generated_file,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running FigForge Studio");
+        .expect("error while running Camadigo");
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -18,6 +18,7 @@ import {
   Sparkles,
   Trash2,
 } from "lucide-react";
+import { componentJsx, mappedProps, withImport } from "../lib/componentSnippet";
 import { DesignSystemPreview } from "./DesignSystemPreview";
 import {
   FigmaMiniPreview,
@@ -43,7 +44,7 @@ interface CodeConnectViewProps {
   draftEntry: CodeConnectEntry | null;
   selectedEntryId?: string | null;
   onClearDraft: () => void;
-  onUpsert: (entry: CodeConnectEntry) => Promise<void>;
+  onUpsert: (entry: CodeConnectEntry) => Promise<CodeConnectEntry>;
   onDelete: (id: string) => Promise<void>;
   onSaveToRepo: () => Promise<void>;
   onAutoDiscover: () => Promise<CodeConnectEntry[]>;
@@ -51,7 +52,9 @@ interface CodeConnectViewProps {
     figmaName: string,
     componentKey: string | null
   ) => void;
-  onOpenDesignSystemsManager: () => void;
+  notify: (message: string) => void;
+  onOpenLibrary: () => void;
+  onSelectRepo: () => void;
 }
 
 const EMPTY_ENTRY: CodeConnectEntry = {
@@ -97,7 +100,9 @@ export function CodeConnectView({
   onSaveToRepo,
   onAutoDiscover,
   onAskDevinToCreateComponent,
-  onOpenDesignSystemsManager,
+  notify,
+  onOpenLibrary,
+  onSelectRepo,
 }: CodeConnectViewProps) {
   const [filterMode, setFilterMode] = useState<"all" | "mapped" | "unmapped">("all");
   const [searchText, setSearchText] = useState("");
@@ -105,56 +110,18 @@ export function CodeConnectView({
   const [overlayOpacity, setOverlayOpacity] = useState(60);
   const [preferStorybook, setPreferStorybook] = useState(true);
   const [suggestions, setSuggestions] = useState<CodeConnectEntry[]>([]);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const [copiedJsx, setCopiedJsx] = useState(false);
 
-  const [editing, setEditing] = useState<CodeConnectEntry>(
-    draftEntry ?? registry.entries[0] ?? EMPTY_ENTRY
+  // Opening from the inspector selects a draft or a saved entry. Workspace
+  // refreshes must not overwrite in-progress edits. The parent keys by repo and DS.
+  const [editing, setEditing] = useState<CodeConnectEntry>(() =>
+    draftEntry ?? registry.entries.find((entry) => entry.id === selectedEntryId)
+      ?? registry.entries[0] ?? EMPTY_ENTRY
   );
-  const [activeCatalogKey, setActiveCatalogKey] = useState<string>(
-    draftEntry
-      ? `unmapped:${draftEntry.figmaNamePattern}`
-      : registry.entries[0]
-        ? `mapped:${registry.entries[0].id}`
-        : ""
+  const [activeCatalogKey, setActiveCatalogKey] = useState(() =>
+    editing.id ? `mapped:${editing.id}` : `unmapped:${editing.figmaNamePattern}`
   );
-
-  // Reset selection cleanly when switching Design System profiles
-  useEffect(() => {
-    if (draftEntry || selectedEntryId) return;
-    const first = registry.entries[0];
-    if (first) {
-      setEditing({
-        ...first,
-        propMappings: first.propMappings.map((p) => ({ ...p })),
-      });
-      setActiveCatalogKey(`mapped:${first.id}`);
-    } else {
-      setEditing({ ...EMPTY_ENTRY });
-      setActiveCatalogKey("");
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDesignSystem?.id]);
-
-  // Sync incoming draft or pre-selected entry from InspectorPanel
-  useEffect(() => {
-    if (draftEntry) {
-      setEditing({
-        ...draftEntry,
-        propMappings: draftEntry.propMappings.map((p) => ({ ...p })),
-      });
-      setActiveCatalogKey(`unmapped:${draftEntry.figmaNamePattern}`);
-    } else if (selectedEntryId) {
-      const found = registry.entries.find((e) => e.id === selectedEntryId);
-      if (found) {
-        setEditing({
-          ...found,
-          propMappings: found.propMappings.map((p) => ({ ...p })),
-        });
-        setActiveCatalogKey(`mapped:${found.id}`);
-      }
-    }
-  }, [draftEntry, selectedEntryId, registry.entries]);
 
   const catalogItems = useMemo<CatalogRowItem[]>(() => {
     const items: CatalogRowItem[] = [];
@@ -259,24 +226,29 @@ export function CodeConnectView({
         (s) => s.id === editing.storybookId
       );
       if (exact) return exact;
+      // Older scans stored a guessed ID even when the story had a custom title.
+      if (editing.storybookId !== `components-${editing.componentName.toLowerCase()}--default`) return null;
+    }
+    if (matchedScannedComp?.storybookId) {
+      const linked = storybook.externalStories.find((story) => story.id === matchedScannedComp.storybookId);
+      if (linked) return linked;
     }
     const lowerComp = editing.componentName.trim().toLowerCase();
     if (!lowerComp) return null;
     return (
       storybook.externalStories.find(
         (s) =>
-          s.title.toLowerCase().includes(lowerComp) ||
-          s.id.toLowerCase().includes(lowerComp)
+          s.entryType !== "docs" && (s.title.split("/").at(-1)?.trim().toLowerCase() === lowerComp ||
+          s.id.split("--")[0] === lowerComp)
       ) ?? null
     );
-  }, [storybook.externalStories, editing.storybookId, editing.componentName]);
+  }, [storybook.externalStories, editing.storybookId, editing.componentName, matchedScannedComp]);
 
   const isCurrentlyMapped = Boolean(
     editing.id && registry.entries.some((e) => e.id === editing.id)
   );
   const existsInCatalog = Boolean(matchedScannedComp || matchedStory);
 
-  // Explicit, truthful 5-state diagnostic for the user!
   const bindingHealth: BindingHealth = useMemo(() => {
     if (isCurrentlyMapped) {
       return existsInCatalog ? "verified" : "mapped_missing_in_repo";
@@ -287,43 +259,23 @@ export function CodeConnectView({
     return existsInCatalog ? "draft_ready" : "draft_missing_in_repo";
   }, [isCurrentlyMapped, existsInCatalog, editing.componentName]);
 
-  const previewProps = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const p of matchedScannedComp?.props ?? []) {
-      if (p.defaultValue) out[p.name] = p.defaultValue;
-    }
-    const overrides = resolvedFigma?.node.instanceRef?.overrides ?? {};
-    for (const [k, v] of Object.entries(overrides)) {
-      if (typeof v === "string") out[k] = v;
-    }
-    for (const pm of editing.propMappings) {
-      if (!pm.codeProp.trim()) continue;
-      if (pm.fixedValue !== null && pm.fixedValue !== "") {
-        out[pm.codeProp] = pm.fixedValue;
-      } else if (typeof overrides[pm.figmaProp] === "string") {
-        out[pm.codeProp] = overrides[pm.figmaProp] as string;
-      } else if (pm.defaultValue) {
-        out[pm.codeProp] = pm.defaultValue;
-      }
-    }
-    return out;
-  }, [editing.propMappings, matchedScannedComp, resolvedFigma]);
+  const previewProps = useMemo(
+    () => mappedProps(
+      editing.propMappings,
+      resolvedFigma?.node.instanceRef?.overrides ?? {},
+      matchedScannedComp?.props ?? []
+    ),
+    [editing.propMappings, matchedScannedComp, resolvedFigma]
+  );
 
   const liveJsxSnippet = useMemo(() => {
-    const comp = editing.componentName.trim();
-    if (!comp || !existsInCatalog) return "";
-    const attrs = Object.entries(previewProps)
-      .filter(([k, v]) => k !== "children" && k !== "label" && v !== "")
-      .map(([k, v]) => (v === "true" ? k : `${k}="${v}"`))
-      .join(" ");
-    const children = previewProps.children ?? previewProps.label;
-    if (children) {
-      return attrs
-        ? `<${comp} ${attrs}>${children}</${comp}>`
-        : `<${comp}>${children}</${comp}>`;
-    }
-    return attrs ? `<${comp} ${attrs} />` : `<${comp} />`;
-  }, [editing.componentName, existsInCatalog, previewProps]);
+    const name = editing.componentName.trim();
+    if (!name || !existsInCatalog) return "";
+    const definitions = matchedScannedComp?.props ?? editing.propMappings.map(
+      ({ codeProp, propType }) => ({ name: codeProp, propType })
+    );
+    return componentJsx(name, previewProps, definitions);
+  }, [editing.componentName, editing.propMappings, matchedScannedComp, existsInCatalog, previewProps]);
 
   const selectCatalogItem = (item: CatalogRowItem) => {
     onClearDraft();
@@ -371,7 +323,7 @@ export function CodeConnectView({
       componentName: comp.name,
       importPath: comp.importPath,
       exportType: comp.exportType,
-      storybookId: comp.storybookId ?? prev.storybookId,
+      storybookId: comp.storybookId,
       propMappings: nextMappings,
     }));
   };
@@ -407,29 +359,45 @@ export function CodeConnectView({
     }));
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editing.figmaNamePattern.trim() || !editing.componentName.trim()) return;
-    const isSuggestion = editing.id.startsWith("cc-auto-");
-    await onUpsert({
-      ...editing,
-      id: isSuggestion ? "" : editing.id,
-      figmaComponentKey: editing.figmaComponentKey?.trim() || null,
-      storybookId: editing.storybookId?.trim() || null,
-      notes: editing.notes?.trim() || null,
-    });
-    if (isSuggestion) {
-      setSuggestions((prev) => prev.filter((s) => s.id !== editing.id));
+  const runAction = async (action: () => Promise<void>) => {
+    if (pending) return;
+    setPending(true);
+    try {
+      await action();
+    } catch (err) {
+      notify(`Code Connect · ${String(err)}`);
+    } finally {
+      setPending(false);
     }
-    setStatusMsg(
-      `Vínculo "${editing.figmaNamePattern} ⇄ <${editing.componentName} />" salvo no registro Code Connect.`
-    );
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editing.figmaNamePattern.trim() || !editing.componentName.trim() || !editing.importPath.trim()) return;
+    void runAction(async () => {
+      const saved = await onUpsert({
+        ...editing,
+        id: isCurrentlyMapped ? editing.id : "",
+        figmaNamePattern: editing.figmaNamePattern.trim(),
+        componentName: editing.componentName.trim(),
+        importPath: editing.importPath.trim(),
+        figmaComponentKey: editing.figmaComponentKey?.trim() || null,
+        storybookId: editing.storybookId?.trim() || null,
+        notes: editing.notes?.trim() || null,
+      });
+      setSuggestions((prev) => prev.filter((item) => item.id !== editing.id));
+      setEditing(saved);
+      setActiveCatalogKey(`mapped:${saved.id}`);
+      if (filterMode === "unmapped") setFilterMode("all");
+      notify(`Vínculo de “${saved.figmaNamePattern}” salvo no Code Connect.`);
+    });
   };
 
   const handleDeleteCurrent = async () => {
-    if (!editing.id) return;
+    if (!isCurrentlyMapped) return;
     await onDelete(editing.id);
-    setStatusMsg(`Mapeamento "${editing.figmaNamePattern}" removido.`);
+    onClearDraft();
+    notify(`Vínculo de “${editing.figmaNamePattern}” removido.`);
     setEditing({
       ...EMPTY_ENTRY,
       figmaNamePattern: editing.figmaNamePattern,
@@ -441,67 +409,39 @@ export function CodeConnectView({
   const handleAutoDiscover = async () => {
     const found = await onAutoDiscover();
     setSuggestions(found);
-    setStatusMsg(
-      found.length > 0
-        ? `${found.length} sugestão(ões) encontrada(s) comparando o .fig com o repositório.`
-        : "Todos os componentes existentes no repositório já estão mapeados."
-    );
-  };
-
-  const handleSaveFile = async () => {
-    await onSaveToRepo();
-    setStatusMsg("figforge.connect.json salvo no repositório alvo.");
+    if (found.length) {
+      setFilterMode("unmapped");
+      setSearchText("");
+    }
+    notify(found.length ? `Sugestões encontradas · ${found.length}` : "Nenhum novo vínculo sugerido.");
   };
 
   const copyJsx = async () => {
     if (!liveJsxSnippet) return;
-    const imp =
-      editing.exportType === "default"
-        ? `import ${editing.componentName} from '${editing.importPath}';`
-        : `import { ${editing.componentName} } from '${editing.importPath}';`;
-    await navigator.clipboard.writeText(`${imp}\n\n${liveJsxSnippet}`);
+    const component = { ...editing, name: editing.componentName.trim() };
+    await navigator.clipboard.writeText(withImport(component, liveJsxSnippet));
     setCopiedJsx(true);
     setTimeout(() => setCopiedJsx(false), 1400);
   };
 
   const unmappedCount = catalogItems.filter((i) => i.kind !== "mapped").length;
 
-  const rightCardBorder =
-    bindingHealth === "verified"
-      ? "border-emerald-500/40"
-      : bindingHealth === "draft_ready"
-        ? "border-sky-500/50 border-dashed"
-        : "border-amber-500/50 border-dashed";
+  const canCompare = Boolean(resolvedFigma && existsInCatalog);
+  const showOverlay = canCompare && compareMode === "overlay";
 
   return (
     <section
       aria-label="Estúdio visual de Code Connect — Figma vs Design System"
       className="flex flex-1 overflow-hidden"
+      aria-busy={pending}
+      inert={pending}
     >
       {/* Left Sidebar: Visual Catalog of Mapped & Unmapped Figma Components */}
-      <aside className="flex w-76 shrink-0 flex-col border-r border-[var(--ff-border)] bg-[#161925]">
-        <div className="border-b border-[var(--ff-border)] p-3">
-          {activeDesignSystem && (
-            <button
-              type="button"
-              onClick={onOpenDesignSystemsManager}
-              className="mb-2.5 flex w-full items-center justify-between gap-2 rounded-lg border border-[var(--ff-border)] bg-[#0f121b] px-2.5 py-1.5 text-left text-[11px] hover:border-indigo-500/60"
-            >
-              <span className="flex min-w-0 items-center gap-2 font-semibold text-slate-100">
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/25"
-                  style={{ backgroundColor: activeDesignSystem.brandColor }}
-                />
-                <span className="truncate">{activeDesignSystem.name}</span>
-              </span>
-              <span className="shrink-0 font-mono text-[10px] text-indigo-300">
-                Trocar / Criar
-              </span>
-            </button>
-          )}
+      <aside className="flex w-76 shrink-0 flex-col border-r border-line bg-panel">
+        <div className="border-b border-line p-3">
           <div className="flex items-center justify-between">
-            <h1 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-              Code Connect ({registry.entries.length})
+            <h1 className="text-xs font-semibold text-body">
+              Code Connect
             </h1>
             <button
               type="button"
@@ -510,7 +450,7 @@ export function CodeConnectView({
                 setEditing({ ...EMPTY_ENTRY });
                 setActiveCatalogKey("new");
               }}
-              className="flex items-center gap-1 rounded-md bg-indigo-600/20 px-2 py-1 text-[11px] font-medium text-indigo-300 hover:bg-indigo-600/35"
+              className="flex items-center gap-1 rounded-md bg-selected px-2 py-1 text-[11px] font-medium text-accent hover:bg-accent/15"
             >
               <Plus className="h-3 w-3" aria-hidden="true" />
               <span>Novo</span>
@@ -519,7 +459,7 @@ export function CodeConnectView({
 
           <div className="relative mt-2.5">
             <Search
-              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted"
               aria-hidden="true"
             />
             <label htmlFor="cc-search" className="visually-hidden">
@@ -531,7 +471,7 @@ export function CodeConnectView({
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="Buscar Figma ou React..."
-              className="w-full rounded-lg border border-[var(--ff-border)] bg-[#0f121b] py-1.5 pr-2.5 pl-8 text-xs text-slate-200 placeholder:text-slate-500"
+              className="w-full rounded-lg border border-line bg-workspace py-1.5 pr-2.5 pl-8 text-xs text-body placeholder:text-muted"
             />
           </div>
 
@@ -549,8 +489,8 @@ export function CodeConnectView({
                 onClick={() => setFilterMode(id)}
                 className={`flex-1 rounded-md py-1 text-center font-medium transition-colors ${
                   filterMode === id
-                    ? "bg-[#242a3d] text-white"
-                    : "text-slate-400 hover:text-slate-200"
+                    ? "bg-selected text-accent"
+                    : "text-muted hover:text-body"
                 }`}
               >
                 {label}
@@ -560,28 +500,32 @@ export function CodeConnectView({
         </div>
 
         <ul className="ff-scroll flex flex-1 flex-col gap-1 overflow-y-auto p-2">
+          {filteredCatalog.length === 0 && (
+            <li className="p-4 text-center text-xs text-muted">Nenhum componente encontrado.</li>
+          )}
           {filteredCatalog.map((item) => {
             const active = activeCatalogKey === item.key;
             return (
               <li key={item.key}>
                 <button
                   type="button"
+                  aria-pressed={active}
                   onClick={() => selectCatalogItem(item)}
-                  className={`flex w-full flex-col gap-1 rounded-xl border p-2.5 text-left transition-colors ${
+                  className={`flex w-full flex-col gap-1 rounded-lg border p-2.5 text-left transition-colors ${
                     active
-                      ? "border-[#0D99FF]/70 bg-[#0D99FF]/12"
-                      : "border-transparent bg-[#10131e] hover:border-[var(--ff-border)]"
+                      ? "border-accent/70 bg-selected"
+                      : "border-transparent hover:bg-surface"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-slate-100">
+                    <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold text-ink">
                       <Component
                         className={`h-3.5 w-3.5 shrink-0 ${
                           item.kind === "mapped"
-                            ? "text-[#c084fc]"
+                            ? "text-component"
                             : item.kind === "suggestion"
-                              ? "text-sky-400"
-                              : "text-amber-400"
+                              ? "text-accent"
+                              : "text-warning"
                         }`}
                         aria-hidden="true"
                       />
@@ -589,17 +533,17 @@ export function CodeConnectView({
                     </span>
                     {item.kind === "mapped" ? (
                       <CheckCircle2
-                        className="h-3.5 w-3.5 shrink-0 text-emerald-400"
+                        className="h-3.5 w-3.5 shrink-0 text-success"
                         aria-hidden="true"
                       />
                     ) : item.kind === "suggestion" ? (
                       <Sparkles
-                        className="h-3.5 w-3.5 shrink-0 text-sky-400"
+                        className="h-3.5 w-3.5 shrink-0 text-accent"
                         aria-hidden="true"
                       />
                     ) : (
                       <AlertTriangle
-                        className="h-3.5 w-3.5 shrink-0 text-amber-400"
+                        className="h-3.5 w-3.5 shrink-0 text-warning"
                         aria-hidden="true"
                       />
                     )}
@@ -607,16 +551,16 @@ export function CodeConnectView({
 
                   <div className="flex items-center justify-between font-mono text-[10px]">
                     {item.entry ? (
-                      <span className="truncate text-emerald-300">
-                        ⇄ &lt;{item.entry.componentName} /&gt;
+                      <span className="truncate text-muted">
+                        &lt;{item.entry.componentName} /&gt;
                       </span>
                     ) : (
-                      <span className="text-amber-300/90">
-                        Sem componente DS vinculado
+                      <span className="text-warning">
+                        Sem vínculo
                       </span>
                     )}
                     {item.entry && (
-                      <span className="text-slate-500">
+                      <span className="text-muted">
                         {item.entry.propMappings.length} props
                       </span>
                     )}
@@ -629,43 +573,44 @@ export function CodeConnectView({
       </aside>
 
       {/* Main Comparison Studio & Quick Mapping Editor */}
-      <div className="ff-scroll flex flex-1 flex-col overflow-y-auto bg-[#0e1018]">
+      <div className="ff-scroll flex flex-1 flex-col overflow-y-auto bg-workspace">
         {/* Top Action Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ff-border)] bg-[#161925] px-5 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-panel px-5 py-2.5">
           <div className="flex items-center gap-2.5">
-            <span className="text-xs font-semibold text-slate-100">
+            <span className="max-w-44 truncate text-xs font-semibold text-ink" title={editing.figmaNamePattern}>
               {editing.figmaNamePattern || "Novo mapeamento"}
             </span>
             <span
               className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                 bindingHealth === "verified"
-                  ? "bg-emerald-500/15 text-emerald-300"
+                  ? "bg-success/8 text-success"
                   : bindingHealth === "draft_ready"
-                    ? "bg-sky-500/15 text-sky-300"
-                    : "bg-amber-500/15 text-amber-300"
+                    ? "bg-accent/8 text-accent"
+                    : bindingHealth === "unmapped" ? "bg-surface text-muted" : "bg-warning/8 text-warning"
               }`}
             >
               {bindingHealth === "verified"
-                ? "✓ Conectado e verificado"
+                ? "Vinculado"
                 : bindingHealth === "draft_ready"
-                  ? "Rascunho (não salvo)"
+                  ? "Rascunho"
                   : bindingHealth === "mapped_missing_in_repo"
-                    ? "⚠ Vínculo quebrado (ausente no repo)"
+                    ? "Revisar vínculo"
                     : bindingHealth === "draft_missing_in_repo"
-                      ? "⚠ Componente não existe no DS"
-                      : "Sem vínculo no DS"}
+                      ? "Fora do catálogo"
+                      : "Sem vínculo"}
             </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] p-0.5 text-[11px]">
+            <div className="flex rounded-lg bg-surface p-1 text-[11px]">
               <button
                 type="button"
+                aria-pressed={!showOverlay}
                 onClick={() => setCompareMode("split")}
                 className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
-                  compareMode === "split"
-                    ? "bg-[#242a3d] text-white"
-                    : "text-slate-400 hover:text-slate-200"
+                  !showOverlay
+                    ? "bg-panel text-ink shadow-control"
+                    : "text-muted hover:text-body"
                 }`}
               >
                 <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -673,11 +618,14 @@ export function CodeConnectView({
               </button>
               <button
                 type="button"
+                aria-pressed={showOverlay}
+                disabled={!canCompare}
+                title={canCompare ? "Sobrepor as prévias" : "Selecione uma camada e um componente para comparar"}
                 onClick={() => setCompareMode("overlay")}
                 className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
-                  compareMode === "overlay"
-                    ? "bg-[#242a3d] text-white"
-                    : "text-slate-400 hover:text-slate-200"
+                  showOverlay
+                    ? "bg-panel text-ink shadow-control"
+                    : "text-muted hover:text-body"
                 }`}
               >
                 <Layers className="h-3.5 w-3.5" aria-hidden="true" />
@@ -687,146 +635,99 @@ export function CodeConnectView({
 
             <button
               type="button"
-              onClick={handleAutoDiscover}
-              className="flex min-h-8 items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25"
+              onClick={() => void runAction(handleAutoDiscover)}
+              className="flex min-h-8 items-center gap-1.5 rounded-lg border border-accent/40 bg-selected px-3 py-1 text-xs font-medium text-accent hover:bg-accent/15"
             >
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Auto-descobrir</span>
+              <span>Sugerir vínculos</span>
             </button>
 
             <button
               type="button"
-              onClick={handleSaveFile}
-              className="flex min-h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+              title="Salvar vínculos já registrados em figforge.connect.json"
+              onClick={() => void runAction(onSaveToRepo)}
+              className="flex min-h-8 items-center gap-1.5 rounded-lg bg-action px-3 py-1 text-xs font-semibold text-white hover:bg-action-hover"
             >
               <Save className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Salvar JSON</span>
+              <span>Exportar JSON</span>
             </button>
           </div>
         </div>
 
-        {/* CLEAR, EXPLICIT DIAGNOSTIC BANNER — Explains WHY it's pending/broken or verified */}
-        <BindingDiagnosticBanner
-          health={bindingHealth}
-          figmaName={editing.figmaNamePattern}
-          componentName={editing.componentName}
-          importPath={editing.importPath}
-          filePath={matchedScannedComp?.filePath ?? null}
-          onAskDevin={() =>
-            onAskDevinToCreateComponent(
-              editing.figmaNamePattern || "NovoComponente",
-              editing.figmaComponentKey || null
-            )
-          }
-        />
-
-        {statusMsg && (
-          <div
-            role="status"
-            className="border-b border-indigo-500/30 bg-indigo-500/10 px-5 py-2 text-xs text-indigo-200"
-          >
-            {statusMsg}
+        {(bindingHealth === "mapped_missing_in_repo" || bindingHealth === "draft_missing_in_repo") && (
+          <div role="status" className="flex items-center gap-2 border-b border-warning/35 bg-warning/8 px-5 py-2 text-xs text-warning">
+            <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+            <span className="break-all">O catálogo atual não contém <code>&lt;{editing.componentName} /&gt;</code>. Confira o componente ou o repositório selecionado.</span>
           </div>
         )}
 
         <div className="flex flex-1 flex-col gap-5 p-5">
           {/* HERO VISUAL COMPARISON STAGE: Figma (.fig) vs Design System Component */}
-          {compareMode === "split" ? (
+          {!showOverlay ? (
             <div className="grid grid-cols-1 items-stretch gap-3 lg:grid-cols-[1fr_auto_1fr]">
               {/* LEFT: Figma Component Preview */}
-              <div className="flex flex-col overflow-hidden rounded-2xl border border-[#9747FF]/35 bg-[#131622]">
-                <div className="flex items-center justify-between gap-2 border-b border-[var(--ff-border)] bg-[#171b29] px-4 py-2.5">
+              <div className="flex flex-col overflow-hidden rounded-xl border border-line bg-panel">
+                <div className="flex items-center justify-between gap-2 border-b border-line bg-panel px-4 py-2.5">
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-[#9747FF]/20 text-[#d8b4fe]">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-component/8 text-component">
                       <Component className="h-3.5 w-3.5" aria-hidden="true" />
                     </span>
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-slate-100">
-                        Figma: {editing.figmaNamePattern || "—"}
+                      <div className="truncate text-xs font-semibold text-ink">
+                        {editing.figmaNamePattern || "Camada do Figma"}
                       </div>
-                      <div className="truncate font-mono text-[10px] text-slate-400">
+                      <div className="truncate font-mono text-[10px] text-muted">
                         {resolvedFigma
                           ? `${resolvedFigma.docName} · ${resolvedFigma.node.nodeType} · ${Math.round(resolvedFigma.node.width)}×${Math.round(resolvedFigma.node.height)}`
-                          : editing.figmaComponentKey || "Sem nó .fig encontrado"}
+                          : editing.figmaComponentKey || "Arquivo .fig"}
                       </div>
                     </div>
                   </div>
-                  <span className="shrink-0 rounded bg-[#9747FF]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#d8b4fe]">
+                  <span className="shrink-0 rounded bg-component/8 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-component">
                     .fig
                   </span>
                 </div>
 
-                <div className="ff-canvas-grid flex min-h-56 flex-1 items-center justify-center p-6">
+                <div className="ff-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
                   <FigmaMiniPreview
                     node={resolvedFigma?.node ?? null}
                     maxWidth={360}
                     maxHeight={170}
                     fallbackLabel={editing.figmaNamePattern}
                   />
+                  {!resolvedFigma && (
+                    <button type="button" onClick={onOpenLibrary}
+                      className="rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-accent hover:border-accent">
+                      Abrir biblioteca .fig
+                    </button>
+                  )}
                 </div>
               </div>
 
-              {/* CENTER BRIDGE CONNECTOR */}
-              <div className="flex items-center justify-center">
-                <div
-                  className={`flex flex-col items-center gap-1 rounded-2xl border px-3 py-2.5 text-center ${
-                    bindingHealth === "verified"
-                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                      : bindingHealth === "draft_ready"
-                        ? "border-sky-500/40 bg-sky-500/10 text-sky-300"
-                        : "border-amber-500/45 bg-amber-500/10 text-amber-300"
-                  }`}
-                >
-                  {bindingHealth === "verified" || bindingHealth === "draft_ready" ? (
-                    <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Link2Off className="h-4 w-4" aria-hidden="true" />
-                  )}
-                  <span className="font-mono text-[10px] font-semibold">
-                    {bindingHealth === "verified"
-                      ? `${editing.propMappings.length} props`
-                      : bindingHealth === "draft_ready"
-                        ? "Salvar"
-                        : "Sem vínculo"}
-                  </span>
-                </div>
+              <div className="flex flex-col items-center justify-center gap-1 text-muted" aria-hidden="true">
+                {existsInCatalog ? (
+                  <>
+                    <ArrowLeftRight className="size-4" />
+                    <span className="text-[10px]">{editing.propMappings.length} props</span>
+                  </>
+                ) : <Link2Off className="size-4" />}
               </div>
 
               {/* RIGHT: Live Design System Component Preview (Honest State!) */}
               <div
-                className={`flex flex-col overflow-hidden rounded-2xl border bg-[#131622] ${rightCardBorder}`}
+                className="flex flex-col overflow-hidden rounded-xl border border-line bg-panel"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--ff-border)] bg-[#171b29] px-4 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-panel px-4 py-2">
                   <div className="flex min-w-0 items-center gap-2">
-                    <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded ${
-                        bindingHealth === "verified"
-                          ? "bg-emerald-500/20 text-emerald-300"
-                          : bindingHealth === "draft_ready"
-                            ? "bg-sky-500/20 text-sky-300"
-                            : "bg-amber-500/20 text-amber-300"
-                      }`}
-                    >
-                      <Code2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span className="flex size-5 shrink-0 items-center justify-center rounded bg-selected text-accent">
+                      <Code2 className="size-3.5" aria-hidden="true" />
                     </span>
                     <div className="min-w-0">
-                      <div
-                        className={`truncate font-mono text-xs font-semibold ${
-                          bindingHealth === "verified"
-                            ? "text-emerald-300"
-                            : bindingHealth === "draft_ready"
-                              ? "text-sky-300"
-                              : "text-amber-300"
-                        }`}
-                      >
-                        {editing.componentName
-                          ? `<${editing.componentName} />`
-                          : "Design System: Nenhum vinculado"}
+                      <div className="truncate text-xs font-semibold text-ink">
+                        {editing.componentName ? `<${editing.componentName} />` : "Componente React"}
                       </div>
-                      <div className="truncate font-mono text-[10px] text-slate-400">
-                        {matchedScannedComp
-                          ? matchedScannedComp.filePath
-                          : editing.importPath || "Selecione um componente real ou crie com o Devin"}
+                      <div className="truncate font-mono text-[10px] text-muted">
+                        {matchedScannedComp?.filePath || editing.importPath || activeDesignSystem?.name}
                       </div>
                     </div>
                   </div>
@@ -842,7 +743,7 @@ export function CodeConnectView({
                           id="quick-ds-picker"
                           value={matchedScannedComp?.id ?? ""}
                           onChange={(e) => applyScannedComponent(e.target.value)}
-                          className="max-w-44 rounded-md border border-[var(--ff-border)] bg-[#0b0d14] px-2 py-1 font-mono text-[11px] text-slate-200"
+                          className="max-w-44 rounded-md border border-line bg-workspace px-2 py-1 font-mono text-[11px] text-body"
                         >
                           <option value="">Escolher do DS...</option>
                           {storybook.localComponents.map((c) => (
@@ -857,8 +758,9 @@ export function CodeConnectView({
                     {matchedStory && (
                       <button
                         type="button"
+                        title={preferStorybook ? "Usar prévia local" : "Usar Storybook"}
                         onClick={() => setPreferStorybook((v) => !v)}
-                        className="rounded-md border border-slate-700 bg-[#0b0d14] px-2 py-1 text-[10px] text-sky-300 hover:border-sky-400"
+                        className="rounded-md border border-edge bg-workspace px-2 py-1 text-[10px] text-accent hover:border-accent"
                       >
                         {preferStorybook ? "Storybook" : "Workbench"}
                       </button>
@@ -879,24 +781,12 @@ export function CodeConnectView({
                   {/* Actionable shortcuts right inside the empty/missing DS card! */}
                   {!existsInCatalog && (
                     <div className="flex flex-col items-center gap-2.5">
-                      {storybook.localComponents.length > 0 && (
-                        <div className="flex flex-wrap items-center justify-center gap-1.5">
-                          <span className="text-[10px] text-slate-500">
-                            Vincular a um existente:
-                          </span>
-                          {storybook.localComponents.slice(0, 5).map((comp) => (
-                            <button
-                              key={comp.id}
-                              type="button"
-                              onClick={() => applyScannedComponent(comp.id)}
-                              className="rounded-md border border-slate-700 bg-[#161925] px-2 py-1 font-mono text-[10px] text-slate-200 hover:border-sky-400 hover:text-sky-200"
-                            >
-                              &lt;{comp.name} /&gt;
-                            </button>
-                          ))}
-                        </div>
+                      {!storybook.localComponents.length && (
+                        <button type="button" onClick={onSelectRepo}
+                          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-accent hover:border-accent">
+                          Selecionar repositório
+                        </button>
                       )}
-
                       <button
                         type="button"
                         onClick={() =>
@@ -905,11 +795,11 @@ export function CodeConnectView({
                             editing.figmaComponentKey || null
                           )
                         }
-                        className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow hover:bg-indigo-500"
+                        className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-accent hover:bg-selected"
                       >
                         <Bot className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>
-                          Criar componente no DS com Devin (ACP)
+                          Criar com Devin
                         </span>
                       </button>
                     </div>
@@ -917,17 +807,17 @@ export function CodeConnectView({
                 </div>
 
                 {liveJsxSnippet && (
-                  <div className="flex items-center justify-between gap-2 border-t border-[var(--ff-border)] bg-[#0b0d14] px-3.5 py-2">
-                    <code className="truncate font-mono text-[11px] text-emerald-300">
+                  <div className="flex items-center justify-between gap-2 border-t border-line bg-panel px-3.5 py-2">
+                    <code className="truncate font-mono text-[11px] text-success">
                       {liveJsxSnippet}
                     </code>
                     <button
                       type="button"
-                      onClick={copyJsx}
-                      className="flex shrink-0 items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[10px] text-slate-200 hover:bg-slate-700"
+                      onClick={() => void runAction(copyJsx)}
+                      className="flex shrink-0 items-center gap-1 rounded bg-surface px-2 py-0.5 text-[10px] text-body hover:bg-hover"
                     >
                       {copiedJsx ? (
-                        <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                        <Check className="h-3 w-3 text-success" aria-hidden="true" />
                       ) : (
                         <Copy className="h-3 w-3" aria-hidden="true" />
                       )}
@@ -939,14 +829,14 @@ export function CodeConnectView({
             </div>
           ) : (
             /* ONION-SKIN OVERLAY COMPARISON MODE */
-            <div className="overflow-hidden rounded-2xl border border-indigo-500/40 bg-[#131622]">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ff-border)] bg-[#171b29] px-4 py-2.5">
+            <div className="overflow-hidden rounded-2xl border border-accent/40 bg-panel">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-panel px-4 py-2.5">
                 <div className="flex items-center gap-2 text-xs">
-                  <span className="font-semibold text-[#d8b4fe]">
+                  <span className="font-semibold text-component">
                     Figma ({editing.figmaNamePattern || "—"})
                   </span>
-                  <span className="text-slate-500">vs</span>
-                  <span className="font-mono font-semibold text-emerald-300">
+                  <span className="text-muted">vs</span>
+                  <span className="font-mono font-semibold text-success">
                     {editing.componentName ? `<${editing.componentName} />` : "Sem componente DS"}
                   </span>
                 </div>
@@ -954,7 +844,7 @@ export function CodeConnectView({
                 <div className="flex items-center gap-3">
                   <label
                     htmlFor="onion-slider"
-                    className="font-mono text-[11px] text-slate-300"
+                    className="font-mono text-[11px] text-body"
                   >
                     Opacidade DS: {overlayOpacity}%
                   </label>
@@ -977,7 +867,7 @@ export function CodeConnectView({
                         key={lbl}
                         type="button"
                         onClick={() => setOverlayOpacity(val as number)}
-                        className="rounded bg-slate-800 px-2 py-0.5 text-slate-300 hover:bg-slate-700"
+                        className="rounded bg-surface px-2 py-0.5 text-body hover:bg-hover"
                       >
                         {lbl}
                       </button>
@@ -1015,21 +905,21 @@ export function CodeConnectView({
           {/* STREAMLINED CODE CONNECT BINDING & PROP MAPPING EDITOR */}
           <form
             onSubmit={handleSubmit}
-            className="flex flex-col gap-4 rounded-2xl border border-[var(--ff-border)] bg-[#161925] p-4"
+            className="flex flex-col gap-4 rounded-2xl border border-line bg-panel p-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Link2 className="h-4 w-4 text-indigo-400" aria-hidden="true" />
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-                  Configuração do Vínculo &amp; Props
+                <Link2 className="h-4 w-4 text-accent" aria-hidden="true" />
+                <h2 className="text-xs font-semibold text-body">
+                  Configurar vínculo
                 </h2>
               </div>
 
               {isCurrentlyMapped && (
                 <button
                   type="button"
-                  onClick={handleDeleteCurrent}
-                  className="flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20"
+                  onClick={() => void runAction(handleDeleteCurrent)}
+                  className="flex items-center gap-1 rounded-lg border border-danger/35 bg-danger/8 px-2.5 py-1 text-[11px] font-medium text-danger hover:bg-danger/15"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>Desvincular</span>
@@ -1041,9 +931,9 @@ export function CodeConnectView({
               <div>
                 <label
                   htmlFor="cc-figma-name"
-                  className="block text-[11px] font-medium text-slate-300"
+                  className="block text-[11px] font-medium text-body"
                 >
-                  Nome / Padrão no Figma
+                  Nome ou padrão no Figma
                 </label>
                 <input
                   id="cc-figma-name"
@@ -1053,14 +943,14 @@ export function CodeConnectView({
                   onChange={(e) =>
                     setEditing({ ...editing, figmaNamePattern: e.target.value })
                   }
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 text-xs text-ink"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="cc-figma-key"
-                  className="block text-[11px] font-medium text-slate-300"
+                  className="block text-[11px] font-medium text-body"
                 >
                   Figma Component Key
                 </label>
@@ -1071,16 +961,16 @@ export function CodeConnectView({
                   onChange={(e) =>
                     setEditing({ ...editing, figmaComponentKey: e.target.value })
                   }
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs text-ink"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="cc-comp-name"
-                  className="block text-[11px] font-medium text-slate-300"
+                  className="block text-[11px] font-medium text-body"
                 >
-                  Componente React DS
+                  Componente React
                 </label>
                 <input
                   id="cc-comp-name"
@@ -1090,14 +980,14 @@ export function CodeConnectView({
                   onChange={(e) =>
                     setEditing({ ...editing, componentName: e.target.value })
                   }
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 font-mono text-xs text-emerald-300"
+                  className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs text-success"
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="cc-import-path"
-                  className="block text-[11px] font-medium text-slate-300"
+                  className="block text-[11px] font-medium text-body"
                 >
                   Import Path
                 </label>
@@ -1109,7 +999,7 @@ export function CodeConnectView({
                   onChange={(e) =>
                     setEditing({ ...editing, importPath: e.target.value })
                   }
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs text-ink"
                 />
               </div>
             </div>
@@ -1118,9 +1008,9 @@ export function CodeConnectView({
               <div>
                 <label
                   htmlFor="cc-export-type"
-                  className="block text-[11px] font-medium text-slate-300"
+                  className="block text-[11px] font-medium text-body"
                 >
-                  Tipo de Export
+                  Tipo de exportação
                 </label>
                 <select
                   id="cc-export-type"
@@ -1128,7 +1018,7 @@ export function CodeConnectView({
                   onChange={(e) =>
                     setEditing({ ...editing, exportType: e.target.value })
                   }
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 text-xs text-ink"
                 >
                   <option value="named">Named export ({"{ Component }"})</option>
                   <option value="default">Default export</option>
@@ -1138,9 +1028,9 @@ export function CodeConnectView({
               <div className="md:col-span-2">
                 <label
                   htmlFor="cc-story-id"
-                  className="block text-[11px] font-medium text-slate-300"
+                  className="block text-[11px] font-medium text-body"
                 >
-                  Storybook Story ID (opcional — ativa iframe real do Storybook no preview)
+                  ID da story (opcional)
                 </label>
                 <input
                   id="cc-story-id"
@@ -1150,7 +1040,7 @@ export function CodeConnectView({
                   onChange={(e) =>
                     setEditing({ ...editing, storybookId: e.target.value })
                   }
-                  className="mt-1 w-full rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                  className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs text-ink"
                 />
                 {storybook.externalStories.length > 0 && (
                   <datalist id="cc-storybook-stories">
@@ -1165,15 +1055,15 @@ export function CodeConnectView({
             </div>
 
             {/* Interactive Prop Mapping Rows */}
-            <div className="rounded-xl border border-[var(--ff-border)] bg-[#0f121b] p-3">
+            <div className="rounded-xl border border-line bg-workspace p-3">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-slate-300">
+                <span className="text-[11px] font-semibold text-body">
                   Mapeamento de Props ({editing.propMappings.length})
                 </span>
                 <button
                   type="button"
                   onClick={addPropRow}
-                  className="flex items-center gap-1 rounded-md bg-slate-800 px-2 py-1 text-[11px] text-indigo-300 hover:bg-slate-700"
+                  className="flex items-center gap-1 rounded-md bg-surface px-2 py-1 text-[11px] text-accent hover:bg-hover"
                 >
                   <Plus className="h-3 w-3" aria-hidden="true" />
                   <span>Adicionar Prop</span>
@@ -1198,9 +1088,9 @@ export function CodeConnectView({
                           onChange={(e) =>
                             updatePropRow(idx, { figmaProp: e.target.value })
                           }
-                          className="col-span-3 rounded-md border border-[var(--ff-border)] bg-[#161925] px-2 py-1.5 font-mono text-[11px] text-slate-100"
+                          className="col-span-3 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px] text-ink"
                         />
-                        <span className="col-span-1 text-center text-xs text-slate-500">
+                        <span className="col-span-1 text-center text-xs text-muted">
                           →
                         </span>
                         <input
@@ -1210,7 +1100,7 @@ export function CodeConnectView({
                           onChange={(e) =>
                             updatePropRow(idx, { codeProp: e.target.value })
                           }
-                          className="col-span-3 rounded-md border border-[var(--ff-border)] bg-[#161925] px-2 py-1.5 font-mono text-[11px] text-emerald-300"
+                          className="col-span-3 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px] text-success"
                         />
 
                         {propSpec && propSpec.options.length > 0 ? (
@@ -1222,7 +1112,7 @@ export function CodeConnectView({
                                 fixedValue: e.target.value || null,
                               })
                             }
-                            className="col-span-4 rounded-md border border-[var(--ff-border)] bg-[#161925] px-2 py-1.5 font-mono text-[11px] text-sky-300"
+                            className="col-span-4 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px] text-accent"
                           >
                             <option value="">Dinâmico (override)</option>
                             {propSpec.options.map((opt) => (
@@ -1233,15 +1123,15 @@ export function CodeConnectView({
                           </select>
                         ) : (
                           <input
-                            aria-label="Valor fixo ou default de preview"
-                            placeholder="Valor fixo ou default (opcional)"
-                            value={pm.fixedValue ?? pm.defaultValue ?? ""}
+                            aria-label="Valor fixo para a prévia"
+                            placeholder={pm.defaultValue ? `Padrão · ${pm.defaultValue}` : "Valor fixo (opcional)"}
+                            value={pm.fixedValue ?? ""}
                             onChange={(e) =>
                               updatePropRow(idx, {
                                 fixedValue: e.target.value || null,
                               })
                             }
-                            className="col-span-4 rounded-md border border-[var(--ff-border)] bg-[#161925] px-2 py-1.5 font-mono text-[11px] text-sky-300"
+                            className="col-span-4 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px] text-accent"
                           />
                         )}
 
@@ -1249,7 +1139,7 @@ export function CodeConnectView({
                           type="button"
                           aria-label="Remover prop"
                           onClick={() => removePropRow(idx)}
-                          className="col-span-1 flex h-7 items-center justify-center rounded text-slate-500 hover:bg-rose-500/15 hover:text-rose-400"
+                          className="col-span-1 flex h-7 items-center justify-center rounded text-muted hover:bg-danger/8 hover:text-danger"
                         >
                           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
@@ -1263,14 +1153,14 @@ export function CodeConnectView({
             <div className="flex items-center justify-end gap-2">
               <button
                 type="submit"
-                disabled={!editing.figmaNamePattern.trim() || !editing.componentName.trim()}
-                className="flex min-h-9 items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white shadow hover:bg-indigo-500 disabled:opacity-40"
+                disabled={!editing.figmaNamePattern.trim() || !editing.componentName.trim() || !editing.importPath.trim()}
+                className="flex min-h-9 items-center gap-1.5 rounded-xl bg-action px-5 py-2 text-xs font-semibold text-white shadow hover:bg-action-hover disabled:opacity-40"
               >
                 <Check className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
                   {isCurrentlyMapped
-                    ? "Atualizar Vínculo Code Connect"
-                    : "Conectar Componente Figma ⇄ DS"}
+                    ? "Atualizar vínculo"
+                    : "Salvar vínculo"}
                 </span>
               </button>
             </div>
@@ -1278,83 +1168,5 @@ export function CodeConnectView({
         </div>
       </div>
     </section>
-  );
-}
-
-function BindingDiagnosticBanner({
-  health,
-  figmaName,
-  componentName,
-  importPath,
-  filePath,
-  onAskDevin,
-}: {
-  health: BindingHealth;
-  figmaName: string;
-  componentName: string;
-  importPath: string;
-  filePath: string | null;
-  onAskDevin: () => void;
-}) {
-  if (health === "verified") {
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/25 bg-emerald-500/8 px-5 py-2 text-xs text-emerald-200">
-        <div className="flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-          <span>
-            <strong>Vínculo verificado:</strong> <code>{figmaName}</code> mapeado para{" "}
-            <code>&lt;{componentName} /&gt;</code>{" "}
-            {filePath && <span className="text-emerald-300/75">({filePath})</span>}.
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  if (health === "draft_ready") {
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/30 bg-sky-500/10 px-5 py-2 text-xs text-sky-200">
-        <div className="flex items-center gap-2">
-          <Sparkles className="h-4 w-4 shrink-0 text-sky-400" aria-hidden="true" />
-          <span>
-            <strong>Rascunho pronto:</strong> <code>&lt;{componentName} /&gt;</code> foi encontrado no Design System — clique em{" "}
-            <strong>Conectar Componente Figma ⇄ DS</strong> abaixo para salvar este vínculo.
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  if (health === "mapped_missing_in_repo" || health === "draft_missing_in_repo") {
-    return (
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/10 px-5 py-2 text-xs text-amber-100">
-        <div className="flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-          <span>
-            <strong>Problema encontrado:</strong> o componente{" "}
-            <code>&lt;{componentName} /&gt;</code> ({importPath || "sem import"}) não foi encontrado no repositório alvo nem no Storybook conectado.
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onAskDevin}
-          className="flex shrink-0 items-center gap-1 rounded-md bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30"
-        >
-          <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Criar com Devin</span>
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/35 bg-amber-500/10 px-5 py-2 text-xs text-amber-100">
-      <div className="flex items-center gap-2">
-        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
-        <span>
-          <strong>Sem vínculo no Code Connect:</strong> <code>{figmaName || "este componente"}</code> existe no arquivo <code>.fig</code>, mas ainda não está conectado a nenhum componente do seu Design System. Escolha um componente existente à direita ou crie um novo via Devin.
-        </span>
-      </div>
-    </div>
   );
 }

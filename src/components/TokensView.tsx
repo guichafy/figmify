@@ -3,6 +3,9 @@ import { AlertTriangle, Copy, Download, Palette } from "lucide-react";
 import type { DesignIRDocument, DesignSystemProfile, TokenExportBundle } from "../types";
 
 interface TokensViewProps {
+  error: string | null;
+  onRetry: () => void;
+  notify: (message: string) => void;
   onUseInAgent: () => void;
   activeDesignSystem?: DesignSystemProfile | null;
   bundle: TokenExportBundle | null;
@@ -11,6 +14,9 @@ interface TokensViewProps {
 }
 
 export function TokensView({
+  error,
+  onRetry,
+  notify,
   onUseInAgent,
   activeDesignSystem,
   bundle,
@@ -20,7 +26,7 @@ export function TokensView({
   const [format, setFormat] = useState<"tailwind" | "css" | "dtcg">(
     activeDesignSystem && activeDesignSystem.styling !== "tailwind" ? "css" : "tailwind"
   );
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (!activeDesignSystem) return;
@@ -29,8 +35,15 @@ export function TokensView({
 
   if (!bundle) {
     return (
-      <section className="flex flex-1 items-center justify-center p-8 text-xs text-slate-400">
-        Carregando Design Tokens...
+      <section className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-xs text-muted">
+        {error ? (
+          <>
+            <p role="alert" className="max-w-lg break-words text-danger">Não foi possível carregar os tokens. {error}</p>
+            <button onClick={onRetry} className="rounded-lg border border-line bg-panel px-3 py-2 text-ink hover:bg-surface">
+              Tentar novamente
+            </button>
+          </>
+        ) : <p role="status">Carregando tokens…</p>}
       </section>
     );
   }
@@ -50,15 +63,24 @@ export function TokensView({
         : "tokens/design-tokens.dtcg.json";
 
   const copyCode = async () => {
-    await navigator.clipboard.writeText(codeContent);
-    setFeedback("Tokens copiados para a área de transferência.");
-    setTimeout(() => setFeedback(null), 2000);
+    try {
+      await navigator.clipboard.writeText(codeContent);
+      notify("Tokens copiados.");
+    } catch {
+      notify("Não foi possível copiar. Selecione o código e copie manualmente.");
+    }
   };
 
   const exportFile = async () => {
-    await onExportTokensFile(targetFile, codeContent);
-    setFeedback(`Arquivo exportado para ${targetFile} no repositório alvo.`);
-    setTimeout(() => setFeedback(null), 3000);
+    if (exporting) return;
+    setExporting(true);
+    try {
+      await onExportTokensFile(targetFile, codeContent);
+    } catch (err) {
+      notify(`Falha ao exportar tokens: ${String(err)}`);
+    } finally {
+      setExporting(false);
+    }
   };
 
   const colorTokens = bundle.tokens.filter((t) => t.tokenType === "color");
@@ -72,22 +94,22 @@ export function TokensView({
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100">
-            Design Tokens (W3C DTCG) &amp; Token Drift
+          <h1 className="text-lg font-semibold text-ink">
+            Design tokens
           </h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            Variáveis extraídas offline dos arquivos <code>.fig</code> carregados no workspace ({bundle.tokens.length} tokens).
+          <p className="mt-0.5 text-xs text-muted">
+            {bundle.tokens.length} tokens dos arquivos abertos e do Design System ativo.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <button type="button" disabled={!frameIr} className="rounded-lg bg-indigo-500/15 px-3 py-2 text-xs text-indigo-200" onClick={onUseInAgent}>
+          <button type="button" disabled={!frameIr} className="rounded-lg bg-selected px-3 py-2 text-xs text-accent disabled:opacity-50" onClick={onUseInAgent}>
             Revisar frame no Agent
           </button>
           <button
             type="button"
             onClick={copyCode}
-            className="flex min-h-8 items-center gap-1.5 rounded-lg border border-[var(--ff-border)] bg-[var(--ff-surface)] px-3 py-1.5 text-xs text-slate-200 hover:border-slate-500"
+            className="flex min-h-8 items-center gap-1.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-body hover:border-edge"
           >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Copiar</span>
@@ -95,48 +117,41 @@ export function TokensView({
           <button
             type="button"
             onClick={exportFile}
-            className="flex min-h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+            disabled={exporting}
+            title={targetFile}
+            className="flex min-h-8 items-center gap-1.5 rounded-lg bg-action px-3 py-1.5 text-xs font-semibold text-white hover:bg-action-hover"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Exportar para Repo</span>
+            <span>{exporting ? "Exportando…" : "Exportar para o projeto"}</span>
           </button>
         </div>
       </div>
 
-      {feedback && (
-        <div
-          role="status"
-          className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200"
-        >
-          {feedback}
-        </div>
-      )}
-
       {/* Color Swatches */}
       <div>
-        <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-          <Palette className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-          <span>Tokens de Cor ({colorTokens.length})</span>
+        <h2 className="mb-3 flex items-center gap-2 text-xs font-semibold text-muted">
+          <Palette className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+          <span>Cores ({colorTokens.length})</span>
         </h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-4 gap-3">
           {colorTokens.map((tok) => (
             <div
               key={tok.id}
-              className="flex items-center gap-3 rounded-xl border border-[var(--ff-border)] bg-[var(--ff-panel)] p-3"
+              className="flex items-center gap-3 rounded-xl border border-line bg-panel p-3"
             >
               <div
-                className="h-10 w-10 shrink-0 rounded-lg border border-white/15 shadow-inner"
+                className="h-10 w-10 shrink-0 rounded-lg border border-edge shadow-inner"
                 style={{ backgroundColor: tok.value }}
               />
               <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-slate-100">
+                <div className="truncate text-xs font-semibold text-ink">
                   {tok.name}
                 </div>
-                <div className="truncate font-mono text-[11px] text-indigo-300">
+                <div className="truncate font-mono text-[11px] text-accent">
                   {tok.cssVar}
                 </div>
-                <div className="font-mono text-[10px] text-slate-400">
-                  {tok.value} · {tok.sourceDoc}
+                <div className="truncate font-mono text-[10px] text-muted" title={tok.sourceDoc}>
+                  {tok.value}<span className="hidden xl:inline"> · {tok.sourceDoc}</span>
                 </div>
               </div>
             </div>
@@ -147,20 +162,20 @@ export function TokensView({
       {/* Dimensions & Other Tokens */}
       {otherTokens.length > 0 && (
         <div>
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-            Dimensões, Espaçamento &amp; Raios ({otherTokens.length})
+          <h2 className="mb-3 text-xs font-semibold text-muted">
+            Dimensões, espaçamentos e raios ({otherTokens.length})
           </h2>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {otherTokens.map((tok) => (
               <div
                 key={tok.id}
-                className="rounded-xl border border-[var(--ff-border)] bg-[var(--ff-panel)] p-3"
+                className="rounded-xl border border-line bg-panel p-3"
               >
-                <div className="text-xs font-semibold text-slate-200">{tok.name}</div>
-                <div className="mt-1 font-mono text-sm font-bold text-sky-300">
+                <div className="text-xs font-semibold text-body">{tok.name}</div>
+                <div className="mt-1 font-mono text-sm font-bold text-accent">
                   {tok.value}
                 </div>
-                <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+                <div className="mt-0.5 font-mono text-[10px] text-muted">
                   {tok.cssVar}
                 </div>
               </div>
@@ -171,12 +186,12 @@ export function TokensView({
 
       {/* Drift Audit + Multi-format Exporter */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <div className="rounded-xl border border-[var(--ff-border)] bg-[var(--ff-panel)] p-4 lg:col-span-7">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+        <div className="rounded-xl border border-line bg-panel p-4 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold text-muted">
               Exportação ({targetFile})
             </h2>
-            <div className="flex rounded-lg border border-[var(--ff-border)] bg-[#0b0d14] p-0.5 text-xs">
+            <div className="flex rounded-lg bg-surface p-1 text-xs">
               {(
                 [
                   ["tailwind", "Tailwind v4 @theme"],
@@ -187,11 +202,12 @@ export function TokensView({
                 <button
                   key={id}
                   type="button"
+                  aria-pressed={format === id}
                   onClick={() => setFormat(id)}
                   className={`rounded-md px-2.5 py-1 text-[11px] font-medium ${
                     format === id
-                      ? "bg-indigo-600 text-white"
-                      : "text-slate-400 hover:text-slate-200"
+                      ? "bg-panel text-ink shadow-control"
+                      : "text-muted hover:text-body"
                   }`}
                 >
                   {label}
@@ -200,47 +216,46 @@ export function TokensView({
             </div>
           </div>
 
-          <pre className="ff-scroll mt-3 max-h-72 overflow-auto rounded-xl border border-[var(--ff-border)] bg-[#080a10] p-3 font-mono text-xs text-slate-200">
+          <pre className="ff-scroll mt-3 max-h-72 overflow-auto rounded-xl border border-line bg-workspace p-3 font-mono text-xs text-body">
             {codeContent}
           </pre>
         </div>
 
-        <div className="rounded-xl border border-[var(--ff-border)] bg-[var(--ff-panel)] p-4 lg:col-span-5">
-          <h2 className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-300">
-            <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Detector de Token Drift ({drifts.length})</span>
+        <div className="rounded-xl border border-line bg-panel p-4 lg:col-span-5">
+          <h2 className="flex items-center gap-1.5 text-xs font-semibold text-body">
+            {drifts.length > 0 && <AlertTriangle className="size-3.5 text-warning" aria-hidden="true" />}
+            Valores sem token {frameIr && `(${drifts.length})`}
           </h2>
-          <p className="mt-1 text-[11px] text-slate-400">
-            Valores hardcoded detectados no frame <strong>{frameIr?.frameName ?? "—"}</strong> sem vínculo com variáveis do Design System.
-          </p>
-
-          {drifts.length === 0 ? (
-            <p className="mt-4 rounded-lg bg-emerald-500/10 p-3 text-xs text-emerald-300">
-              Nenhum valor hardcoded encontrado neste frame!
+          {!frameIr ? (
+            <p className="mt-2 text-xs text-muted">Selecione um frame no Canvas para conferir os valores.</p>
+          ) : drifts.length === 0 ? (
+            <p className="mt-4 rounded-lg bg-success/8 p-3 text-xs text-success">
+              Nenhum valor sem token encontrado em {frameIr.frameName}.
             </p>
           ) : (
-            <ul className="mt-3 space-y-2">
+            <ul className="ff-scroll mt-3 max-h-72 space-y-2 overflow-y-auto">
+              <li className="text-[11px] text-muted">{frameIr.frameName}</li>
               {drifts.map((d, idx) => (
                 <li
                   key={`${d.nodeId}-${idx}`}
-                  className="rounded-lg border border-amber-500/25 bg-[#0c0f18] p-2.5 text-xs"
+                  className="rounded-lg border border-warning/25 bg-workspace p-2.5 text-xs"
                 >
                   <div className="flex items-center justify-between">
-                    <span className="font-semibold text-slate-100">{d.nodeName}</span>
-                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+                    <span className="font-semibold text-ink">{d.nodeName}</span>
+                    <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-[10px] text-warning">
                       {d.property}
                     </span>
                   </div>
                   <div className="mt-1.5 flex items-center gap-2 font-mono text-[11px]">
                     <span
-                      className="h-3.5 w-3.5 rounded border border-white/20"
+                      className="h-3.5 w-3.5 rounded border border-edge"
                       style={{ backgroundColor: d.rawValue }}
                     />
-                    <span className="text-rose-300">{d.rawValue}</span>
+                    <span className="text-danger">{d.rawValue}</span>
                     {d.suggestedToken && (
                       <>
-                        <span className="text-slate-500">→</span>
-                        <span className="text-emerald-300">{d.suggestedToken}</span>
+                        <span className="text-muted">→</span>
+                        <span className="text-success">{d.suggestedToken}</span>
                       </>
                     )}
                   </div>

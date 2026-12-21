@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -155,7 +155,8 @@ export function CanvasViewport({
   onExportAsset,
 }: CanvasViewportProps) {
   const stageRef = useRef<HTMLDivElement>(null);
-  const [stageSize, setStageSize] = useState({ width: 900, height: 640 });
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const autoFit = useRef(true);
   const [zoom, setZoom] = useState(0.8);
   const [pan, setPan] = useState({ x: 80, y: 64 });
   const [tool, setTool] = useState<CanvasTool>("select");
@@ -166,7 +167,7 @@ export function CanvasViewport({
   const [spacePressed, setSpacePressed] = useState(false);
   const [altPressed, setAltPressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
-  const [showOverlay, setShowOverlay] = useState(true);
+  const [showOverlay, setShowOverlay] = useState(false);
   const [showRulers, setShowRulers] = useState(true);
   const [showGrid, setShowGrid] = useState(true);
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
@@ -290,8 +291,8 @@ export function CanvasViewport({
     [historyStatus?.lastAiNodeIds]
   );
 
-  // Measure stage dimensions
-  useEffect(() => {
+  // Measure the space between the sidebars before the first paint.
+  useLayoutEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     const update = () => {
@@ -306,11 +307,12 @@ export function CanvasViewport({
 
   // Fit frame neatly inside viewport
   const fitToScreen = useCallback(() => {
-    if (!rootFrame) return;
+    if (!rootFrame || !stageSize.width || !stageSize.height) return;
+    autoFit.current = true;
     const availW = Math.max(stageSize.width - (showRulers ? RULER_SIZE : 0) - 96, 200);
-    const availH = Math.max(stageSize.height - (showRulers ? RULER_SIZE : 0) - 128, 180);
-    const fw = Math.max(rootFrame.width, 320);
-    const fh = Math.max(rootFrame.height, 180);
+    const availH = Math.max(stageSize.height - (showRulers ? RULER_SIZE : 0) - 144, 180);
+    const fw = Math.max(rootFrame.width, 1);
+    const fh = Math.max(rootFrame.height, 1);
     const nextZoom = Math.min(1.0, Math.max(MIN_ZOOM, Math.min(availW / fw, availH / fh)));
     const nextPanX = Math.round((availW - fw * nextZoom) / 2 + 48);
     const nextPanY = Math.round((availH - fh * nextZoom) / 2 + 44);
@@ -318,12 +320,14 @@ export function CanvasViewport({
     setPan({ x: nextPanX, y: nextPanY });
   }, [rootFrame, stageSize, showRulers]);
 
-  useEffect(() => {
-    if (rootFrame) {
-      fitToScreen();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootFrame?.id]);
+  useLayoutEffect(() => {
+    autoFit.current = true;
+  }, [docId, rootFrame?.id]);
+
+  // Keep the frame fitted on window resize until the user pans or zooms.
+  useLayoutEffect(() => {
+    if (autoFit.current) fitToScreen();
+  }, [fitToScreen]);
 
   // Clear inline text edit when selection switches
   useEffect(() => {
@@ -334,6 +338,7 @@ export function CanvasViewport({
 
   const zoomAtPoint = useCallback(
     (nextZoomRaw: number, stageLocalX: number, stageLocalY: number) => {
+      autoFit.current = false;
       const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, nextZoomRaw));
       setZoom((prevZoom) => {
         setPan((prevPan) => {
@@ -388,6 +393,9 @@ export function CanvasViewport({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || document.querySelector('dialog[open], header button[aria-expanded="true"]')) return;
+      if (e.target instanceof Element && e.target.closest("button, a") &&
+          (e.code === "Space" || e.key === "Enter")) return;
       if (e.key === "Alt") {
         setAltPressed(true);
         return;
@@ -606,6 +614,7 @@ export function CanvasViewport({
         const factor = Math.exp(-e.deltaY * 0.008);
         zoomAtPoint(zoom * factor, localX, localY);
       } else {
+        autoFit.current = false;
         setPan((prev) => ({
           x: prev.x - e.deltaX,
           y: prev.y - e.deltaY,
@@ -853,6 +862,7 @@ export function CanvasViewport({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (panDragRef.current) {
+      autoFit.current = false;
       const dx = e.clientX - panDragRef.current.startX;
       const dy = e.clientY - panDragRef.current.startY;
       setPan({
@@ -1262,18 +1272,18 @@ export function CanvasViewport({
   if (!rootFrame) {
     return (
       <section className="ff-canvas-grid flex flex-1 flex-col items-center justify-center p-8 text-center">
-        <Layers className="h-10 w-10 text-slate-600" aria-hidden="true" />
-        <h1 className="mt-3 text-base font-semibold text-slate-200">
+        <Layers className="h-10 w-10 text-muted" aria-hidden="true" />
+        <h1 className="mt-3 text-base font-semibold text-body">
           Nenhum frame selecionado
         </h1>
-        <p className="mt-1 max-w-md text-xs text-slate-400">
+        <p className="mt-1 max-w-md text-xs text-muted">
           Selecione um frame na barra lateral, crie um novo arquivo{" "}
           <code>.fig</code> do zero ou cole direto do Figma com <code>Cmd+V</code>.
         </p>
         <button
           type="button"
           onClick={onCreateNewDocument}
-          className="mt-4 flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+          className="mt-4 flex items-center gap-1.5 rounded-lg bg-action px-3.5 py-2 text-xs font-medium text-white hover:bg-action-hover"
         >
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           Criar novo documento .fig
@@ -1331,18 +1341,18 @@ export function CanvasViewport({
   return (
     <section
       aria-label="Canvas editor interativo estilo Figma"
-      className="relative flex flex-1 flex-col overflow-hidden bg-[#111319]"
+      className="relative flex flex-1 flex-col overflow-hidden bg-canvas"
     >
       {/* Top Info, Breadcrumb, Undo/Redo & Export Bar */}
-      <div className="z-20 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--ff-border)] bg-[#161925] px-3 text-xs">
+      <div className="z-20 flex h-11 shrink-0 items-center justify-between gap-2 border-b border-line bg-panel px-3 text-xs">
         <nav
           aria-label="Caminho da camada selecionada"
           className="flex min-w-0 items-center gap-1 overflow-hidden"
         >
           {docName && (
             <>
-              <span className="flex shrink-0 items-center gap-1 truncate text-[11px] text-slate-400">
-                <span>{docName}</span>
+              <span className="hidden max-w-28 shrink-0 items-center gap-1 text-[11px] text-muted min-[1400px]:flex">
+                <span className="truncate" title={docName}>{docName}</span>
                 {historyStatus?.dirty && (
                   <span
                     title="Alterações não salvas"
@@ -1350,28 +1360,29 @@ export function CanvasViewport({
                   />
                 )}
               </span>
-              <ChevronRight className="h-3 w-3 shrink-0 text-slate-600" aria-hidden="true" />
+              <ChevronRight className="hidden h-3 w-3 shrink-0 text-muted min-[1400px]:inline" aria-hidden="true" />
             </>
           )}
           {breadcrumb.map((crumb, idx) => {
             const isLast = idx === breadcrumb.length - 1;
             const comp = isComponentLike(crumb);
             return (
-              <div key={crumb.id} className="flex min-w-0 items-center gap-1">
+              <div key={crumb.id} className="hidden min-w-0 items-center gap-1 last:flex min-[1400px]:flex">
                 {idx > 0 && (
-                  <ChevronRight className="h-3 w-3 shrink-0 text-slate-600" aria-hidden="true" />
+                  <ChevronRight className="hidden h-3 w-3 shrink-0 text-muted min-[1400px]:inline" aria-hidden="true" />
                 )}
                 <button
                   type="button"
+                  title={crumb.name}
                   onClick={() => onSelectNode(crumb.id)}
                   onMouseEnter={() => onHoverNode(crumb.id)}
                   onMouseLeave={() => onHoverNode(null)}
                   className={`flex min-w-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] transition-colors ${
                     isLast
                       ? comp
-                        ? "bg-[#9747FF]/15 font-semibold text-[#c49bff]"
-                        : "bg-[#0D99FF]/15 font-semibold text-[#66c2ff]"
-                      : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                        ? "bg-component/8 font-semibold text-component"
+                        : "bg-selected font-semibold text-accent"
+                      : "text-muted hover:bg-hover hover:text-ink"
                   }`}
                 >
                   {comp ? (
@@ -1389,8 +1400,8 @@ export function CanvasViewport({
         </nav>
 
         {/* Right Controls: Undo/Redo, Copy as Figma, Save .fig, Coords, DS Coverage, Zoom */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          <div className="flex items-center gap-0.5 rounded-md border border-[var(--ff-border)] bg-[#0f121b] p-0.5">
+        <div className="flex shrink-0 items-center gap-1 min-[1400px]:gap-1.5">
+          <div className="flex items-center gap-0.5 rounded-md border border-line bg-workspace p-0.5">
             <button
               type="button"
               disabled={!historyStatus?.canUndo}
@@ -1401,7 +1412,7 @@ export function CanvasViewport({
                   : "Desfazer (⌘Z)"
               }
               aria-label="Desfazer"
-              className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+              className="rounded p-1 text-body hover:bg-hover hover:text-ink disabled:opacity-35"
             >
               <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -1415,7 +1426,7 @@ export function CanvasViewport({
                   : "Refazer (⇧⌘Z)"
               }
               aria-label="Refazer"
-              className="rounded p-1 text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-35"
+              className="rounded p-1 text-body hover:bg-hover hover:text-ink disabled:opacity-35"
             >
               <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -1434,12 +1445,12 @@ export function CanvasViewport({
             }
             className={`flex min-h-6 items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold transition-colors ${
               rendererBackend === "skia"
-                ? "border-violet-500/50 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
-                : "border-[var(--ff-border)] bg-[#0f121b] text-slate-300 hover:border-slate-500"
+                ? "border-component/50 bg-component/8 text-component hover:bg-component/15"
+                : "border-line bg-workspace text-body hover:border-edge"
             }`}
           >
             <Cpu className="h-3 w-3" aria-hidden="true" />
-            <span>{rendererBackend === "skia" ? "Skia" : "DOM"}</span>
+            <span className="hidden min-[1200px]:inline">{rendererBackend === "skia" ? "Skia" : "DOM"}</span>
           </button>
 
           {/* Live Variable Mode Switcher (M6) */}
@@ -1454,17 +1465,17 @@ export function CanvasViewport({
                 }}
                 aria-expanded={modeMenuOpen}
                 title={`Alternar Variable Mode dentro de ${activeDesignSystem?.name ?? "Design System ativo"} (Dark / Light / High Contrast)`}
-                className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[11px] text-slate-200 hover:border-indigo-500/60"
+                className="flex min-h-6 items-center gap-1 rounded-md border border-line bg-workspace px-2 py-0.5 text-[11px] text-body hover:border-accent/60"
               >
-                <SunMoon className="h-3 w-3 text-amber-300" aria-hidden="true" />
-                <span className="hidden max-w-24 truncate xl:inline">
+                <SunMoon className="h-3 w-3 text-warning" aria-hidden="true" />
+                <span className="hidden max-w-24 truncate min-[1400px]:inline">
                   {availableModes.find((m) => m.modeId === rootFrame.activeModeId)?.name ??
                     "Mode"}
                 </span>
               </button>
               {modeMenuOpen && (
-                <div className="absolute right-0 top-8 z-40 w-48 rounded-xl border border-[var(--ff-border)] bg-[#181c28] p-1 text-xs shadow-2xl">
-                  <div className="truncate px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="absolute right-0 top-8 z-40 w-48 rounded-xl border border-line bg-panel p-1 text-xs shadow-popover">
+                  <div className="truncate px-2 py-1 text-[10px] font-semibold text-muted">
                     Modos · {activeDesignSystem?.name ?? "DS"}
                   </div>
                   {availableModes.map((m) => {
@@ -1479,8 +1490,8 @@ export function CanvasViewport({
                         }}
                         className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] ${
                           active
-                            ? "bg-indigo-600 text-white"
-                            : "text-slate-200 hover:bg-slate-700"
+                            ? "bg-action text-white"
+                            : "text-body hover:bg-hover"
                         }`}
                       >
                         <span>{m.name}</span>
@@ -1504,14 +1515,14 @@ export function CanvasViewport({
               }}
               aria-expanded={exportMenuOpen}
               title="Exportar seleção ou frame como PNG, SVG ou PDF"
-              className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[11px] text-slate-300 hover:border-sky-500/60 hover:text-white"
+              className="flex min-h-6 items-center gap-1 rounded-md border border-line bg-workspace px-2 py-0.5 text-[11px] text-body hover:border-accent/60 hover:text-ink"
             >
-              <Download className="h-3 w-3 text-sky-400" aria-hidden="true" />
+              <Download className="h-3 w-3 text-accent" aria-hidden="true" />
               <span className="hidden xl:inline">Exportar</span>
             </button>
             {exportMenuOpen && (
-              <div className="absolute right-0 top-8 z-40 w-44 rounded-xl border border-[var(--ff-border)] bg-[#181c28] p-1 text-xs shadow-2xl">
-                <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="absolute right-0 top-8 z-40 w-44 rounded-xl border border-line bg-panel p-1 text-xs shadow-popover">
+                <div className="px-2 py-1 text-[10px] font-semibold text-muted">
                   Exportar {selectedBounds ? selectedBounds.node.name.slice(0, 14) : "Frame"}
                 </div>
                 {(
@@ -1531,7 +1542,7 @@ export function CanvasViewport({
                       onExportAsset(target, fmt, scale);
                       setExportMenuOpen(false);
                     }}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-slate-200 hover:bg-[#0D99FF] hover:text-white"
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-body hover:bg-accent/15 hover:text-accent"
                   >
                     <span>{label}</span>
                     <span className="font-mono text-[9px] uppercase opacity-70">{fmt}</span>
@@ -1546,10 +1557,10 @@ export function CanvasViewport({
               type="button"
               onClick={() => onCopyAsFigma(selectedNodeId)}
               title="Copiar camada no formato Figma Clipboard (cole direto no Figma com Cmd+V)"
-              className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 text-[11px] text-slate-300 hover:border-indigo-500/60 hover:text-white"
+              className="flex min-h-6 items-center gap-1 rounded-md border border-line bg-workspace px-2 py-0.5 text-[11px] text-body hover:border-accent/60 hover:text-ink"
             >
-              <ClipboardCopy className="h-3 w-3 text-indigo-400" aria-hidden="true" />
-              <span className="hidden xl:inline">Copiar p/ Figma</span>
+              <ClipboardCopy className="h-3 w-3 text-accent" aria-hidden="true" />
+              <span className="hidden min-[1400px]:inline">Copiar p/ Figma</span>
             </button>
           )}
 
@@ -1560,41 +1571,45 @@ export function CanvasViewport({
               title="Salvar arquivo .fig (Round-Trip Kiwi — Cmd+S)"
               className={`flex min-h-6 items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                 historyStatus?.dirty
-                  ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
-                  : "border-[var(--ff-border)] bg-[#0f121b] text-slate-300 hover:border-slate-500 hover:text-white"
+                  ? "border-success/60 bg-success/8 text-success hover:bg-success/15"
+                  : "border-line bg-workspace text-body hover:border-edge hover:text-ink"
               }`}
             >
               <Save className="h-3 w-3" aria-hidden="true" />
-              <span className="hidden lg:inline">Salvar .fig</span>
+              <span className="hidden min-[1200px]:inline">Salvar .fig</span>
             </button>
           )}
 
           {effectiveTool === "measure" && (
-            <span className="rounded bg-[#FF3366]/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#ff6b8f]">
+            <span className="hidden rounded bg-danger/10 min-[1200px]:inline px-1.5 py-0.5 font-mono text-[10px] font-semibold text-danger">
               MEDINDO
             </span>
           )}
 
-          <div className="hidden items-center gap-1.5 font-mono text-[10px] text-slate-400 2xl:flex">
+          <div className="hidden items-center gap-1.5 font-mono text-[10px] text-muted 2xl:flex">
             <span>
-              X <strong className="font-normal text-slate-200">{cursorCanvasPos ? cursorCanvasPos.x : "—"}</strong>
+              X <strong className="font-normal text-body">{cursorCanvasPos ? cursorCanvasPos.x : "—"}</strong>
             </span>
             <span>
-              Y <strong className="font-normal text-slate-200">{cursorCanvasPos ? cursorCanvasPos.y : "—"}</strong>
+              Y <strong className="font-normal text-body">{cursorCanvasPos ? cursorCanvasPos.y : "—"}</strong>
             </span>
           </div>
 
           {frameIr && (
-            <span
-              className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+            <button
+              type="button"
+              title="Mostrar mapeamentos do Code Connect (Shift+O)"
+              aria-pressed={showOverlay}
+              onClick={() => setShowOverlay((v) => !v)}
+              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium whitespace-nowrap aria-pressed:ring-1 ${
                 coverage >= 80
-                  ? "bg-emerald-500/15 text-emerald-300"
-                  : "bg-amber-500/15 text-amber-300"
+                  ? "bg-success/8 text-success"
+                  : "bg-warning/8 text-warning"
               }`}
             >
               <ShieldCheck className="h-3 w-3" aria-hidden="true" />
               DS {coverage.toFixed(0)}%
-            </span>
+            </button>
           )}
 
           {/* Zoom Dropdown */}
@@ -1603,14 +1618,14 @@ export function CanvasViewport({
               type="button"
               onClick={() => setZoomMenuOpen((o) => !o)}
               aria-expanded={zoomMenuOpen}
-              className="flex min-h-6 items-center gap-1 rounded-md border border-[var(--ff-border)] bg-[#0f121b] px-2 py-0.5 font-mono text-[11px] text-slate-200 hover:border-slate-500"
+              className="flex min-h-6 items-center gap-1 rounded-md border border-line bg-workspace px-2 py-0.5 font-mono text-[11px] text-body hover:border-edge"
             >
               <span>{Math.round(zoom * 100)}%</span>
-              <ChevronDown className="h-3 w-3 text-slate-400" aria-hidden="true" />
+              <ChevronDown className="h-3 w-3 text-muted" aria-hidden="true" />
             </button>
 
             {zoomMenuOpen && (
-              <div className="absolute right-0 top-8 z-40 w-44 rounded-xl border border-[var(--ff-border)] bg-[#181c28] p-1 text-xs shadow-2xl">
+              <div className="absolute right-0 top-8 z-40 w-44 rounded-xl border border-line bg-panel p-1 text-xs shadow-popover">
                 {[
                   { label: "Zoom in", shortcut: "+", action: () => zoomAtCenter(zoom * 1.25) },
                   { label: "Zoom out", shortcut: "-", action: () => zoomAtCenter(zoom / 1.25) },
@@ -1626,7 +1641,7 @@ export function CanvasViewport({
                       item.action();
                       setZoomMenuOpen(false);
                     }}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-slate-200 hover:bg-[#0D99FF] hover:text-white"
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-body hover:bg-accent/15 hover:text-accent"
                   >
                     <span>{item.label}</span>
                     {item.shortcut && (
@@ -1634,14 +1649,14 @@ export function CanvasViewport({
                     )}
                   </button>
                 ))}
-                <div className="my-1 border-t border-[var(--ff-border)]" />
+                <div className="my-1 border-t border-line" />
                 <button
                   type="button"
                   onClick={() => {
                     setShowRulers((v) => !v);
                     setZoomMenuOpen(false);
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-slate-200 hover:bg-slate-700"
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-body hover:bg-hover"
                 >
                   <span>{showRulers ? "✓ Réguas" : "Réguas"}</span>
                   <span className="font-mono text-[10px] opacity-70">⇧R</span>
@@ -1652,7 +1667,7 @@ export function CanvasViewport({
                     setShowGrid((v) => !v);
                     setZoomMenuOpen(false);
                   }}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-slate-200 hover:bg-slate-700"
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] text-body hover:bg-hover"
                 >
                   <span>{showGrid ? "✓ Pixel Grid" : "Pixel Grid"}</span>
                 </button>
@@ -1668,7 +1683,7 @@ export function CanvasViewport({
           <div
             aria-hidden="true"
             style={{ width: RULER_SIZE, height: RULER_SIZE }}
-            className="absolute top-0 left-0 z-30 border-r border-b border-[var(--ff-border)] bg-[#141722]"
+            className="absolute top-0 left-0 z-30 border-r border-b border-line bg-surface"
           />
         )}
 
@@ -1676,7 +1691,7 @@ export function CanvasViewport({
           <div
             aria-hidden="true"
             style={{ left: RULER_SIZE, height: RULER_SIZE }}
-            className="pointer-events-none absolute top-0 right-0 z-20 overflow-hidden border-b border-[var(--ff-border)] bg-[#141722] select-none"
+            className="pointer-events-none absolute top-0 right-0 z-20 overflow-hidden border-b border-line bg-surface select-none"
           >
             {selectedBounds && (
               <div
@@ -1692,9 +1707,9 @@ export function CanvasViewport({
               <div
                 key={x}
                 style={{ left: pan.x + x * zoom }}
-                className="absolute top-0 bottom-0 border-l border-slate-700/80"
+                className="absolute top-0 bottom-0 border-l border-edge"
               >
-                <span className="ml-1 font-mono text-[9px] leading-[18px] text-slate-500">
+                <span className="ml-1 font-mono text-[9px] leading-[18px] text-muted">
                   {x}
                 </span>
               </div>
@@ -1712,7 +1727,7 @@ export function CanvasViewport({
           <div
             aria-hidden="true"
             style={{ top: RULER_SIZE, width: RULER_SIZE }}
-            className="pointer-events-none absolute bottom-0 left-0 z-20 overflow-hidden border-r border-[var(--ff-border)] bg-[#141722] select-none"
+            className="pointer-events-none absolute bottom-0 left-0 z-20 overflow-hidden border-r border-line bg-surface select-none"
           >
             {selectedBounds && (
               <div
@@ -1728,11 +1743,11 @@ export function CanvasViewport({
               <div
                 key={y}
                 style={{ top: pan.y + y * zoom }}
-                className="absolute right-0 left-0 border-t border-slate-700/80"
+                className="absolute right-0 left-0 border-t border-edge"
               >
                 <span
                   style={{ writingMode: "vertical-rl" }}
-                  className="mt-0.5 block rotate-180 font-mono text-[9px] text-slate-500"
+                  className="mt-0.5 block rotate-180 font-mono text-[9px] text-muted"
                 >
                   {y}
                 </span>
@@ -1769,8 +1784,8 @@ export function CanvasViewport({
           onDragLeave={() => setIsDragOverAsset(false)}
           onDrop={handleAssetDrop}
           className={`absolute right-0 bottom-0 overflow-hidden select-none ${
-            showGrid ? "ff-canvas-grid" : "bg-[#111319]"
-          } ${cursorClass} ${isDragOverAsset ? "ring-2 ring-inset ring-indigo-500/80" : ""}`}
+            showGrid ? "ff-canvas-grid" : "bg-canvas"
+          } ${cursorClass} ${isDragOverAsset ? "ring-2 ring-inset ring-accent/80" : ""}`}
         >
           {/* Pluggable Scene Painting Surface (Level 2: Skia WebGL2 + R-Tree | Level 1: DOM/SVG) */}
           {rendererBackend === "skia" ? (
@@ -1808,13 +1823,13 @@ export function CanvasViewport({
               style={{ left: pan.x, top: pan.y - 22 }}
               className={`pointer-events-auto absolute flex items-center gap-1 rounded px-1 py-0.5 text-[11px] font-medium transition-colors ${
                 selectedNodeId === rootFrame.id
-                  ? "text-[#38bdf8]"
-                  : "text-slate-400 hover:text-slate-200"
+                  ? "text-accent"
+                  : "text-muted hover:text-body"
               }`}
             >
               <span>{rootFrame.name}</span>
               {rootFrame.autoLayout && (
-                <span className="rounded bg-indigo-500/20 px-1 py-px font-mono text-[9px] text-indigo-300">
+                <span className="rounded bg-selected px-1 py-px font-mono text-[9px] text-accent">
                   AL
                 </span>
               )}
@@ -1833,7 +1848,7 @@ export function CanvasViewport({
                       width: b.width * zoom,
                       height: b.height * zoom,
                     }}
-                    className="absolute rounded-sm border border-violet-400/80 shadow-[0_0_0_2px_rgba(139,92,246,0.2)]"
+                    className="absolute rounded-sm border border-component/80 shadow-[0_0_0_2px_rgba(139,92,246,0.2)]"
                   >
                     <span className="absolute -top-4 right-0 rounded bg-violet-500 px-1 py-px font-mono text-[9px] font-semibold text-white shadow">
                       ✦ Devin
@@ -1860,16 +1875,16 @@ export function CanvasViewport({
                         isSel
                           ? ""
                           : entry
-                            ? "border border-emerald-400/65"
-                            : "border border-dashed border-amber-400/90"
+                            ? "border border-success/65"
+                            : "border border-dashed border-warning/90"
                       }`}
                     >
                       {zoom >= 0.45 && (
                         <span
-                          className={`absolute -top-4 left-0 whitespace-nowrap rounded px-1 py-px font-mono text-[9px] font-semibold shadow ${
+                          className={`absolute -top-4 left-0 max-w-full truncate rounded border border-line bg-panel px-1 py-px font-mono text-[9px] font-semibold shadow-sm ${
                             entry
-                              ? "bg-emerald-500/90 text-slate-950"
-                              : "bg-amber-400/95 text-slate-950"
+                              ? "text-success"
+                              : "text-warning"
                           }`}
                         >
                           {entry ? `<${entry.componentName} />` : "⚠ Unmapped"}
@@ -2033,7 +2048,7 @@ export function CanvasViewport({
                     ? `${editingTextBounds.node.text.lineHeight * zoom}px`
                     : "1.35",
                 }}
-                className="pointer-events-auto absolute resize-none rounded border-2 border-[#0D99FF] bg-[#0b0e18]/90 px-1 text-slate-100 outline-none shadow-lg"
+                className="pointer-events-auto absolute resize-none rounded border-2 border-[#0D99FF] bg-panel/90 px-1 text-ink outline-none shadow-lg"
               />
             )}
 
@@ -2137,7 +2152,7 @@ export function CanvasViewport({
         <div
           role="toolbar"
           aria-label="Ferramentas do Canvas"
-          className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-[#2c3347] bg-[#181c28]/95 px-2 py-1.5 shadow-2xl backdrop-blur-md"
+          className="absolute bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-edge bg-panel/95 px-2 py-1.5 shadow-popover backdrop-blur-md"
         >
           <DockButton
             active={effectiveTool === "select"}
@@ -2148,7 +2163,7 @@ export function CanvasViewport({
             <MousePointer2 className="h-4 w-4" aria-hidden="true" />
           </DockButton>
 
-          <div className="mx-0.5 h-5 w-px bg-[var(--ff-border)]" aria-hidden="true" />
+          <div className="mx-0.5 h-5 w-px bg-line" aria-hidden="true" />
 
           <DockButton
             active={effectiveTool === "frame"}
@@ -2195,7 +2210,7 @@ export function CanvasViewport({
             <Type className="h-4 w-4" aria-hidden="true" />
           </DockButton>
 
-          <div className="mx-0.5 h-5 w-px bg-[var(--ff-border)]" aria-hidden="true" />
+          <div className="mx-0.5 h-5 w-px bg-line" aria-hidden="true" />
 
           <DockButton
             active={effectiveTool === "hand"}
@@ -2224,7 +2239,7 @@ export function CanvasViewport({
             <Search className="h-4 w-4" aria-hidden="true" />
           </DockButton>
 
-          <div className="mx-0.5 h-5 w-px bg-[var(--ff-border)]" aria-hidden="true" />
+          <div className="mx-0.5 h-5 w-px bg-line" aria-hidden="true" />
 
           <DockButton
             active={showOverlay}
@@ -2245,10 +2260,10 @@ export function CanvasViewport({
             <Maximize2 className="h-4 w-4" aria-hidden="true" />
           </DockButton>
 
-          <span className="ml-1 hidden border-l border-[var(--ff-border)] pl-2 text-[10px] text-slate-400 2xl:inline">
-            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">⇧A</kbd> Auto Layout ·{" "}
-            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">⌘D</kbd> dup ·{" "}
-            <kbd className="rounded bg-slate-800 px-1 py-0.5 font-mono text-[9px] text-slate-300">2×click</kbd> texto
+          <span className="ml-1 hidden border-l border-line pl-2 text-[10px] text-muted 2xl:inline">
+            <kbd className="rounded bg-surface px-1 py-0.5 font-mono text-[9px] text-body">⇧A</kbd> Auto Layout ·{" "}
+            <kbd className="rounded bg-surface px-1 py-0.5 font-mono text-[9px] text-body">⌘D</kbd> dup ·{" "}
+            <kbd className="rounded bg-surface px-1 py-0.5 font-mono text-[9px] text-body">2×click</kbd> texto
           </span>
         </div>
       </div>
@@ -2283,8 +2298,8 @@ function DockButton({
 }) {
   const activeStyle =
     accent === "emerald"
-      ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/50"
-      : "bg-[#0D99FF] text-white shadow-sm";
+      ? "bg-success/15 text-success ring-1 ring-success/50"
+      : "bg-action text-white shadow-sm";
 
   return (
     <button
@@ -2296,7 +2311,7 @@ function DockButton({
       className={`group relative flex h-8 w-8 items-center justify-center rounded-xl transition-colors ${
         active
           ? activeStyle
-          : "text-slate-300 hover:bg-slate-800 hover:text-white"
+          : "text-body hover:bg-hover hover:text-ink"
       }`}
     >
       {children}
