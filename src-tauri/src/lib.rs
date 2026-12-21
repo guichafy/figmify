@@ -8,6 +8,7 @@ pub mod figma;
 pub mod mcp_server;
 pub mod skills;
 pub mod storybook;
+mod template_studio;
 pub mod workspace;
 
 use crate::acp::client::{AcpClientManager, EventEmitter};
@@ -37,7 +38,7 @@ use crate::figma::roundtrip::{
 use crate::figma::tokens::{extract_design_tokens_with_profile, TokenExportBundle};
 use crate::mcp_server::{start_guarded_mcp_bridge, LiveBridgeEndpoint};
 use crate::storybook::{fetch_storybook_catalog, ScannedComponent, StorybookCatalog};
-use crate::workspace::{Repository, WorkspaceSnapshot, WorkspaceState};
+use crate::workspace::{project, Repository, WorkspaceSnapshot, WorkspaceState};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -75,16 +76,34 @@ fn get_workspace_state(state: State<'_, ManagedAppState>) -> AppResult<Workspace
 }
 
 #[tauri::command]
-async fn load_sample_workspace(
-    preset: Option<String>,
+async fn start_project(
+    request: project::ProjectRequest,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
+    let _turn = state.turn.try_lock().map_err(|_| {
+        AppError::InvalidInput("Aguarde o agente antes de trocar de projeto.".into())
+    })?;
+    let profiles = state.workspace.lock().design_systems.clone();
+    let mut workspace = tokio::task::spawn_blocking(move || request.load(&profiles))
+        .await
+        .map_err(|error| AppError::InvalidInput(error.to_string()))??;
     state.acp.disconnect().await;
-    let kind = preset.as_deref().unwrap_or("laranjapay");
-    let fresh = WorkspaceState::initialize_with_showcase(kind);
-    let snap = fresh.to_snapshot();
-    *state.workspace.lock() = fresh;
-    Ok(snap)
+    let mut current = state.workspace.lock();
+    workspace.acp_config = current.acp_config.clone();
+    *current = workspace;
+    Ok(current.to_snapshot())
+}
+
+#[tauri::command]
+async fn preview_template(
+    profile_id: String,
+    template: project::Template,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<workspace::library::Preview> {
+    let profiles = state.workspace.lock().design_systems.clone();
+    tokio::task::spawn_blocking(move || project::preview(&profiles, &profile_id, template))
+        .await
+        .map_err(|error| AppError::InvalidInput(error.to_string()))?
 }
 
 fn open_fig_paths(state: &ManagedAppState, except: Option<&str>) -> Vec<String> {
@@ -699,19 +718,7 @@ async fn set_target_repository(
     repo_path: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
-    let dir = PathBuf::from(&repo_path).canonicalize()?;
-    if !dir.exists() || !dir.is_dir() {
-        return Err(AppError::NotFound(format!(
-            "Target directory does not exist: {}",
-            repo_path
-        )));
-    }
-
-    if dir.parent().is_none() {
-        return Err(AppError::InvalidInput(
-            "Selecione a pasta do projeto, não a raiz do disco.".into(),
-        ));
-    }
+    let dir = project::directory(std::path::Path::new(&repo_path))?;
     let repo = tokio::task::spawn_blocking(move || Repository::load(dir))
         .await
         .map_err(|error| AppError::InvalidInput(error.to_string()))??;
@@ -1043,7 +1050,7 @@ fn write_generated_file(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let workspace = Arc::new(Mutex::new(WorkspaceState::initialize_with_sample()));
+    let workspace = Arc::new(Mutex::new(WorkspaceState::empty()));
     let mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>> = Arc::new(Mutex::new(None));
 
     let canvas_write = Arc::new(AtomicBool::new(false));
@@ -1079,9 +1086,18 @@ pub fn run() {
             Ok(())
         })
         .manage(managed)
+        .manage(template_studio::Studio::default())
         .invoke_handler(tauri::generate_handler![
             get_workspace_state,
-            load_sample_workspace,
+            start_project,
+            preview_template,
+            template_studio::list_templates,
+            template_studio::prepare_template,
+            template_studio::respond_template_permission,
+            template_studio::cancel_template_generation,
+            template_studio::discard_template,
+            template_studio::save_template,
+            template_studio::remove_template,
             open_fig_file,
             import_figma_clipboard,
             import_image_files,

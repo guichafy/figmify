@@ -450,3 +450,58 @@ async fn session_details_survive_handshake_updates_and_reset_on_disconnect() {
     assert!(info["details"]["usage"].is_null());
     assert_eq!(info["details"]["options"], json!([]));
 }
+
+#[tokio::test]
+#[ignore = "requires permission to bind a loopback socket"]
+async fn template_agent_creates_an_editable_archive_only_after_consent() {
+    timeout(Duration::from_secs(12), async {
+        let studio = crate::template_studio::Studio::default();
+        let workspace = WorkspaceState::empty();
+        let mut ds = workspace.active_ds().clone();
+        ds.name = "Equipe Azul".into();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let emit: EventEmitter = Arc::new(move |event| {
+            let _ = tx.send(event);
+        });
+        for answer in ["reject-once", "cancel", "allow-once"] {
+            let generate = studio.generate(
+                config(),
+                &ds,
+                "Crie uma tela de login com senha",
+                emit.clone(),
+            );
+            let review = async {
+                let (key, _) = permission(&mut rx).await;
+                if answer == "cancel" {
+                    studio.cancel();
+                } else {
+                    studio
+                        .client
+                        .respond_permission(&key, Some(answer.into()))
+                        .await
+                        .unwrap();
+                }
+            };
+            let (result, ()) = tokio::join!(generate, review);
+            assert!(!studio.client.status().await.connected);
+            if answer != "allow-once" {
+                assert!(result.is_err());
+            } else {
+                let preview = crate::workspace::library::preview(&result.unwrap()).unwrap();
+                assert_eq!(preview.frame.name, "Rascunho · Login");
+                assert!(preview
+                    .frame
+                    .children
+                    .iter()
+                    .any(|n| n.instance_ref.is_some()));
+                assert!(preview
+                    .frame
+                    .children
+                    .iter()
+                    .any(|n| n.text.as_ref().is_some_and(|t| t.characters == ds.name)));
+            }
+        }
+    })
+    .await
+    .unwrap();
+}

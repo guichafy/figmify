@@ -19,7 +19,8 @@ import {
   Save,
   Search,
   ShieldCheck,
-  Sparkles,
+  FilePlus2,
+  FolderOpen,
   Square,
   SunMoon,
   Type,
@@ -97,6 +98,7 @@ interface CanvasViewportProps {
   onSaveFig: () => void;
   onCopyAsFigma: (nodeId: string) => void;
   onCreateNewDocument: () => void;
+  onOpenFig: () => void;
   onApplyVariableMode: (nodeId: string, modeId: string) => void;
   onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
@@ -151,6 +153,7 @@ export function CanvasViewport({
   onSaveFig,
   onCopyAsFigma,
   onCreateNewDocument,
+  onOpenFig,
   onApplyVariableMode,
   onExportAsset,
 }: CanvasViewportProps) {
@@ -1274,20 +1277,23 @@ export function CanvasViewport({
       <section className="ff-canvas-grid flex flex-1 flex-col items-center justify-center p-8 text-center">
         <Layers className="h-10 w-10 text-muted" aria-hidden="true" />
         <h1 className="mt-3 text-base font-semibold text-body">
-          Nenhum frame selecionado
+          {docId ? "Nenhum frame selecionado" : "Comece sua primeira tela"}
         </h1>
-        <p className="mt-1 max-w-md text-xs text-muted">
-          Selecione um frame na barra lateral, crie um novo arquivo{" "}
-          <code>.fig</code> do zero ou cole direto do Figma com <code>Cmd+V</code>.
+        <p className="mt-1 max-w-sm text-sm leading-relaxed text-muted">
+          {docId
+            ? "Selecione um frame na barra lateral, crie uma tela ou cole uma seleção do Figma."
+            : "Abra um arquivo .fig, crie uma tela em branco ou cole uma seleção do Figma."}
         </p>
-        <button
-          type="button"
-          onClick={onCreateNewDocument}
-          className="mt-4 flex items-center gap-1.5 rounded-lg bg-action px-3.5 py-2 text-xs font-medium text-white hover:bg-action-hover"
-        >
-          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-          Criar novo documento .fig
-        </button>
+        <div className="mt-5 flex items-center gap-2">
+          <button type="button" onClick={onCreateNewDocument}
+            className="flex items-center gap-2 rounded-lg bg-action px-3.5 py-2 text-xs font-medium text-white hover:bg-action-hover">
+            <FilePlus2 size={15} aria-hidden="true" /> Criar tela em branco
+          </button>
+          <button type="button" onClick={onOpenFig}
+            className="flex items-center gap-2 rounded-lg border border-edge bg-panel px-3.5 py-2 text-xs font-medium text-body hover:bg-hover">
+            <FolderOpen size={15} aria-hidden="true" /> Abrir .fig
+          </button>
+        </div>
       </section>
     );
   }

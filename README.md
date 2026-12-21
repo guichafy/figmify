@@ -1,10 +1,35 @@
 # <img src="src/assets/vibe-web.svg" width="36" height="36" align="center" alt=""> Vibe Web
 
-No **Vibe Web**, abra um arquivo `.fig` ou cole uma seleção do Figma para explorar as camadas, associá-las aos componentes do seu Design System e gerar código.
+No **Vibe Web**, abra ou crie um projeto para desenhar telas, importar arquivos `.fig`, associar camadas aos componentes do seu Design System e gerar código.
 
 O aplicativo usa Tauri v2, Rust, React 19, TypeScript e Tailwind CSS v4. A leitura do formato Kiwi é local e dispensa a API do Figma. O Code Connect, o Storybook e a integração com o Devin CLI via ACP completam o fluxo.
 
 A mudança de nome preserva o identificador do aplicativo, as preferências, os metadados dos documentos e os arquivos `figforge.connect.json` existentes.
+
+## Abrir ou criar um projeto
+
+O aplicativo desktop começa em **Projetos**. Use **Abrir projeto** e escolha uma pasta existente ou clique em um projeto recente. O Vibe Web carrega os arquivos `.fig` da raiz da pasta, identifica bibliotecas pelo sufixo `.ds.fig` e lê os perfis, vínculos e componentes do repositório. Se a pasta estiver vazia, crie um documento no Canvas ou use **Abrir .fig**.
+
+Para **Criar projeto**, escolha uma das três opções, dê um nome ao projeto e indique onde criar a nova pasta.
+
+- **Em branco** cria uma tela vazia para desktop, tablet ou celular.
+- **Usar template** permite selecionar um Design System e conferir a prévia de Login, Painel ou Checkout. Os templates usam a cor da marca e os componentes disponíveis no perfil. Banco Laranja DS também oferece LaranjaPay e Acme Design System oferece Acme Checkout. Use **Gerenciar** para configurar um perfil. Para criar um template com um perfil específico de outro projeto, abra esse projeto antes de voltar a **Projetos**.
+- **Importar do Figma** usa uma cópia local `.fig`. O arquivo original permanece intacto.
+
+Clique em **Criar projeto** para abrir o Canvas. A nova pasta contém `Telas.fig`, o perfil escolhido em `.figforge/design-systems.json` e, nos exemplos com biblioteca, `Biblioteca.ds.fig`. Use **Salvar .fig** para gravar as alterações do documento. A lista de recentes guarda somente os caminhos neste computador. Remover um item da lista mantém a pasta no disco.
+
+Na barra superior, **Projetos** permite trocar de projeto ou voltar ao editor. O botão com o ícone de repositório troca apenas a pasta de código e os perfis associados. **Abrir .fig** adiciona um arquivo ao espaço de trabalho atual e edita esse arquivo no próprio local.
+
+## Criar e usar seus templates
+
+Em **Projetos → Meus templates**, clique em **Criar template**. Você também pode começar em **Usar template → Criar template**. Dê um nome e escolha um Design System configurado. Cada perfil tem sua própria lista de templates. Perfis salvos com um template continuam disponíveis no criador mesmo depois de trocar de projeto.
+
+- **Agente de código** · Descreva a tela e clique em **Gerar prévia**. O agente configurado recebe o pedido e o contexto do Design System em uma sessão separada, com um Canvas temporário. Revise as permissões solicitadas. Para experimentar sem credenciais, ative **Usar simulador local** em **Configurar agente**. Mantenha o servidor MCP habilitado.
+- **Arquivo Figma** · Selecione uma cópia local `.fig`. A prévia mostra a primeira camada visível. O template inclui todas as páginas do arquivo e mantém o visual original. Vincular o perfil não converte automaticamente cores ou componentes.
+
+Revise a prévia e clique em **Salvar template**. O template fica selecionado para criar um projeto imediatamente. Você também pode voltar a **Projetos** e escolher o item em **Meus templates** mais tarde. Em **Usar template**, a lista mostra apenas as opções do Design System escolhido.
+
+O Vibe Web salva uma cópia do arquivo e a configuração do Design System neste computador. Alterações posteriores no perfil ou no arquivo original não afetam essa cópia. Cada projeto recebe uma cópia independente. A lixeira em **Meus templates** exclui somente o item da biblioteca local.
 
 ## Aparência
 
@@ -12,7 +37,7 @@ O Vibe Web abre em modo claro no primeiro uso. Use o sol ou a lua na barra super
 
 ## Do pedido à tela
 
-O aplicativo abre no **Agent**. Escolha o repositório na barra superior, selecione o Design System e abra um arquivo `.fig`. Para experimentar sem credenciais, ative **Usar simulador local** nas configurações e use o projeto LaranjaPay incluído.
+Com o projeto aberto, selecione uma tela no Canvas e vá para **Agent**. Para experimentar sem credenciais, ative **Usar simulador local** nas configurações e crie um projeto com **Usar template → Banco Laranja DS → LaranjaPay**.
 
 1. Em **Criar no Figma**, peça “Crie uma tela de login”. O agente usa a ponte MCP para editar o Canvas do Vibe Web. A criação com `compose_frame` insere até 128 camadas em uma transação. Confira o resultado, desfaça ou refaça a operação e ajuste no Canvas. **Copiar para Figma** copia a seleção. **Salvar .fig** exporta o documento local. A integração não publica no Figma online.
 2. Clique em **Implementar** para preparar um pedido em **Design para código** com a seleção atual. Revise o pedido antes de enviar. Também é possível iniciar pelo Inspector, Code Connect, Storybook ou Tokens. O agente recebe o perfil ativo, a IR da seleção anexada e as skills relevantes. Clique na linha de camadas e tokens para inspecionar o contexto. Desmarcar **Anexar** omite a seleção do prompt. O servidor MCP continua disponível se estiver habilitado.
@@ -35,7 +60,7 @@ Para levar vários frames juntos, limpe o filtro de camadas e clique em **Copiar
 2. Cole na janela de importação ou feche a janela e use **⌘V** no Canvas. A faixa superior mostra qual arquivo está ativo. Esse modo usa o conteúdo da seleção e procura as imagens ausentes exclusivamente no arquivo indicado, sem recorrer ao cache, a arquivos avulsos ou a outros documentos abertos.
 3. Se faltarem imagens no arquivo escolhido, a importação é interrompida antes de criar o documento. Troque a origem e repita a colagem. Salve o documento importado para incorporar as imagens ao novo `.fig`.
 
-A escolha vale para as próximas colagens nesta sessão até clicar em **Voltar ao automático**, carregar outro projeto de exemplo ou reiniciar o Vibe Web. A abertura normal de arquivos continua com a busca automática.
+A escolha vale para as próximas colagens nesta sessão até clicar em **Voltar ao automático**, trocar de projeto ou reiniciar o Vibe Web. A abertura normal de arquivos continua com a busca automática.
 
 #### Busca automática
 

@@ -47,7 +47,6 @@ interface LayerTreeProps {
   onRemoveDocument: (docId: string) => void;
   onCopyPage: (selection: { docId: string; nodeIds: string[] }) => void;
   onCreateNewDocument: (preset: "desktop" | "mobile") => void;
-  onLoadShowcase?: (preset: "laranjapay" | "acme") => void;
   onDispatchOps: (
     label: string,
     ops: EditorOp[],
@@ -104,7 +103,6 @@ export function LayerTree({
   onRemoveDocument,
   onCopyPage,
   onCreateNewDocument,
-  onLoadShowcase,
   onDispatchOps,
 }: LayerTreeProps) {
   const [sidebarTab, setSidebarTab] = useState<"layers" | "assets">("layers");
@@ -224,8 +222,8 @@ export function LayerTree({
           <button
             type="button"
             onClick={() => setNewMenuOpen((o) => !o)}
-            title="Criar arquivo .fig ou trocar projeto Showcase"
-            aria-label="Novo arquivo .fig ou Showcase"
+            title="Adicionar arquivo .fig ao projeto"
+            aria-label="Novo arquivo .fig"
             aria-expanded={newMenuOpen}
             className="flex items-center gap-1 rounded-md border border-line bg-workspace px-1.5 py-0.5 text-[10px] font-medium text-body hover:border-accent/60 hover:text-ink"
           >
@@ -266,52 +264,6 @@ export function LayerTree({
                   <span>Tela Mobile</span>
                   <span className="font-mono text-[9px] text-muted">390×844</span>
                 </button>
-                {onLoadShowcase && (
-                  <>
-                    <div className="my-1 border-t border-line" />
-                    <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-muted uppercase">
-                      Projetos Showcase (.fig)
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewMenuOpen(false);
-                        onLoadShowcase("laranjapay");
-                      }}
-                      className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-warning">
-                          LaranjaPay SuperApp
-                        </span>
-                        <span className="rounded bg-warning/15 px-1 py-0.5 font-mono text-[9px] text-warning">
-                          Completo
-                        </span>
-                      </div>
-                      <span className="text-[9px] text-muted">
-                        4 telas · Variantes · Modos · Vetores · Blend
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNewMenuOpen(false);
-                        onLoadShowcase("acme");
-                      }}
-                      className="flex w-full flex-col gap-0.5 rounded-lg px-2 py-1.5 text-left hover:bg-hover"
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-medium text-body">
-                          Acme Checkout Demo
-                        </span>
-                        <span className="font-mono text-[9px] text-muted">Simples</span>
-                      </div>
-                      <span className="text-[9px] text-muted">
-                        1 tela · AcmeDesignSystem.fig
-                      </span>
-                    </button>
-                  </>
-                )}
               </div>
             </>
           )}

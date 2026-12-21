@@ -62,6 +62,17 @@ pub struct McpWorkspaceSnapshot {
 pub struct LiveBridgeEndpoint {
     pub addr: String,
     pub token: String,
+    _listener: Arc<BridgeListener>,
+}
+
+// A temporary template session owns its listener and the isolated workspace.
+#[derive(Debug)]
+struct BridgeListener(tokio::task::JoinHandle<()>);
+
+impl Drop for BridgeListener {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -110,7 +121,7 @@ where
     let expected_token = token.clone();
     let notify = Arc::new(on_workspace_mutated);
 
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let ws_arc = workspace.clone();
             let tok = expected_token.clone();
@@ -138,7 +149,11 @@ where
         }
     });
 
-    Ok(LiveBridgeEndpoint { addr, token })
+    Ok(LiveBridgeEndpoint {
+        addr,
+        token,
+        _listener: Arc::new(BridgeListener(task)),
+    })
 }
 
 fn bridge_response(
@@ -406,8 +421,7 @@ pub(crate) fn load_workspace_from_snapshot(snapshot_path: &Path) -> Result<Works
     let file = std::fs::File::open(snapshot_path).map_err(|e| e.to_string())?;
     let snap: McpWorkspaceSnapshot = serde_json::from_reader(BufReader::new(file))
         .map_err(|e| format!("Invalid MCP snapshot: {e}"))?;
-    let mut ws = WorkspaceState::initialize_with_sample();
-    ws.raw_archives.clear();
+    let mut ws = WorkspaceState::empty();
     ws.mcp_read_only = snap.read_only;
     ws.documents = snap.documents;
     // A snapshot must never grant access to an arbitrary project. The actual

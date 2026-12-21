@@ -153,8 +153,8 @@ function MiniNode({ node, isRoot }: { node: FigNode; isRoot?: boolean }) {
     position: isRoot ? "relative" : "absolute",
     left: isRoot ? 0 : node.x,
     top: isRoot ? 0 : node.y,
-    width: Math.max(node.width, 16),
-    height: Math.max(node.height, 16),
+    width: Math.max(node.width, 1),
+    height: Math.max(node.height, 1),
     backgroundColor: node.nodeType === "TEXT" ? "transparent" : bg,
     border: borderColor
       ? `${Math.max(node.strokeWeight, 1)}px solid ${borderColor}`
@@ -170,7 +170,7 @@ function MiniNode({ node, isRoot }: { node: FigNode; isRoot?: boolean }) {
         <div
           style={{
             color: bg ?? "#F1F5F9",
-            fontFamily: node.text.fontFamily,
+            fontFamily: `"${node.text.fontFamily}", system-ui, sans-serif`,
             fontSize: node.text.fontSize,
             fontWeight: node.text.fontWeight,
             lineHeight: node.text.lineHeight

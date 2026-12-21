@@ -1,5 +1,6 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { PersonalTemplate, ProfileOption, ProjectRequest, ProjectTemplate, TemplateDraft, TemplateInput, TemplatePreview } from "./projects";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AcpHarnessConfig,
@@ -86,8 +87,22 @@ export async function pickDirectoryDialog(title = "Selecionar repositório alvo"
 
 export const api = {
   getWorkspaceState: () => invoke<WorkspaceSnapshot>("get_workspace_state"),
-  loadSampleWorkspace: (preset?: "laranjapay" | "acme") =>
-    invoke<WorkspaceSnapshot>("load_sample_workspace", { preset: preset ?? null }),
+  startProject: (request: ProjectRequest) => invoke<WorkspaceSnapshot>("start_project", { request }),
+  previewTemplate: (profileId: string, template: ProjectTemplate) =>
+    invoke<TemplatePreview>("preview_template", { profileId, template }),
+  listTemplates: () => invoke<PersonalTemplate[]>("list_templates"),
+  prepareTemplate: ({ id, templateId }: ProfileOption, input: TemplateInput, receive: (event: AcpUiEvent) => void) => {
+    const onEvent = new Channel<AcpUiEvent>();
+    onEvent.onmessage = receive;
+    return invoke<TemplateDraft>("prepare_template", { choice: { id, templateId }, input, onEvent });
+  },
+  respondTemplatePermission: (requestId: string, optionId: string | null) =>
+    invoke<void>("respond_template_permission", { requestId, optionId }),
+  cancelTemplateGeneration: () => invoke<void>("cancel_template_generation"),
+  discardTemplate: (draftId: string) => invoke<void>("discard_template", { draftId }),
+  saveTemplate: (draftId: string, { id, templateId }: ProfileOption, name: string) =>
+    invoke<PersonalTemplate>("save_template", { draftId, choice: { id, templateId }, name }),
+  removeTemplate: (id: string) => invoke<void>("remove_template", { id }),
   openFigFile: (path: string, role: DocumentRole) =>
     invoke<WorkspaceSnapshot>("open_fig_file", { path, role }),
   readFigmaSelection: () => invoke<string | null>("read_figma_selection"),

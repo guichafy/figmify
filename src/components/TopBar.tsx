@@ -30,6 +30,7 @@ interface TopBarProps {
   acpSession: AcpSessionInfo;
   agentBusy: boolean;
   permissionCount: number;
+  onProjects: () => void;
   onOpenScreenFig: () => void;
   onOpenDsFig: () => void;
   onOpenClipboardModal: () => void;
@@ -67,6 +68,7 @@ export function TopBar({
   acpSession,
   agentBusy,
   permissionCount,
+  onProjects,
   onOpenScreenFig,
   onOpenDsFig,
   onOpenClipboardModal,
@@ -79,12 +81,17 @@ export function TopBar({
 
   const repoLabel = targetRepoPath
     ? targetRepoPath.split(/[\\/]/).filter(Boolean).at(-1) || targetRepoPath
-    : "Abrir projeto";
+    : "Repositório";
 
   return (
     <header className="relative z-40 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line bg-panel px-4">
       <div className="flex min-w-0 items-center gap-3 xl:gap-5">
-        <StudioBrand />
+        <button type="button" onClick={onProjects} disabled={agentBusy}
+          className="flex shrink-0 items-center gap-2 rounded-lg py-1 pr-1.5 text-xs font-medium text-body hover:bg-hover hover:text-ink"
+          title={agentBusy ? "Aguarde o agente para trocar de projeto" : "Abrir ou criar um projeto"}>
+          <img src={logo} alt="" className="size-7" />
+          Projetos
+        </button>
         <span className="h-5 w-px shrink-0 bg-line" aria-hidden="true" />
 
         {/* Active Design System Switcher (Multi-DS: shadcn/ui, Banco Laranja DS, Custom N DS) */}
@@ -247,7 +254,7 @@ export function TopBar({
           disabled={agentBusy}
           onClick={onSelectRepo}
           className={`${toolButton} border border-line`}
-          title={targetRepoPath ?? "Selecionar repositório do projeto"}
+          title={targetRepoPath ? `Trocar repositório de código · ${targetRepoPath}` : "Selecionar repositório do projeto"}
         >
           <FolderGit2 size={15} aria-hidden="true" />
           <span className="max-w-20 truncate xl:max-w-28">{repoLabel}</span>

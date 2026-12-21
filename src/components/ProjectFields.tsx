@@ -1,0 +1,62 @@
+import { useLayoutEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
+import type { ProfileOption, TemplatePreview } from "../lib/projects";
+
+export const primary = "inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-action px-4 text-sm font-medium text-white enabled:hover:bg-action-hover";
+export const secondary = "inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-body enabled:hover:bg-hover enabled:hover:text-ink";
+export const choice = "flex items-center justify-center gap-2 rounded-lg border border-line bg-panel text-[13px] font-medium text-body hover:border-accent/60 aria-pressed:border-accent aria-pressed:bg-selected aria-pressed:text-accent";
+export const label = "mb-2 block text-[13px] font-medium text-body";
+
+export const previewPanel = "project-preview ff-canvas-grid flex min-h-[412px] min-w-0 flex-col items-center justify-center overflow-hidden rounded-xl border border-line p-4 text-center text-sm text-muted";
+
+export function DesignSystemSelect({ profile, profiles, onSelect, onManage, hasProject }: {
+  profile: ProfileOption;
+  profiles: ProfileOption[];
+  onSelect: (id: string) => void;
+  onManage: () => void;
+  hasProject: boolean;
+}) {
+  return (
+    <div>
+      <div className="mb-2 flex items-center justify-between">
+        <label className="text-[13px] font-medium text-body" htmlFor="project-ds">Design System</label>
+        <button type="button" className="text-xs font-medium text-accent hover:underline" onClick={onManage}>
+          {hasProject ? "Gerenciar no projeto atual" : "Gerenciar"}
+        </button>
+      </div>
+      <div className="relative">
+        <span className="pointer-events-none absolute top-4 left-3.5 size-2.5 rounded-full ring-1 ring-edge" style={{ backgroundColor: profile.brandColor }} />
+        <select id="project-ds" value={profile.id} className="project-field" onChange={e => onSelect(e.target.value)}>
+          {profiles.map(ds => <option key={ds.id} value={ds.id}>{ds.name}{ds.templateId ? " · Meus templates" : ""}</option>)}
+        </select>
+        <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-3 text-muted" size={18} />
+      </div>
+    </div>
+  );
+}
+
+export function TemplateCanvas({ preview }: { preview: TemplatePreview }) {
+  const { frame, images, pageCount } = preview;
+  const container = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(360);
+  useLayoutEffect(() => {
+    const resize = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    resize.observe(container.current!);
+    return () => resize.disconnect();
+  }, []);
+  const zoom = Math.min(1, width / frame.width, 322 / frame.height);
+  return (
+    <div ref={container} className="w-full">
+      <div className="relative mx-auto overflow-hidden text-left shadow-control"
+        style={{ width: frame.width * zoom, height: frame.height * zoom }}>
+        <DomSvgRenderer rootFrame={frame} images={images} zoom={zoom} pan={{ x: 0, y: 0 }}
+          optimisticRect={null} editingTextNodeId={null} />
+      </div>
+      <p className="mt-4 truncate text-center text-xs" title={frame.name}>
+        {frame.name} · {Math.round(frame.width)} × {Math.round(frame.height)} px
+      </p>
+      {pageCount > 1 && <p className="mt-1 text-center text-xs">Inclui todas as {pageCount} páginas.</p>}
+    </div>
+  );
+}

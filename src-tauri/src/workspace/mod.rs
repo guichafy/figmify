@@ -2,6 +2,9 @@
 //! target React/TypeScript repository path, Multi-Design-System profiles (`shadcn/ui`,
 //! `Banco Laranja DS`, custom DSs), Hybrid Storybook catalog, and ACP harness config.
 
+pub(crate) mod library;
+pub(crate) mod project;
+
 use crate::acp::protocol::AcpHarnessConfig;
 use crate::code_connect::CodeConnectRegistry;
 use crate::design_systems::registry::{detect_shadcn_components_json, DetectedShadcnConfig};
@@ -114,7 +117,6 @@ impl WorkspaceState {
     ///   paired with `Banco Laranja DS`.
     /// - `"acme"`: Minimal `AcmeDesignSystem.fig` + `CheckoutDashboard.fig` paired with `Acme Design System`.
     pub fn initialize_with_showcase(preset: &str) -> Self {
-        let (devin_detected, devin_path) = detect_devin_binary();
         let mut docs = Vec::new();
         let mut raw_archives = HashMap::new();
         let is_acme = preset.eq_ignore_ascii_case("acme");
@@ -168,6 +170,20 @@ impl WorkspaceState {
         }
         resolve_cross_file_references(&mut docs);
 
+        // Examples always use their own mappings, independent of the launch directory.
+        let mut design_systems = DesignSystemStore::with_builtin_presets();
+        let _ = design_systems.set_active(if is_acme { "acme-ds" } else { "banco-laranja" });
+        Self {
+            documents: docs,
+            raw_archives,
+            design_systems,
+            ..Self::empty()
+        }
+    }
+
+    /// Desktop startup has no implicit repository or example documents.
+    pub fn empty() -> Self {
+        let (devin_detected, devin_path) = detect_devin_binary();
         let mut acp_config = AcpHarnessConfig::default();
         if let Some(ref p) = devin_path {
             acp_config.binary = p.clone();
@@ -175,33 +191,14 @@ impl WorkspaceState {
             acp_config.use_mock_agent = true;
         }
 
-        // Finder can launch a bundle with the filesystem root as its cwd.
-        let cwd = std::env::current_dir()
-            .ok()
-            .filter(|path| path.parent().is_some());
-        let detected_shadcn = cwd.as_deref().and_then(detect_shadcn_components_json);
-        let mut design_systems = cwd
-            .as_deref()
-            .and_then(|d| DesignSystemStore::load_from_path(d).ok().flatten())
-            .unwrap_or_else(|| {
-                let mut presets = DesignSystemStore::with_builtin_presets();
-                let _ = presets.set_active(if is_acme { "acme-ds" } else { "banco-laranja" });
-                presets
-            });
-        if let Some(repo) = cwd.as_deref() {
-            if let Ok(Some(mappings)) = CodeConnectRegistry::load_from_repo(repo) {
-                design_systems.active_mut().code_connect = mappings;
-            }
-        }
-
         Self {
             mcp_read_only: false,
-            documents: docs,
-            raw_archives,
+            documents: Vec::new(),
+            raw_archives: HashMap::new(),
             history: EditorHistoryStore::default(),
-            target_repo_path: cwd,
-            design_systems,
-            detected_shadcn,
+            target_repo_path: None,
+            design_systems: DesignSystemStore::with_builtin_presets(),
+            detected_shadcn: None,
             repo_scanned_components: vec![],
             storybook_mode: "workbench".into(),
             storybook_url: None,

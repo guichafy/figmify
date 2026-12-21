@@ -10,6 +10,7 @@ import { DesignSystemsDialog } from "./components/DesignSystemsDialog";
 import { findFigmaNodeForPreview } from "./components/FigmaMiniPreview";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { LayerTree } from "./components/LayerTree";
+import { ProjectHome } from "./components/ProjectHome";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { StorybookView } from "./components/StorybookView";
 import { TokensView } from "./components/TokensView";
@@ -74,7 +75,7 @@ function pickInitialSelection(docs: ParsedFigDocument[]): {
   const screenDoc =
     docs.find((d) => d.role === "screen" && d.pages.some((p) => p.children.length > 0)) ??
     docs.find((d) => d.pages.some((p) => p.children.length > 0));
-  if (!screenDoc) return { docId: null, frameId: null, nodeId: null };
+  if (!screenDoc) return { docId: docs[0]?.id ?? null, frameId: null, nodeId: null };
   const firstFrame = screenDoc.pages.flatMap((p) => p.children)[0];
   return {
     docId: screenDoc.id,
@@ -84,7 +85,9 @@ function pickInitialSelection(docs: ParsedFigDocument[]): {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<StudioTab>("agent");
+  const [showProjects, setShowProjects] = useState(true);
+  const [projectPath, setProjectPath] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<StudioTab>("canvas");
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
@@ -113,7 +116,7 @@ export default function App() {
   }, []);
 
   const catalogKey = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId]);
-  const scope = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId,
+  const scope = JSON.stringify([projectPath, workspace?.targetRepoPath, workspace?.activeDesignSystemId,
     workspace?.acpConfig.binary, workspace?.acpConfig.args, workspace?.acpConfig.useMockAgent]);
   const agent = useAgent(scope, notify);
 
@@ -136,6 +139,7 @@ export default function App() {
     try {
       const snap = await api.getWorkspaceState();
       setWorkspace(snap);
+      setProjectPath(snap.targetRepoPath);
       const init = pickInitialSelection(snap.documents);
       setSelectedDocId(init.docId);
       setSelectedFrameId(init.frameId);
@@ -385,27 +389,24 @@ export default function App() {
     }
   };
 
-  const handleLoadShowcase = async (preset: "laranjapay" | "acme") => {
-    try {
-      if (agent.busy) { notify("Aguarde o agente antes de trocar de projeto."); return; }
-      const snap = await api.loadSampleWorkspace(preset);
-      setClipboardSourcePath(null);
-      setWorkspace(snap);
-      const init = pickInitialSelection(snap.documents);
-      setSelectedDocId(init.docId);
-      setSelectedFrameId(init.frameId);
-      setSelectedNodeId(init.nodeId);
-      setDraftCodeConnect(null);
-      setSelectedCodeConnectId(null);
-      await refreshTokens();
-      notify(
-        preset === "laranjapay"
-          ? "Showcase LaranjaPay carregado (LaranjaPayDS.fig + LaranjaPayApp.fig · 4 telas)."
-          : "Demo Acme carregado (AcmeDesignSystem.fig + CheckoutDashboard.fig)."
-      );
-    } catch (err) {
-      notify(`Erro ao carregar showcase: ${String(err)}`);
-    }
+  const enterProject = (snap: WorkspaceSnapshot) => {
+    const init = pickInitialSelection(snap.documents);
+    previousDocuments.current = [];
+    setWorkspace(snap);
+    setProjectPath(snap.targetRepoPath);
+    setSelectedDocId(init.docId);
+    setSelectedFrameId(init.frameId);
+    setSelectedNodeId(init.nodeId);
+    setHoveredNodeId(null);
+    setFrameIr(null);
+    setClipboardSourcePath(null);
+    setDraftCodeConnect(null);
+    setSelectedCodeConnectId(null);
+    setAgentPrefillPrompt(null);
+    setToast(null);
+    setActiveTab("canvas");
+    setShowProjects(false);
+    void refreshTokens();
   };
 
   const handleDispatchOps = useCallback(
@@ -464,7 +465,8 @@ export default function App() {
     try {
       let targetPath = saveAs ? null : currDoc.filePath;
       if (!targetPath) {
-        targetPath = await pickSaveFigDialog(currDoc.name);
+        const filename = currDoc.name.split(/[/\\]/).pop() || "Telas.fig";
+        targetPath = await pickSaveFigDialog(projectPath ? `${projectPath}/${filename}` : filename);
         if (!targetPath) return;
       }
       // Generate a real 400x240 rendered thumbnail.png to embed inside the .fig archive!
@@ -494,7 +496,7 @@ export default function App() {
     } catch (err) {
       notify(`Erro ao salvar .fig: ${String(err)}`);
     }
-  }, [selectedDocId, workspace?.documents, notify]);
+  }, [projectPath, selectedDocId, workspace?.documents, notify]);
 
   const handleExportAsset = useCallback(
     async (node: FigNode, format: "png" | "svg" | "pdf", scale = 2) => {
@@ -640,7 +642,7 @@ export default function App() {
       setSelectedCodeConnectId(null);
       setWorkspace(snap);
       const count = snap.storybook.localComponents.filter((comp) => comp.id.startsWith("repo-")).length;
-      notify(`Projeto aberto · ${count} ${count === 1 ? "componente encontrado" : "componentes encontrados"} no código.`);
+      notify(`Repositório conectado · ${count} ${count === 1 ? "componente encontrado" : "componentes encontrados"} no código.`);
     } catch (err) {
       notify(`Erro ao escanear repositório: ${String(err)}`);
     }
@@ -733,38 +735,50 @@ export default function App() {
         {startupError ? (
           <>
             <p className="max-w-lg break-words text-center text-danger" role="alert">
-              Não foi possível abrir o projeto. {startupError}
+              Não foi possível iniciar o Vibe Web. {startupError}
             </p>
             <button onClick={loadWorkspace} className="rounded-lg bg-action px-4 py-2 text-white hover:bg-action-hover">
               Tentar novamente
             </button>
           </>
-        ) : <p role="status">Abrindo o projeto…</p>}
+        ) : <p role="status">Iniciando o Vibe Web…</p>}
       </main>
     );
   }
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-workspace text-ink">
-      <TopBar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        designSystems={workspace?.designSystems ?? []}
-        activeDesignSystem={activeDesignSystem}
-        onSelectDesignSystem={(id) => {
-          void handleSelectDesignSystem(id).catch((err) => notify(`Erro ao trocar Design System: ${String(err)}`));
-        }}
-        onOpenDesignSystemsManager={() => setDesignSystemsOpen(true)}
-        targetRepoPath={workspace?.targetRepoPath ?? null}
-        acpSession={agent.session}
-        agentBusy={agent.busy}
-        permissionCount={agent.permissions.length}
-        onOpenScreenFig={() => handleOpenFig("screen")}
-        onOpenDsFig={() => handleOpenFig("design_system")}
-        onOpenClipboardModal={() => setClipboardOpen(true)}
-        onSelectRepo={handleSelectRepo}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
+      {showProjects ? (
+        <ProjectHome
+          workspace={workspace}
+          currentPath={projectPath}
+          onResume={() => setShowProjects(false)}
+          onStarted={enterProject}
+          onSettings={() => setSettingsOpen(true)}
+          onManageProfiles={() => setDesignSystemsOpen(true)}
+        />
+      ) : (
+        <TopBar
+          onProjects={() => setShowProjects(true)}
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          designSystems={workspace?.designSystems ?? []}
+          activeDesignSystem={activeDesignSystem}
+          onSelectDesignSystem={(id) => {
+            void handleSelectDesignSystem(id).catch((err) => notify(`Erro ao trocar Design System: ${String(err)}`));
+          }}
+          onOpenDesignSystemsManager={() => setDesignSystemsOpen(true)}
+          targetRepoPath={workspace?.targetRepoPath ?? null}
+          acpSession={agent.session}
+          agentBusy={agent.busy}
+          permissionCount={agent.permissions.length}
+          onOpenScreenFig={() => handleOpenFig("screen")}
+          onOpenDsFig={() => handleOpenFig("design_system")}
+          onOpenClipboardModal={() => setClipboardOpen(true)}
+          onSelectRepo={handleSelectRepo}
+          onOpenSettings={() => setSettingsOpen(true)}
+        />
+      )}
 
       {/* Centralized Polite Live Region for notifications */}
       <div aria-live="polite" className="pointer-events-none fixed right-4 bottom-4 z-50 max-w-lg break-words">
@@ -802,7 +816,7 @@ export default function App() {
           </button>
         </div>
       )}
-      <main className="flex flex-1 overflow-hidden">
+      {projectPath && <main key={projectPath} className="flex flex-1 overflow-hidden">
         {activeTab === "canvas" && workspace && (
           <>
             <LayerTree
@@ -825,7 +839,6 @@ export default function App() {
               onRemoveDocument={handleRemoveDoc}
               onCopyPage={handleCopyAsFigma}
               onCreateNewDocument={(preset) => void handleCreateNewDocument(preset)}
-              onLoadShowcase={(preset) => void handleLoadShowcase(preset)}
               onDispatchOps={handleDispatchOps}
             />
             <CanvasViewport
@@ -848,6 +861,7 @@ export default function App() {
               onSaveFig={() => void handleSaveFig()}
               onCopyAsFigma={(nid) => void handleCopyAsFigma(nid)}
               onCreateNewDocument={() => void handleCreateNewDocument("desktop")}
+              onOpenFig={() => void handleOpenFig("screen")}
               onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
               onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
@@ -993,7 +1007,7 @@ export default function App() {
             />
           </div>
         )}
-      </main>
+      </main>}
 
       {workspace && (
         <DesignSystemsDialog
