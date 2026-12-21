@@ -9,6 +9,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { componentImport } from "../lib/componentSnippet";
 import type {
   CreateDesignSystemInput,
   DesignSystemProfile,
@@ -64,7 +65,7 @@ export function DesignSystemsDialog({
   // Layer 1: Design System / Visual Brand
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
-  const [brandColor, setBrandColor] = useState("#EC7000");
+  const [brandColor, setBrandColor] = useState("#4F46E5");
 
   // Layer 2: Architecture / Spec
   const [spec, setSpec] = useState<DesignSystemSpec>("shadcn-registry");
@@ -84,7 +85,9 @@ export function DesignSystemsDialog({
   const [registryInput, setRegistryInput] = useState("");
   const [pending, setPending] = useState(false);
   const [newCompName, setNewCompName] = useState("");
-  const [newCompVariants, setNewCompVariants] = useState("primary, secondary");
+  const [newCompPath, setNewCompPath] = useState("");
+  const [newCompExport, setNewCompExport] = useState("named");
+  const [newCompVariants, setNewCompVariants] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -108,7 +111,9 @@ export function DesignSystemsDialog({
   useEffect(() => {
     if (mode === "edit" && selectedProfile) {
       setNewCompName("");
-      setNewCompVariants("primary, secondary");
+      setNewCompVariants("");
+      setNewCompPath(selectedProfile.packageScope);
+      setNewCompExport("named");
       setName(selectedProfile.name);
       setDescription(selectedProfile.description);
       setBrandColor(selectedProfile.brandColor);
@@ -121,7 +126,7 @@ export function DesignSystemsDialog({
       setStyling(selectedProfile.styling);
       setPromptGuidelines(selectedProfile.promptGuidelines);
     }
-  }, [mode, selectedProfile?.id, open]);
+  }, [mode, selectedProfile?.id, selectedProfile?.packageScope, open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -182,17 +187,15 @@ export function DesignSystemsDialog({
       setCloneFromId(fromProfile.id);
     } else {
       setName("");
-      setDescription("Stack proprietária e independente da organização.");
-      setBrandColor("#EC7000");
-      setSpec("proprietary-ds");
+      setDescription("");
+      setBrandColor("#4F46E5");
+      setSpec("npm-package");
       setRegistryUrl("");
-      setPackageScope("@meu-ds/ui");
+      setPackageScope("");
       setUtilsImport("");
       setPrimitives("proprietary");
       setStyling("tokens_css");
-      setPromptGuidelines(
-        "- Stack proprietária independente: importe componentes exclusivamente do pacote oficial do Design System.\n- Utilize somente os Design Tokens oficiais da marca.\n- Garanta acessibilidade WCAG AA e navegação por teclado."
-      );
+      setPromptGuidelines("Confira os exports e as propriedades no código instalado. Use os vínculos do Code Connect e os tokens do projeto. Sinalize componentes indisponíveis.");
       setCloneFromId("");
     }
   };
@@ -279,8 +282,13 @@ export function DesignSystemsDialog({
 
   const handleQuickAddComp = async () => {
     const clean = newCompName.trim();
-    if (!clean || !selectedProfile) return;
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(clean)) {
+    const importPath = newCompPath.trim();
+    if (!clean || !selectedProfile || !importPath) return;
+    if (/[\s'"\\`]/.test(importPath)) {
+      setErrorMsg("Informe apenas o módulo, como @mui/material ou @/components/Button.");
+      return;
+    }
+    if (!/^[A-Z][A-Za-z0-9_$]*$/.test(clean)) {
       setErrorMsg("Use um nome de componente válido, como Button ou UserCard.");
       return;
     }
@@ -291,41 +299,25 @@ export function DesignSystemsDialog({
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
-    const scope = selectedProfile.packageScope.trim().replace(/\/$/, "");
-    const fileSlug =
-      selectedProfile.spec === "shadcn-registry" ? clean.toLowerCase() : clean;
+    const target = { name: clean, importPath, exportType: newCompExport };
     await onAddComponent({
       id: `${selectedProfile.id}-${clean.toLowerCase()}-${Date.now()}`,
-      name: clean,
-      filePath: `src/components/ui/${fileSlug}.tsx`,
-      importPath: scope ? `${scope}/${fileSlug}` : `@/components/ui/${fileSlug}`,
-      exportType: "named",
+      ...target,
+      filePath: "",
       description: `Componente cadastrado no perfil ${selectedProfile.name}.`,
-      props: [
-        ...(variants.length > 0
-          ? [
-              {
-                name: "variant",
-                propType: variants.map((v) => `'${v}'`).join(" | "),
-                required: false,
-                options: variants,
-                defaultValue: variants[0],
-              },
-            ]
-          : []),
-        {
-          name: "children",
-          propType: "ReactNode",
-          required: false,
-          options: [],
-          defaultValue: clean,
-        },
-      ],
+      props: variants.length ? [{
+        name: "variant",
+        propType: variants.map((v) => JSON.stringify(v)).join(" | "),
+        required: false,
+        options: variants,
+        defaultValue: null,
+      }] : [],
       storyFile: null,
       storybookId: null,
-      sourcePreview: `import { ${clean} } from '${scope ? `${scope}/${fileSlug}` : `@/components/ui/${fileSlug}`}';`,
+      sourcePreview: componentImport(target),
     });
     setNewCompName("");
+    setNewCompVariants("");
     setFeedback(`Componente <${clean} /> adicionado ao catálogo de ${selectedProfile.name}.`);
   };
 
@@ -506,7 +498,7 @@ export function DesignSystemsDialog({
               <select
                 id="ds-clone"
                 value={cloneFromId}
-                onChange={(e) => setCloneFromId(e.target.value)}
+                onChange={(e) => startCreate(profiles.find(p => p.id === e.target.value))}
                 className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-2 text-xs text-ink"
               >
                 <option value="">Começar do zero</option>
@@ -535,7 +527,7 @@ export function DesignSystemsDialog({
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="ex: Cupertino UI, Banco Laranja DS"
+                  placeholder="Nome da biblioteca"
                   className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs text-ink"
                 />
               </div>
@@ -601,7 +593,7 @@ export function DesignSystemsDialog({
                   required
                   value={packageScope}
                   onChange={(e) => setPackageScope(e.target.value)}
-                  placeholder="@banco-laranja/ui, @mui/material ou @/components/ui"
+                  placeholder="@mui/material ou @/components/ui"
                   className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 font-mono text-xs text-ink"
                 />
               </div>
@@ -732,6 +724,7 @@ export function DesignSystemsDialog({
                 {selectedProfile.catalogComponents.map((c) => (
                   <span
                     key={c.id}
+                    title={componentImport(c)}
                     className="rounded-md border border-edge bg-panel px-2 py-0.5 font-mono text-[10px] text-success"
                   >
                     &lt;{c.name} /&gt;
@@ -739,6 +732,7 @@ export function DesignSystemsDialog({
                 ))}
               </div>
 
+              <p className="text-[11px] text-muted">Vincule os componentes às camadas em Code → Code Connect. Os arquivos React detectados no projeto também aparecem lá.</p>
               {spec === "shadcn-registry" && (
                 <div className="flex gap-2 border-t border-line pt-2.5">
                   <input
@@ -775,14 +769,30 @@ export function DesignSystemsDialog({
                 }}>
                 <input
                   aria-label="Nome do novo componente do DS"
-                  placeholder="Cadastrar componente manual (ex: Window)"
+                  placeholder="Componente React"
                   value={newCompName}
                   onChange={(e) => setNewCompName(e.target.value)}
                   className="col-span-5 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px]"
                 />
                 <input
+                  aria-label="Caminho de importação do componente"
+                  placeholder="Pacote ou caminho local"
+                  value={newCompPath}
+                  onChange={(e) => setNewCompPath(e.target.value)}
+                  className="col-span-7 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px]"
+                />
+                <select
+                  aria-label="Exportação do componente"
+                  value={newCompExport}
+                  onChange={(e) => setNewCompExport(e.target.value)}
+                  className="col-span-5 rounded-md border border-line bg-panel px-2 py-1.5 text-[11px]"
+                >
+                  <option value="named">Exportação nomeada</option>
+                  <option value="default">Exportação padrão</option>
+                </select>
+                <input
                   aria-label="Variantes separadas por vírgula"
-                  placeholder="Variantes (ex: primary, secondary)"
+                  placeholder="Variantes opcionais"
                   value={newCompVariants}
                   onChange={(e) => setNewCompVariants(e.target.value)}
                   className="col-span-4 rounded-md border border-line bg-panel px-2 py-1.5 font-mono text-[11px]"
@@ -790,11 +800,16 @@ export function DesignSystemsDialog({
                 <button
                   type="button"
                   onClick={() => void runAction(handleQuickAddComp)}
-                  disabled={!newCompName.trim()}
+                  disabled={!newCompName.trim() || !newCompPath.trim()}
                   className="col-span-3 rounded-md bg-surface px-2 py-1.5 text-[11px] font-semibold text-accent hover:bg-hover disabled:opacity-40"
                 >
                   + Cadastrar
                 </button>
+                <div className="col-span-12 break-all text-[11px] text-muted">
+                  {newCompName.trim() && newCompPath.trim()
+                    ? <code>{componentImport({ name: newCompName.trim(), importPath: newCompPath.trim(), exportType: newCompExport })}</code>
+                    : "Use o caminho exato do import no projeto. O cadastro não instala pacotes."}
+                </div>
               </div>
             </div>
           )}

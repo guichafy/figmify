@@ -170,6 +170,7 @@ function NodeSurface({
     const sw = Math.max(node.strokeWeight, 2);
     return (
       <svg
+        data-fig-layer={node.id}
         style={{
           position: isRoot ? "relative" : "absolute",
           left: x,
@@ -205,6 +206,7 @@ function NodeSurface({
     const [x1, y1, x2, y2] = linearGradientLine(width, height, gradPaint?.gradientTransform);
     return (
       <svg
+        data-fig-layer={node.id}
         viewBox={`0 0 ${Math.max(width, 1)} ${Math.max(height, 1)}`}
         style={{
           position: isRoot ? "relative" : "absolute",
@@ -255,6 +257,13 @@ function NodeSurface({
     );
   }
 
+  // Figma coordinates start at the frame's outer edge. A CSS border on the
+  // frame would move the origin for every child, accumulating at each level.
+  const stroke = node.isComponentSet
+    ? "1.5px dashed rgba(151, 71, 255, 0.85)"
+    : borderColor
+      ? `${Math.max(node.strokeWeight, 1)}px solid ${borderColor}`
+      : undefined;
   const style: CSSProperties = {
     position: isRoot ? "relative" : "absolute",
     left: x,
@@ -263,11 +272,6 @@ function NodeSurface({
     height,
     backgroundColor: node.nodeType === "TEXT" ? "transparent" : bgStyle.backgroundColor,
     backgroundImage: node.nodeType === "TEXT" ? undefined : bgStyle.backgroundImage,
-    border: node.isComponentSet
-      ? "1.5px dashed rgba(151, 71, 255, 0.85)"
-      : borderColor
-        ? `${Math.max(node.strokeWeight, 1)}px solid ${borderColor}`
-        : undefined,
     borderRadius,
     opacity: node.opacity,
     transform: rotationCss,
@@ -283,7 +287,7 @@ function NodeSurface({
   const isEditingThisText = editingTextNodeId === node.id;
 
   return (
-    <div style={style}>
+    <div data-fig-layer={node.id} style={style}>
       {imgPaint && node.nodeType !== "TEXT" && (
         <div
           aria-hidden="true"
@@ -294,6 +298,15 @@ function NodeSurface({
             backgroundSize: imgPaint.scaleMode === "FIT" ? "contain" : imgPaint.scaleMode === "TILE" ? "auto" : "cover",
             backgroundRepeat: imgPaint.scaleMode === "TILE" ? "repeat" : "no-repeat",
             backgroundPosition: imgPaint.scaleMode === "TILE" ? "top left" : "center",
+          }}
+        />
+      )}
+      {stroke && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute", inset: 0, pointerEvents: "none",
+            boxSizing: "border-box", borderRadius: "inherit", border: stroke,
           }}
         />
       )}

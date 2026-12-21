@@ -1,6 +1,10 @@
 //! Run with cargo test --test devin_acp -- --ignored and an authenticated CLI.
 //! Exercises the real handshake and discovery, without sending a prompt.
-use figforge_lib::acp::{client::AcpClientManager, inventory, protocol::AcpHarnessConfig};
+use figforge_lib::acp::{
+    client::AcpClientManager,
+    inventory,
+    protocol::{AcpHarnessConfig, PermissionMode},
+};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -40,4 +44,64 @@ async fn devin_local_handshake_and_inventory() {
     );
     assert!(status.details.commands.is_some());
     client.disconnect().await;
+}
+
+// Start a fresh local process for each mode. Inspect the value the agent
+// returned at handshake, without issuing a prompt or approving any tools.
+async fn check_permission_mode(requested: PermissionMode, expected: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let config = AcpHarnessConfig {
+        args: vec!["acp".into(), "--process-model".into(), "in-process".into()],
+        permission_mode: Some(requested),
+        attach_mcp_server: false,
+        ..Default::default()
+    };
+    let client = AcpClientManager::default();
+    let result = client
+        .connect(config, root.path().into(), None, None, Arc::new(|_| {}))
+        .await;
+    client.disconnect().await;
+    let info = match result {
+        Ok(info) => info,
+        Err(error)
+            if requested == PermissionMode::Smart
+                && error
+                    .to_string()
+                    .contains("Devin não oferece o modo ACP smart") =>
+        {
+            eprintln!("Smart unavailable. The client rejected the session without falling back.");
+            return;
+        }
+        Err(error) => panic!("Devin handshake for {requested:?} failed: {error}"),
+    };
+    assert!(info.connected && !info.is_mock);
+    let current = info
+        .details
+        .options
+        .iter()
+        .find(|option| option.id == "mode")
+        .map(|option| option.current.as_str());
+    assert_eq!(
+        current,
+        Some(expected),
+        "Unexpected mode negotiated by Devin"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires an authenticated local Devin installation"]
+async fn devin_local_permission_manual() {
+    check_permission_mode(PermissionMode::Manual, "accept-edits").await;
+}
+
+#[tokio::test]
+#[ignore = "requires an authenticated local Devin installation"]
+async fn devin_local_permission_edit() {
+    check_permission_mode(PermissionMode::Edit, "accept-edits").await;
+}
+
+#[tokio::test]
+#[ignore = "requires an authenticated local Devin installation"]
+async fn devin_local_permission_smart() {
+    check_permission_mode(PermissionMode::Smart, "smart").await;
 }

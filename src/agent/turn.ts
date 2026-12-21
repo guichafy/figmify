@@ -92,14 +92,14 @@ export function outputsFor(turns: Turn[], target: Target | null) {
   });
 }
 
-// Live mode is opt-in, scoped to a frame and never inferred from model output.
+// Live mode is opt-in, scoped to a project and never inferred from model output.
 export function localPreviewUrl(input: string, appOrigin: string): string | null {
   try {
     const url = new URL(input.trim());
     if (
       !["http:", "https:"].includes(url.protocol) ||
       !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
-      !url.port ||
+      !url.port || url.port === "0" || url.port === "1420" ||
       url.username ||
       url.password ||
       url.origin === appOrigin

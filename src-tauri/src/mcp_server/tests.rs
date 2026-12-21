@@ -8,7 +8,7 @@ fn read_context(ws: &mut WorkspaceState, args: &Value) -> Value {
 
 #[test]
 fn context_reports_only_relevant_bindings_and_gaps() {
-    let mut ws = WorkspaceState::initialize_with_showcase("acme");
+    let mut ws = WorkspaceState::initialize_with_sample();
     let doc = &ws.documents[1];
     let root = &doc.pages[0].children[0];
     let args = json!({"docId":doc.id,"nodeId":root.id,"limit":64});
@@ -47,7 +47,7 @@ fn context_reports_only_relevant_bindings_and_gaps() {
 
 #[test]
 fn context_pages_preserve_subpixel_local_and_selection_coordinates() {
-    let mut ws = WorkspaceState::initialize_with_sample();
+    let mut ws = WorkspaceState::legacy_fixture();
     let doc = &mut ws.documents[1];
     let root = &mut doc.pages[0].children[0];
     root.x = 555.;
@@ -92,7 +92,7 @@ fn context_pages_preserve_subpixel_local_and_selection_coordinates() {
 
 #[test]
 fn images_require_a_matching_layer_and_are_returned_as_image_content() {
-    let mut ws = WorkspaceState::initialize_with_sample();
+    let mut ws = WorkspaceState::legacy_fixture();
     let doc = &ws.documents[1];
     let root = &doc.pages[0].children[0];
     let avatar = &root.children[0].children[0].children[0];
@@ -116,7 +116,7 @@ fn snapshot_errors_never_silently_load_samples_or_grant_project_access() {
     assert!(load_workspace_from_snapshot(&file).is_err());
     std::fs::write(&file, "broken").unwrap();
     assert!(load_workspace_from_snapshot(&file).is_err());
-    let mut ws = WorkspaceState::initialize_with_showcase("acme");
+    let mut ws = WorkspaceState::initialize_with_sample();
     ws.target_repo_path = Some(dir.path().to_owned());
     persist_standalone_snapshot(&ws, &file).unwrap();
     let mut loaded = load_workspace_from_snapshot(&file).unwrap();
@@ -135,7 +135,7 @@ fn snapshot_errors_never_silently_load_samples_or_grant_project_access() {
 
 #[test]
 fn mcp_saves_only_fig_files_inside_the_repository() {
-    let mut ws = WorkspaceState::initialize_with_showcase("acme");
+    let mut ws = WorkspaceState::initialize_with_sample();
     let dir = tempfile::tempdir().unwrap();
     ws.target_repo_path = Some(dir.path().to_owned());
     let mut args = json!({"docId":ws.documents[1].id});
@@ -148,31 +148,120 @@ fn mcp_saves_only_fig_files_inside_the_repository() {
     assert!(dir.path().join("design/screen.fig").is_file());
 }
 
-#[test]
-fn live_bridge_checks_auth_and_propagates_tool_errors() {
-    let ws = WorkspaceState::initialize_with_showcase("acme");
+#[tokio::test]
+async fn live_bridge_checks_auth_and_propagates_tool_errors() {
+    let ws = WorkspaceState::initialize_with_sample();
     let doc = &ws.documents[1];
     let args = json!({"docId":doc.id,"nodeId":doc.pages[0].children[0].id,"limit":1});
     let workspace = Mutex::new(ws);
-    let call = |token: &str, args: &Value| {
+    let call = async |token: &str, args: &Value| {
         let line =
             json!({"token":token, "tool":"get_implementation_context","args":args}).to_string();
-        bridge_response(&workspace, "valid", &line, &AtomicBool::new(false), &|_| {
-            panic!("unexpected mutation")
-        })
+        bridge_response(
+            &workspace,
+            "valid",
+            &line,
+            &AtomicBool::new(false),
+            &|_| panic!("unexpected mutation"),
+            None,
+        )
+        .await
     };
-    assert!(!call("invalid", &args).ok);
-    assert!(!call("valid", &json!({})).ok);
-    let response = call("valid", &args);
+    assert!(!call("invalid", &args).await.ok);
+    assert!(!call("valid", &json!({})).await.ok);
+    let response = call("valid", &args).await;
     assert!(response.ok);
     let page: Value = serde_json::from_str(&response.text).unwrap();
     assert_eq!(page["target"]["nodeId"], args["nodeId"]);
     assert_eq!(page["nodes"].as_array().unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn comparison_requires_an_authenticated_code_bridge_and_no_arguments() {
+    let workspace = Arc::new(Mutex::new(WorkspaceState::empty()));
+    let invoked = Arc::new(AtomicBool::new(false));
+    let compare: CompareCallback = {
+        let ws = workspace.clone();
+        let called = invoked.clone();
+        Arc::new(move || {
+            assert!(
+                ws.try_lock().is_some(),
+                "capture must run outside the workspace lock"
+            );
+            let repeated = called.swap(true, Ordering::AcqRel);
+            Box::pin(async move {
+                tokio::task::yield_now().await;
+                if repeated {
+                    Err("Chrome closed".into())
+                } else {
+                    Ok(json!({"pctAbove16":1.25}).to_string())
+                }
+            })
+        })
+    };
+    let call = async |token: &str, args: Value, code: bool| {
+        let line = json!({"token":token,"tool":"compare_preview_to_figma","args":args}).to_string();
+        bridge_response(
+            &workspace,
+            "code-key",
+            &line,
+            &AtomicBool::new(!code),
+            &|_| panic!("comparison must not mutate"),
+            code.then_some(&compare),
+        )
+        .await
+    };
+    assert!(!call("wrong", json!({}), true).await.ok);
+    assert!(!call("code-key", json!({}), false).await.ok);
+    for args in [
+        json!(null),
+        json!([]),
+        json!({"path":"/tmp/a.png"}),
+        json!({"nodeId":"2:18"}),
+    ] {
+        assert!(!call("code-key", args, true).await.ok);
+    }
+    assert!(!invoked.load(Ordering::Acquire));
+    let valid = call("code-key", json!({}), true).await;
+    assert!(valid.ok);
+    assert_eq!(
+        serde_json::from_str::<Value>(&valid.text).unwrap()["pctAbove16"],
+        1.25
+    );
+    let failed = call("code-key", json!({}), true).await;
+    assert!(!failed.ok);
+    assert_eq!(failed.text, "Chrome closed");
+}
+
+#[tokio::test]
+#[ignore = "requires permission to bind a loopback socket"]
+async fn code_bridge_compares_the_live_page_without_allowing_canvas_writes() {
+    let workspace = Arc::new(Mutex::new(WorkspaceState::empty()));
+    let bridge = start_code_mcp_bridge(
+        workspace.clone(),
+        Arc::new(|| Box::pin(async { Ok(json!({"above16": 5}).to_string()) })),
+    )
+    .await
+    .unwrap();
+    tokio::task::spawn_blocking(move || {
+        let call = |name: &str| call_live_bridge(&bridge.addr, &bridge.token, name, &json!({}));
+        assert!(call("list_frames").is_ok());
+        assert!(call("create_document").is_err());
+        let report = call("compare_preview_to_figma").unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&report).unwrap()["above16"],
+            5
+        );
+        drop(bridge);
+    })
+    .await
+    .unwrap();
+    assert!(workspace.lock().documents.is_empty());
+}
+
 #[test]
 fn small_icons_are_inline_and_complex_paths_deferred_to_svg() {
-    let mut ws = WorkspaceState::initialize_with_sample();
+    let mut ws = WorkspaceState::legacy_fixture();
     let doc = &ws.documents[1];
     let icon = doc.pages[0].children[0].children[1]
         .children
@@ -192,9 +281,9 @@ fn small_icons_are_inline_and_complex_paths_deferred_to_svg() {
     assert_eq!(complex["nodes"][0]["vectorTool"], "render_frame_svg");
 }
 
-#[test]
-fn design_gate_controls_each_request_and_never_allows_file_writes() {
-    let mut ws = WorkspaceState::initialize_with_showcase("acme");
+#[tokio::test]
+async fn design_gate_controls_each_request_and_never_allows_file_writes() {
+    let mut ws = WorkspaceState::initialize_with_sample();
     let dir = tempfile::tempdir().unwrap();
     ws.target_repo_path = Some(dir.path().to_owned());
     let doc_id = ws.documents[1].id.clone();
@@ -202,33 +291,52 @@ fn design_gate_controls_each_request_and_never_allows_file_writes() {
     let gate = AtomicBool::new(false);
     let workspace = Mutex::new(ws);
     let updates = std::cell::Cell::new(0);
-    let request = |tool: &str, args: Value| {
+    let request = async |tool: &str, args: Value| {
         let line = json!({"token":"key", "tool":tool,"args":args}).to_string();
-        bridge_response(&workspace, "key", &line, &gate, &|_| {
-            updates.set(updates.get() + 1)
-        })
+        bridge_response(
+            &workspace,
+            "key",
+            &line,
+            &gate,
+            &|_| updates.set(updates.get() + 1),
+            None,
+        )
+        .await
     };
-    assert!(request("list_frames", json!({})).ok);
-    assert!(!request("create_document", json!({"name":"Denied.fig"})).ok);
+    assert!(request("list_frames", json!({})).await.ok);
+    assert!(
+        !request("create_document", json!({"name":"Denied.fig"}))
+            .await
+            .ok
+    );
     gate.store(true, Ordering::Release);
-    assert!(request("create_document", json!({"name":"Allowed.fig"})).ok);
+    assert!(
+        request("create_document", json!({"name":"Allowed.fig"}))
+            .await
+            .ok
+    );
     assert!(
         !request(
             "save_fig_document",
             json!({"docId":doc_id,"path":"denied.fig"})
         )
+        .await
         .ok
     );
     assert!(!dir.path().join("denied.fig").exists());
     gate.store(false, Ordering::Release);
-    assert!(!request("create_document", json!({"name":"Late.fig"})).ok);
+    assert!(
+        !request("create_document", json!({"name":"Late.fig"}))
+            .await
+            .ok
+    );
     assert_eq!(workspace.lock().documents.len(), before + 1);
     assert_eq!(updates.get(), 1);
 }
 
 #[test]
 fn desktop_snapshots_are_read_only_but_standalone_snapshots_stay_editable() {
-    let ws = WorkspaceState::initialize_with_showcase("acme");
+    let ws = WorkspaceState::initialize_with_sample();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("context.json");
     persist_read_only_snapshot(&ws, &path).unwrap();
@@ -253,7 +361,7 @@ fn desktop_snapshots_are_read_only_but_standalone_snapshots_stay_editable() {
 
 #[test]
 fn compose_frame_validates_the_entire_batch_and_undo_restores_the_page() {
-    let mut ws = WorkspaceState::initialize_with_showcase("acme");
+    let mut ws = WorkspaceState::initialize_with_sample();
     let doc = &ws.documents[1];
     let page = &doc.pages[0];
     let before = page.children.len();
@@ -306,7 +414,7 @@ fn compose_frame_validates_the_entire_batch_and_undo_restores_the_page() {
 
 #[test]
 fn list_frames_exposes_empty_pages_and_real_positions() {
-    let mut ws = WorkspaceState::initialize_with_sample();
+    let mut ws = WorkspaceState::legacy_fixture();
     ws.documents[1].pages[0].children.clear();
     let (text, changed) = try_execute(&mut ws, "list_frames", &json!({})).unwrap();
     let result: Value = serde_json::from_str(&text).unwrap();
@@ -342,13 +450,56 @@ fn list_tools_matches_the_transport_authority() {
 }
 
 #[test]
+fn comparison_is_only_advertised_for_live_read_only_sessions() {
+    let name = "compare_preview_to_figma";
+    for live in [false, true] {
+        for access in [Access::ReadOnly, Access::Canvas, Access::Standalone] {
+            let expected = access == Access::ReadOnly && live;
+            let tools = stdio_schemas(access, live);
+            let item = tools.as_array().unwrap().iter().find(|t| t["name"] == name);
+            assert_eq!(item.is_some(), expected);
+            if let Some(item) = item {
+                assert_eq!(item["inputSchema"]["properties"], json!({}));
+                assert_eq!(item["inputSchema"]["additionalProperties"], false);
+                assert!(tools
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["name"] != "compose_frame"));
+            }
+        }
+    }
+    assert!(code_tool_names().iter().any(|tool| tool == name));
+    for live in [false, true] {
+        assert!(!session_tool_names(live).iter().any(|tool| tool == name));
+    }
+    let mut ws = WorkspaceState::empty();
+    assert!(try_execute(&mut ws, name, &json!({})).is_err());
+}
+
+#[test]
 fn cross_file_overrides_survive_v101_and_reach_ir_and_context() {
-    for (preset, id, prop, expected) in [
-        ("acme", "2:18", "children", "Upgrade Plan"),
-        ("acme", "2:21", "value", "$2,480"),
-        ("laranjapay", "20:195", "children", "Fazer Pix agora"),
+    let mut legacy = WorkspaceState::legacy_fixture();
+    // A project mapping can target an imported variant by pattern even when
+    // its original Design System isn't installed.
+    let button = &mut legacy.active_ds_mut().code_connect.entries[0];
+    button.figma_name_pattern = "variant=Primary*".into();
+    button.figma_component_key = None;
+    for (mut ws, id, prop, expected) in [
+        (
+            WorkspaceState::initialize_with_sample(),
+            "2:18",
+            "children",
+            "Upgrade Plan",
+        ),
+        (
+            WorkspaceState::initialize_with_sample(),
+            "2:21",
+            "value",
+            "$2,480",
+        ),
+        (legacy, "20:195", "children", "Fazer Pix agora"),
     ] {
-        let mut ws = WorkspaceState::initialize_with_showcase(preset);
         let doc = &ws.documents[1];
         assert_eq!(doc.figma_version, 101);
         let ir = build_design_ir(

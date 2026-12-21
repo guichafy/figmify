@@ -7,7 +7,7 @@
 
 use crate::acp::protocol::{
     AcpHarnessConfig, AcpSessionInfo, AcpUiEvent, JsonRpcOutgoing, JsonRpcResponseOut,
-    PermissionOption,
+    PermissionMode, PermissionOption,
 };
 use crate::error::{AppError, AppResult};
 use parking_lot::Mutex;
@@ -31,6 +31,157 @@ pub(crate) use super::files::write_scoped_file;
 struct ToolCall {
     title: Option<String>,
     status: String,
+    edits_files: bool,
+    input: Option<PermissionInput>,
+}
+
+// Never cache the original arguments, environment or file contents.
+#[derive(Clone)]
+struct PermissionInput {
+    description: String,
+    full_command: Option<String>,
+    full_function: Option<String>,
+}
+
+const PERMISSION_INPUT_LIMIT: usize = 4096;
+const COMMAND_LIMIT: usize = 256 * 1024;
+
+fn contains_secret(text: &str) -> bool {
+    static SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)bearer\s+|(?:token|secret|api[_-]?key|password|credential|authorization|cookie|headers?|env)["']?\s*[:=]|-----BEGIN [^\n]*PRIVATE KEY|://[^/\s:@]+:[^/\s@]+@"#,
+        ).unwrap()
+    });
+    SECRET.is_match(text)
+}
+
+fn env_file(fields: &serde_json::Map<String, Value>) -> bool {
+    ["file_path", "path"].iter().any(|key| {
+        fields
+            .get(*key)
+            .and_then(Value::as_str)
+            .and_then(|path| path.rsplit(['/', '\\']).next())
+            .is_some_and(|name| name == ".env" || name.starts_with(".env."))
+    })
+}
+
+fn private_argument(name: &str) -> bool {
+    let name = name.to_ascii_lowercase().replace([' ', '-', '_', '.'], "");
+    matches!(name.as_str(), "auth" | "key" | "keys" | "passwd")
+        || name.starts_with("env")
+        || name.ends_with("token")
+        || [
+            "header",
+            "cookie",
+            "secret",
+            "password",
+            "passphrase",
+            "apikey",
+            "accesskey",
+            "privatekey",
+            "credential",
+            "authorization",
+            "bearer",
+        ]
+        .iter()
+        .any(|key| name.contains(key))
+}
+
+fn permission_input(input: &Value) -> Option<PermissionInput> {
+    // Bound the traversal as well as the displayed text. ACP inputs can contain
+    // whole files, image data, nested MCP arguments, or environment maps.
+    fn project(input: &Value, depth: usize, left: &mut usize) -> Value {
+        if depth == 0 || *left < 64 {
+            return json!("…");
+        }
+        *left -= 16;
+        match input {
+            Value::Object(fields) => {
+                let env_file = env_file(fields);
+                let mut result = serde_json::Map::new();
+                for (name, value) in fields {
+                    if name.len() > 96 || *left < 64 + name.len() * 6 {
+                        result.insert("…".into(), json!(true));
+                        break;
+                    }
+                    *left -= 16 + name.len() * 6;
+                    let arg = if private_argument(name)
+                        || (env_file && !matches!(name.as_str(), "file_path" | "path"))
+                    {
+                        json!("[oculto]")
+                    } else {
+                        project(value, depth - 1, left)
+                    };
+                    result.insert(name.clone(), arg);
+                }
+                Value::Object(result)
+            }
+            Value::Array(items) => {
+                let mut result = Vec::new();
+                for value in items {
+                    if *left < 64 || depth == 1 {
+                        result.push(json!("…"));
+                        break;
+                    }
+                    result.push(project(value, depth - 1, left));
+                }
+                Value::Array(result)
+            }
+            Value::String(text) => {
+                let mut preview: String = text.chars().take(768).collect();
+                if contains_secret(&preview) {
+                    return json!("[oculto]");
+                }
+                if preview.len() < text.len() {
+                    preview.push('…');
+                }
+                let size = serde_json::to_string(&preview).unwrap().len();
+                if size > *left {
+                    return json!("…");
+                }
+                *left -= size;
+                Value::String(preview)
+            }
+            _ => {
+                *left -= 32;
+                input.clone()
+            }
+        }
+    }
+
+    if input.is_null() {
+        return None;
+    }
+    let mut left = PERMISSION_INPUT_LIMIT - 128;
+    let mut projected = project(input, 5, &mut left);
+    // Only top-level executable text is eligible. Check beyond the preview boundary
+    // before retaining anything, even if the preview budget ran out earlier.
+    let mut expanded = |field: &str, label: &str| {
+        let text = input[field].as_str()?;
+        if input.as_object().is_some_and(env_file) {
+            projected[field] = json!("[oculto]");
+        } else if text.len() > COMMAND_LIMIT {
+            projected[field] = json!(format!("[{label} acima de 256 KiB]"));
+        } else if contains_secret(text) {
+            projected[field] = json!("[oculto]");
+        } else if projected[field].as_str() != Some(text) {
+            return Some(text.to_owned());
+        }
+        None
+    };
+    let full_command = expanded("command", "comando");
+    let full_function = expanded("function", "função");
+    let pretty = serde_json::to_string_pretty(&projected).ok()?;
+    let description = if pretty.len() <= PERMISSION_INPUT_LIMIT {
+        pretty
+    } else {
+        projected.to_string()
+    };
+    Some(PermissionInput {
+        description,
+        full_command,
+        full_function,
+    })
 }
 
 #[derive(Default)]
@@ -43,15 +194,29 @@ struct Turn {
 
 impl Turn {
     fn record(&mut self, update: &Value) {
+        if !matches!(
+            update["sessionUpdate"].as_str(),
+            None | Some("tool_call" | "tool_call_update")
+        ) {
+            return;
+        }
         let Some(id) = update["toolCallId"].as_str() else {
             return;
         };
         let call = self.tools.entry(id.to_owned()).or_default();
+        if let Some(kind) = update["kind"].as_str() {
+            call.edits_files = matches!(kind, "edit" | "delete" | "move");
+        }
         if let Some(status) = update["status"].as_str() {
             call.status = status.to_owned();
         }
         if let Some(title) = update["title"].as_str().filter(|t| !t.trim().is_empty()) {
             call.title = Some(title.to_owned());
+        }
+        if matches!(call.status.as_str(), "completed" | "failed" | "cancelled") {
+            call.input = None;
+        } else if let Some(input) = permission_input(&update["rawInput"]) {
+            call.input = Some(input);
         }
     }
 
@@ -72,6 +237,7 @@ impl Turn {
     fn summary(&self) -> Value {
         json!({
             "filesWritten": self.files,
+            "changedFiles": !self.files.is_empty() || self.tools.values().any(|call| call.edits_files && call.status == "completed"),
             "completedTools": self.tools.values().filter(|call| call.status == "completed").count(),
             "failedTools": self.tools.values().filter(|call| call.status == "failed").count()
         })
@@ -81,6 +247,7 @@ impl Turn {
 struct Permission {
     rpc_id: Value,
     options: Vec<PermissionOption>,
+    write: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -99,13 +266,41 @@ struct State {
 struct Connection {
     state: Mutex<State>,
     cwd: PathBuf,
+    permission_mode: Option<PermissionMode>,
     stdin_tx: mpsc::UnboundedSender<String>,
     emit: EventEmitter,
+}
+
+fn local_permission_mode(config: &AcpHarnessConfig) -> AppResult<Option<PermissionMode>> {
+    if !super::inventory::supported(config)
+        || config.args.iter().any(|arg| {
+            arg == "--sandbox" || arg.starts_with("--sandbox=") || arg.starts_with("--cloud=")
+        })
+    {
+        return Ok(None);
+    }
+    if config
+        .args
+        .iter()
+        .any(|arg| arg == "--permission-mode" || arg.starts_with("--permission-mode="))
+    {
+        return Err(AppError::Acp("Selecione o modo de permissão do Devin nas configurações e remova --permission-mode dos argumentos.".into()));
+    }
+    Ok(Some(config.permission_mode.unwrap_or_default()))
+}
+
+#[derive(Default)]
+pub(crate) struct SessionServers {
+    pub snapshot: Option<PathBuf>,
+    pub bridge: Option<(String, String)>,
+    pub read_only: bool,
+    pub devtools: Option<Value>,
 }
 
 #[derive(Default)]
 pub struct AcpClientManager {
     active: Mutex<Option<Arc<Connection>>>,
+    cancellations: tokio::sync::watch::Sender<()>,
 }
 
 impl AcpClientManager {
@@ -133,7 +328,28 @@ impl AcpClientManager {
         mcp_bridge: Option<(String, String)>,
         emitter: EventEmitter,
     ) -> AppResult<AcpSessionInfo> {
+        self.connect_with_servers(
+            config,
+            cwd,
+            SessionServers {
+                snapshot: mcp_snapshot_path,
+                bridge: mcp_bridge,
+                ..Default::default()
+            },
+            emitter,
+        )
+        .await
+    }
+
+    pub(crate) async fn connect_with_servers(
+        &self,
+        config: AcpHarnessConfig,
+        cwd: PathBuf,
+        servers: SessionServers,
+        emitter: EventEmitter,
+    ) -> AppResult<AcpSessionInfo> {
         let cwd = cwd.canonicalize()?;
+        let permission_mode = local_permission_mode(&config)?;
 
         let current_exe = std::env::current_exe()
             .map_err(|e| AppError::Acp(format!("Cannot locate current executable path: {}", e)))?;
@@ -201,6 +417,7 @@ impl AcpClientManager {
             }),
             stdin_tx,
             cwd,
+            permission_mode,
             emit: emitter,
         });
         {
@@ -225,8 +442,7 @@ impl AcpClientManager {
             current_exe,
             is_mock,
             config.attach_mcp_server,
-            mcp_snapshot_path,
-            mcp_bridge,
+            servers,
         );
         match tokio::time::timeout(Duration::from_secs(45), init).await {
             Ok(Ok(info)) => Ok(info),
@@ -248,6 +464,20 @@ impl AcpClientManager {
         prompt_text: String,
         emitter: EventEmitter,
     ) -> AppResult<Value> {
+        self.send_prepared_prompt(prompt_text, emitter, &self.cancellation())
+            .await
+    }
+
+    pub(crate) fn cancellation(&self) -> tokio::sync::watch::Receiver<()> {
+        self.cancellations.subscribe()
+    }
+
+    pub(crate) async fn send_prepared_prompt(
+        &self,
+        prompt_text: String,
+        emitter: EventEmitter,
+        cancel: &tokio::sync::watch::Receiver<()>,
+    ) -> AppResult<Value> {
         let conn = self.connection()?;
         let session_id = conn
             .state
@@ -257,11 +487,12 @@ impl AcpClientManager {
             .clone()
             .ok_or_else(|| AppError::Acp("No active ACP session".into()))?;
         let result = conn
-            .rpc(
+            .rpc_unless_cancelled(
                 "session/prompt",
                 json!({
                     "sessionId":session_id, "prompt":[{"type":"text","text":prompt_text}]
                 }),
+                Some(cancel),
             )
             .await?;
         let stop_reason = result["stopReason"]
@@ -278,6 +509,7 @@ impl AcpClientManager {
     pub async fn cancel_turn(&self) -> AppResult<()> {
         let conn = self.connection()?;
         let mut state = conn.state.lock();
+        self.cancellations.send_replace(());
         let Some(turn) = &mut state.turn else {
             return Ok(());
         };
@@ -308,19 +540,12 @@ impl AcpClientManager {
         selected_option_id: Option<String>,
     ) -> AppResult<()> {
         let conn = self.connection()?;
-        let mut state = conn.state.lock();
-        let permission = state
-            .permissions
-            .get(request_id)
-            .ok_or_else(|| AppError::NotFound("Permission request expired".into()))?;
-        if let Some(id) = &selected_option_id {
-            if !permission.options.iter().any(|o| o.option_id == *id) {
-                return Err(AppError::InvalidInput("Unknown permission option".into()));
-            }
-        }
-        conn.permission_response(&permission.rpc_id, selected_option_id)?;
-        state.permissions.remove(request_id);
-        Ok(())
+        let request_id = request_id.to_owned();
+        // An approved write can hit the filesystem. Resolve under the connection
+        // lock on a worker so cancellation cannot transfer approval to a new turn.
+        tokio::task::spawn_blocking(move || conn.respond(&request_id, selected_option_id))
+            .await
+            .map_err(|e| AppError::Acp(e.to_string()))?
     }
 
     pub async fn disconnect(&self) {
@@ -331,14 +556,36 @@ impl AcpClientManager {
 }
 
 impl Connection {
+    fn respond(&self, request_id: &str, selected_option_id: Option<String>) -> AppResult<()> {
+        let mut state = self.state.lock();
+        let permission = state
+            .permissions
+            .get(request_id)
+            .ok_or_else(|| AppError::NotFound("Permission request expired".into()))?;
+        if let Some(id) = &selected_option_id {
+            if !permission.options.iter().any(|o| o.option_id == *id) {
+                return Err(AppError::InvalidInput("Unknown permission option".into()));
+            }
+        }
+        let permission = state.permissions.remove(request_id).unwrap();
+        if let Some((path, content)) = permission.write {
+            let result = if selected_option_id.as_deref() == Some("write_once") {
+                self.write_file(&mut state, &path, &content)
+            } else {
+                Err("File write rejected by user".into())
+            };
+            return self.respond_file(permission.rpc_id, result);
+        }
+        self.permission_response(&permission.rpc_id, selected_option_id)
+    }
+
     async fn initialize(
         &self,
         program: &str,
         current_exe: PathBuf,
         is_mock: bool,
         attach_mcp_server: bool,
-        mcp_snapshot_path: Option<PathBuf>,
-        mcp_bridge: Option<(String, String)>,
+        servers: SessionServers,
     ) -> AppResult<AcpSessionInfo> {
         // 1. Handshake: `initialize`
         let init_res = self
@@ -382,14 +629,17 @@ impl Connection {
 
         // 2. Build embedded MCP server definition for `session/new.mcpServers`
         let mut mcp_servers = Vec::new();
-        let mcp_live = attach_mcp_server && mcp_bridge.is_some();
+        let mcp_live = attach_mcp_server && servers.bridge.is_some();
         if attach_mcp_server {
             let mut args = vec!["--mcp-server".to_string()];
             let mut env = Vec::new();
-            if let Some((addr, token)) = mcp_bridge {
+            if servers.read_only {
+                args.push("--read-only".into());
+            }
+            if let Some((addr, token)) = servers.bridge {
                 args.extend(["--bridge-addr".into(), addr]);
                 env.push(json!({"name":super::BRIDGE_TOKEN_ENV, "value":token}));
-            } else if let Some(path) = mcp_snapshot_path {
+            } else if let Some(path) = servers.snapshot {
                 args.extend(["--snapshot".into(), path.to_string_lossy().into_owned()]);
             } else {
                 return Err(AppError::Acp(
@@ -403,6 +653,9 @@ impl Connection {
                 "env":env,
             }));
         }
+
+        let devtools_attached = servers.devtools.is_some();
+        mcp_servers.extend(servers.devtools);
 
         // 3. Create ACP session: `session/new`
         let session_res = self
@@ -423,8 +676,29 @@ impl Connection {
             .to_string();
 
         let mut details = SessionDetails::new(&init_res, &session_res);
+        if let Some(mode) = self.permission_mode {
+            let requested = mode.acp_id();
+            if details.mode() != Some(requested) {
+                if !details.offers_mode(requested) {
+                    return Err(AppError::Acp(format!(
+                        "Devin não oferece o modo ACP {requested}. Escolha outro modo nas configurações."
+                    )));
+                }
+                // The CLI launch flag alone does not select the ACP session mode.
+                // Keep the session unavailable until the agent confirms the change.
+                self.rpc(
+                    "session/set_mode",
+                    json!({"sessionId":session_id, "modeId":requested}),
+                )
+                .await?;
+            }
+        }
         if attach_mcp_server {
-            details.mcp_tools = crate::mcp_server::session_tool_names(mcp_live);
+            details.mcp_tools = if mcp_live && servers.read_only {
+                crate::mcp_server::code_tool_names()
+            } else {
+                crate::mcp_server::session_tool_names(mcp_live)
+            };
         }
         let mut info = AcpSessionInfo {
             details: Box::new(details),
@@ -437,6 +711,7 @@ impl Connection {
             is_mock,
             mcp_attached: attach_mcp_server,
             mcp_live,
+            devtools_attached,
         };
 
         let mut state = self.state.lock();
@@ -450,9 +725,22 @@ impl Connection {
                 info.details.apply(change);
             }
         }
+        self.check_mode(&info)?;
         state.info = info.clone();
         (self.emit)(AcpUiEvent::Connected { info: info.clone() });
         Ok(info)
+    }
+
+    fn check_mode(&self, info: &AcpSessionInfo) -> AppResult<()> {
+        if let Some(mode) = self.permission_mode {
+            if info.details.mode() != Some(mode.acp_id()) {
+                return Err(AppError::Acp(format!(
+                    "Devin não confirmou o modo ACP {}. Reconecte ou escolha outro modo antes de enviar.",
+                    mode.acp_id()
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn close(&self, reason: &str) {
@@ -485,9 +773,23 @@ impl Connection {
     }
 
     async fn rpc(&self, method: &str, params: Value) -> AppResult<Value> {
+        self.rpc_unless_cancelled(method, params, None).await
+    }
+
+    async fn rpc_unless_cancelled(
+        &self,
+        method: &str,
+        params: Value,
+        cancel: Option<&tokio::sync::watch::Receiver<()>>,
+    ) -> AppResult<Value> {
         let (tx, rx) = oneshot::channel();
         {
             let mut state = self.state.lock();
+            // Check under the same lock as cancel_turn and session/prompt.
+            // A cancellation during visual preparation must not start an edit.
+            if cancel.is_some_and(|c| c.has_changed().unwrap_or(true)) {
+                return Ok(json!({"stopReason":"cancelled","figforge":Turn::default().summary()}));
+            }
             if state.child.is_none() {
                 return Err(AppError::Acp("ACP agent disconnected".into()));
             }
@@ -495,6 +797,9 @@ impl Connection {
                 return Err(AppError::Acp(
                     "Another ACP request is already in progress".into(),
                 ));
+            }
+            if method == "session/prompt" {
+                self.check_mode(&state.info)?;
             }
             state.next_id += 1;
             let design_only = params["prompt"][0]["text"]
@@ -565,7 +870,11 @@ impl Connection {
 
     fn dismiss_permissions(&self, state: &mut State) {
         for (_, permission) in state.permissions.drain() {
-            let _ = self.permission_response(&permission.rpc_id, None);
+            if permission.write.is_some() {
+                let _ = self.respond_file(permission.rpc_id, Err("File write cancelled".into()));
+            } else {
+                let _ = self.permission_response(&permission.rpc_id, None);
+            }
         }
     }
 
@@ -586,26 +895,43 @@ impl Connection {
         }
         let key = uuid::Uuid::new_v4().to_string();
         let tool = &params["toolCall"];
+        let input = permission_input(&tool["rawInput"]).or_else(|| {
+            let turn = state.turn.as_ref()?;
+            turn.tools.get(tool["toolCallId"].as_str()?)?.input.clone()
+        });
+        let title = state
+            .turn
+            .as_ref()
+            .and_then(|turn| turn.permission_title(tool))
+            .unwrap_or("Execução de ferramenta do agente")
+            .to_owned();
+        let (description, full_command, full_function) = match input {
+            Some(input) => (
+                Some(input.description),
+                input.full_command,
+                input.full_function.filter(|_| {
+                    title.trim() == "evaluate_script"
+                        || (title.contains("evaluate_script") && title.contains("chrome-devtools"))
+                }),
+            ),
+            None => (None, None, None),
+        };
         state.permissions.insert(
             key.clone(),
             Permission {
                 rpc_id: id,
                 options: options.clone(),
+                write: None,
             },
         );
         (self.emit)(AcpUiEvent::PermissionRequest {
             request_id: key,
             session_id: state.info.session_id.clone().unwrap_or_default(),
             tool_call_id: tool["toolCallId"].as_str().map(str::to_owned),
-            title: state
-                .turn
-                .as_ref()
-                .and_then(|turn| turn.permission_title(tool))
-                .unwrap_or("Execução de ferramenta do agente")
-                .into(),
-            description: tool
-                .get("rawInput")
-                .map(|input| serde_json::to_string_pretty(input).unwrap_or_default()),
+            title,
+            description,
+            full_command,
+            full_function,
             options,
         });
     }
@@ -680,19 +1006,15 @@ impl Connection {
                 Err("Design turns can only edit the canvas via MCP".into())
             }
             "fs/write_text_file" => match (params["path"].as_str(), params["content"].as_str()) {
-                (Some(path), Some(content)) => {
-                    write_scoped_file(&self.cwd, path, content).map(|file| {
-                        let path = file.to_string_lossy().into_owned();
-                        if let Some(turn) = state.turn.as_mut() {
-                            turn.files.insert(path.clone());
-                        }
-                        (self.emit)(AcpUiEvent::FileWritten {
-                            path,
-                            bytes: content.len(),
-                        });
-                        json!({})
-                    })
+                (Some(path), Some(content))
+                    if self.permission_mode == Some(PermissionMode::Manual) =>
+                {
+                    match self.request_write(&mut state, &id, path, content) {
+                        Ok(()) => return,
+                        Err(message) => Err(message),
+                    }
                 }
+                (Some(path), Some(content)) => self.write_file(&mut state, path, content),
                 _ => Err("Missing path or content".into()),
             },
             _ => {
@@ -701,16 +1023,93 @@ impl Connection {
                 return;
             }
         };
+        let _ = self.respond_file(id, result);
+    }
+
+    fn request_write(
+        &self,
+        state: &mut State,
+        id: &Value,
+        path: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        let target = super::files::scoped_path(&self.cwd, path)?;
+        let pending_bytes: usize = state
+            .permissions
+            .values()
+            .filter_map(|p| p.write.as_ref())
+            .map(|(_, text)| text.len())
+            .sum();
+        if pending_bytes.saturating_add(content.len()) > 16 * 1024 * 1024 {
+            return Err("Too much pending file content for manual approval".into());
+        }
+        let key = uuid::Uuid::new_v4().to_string();
+        let options = vec![PermissionOption {
+            option_id: "write_once".into(),
+            kind: "allow_once".into(),
+            name: "Permitir uma vez".into(),
+        }];
+        let action = if target.exists() {
+            "Substituir"
+        } else {
+            "Criar"
+        };
+        let relative = target
+            .strip_prefix(&self.cwd)
+            .map_err(|_| "Invalid file path")?;
+        state.permissions.insert(
+            key.clone(),
+            Permission {
+                rpc_id: id.clone(),
+                options: options.clone(),
+                write: Some((path.to_owned(), content.to_owned())),
+            },
+        );
+        (self.emit)(AcpUiEvent::PermissionRequest {
+            request_id: key,
+            session_id: state.info.session_id.clone().unwrap_or_default(),
+            tool_call_id: None,
+            title: format!("{action} {}?", relative.display()),
+            full_command: None,
+            full_function: None,
+            description: Some(format!(
+                "Gravação ACP · {} bytes · {} linhas",
+                content.len(),
+                content.lines().count()
+            )),
+            options,
+        });
+        Ok(())
+    }
+
+    fn write_file(&self, state: &mut State, path: &str, content: &str) -> Result<Value, String> {
+        let turn = state
+            .turn
+            .as_mut()
+            .filter(|turn| !turn.cancelled && !turn.design_only)
+            .ok_or("No active code turn")?;
+        // Resolve again after approval so a new symlink cannot redirect a write.
+        let file = write_scoped_file(&self.cwd, path, content)?;
+        let path = file.to_string_lossy().into_owned();
+        turn.files.insert(path.clone());
+        (self.emit)(AcpUiEvent::FileWritten {
+            path,
+            bytes: content.len(),
+        });
+        Ok(json!({}))
+    }
+
+    fn respond_file(&self, id: Value, result: Result<Value, String>) -> AppResult<()> {
         let (result, error) = match result {
             Ok(val) => (Some(val), None),
             Err(message) => (None, Some(json!({"code":-32000,"message":message}))),
         };
-        let _ = self.send(&JsonRpcResponseOut {
+        self.send(&JsonRpcResponseOut {
             jsonrpc: "2.0",
             id,
             result,
             error,
-        });
+        })
     }
 }
 
@@ -808,6 +1207,355 @@ fn handle_session_update(params: &Value, emitter: &EventEmitter) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_only_follows_file_writes_and_successful_edit_tools() {
+        let mut turn = Turn::default();
+        turn.record(&json!({"toolCallId":"read", "kind":"read", "status":"completed"}));
+        turn.record(&json!({"toolCallId":"rejected", "kind":"edit", "status":"failed"}));
+        turn.record(&json!({"toolCallId":"edit", "kind":"edit", "status":"in_progress"}));
+        assert_eq!(turn.summary()["changedFiles"], false);
+        turn.record(&json!({"toolCallId":"edit", "status":"completed"}));
+        assert_eq!(turn.summary()["changedFiles"], true);
+        let mut write = Turn::default();
+        write.files.insert("index.html".into());
+        assert_eq!(write.summary()["changedFiles"], true);
+    }
+
+    #[test]
+    fn permission_modes_apply_only_to_local_devin_and_bypass_does_not_follow_a_repo_switch() {
+        let mut config = AcpHarnessConfig::default();
+        assert_eq!(
+            local_permission_mode(&config).unwrap(),
+            Some(PermissionMode::Manual)
+        );
+        config.permission_mode = Some(PermissionMode::Bypass);
+        assert_eq!(
+            local_permission_mode(&config).unwrap().unwrap().acp_id(),
+            "bypass"
+        );
+        config.reset_bypass();
+        assert_eq!(config.permission_mode, Some(PermissionMode::Manual));
+        config.permission_mode = Some(PermissionMode::Edit);
+        config.reset_bypass();
+        assert_eq!(config.permission_mode, Some(PermissionMode::Edit));
+        for flag in ["--cloud", "--sandbox", "--cloud=true"] {
+            config.args.push(flag.into());
+            assert_eq!(local_permission_mode(&config).unwrap(), None);
+            config.args.pop();
+        }
+        config.args.push("--permission-mode=dangerous".into());
+        assert!(local_permission_mode(&config).is_err());
+        config.use_mock_agent = true;
+        assert_eq!(local_permission_mode(&config).unwrap(), None);
+        config.use_mock_agent = false;
+        config.binary = "another-agent".into();
+        assert_eq!(local_permission_mode(&config).unwrap(), None);
+    }
+
+    #[test]
+    fn manual_approvals_are_scoped_to_one_pending_write_and_expire_on_cancel() {
+        let root = tempfile::tempdir().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (stdin_tx, mut stdin) = mpsc::unbounded_channel();
+        let conn = Connection {
+            state: Mutex::new(State {
+                turn: Some(Turn::default()),
+                ..Default::default()
+            }),
+            cwd: root.path().canonicalize().unwrap(),
+            permission_mode: Some(PermissionMode::Manual),
+            stdin_tx,
+            emit: Arc::new(move |event| tx.send(event).unwrap()),
+        };
+        let request = |id, n: &str| {
+            conn.request_write(&mut conn.state.lock(), &json!(id), n, "<p>ok</p>")
+                .unwrap();
+            loop {
+                if let AcpUiEvent::PermissionRequest {
+                    request_id, title, ..
+                } = rx.try_recv().unwrap()
+                {
+                    assert!(title.contains(n));
+                    return request_id;
+                }
+            }
+        };
+        let a = request(1, "a.html");
+        let b = request(2, "b.html");
+        assert!(!conn.cwd.join("a.html").exists());
+        assert!(conn.respond(&a, Some("always".into())).is_err());
+        conn.respond(&b, None).unwrap();
+        assert!(stdin.try_recv().unwrap().contains("rejected"));
+        assert!(!conn.cwd.join("b.html").exists());
+        conn.respond(&a, Some("write_once".into())).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(conn.cwd.join("a.html")).unwrap(),
+            "<p>ok</p>"
+        );
+        assert!(conn.respond(&a, Some("write_once".into())).is_err());
+        let c = request(3, "c.html");
+        conn.dismiss_permissions(&mut conn.state.lock());
+        assert!(conn.respond(&c, Some("write_once".into())).is_err());
+        assert!(!conn.cwd.join("c.html").exists());
+        assert!(conn
+            .request_write(&mut conn.state.lock(), &json!(4), "../outside.html", "")
+            .is_err());
+    }
+
+    #[test]
+    fn simulated_bypass_requires_an_explicit_acp_confirmation() {
+        let conn = Connection {
+            state: Mutex::default(),
+            cwd: PathBuf::new(),
+            permission_mode: Some(PermissionMode::Bypass),
+            stdin_tx: mpsc::unbounded_channel().0,
+            emit: Arc::new(|_| {}),
+        };
+        let mut info = AcpSessionInfo::default();
+        for mode in ["accept-edits", "smart", "bypass", "ask"] {
+            info.details.apply(Change::Mode(mode.into()));
+            assert_eq!(conn.check_mode(&info).is_ok(), mode == "bypass");
+        }
+    }
+
+    fn permission_event(turn: Turn, tool: Value) -> AcpUiEvent {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let conn = Connection {
+            state: Mutex::default(),
+            cwd: PathBuf::new(),
+            permission_mode: None,
+            stdin_tx: mpsc::unbounded_channel().0,
+            emit: Arc::new(move |event| tx.send(event).unwrap()),
+        };
+        let mut state = State {
+            turn: Some(turn),
+            ..Default::default()
+        };
+        conn.request_permission(
+            &mut state,
+            json!(1),
+            &json!({
+                "toolCall":tool,
+                "options":[{"optionId":"allow","kind":"allow_once","name":"Allow"}]
+            }),
+        );
+        rx.try_recv().unwrap()
+    }
+
+    fn permission_description(turn: Turn, tool: Value) -> Option<Value> {
+        let AcpUiEvent::PermissionRequest { description, .. } = permission_event(turn, tool) else {
+            panic!("expected a permission request");
+        };
+        description.map(|text| {
+            assert!(text.len() <= PERMISSION_INPUT_LIMIT);
+            serde_json::from_str(&text).unwrap()
+        })
+    }
+
+    #[test]
+    fn long_command_matches_the_pending_call_and_preserves_the_entire_script() {
+        let command = format!(
+            "python3 - <<'PY'\n# {}\nprint('fim')\nPY",
+            "ação 🎨".repeat(900)
+        );
+        let mut turn = Turn::default();
+        turn.record(&json!({"toolCallId":"a", "rawInput":{"command":"older"}}));
+        turn.record(
+            &json!({"toolCallId":"a", "rawInput":{"command":command, "env":{"KEY":"PRIVATE"}}}),
+        );
+        turn.record(&json!({"toolCallId":"b", "rawInput":{"command":"other".repeat(200)}}));
+        turn.record(&json!({"toolCallId":"a", "status":"pending"}));
+        let event =
+            serde_json::to_value(permission_event(turn, json!({"toolCallId":"a"}))).unwrap();
+        let summary = event["description"].as_str().unwrap();
+        assert!(summary.contains('…') && summary.len() <= PERMISSION_INPUT_LIMIT);
+        assert!(!summary.contains("fim") && !event.to_string().contains("PRIVATE"));
+        assert_eq!(
+            event["full_command"].as_str().map(str::len),
+            Some(command.len())
+        );
+        assert_eq!(event["full_command"], command);
+    }
+
+    #[test]
+    fn long_command_does_not_survive_replacement_or_completion() {
+        let cached = json!({"toolCallId":"a","rawInput":{"command":"echo cached".repeat(200)}});
+        for status in ["completed", "cancelled", "failed"] {
+            let mut turn = Turn::default();
+            turn.record(&cached);
+            turn.record(&json!({"toolCallId":"a", "status":status}));
+            let event =
+                serde_json::to_value(permission_event(turn, json!({"toolCallId":"a"}))).unwrap();
+            assert!(event.get("full_command").is_none());
+        }
+        for command in ["date".to_owned(), "echo direct".repeat(200)] {
+            let mut turn = Turn::default();
+            turn.record(&cached);
+            let tool = json!({"toolCallId":"a", "rawInput":{"command":command}});
+            let event = serde_json::to_value(permission_event(turn, tool)).unwrap();
+            assert!(!event.to_string().contains("cached"));
+            assert_eq!(
+                event["full_command"].as_str(),
+                (command.len() > 768).then_some(command.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn long_command_checks_sensitive_arguments_past_the_preview_boundary() {
+        let prefix = "x".repeat(770);
+        for input in [
+            json!({"command": format!("echo {prefix}\nAPI_KEY=PRIVATE build")}),
+            json!({"command": format!("cat {prefix} PRIVATE"), "path":"dir/.env.test"}),
+            json!({"headers": {"command": format!("cat {prefix} PRIVATE")}}),
+        ] {
+            let tool = json!({"toolCallId":"a","rawInput":input});
+            let event = serde_json::to_value(permission_event(Turn::default(), tool)).unwrap();
+            assert!(event.get("full_command").is_none());
+            assert!(event["description"].as_str().unwrap().contains("[oculto]"));
+            assert!(!event.to_string().contains("PRIVATE"));
+        }
+    }
+
+    #[test]
+    fn long_command_reports_an_oversize_input_instead_of_offering_a_partial_script() {
+        let command = "x".repeat(COMMAND_LIMIT + 1);
+        let input = permission_input(&json!({"command":command})).unwrap();
+        assert!(input.full_command.is_none());
+        assert!(input.description.contains("acima de 256 KiB"));
+    }
+
+    #[test]
+    fn devtools_function_preserves_the_script_for_only_the_matching_request() {
+        let title = "Calling evaluate_script from chrome-devtools";
+        let script = format!(
+            "() => {{\n// {}\nreturn document.title;\n}}",
+            "revisão 🎨".repeat(600)
+        );
+        let update = json!({"toolCallId":"js","title":title,
+            "rawInput":{"function":script,"pageId":1,"waitForStableDom":false}});
+        let mut turn = Turn::default();
+        turn.record(&update);
+        turn.record(&json!({"toolCallId":"other","rawInput":{"command":"date"}}));
+        let event =
+            serde_json::to_value(permission_event(turn, json!({"toolCallId":"js"}))).unwrap();
+        let summary = event["description"].as_str().unwrap();
+        assert!(summary.contains('…') && !summary.contains("document.title"));
+        assert!(summary.len() <= PERMISSION_INPUT_LIMIT);
+        assert_eq!(
+            event["full_function"].as_str().map(str::len),
+            Some(script.len())
+        );
+        assert_eq!(event["full_function"], script);
+        assert!(event.get("full_command").is_none());
+
+        let direct =
+            json!({"toolCallId":"js", "title":"evaluate_script", "rawInput":{"function":script}});
+        let direct = serde_json::to_value(permission_event(Turn::default(), direct)).unwrap();
+        assert_eq!(direct["full_function"], script);
+
+        let mut turn = Turn::default();
+        turn.record(&update);
+        let tool = json!({"toolCallId":"js","rawInput":{"function":"() => scrollY"}});
+        let replaced = serde_json::to_value(permission_event(turn, tool)).unwrap();
+        assert!(replaced.get("full_function").is_none());
+        assert!(!replaced.to_string().contains("document.title"));
+    }
+
+    #[test]
+    fn devtools_function_is_not_exposed_for_other_tools_or_hidden_inputs() {
+        let script = format!("() => {{ /* {} */ return 1 }}", "x".repeat(900));
+        let title = "Calling evaluate_script from chrome-devtools";
+        for (name, input) in [
+            (
+                "Calling other from chrome-devtools",
+                json!({"function":script}),
+            ),
+            (
+                title,
+                json!({"function": format!("{script}\nconst apiKey = 'PRIVATE'")}),
+            ),
+            (title, json!({"function":script,"file_path":".env.local"})),
+            (title, json!({"headers":{"function":script}})),
+            (title, json!({"function":"x".repeat(COMMAND_LIMIT + 1)})),
+        ] {
+            let event = serde_json::to_value(permission_event(
+                Turn::default(),
+                json!({
+                    "toolCallId":"direct", "title":name, "rawInput":input
+                }),
+            ))
+            .unwrap();
+            assert!(event.get("full_function").is_none());
+            assert!(!event.to_string().contains("PRIVATE"));
+            if name == title {
+                let summary = event["description"].as_str().unwrap();
+                assert!(summary.contains("[oculto]") || summary.contains("acima de 256 KiB"));
+            }
+        }
+    }
+
+    #[test]
+    fn id_only_permissions_use_the_latest_arguments_for_that_call_and_turn() {
+        let mut turn = Turn::default();
+        turn.record(&json!({"sessionUpdate":"tool_call", "toolCallId":"a",
+            "rawInput":{"file_path":"old.tsx","content":"old"}}));
+        let expected = json!({"file_path":"src/A.tsx","content":"Olá!"});
+        turn.record(
+            &json!({"sessionUpdate":"tool_call_update", "toolCallId":"a","rawInput":expected}),
+        );
+        turn.record(&json!({"sessionUpdate":"tool_call","toolCallId":"b",
+            "rawInput":{"file_path":"src/B.tsx"}}));
+        turn.record(
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"a","status":"pending"}),
+        );
+        let tool = json!({"toolCallId":"a"});
+        assert_eq!(permission_description(turn, tool.clone()), Some(expected));
+        assert!(permission_description(Turn::default(), tool).is_none());
+    }
+
+    #[test]
+    fn direct_permission_arguments_override_cached_data_and_have_the_same_redactions() {
+        let mut turn = Turn::default();
+        let input = json!({
+            "file_path":"old.tsx","env":{"FOO":"PRIVATE"},
+            "args":[{"headers":{"X-Key":"PRIVATE"},"apiKey":"PRIVATE","key":"PRIVATE",
+                "access_token":"PRIVATE","password":"PRIVATE","command":"API_KEY=PRIVATE build"}],
+        });
+        turn.record(&json!({"sessionUpdate":"tool_call","toolCallId":"a","rawInput":input}));
+        let cached = &turn.tools["a"].input.as_ref().unwrap().description;
+        assert!(cached.contains("old.tsx") && !cached.contains("PRIVATE"));
+        let mut direct = input;
+        direct["file_path"] = json!("new.tsx");
+        let details =
+            permission_description(turn, json!({"toolCallId":"a","rawInput":direct})).unwrap();
+        assert_eq!(details["file_path"], "new.tsx");
+        assert!(!details.to_string().contains("PRIVATE"));
+        let env = json!({"file_path":"/project/.env.local","content":"FOO=PRIVATE"});
+        assert!(!permission_input(&env)
+            .unwrap()
+            .description
+            .contains("PRIVATE"));
+    }
+
+    #[test]
+    fn permission_previews_bound_large_inputs_and_release_finished_payloads() {
+        let mut turn = Turn::default();
+        let input = json!({"file_path":"src/App.tsx", "content":"🎨".repeat(100_000)});
+        turn.record(&json!({"sessionUpdate":"tool_call","toolCallId":"a","rawInput":input}));
+        let preview = &turn.tools["a"].input.as_ref().unwrap().description;
+        assert!(preview.len() <= PERMISSION_INPUT_LIMIT);
+        assert!(preview.contains("src/App.tsx") && preview.contains('…'));
+        let nested = json!(vec![vec![vec![1; 128]; 32]; 8]);
+        assert!(permission_input(&nested).unwrap().description.len() <= PERMISSION_INPUT_LIMIT);
+        turn.record(&json!({"toolCallId":"a","status":"completed"}));
+        turn.record(&json!({"toolCallId":"b","status":"failed","rawInput":{"path":"x"}}));
+        assert_eq!(turn.summary()["completedTools"], 1);
+        assert_eq!(turn.summary()["failedTools"], 1);
+        assert!(turn.tools.values().all(|call| call.input.is_none()));
+        assert!(permission_description(turn, json!({"toolCallId":"a"})).is_none());
+    }
 
     #[test]
     fn permissions_match_their_own_call_even_after_interleaved_updates() {

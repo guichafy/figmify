@@ -1,4 +1,4 @@
-//! Repository-scoped ACP filesystem callbacks, also used by manual code export.
+//! Repository-scoped ACP filesystem callbacks, also used by export and the file viewer.
 
 use serde_json::Value;
 use std::fs;
@@ -7,8 +7,11 @@ use std::path::{Component, Path, PathBuf};
 
 /// Reject traversal, links (including dangling ones) and non-regular files. Checking only
 /// the final path would miss symlinks in an existing ancestor of a new file.
-fn scoped_path(cwd: &Path, requested: &str) -> Result<PathBuf, String> {
+pub(crate) fn scoped_entry(cwd: &Path, requested: &str) -> Result<PathBuf, String> {
     let root = cwd.canonicalize().map_err(|e| e.to_string())?;
+    if !root.is_dir() {
+        return Err("Expected a repository directory".into());
+    }
     let path = Path::new(requested);
     let relative = if path.is_absolute() {
         path.strip_prefix(&root)
@@ -48,7 +51,12 @@ fn scoped_path(cwd: &Path, requested: &str) -> Result<PathBuf, String> {
             Err(e) => return Err(e.to_string()),
         }
     }
-    if requested.trim().is_empty() || resolved == root || resolved.is_dir() {
+    Ok(resolved)
+}
+
+pub(super) fn scoped_path(cwd: &Path, requested: &str) -> Result<PathBuf, String> {
+    let resolved = scoped_entry(cwd, requested)?;
+    if requested.trim().is_empty() || resolved.is_dir() {
         return Err("Expected a file path inside the target repository".into());
     }
     Ok(resolved)

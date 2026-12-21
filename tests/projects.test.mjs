@@ -4,7 +4,7 @@ import { pathName, projectTemplates, recentProjects, saveRecents, templateOption
 
 test("every profile has editable templates and only matching profiles offer their examples", () => {
   assert.deepEqual(projectTemplates("my-brand").map(t => t.id), ["login", "dashboard", "checkout"]);
-  assert.equal(projectTemplates("banco-laranja").find(t => t.id === "example").label, "LaranjaPay");
+  assert.equal(projectTemplates("banco-laranja").some(t => t.id === "example"), false);
   assert.equal(projectTemplates("acme-ds").find(t => t.id === "example").label, "Acme Checkout");
 });
 

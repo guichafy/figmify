@@ -3,6 +3,7 @@
 //! Passed automatically into `devin acp` via `session/new.mcpServers` so the coding/design agent can:
 //! - READ: parsed `.fig` frames, Semantic Design IR, Code Connect mappings, W3C Design Tokens,
 //!   DS coverage audit, Storybook specs, and the active 3-layer Design System profile.
+//! - COMPARE: Code can measure the shared Chrome page against its attached selection.
 //! - WRITE: Design turns can compose frames and edit layers on the live canvas.
 //!   Only standalone sessions can persist files via the server. Desktop users save via the UI.
 
@@ -33,9 +34,11 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::future::Future;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -88,6 +91,10 @@ struct BridgeResponse {
     text: String,
 }
 
+const COMPARE_PREVIEW: &str = "compare_preview_to_figma";
+pub type CompareCallback =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>> + Send + Sync>;
+
 /// Start an authenticated loopback NDJSON bridge (`127.0.0.1:0`) inside the Tauri process so
 /// spawned `--mcp-server` subprocesses read & write directly against live `WorkspaceState`.
 pub async fn start_live_mcp_bridge<F>(
@@ -115,6 +122,33 @@ pub async fn start_guarded_mcp_bridge<F>(
 where
     F: Fn(&WorkspaceState) + Send + Sync + 'static,
 {
+    start_bridge(workspace, on_workspace_mutated, allow_design, None).await
+}
+
+/// The callback uses the active Code turn's reference and shared browser.
+/// No bridge caller can select a page, frame, or path.
+pub async fn start_code_mcp_bridge(
+    workspace: Arc<Mutex<WorkspaceState>>,
+    compare: CompareCallback,
+) -> io::Result<LiveBridgeEndpoint> {
+    start_bridge(
+        workspace,
+        |_| {},
+        Arc::new(AtomicBool::new(false)),
+        Some(compare),
+    )
+    .await
+}
+
+async fn start_bridge<F>(
+    workspace: Arc<Mutex<WorkspaceState>>,
+    on_workspace_mutated: F,
+    allow_design: Arc<AtomicBool>,
+    compare: Option<CompareCallback>,
+) -> io::Result<LiveBridgeEndpoint>
+where
+    F: Fn(&WorkspaceState) + Send + Sync + 'static,
+{
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?.to_string();
     let token = Uuid::new_v4().to_string();
@@ -127,6 +161,7 @@ where
             let tok = expected_token.clone();
             let notify_cb = notify.clone();
             let gate = allow_design.clone();
+            let compare = compare.clone();
             tokio::spawn(async move {
                 let (read_half, mut write_half) = stream.into_split();
                 // This protocol uses a fresh connection per call. Bound the
@@ -139,7 +174,9 @@ where
                 if !matches!(read, Ok(Ok(_))) || !line.ends_with('\n') {
                     return;
                 }
-                let resp = bridge_response(&ws_arc, &tok, &line, &gate, &*notify_cb);
+                let resp =
+                    bridge_response(&ws_arc, &tok, &line, &gate, &*notify_cb, compare.as_ref())
+                        .await;
                 if let Ok(encoded) = serde_json::to_string(&resp) {
                     let _ = write_half.write_all(encoded.as_bytes()).await;
                     let _ = write_half.write_all(b"\n").await;
@@ -156,12 +193,13 @@ where
     })
 }
 
-fn bridge_response(
+async fn bridge_response(
     workspace: &Mutex<WorkspaceState>,
     token: &str,
     line: &str,
     allow_design: &AtomicBool,
     notify: &impl Fn(&WorkspaceState),
+    compare: Option<&CompareCallback>,
 ) -> BridgeResponse {
     let req = match serde_json::from_str::<BridgeRequest>(line) {
         Ok(req) if req.token == token => req,
@@ -178,6 +216,21 @@ fn bridge_response(
             }
         }
     };
+    if req.tool == COMPARE_PREVIEW {
+        // Run Chrome outside the workspace lock. Each call must acquire fresh
+        // pixels and recheck the session, including after cancellation.
+        let output = match compare {
+            Some(capture) if req.args.as_object().is_some_and(|args| args.is_empty()) => {
+                capture().await
+            }
+            Some(_) => Err("compare_preview_to_figma accepts no arguments. Pass {}.".into()),
+            None => Err("A live Code session is required for visual comparison.".into()),
+        };
+        return match output {
+            Ok(text) => BridgeResponse { ok: true, text },
+            Err(text) => BridgeResponse { ok: false, text },
+        };
+    }
     let mut ws = workspace.lock();
     let access = if allow_design.load(Ordering::Acquire) {
         Access::Canvas
@@ -201,8 +254,19 @@ pub fn run_mcp_server_stdio(
     snapshot_path: &Path,
     bridge_addr: Option<String>,
     bridge_token: Option<String>,
+    read_only: bool,
 ) -> ! {
     let mut standalone = Standalone::default();
+    let live_bridge = bridge_addr.as_ref().is_some_and(|s| !s.is_empty())
+        && bridge_token.as_ref().is_some_and(|s| !s.is_empty());
+    // Enforce --read-only even when a client sends a cached write tool by name.
+    let allowed = read_only.then(|| {
+        if live_bridge {
+            code_tool_names()
+        } else {
+            session_tool_names(false)
+        }
+    });
 
     let stdin = io::stdin();
     let mut stdout = io::stdout();
@@ -260,7 +324,9 @@ pub fn run_mcp_server_stdio(
                 if let Some(req_id) = id {
                     // ACP hosts can cache tools across turns. The bridge enforces
                     // the dynamic Design gate again for every write.
-                    let access = if bridge_addr.is_some() {
+                    let access = if read_only {
+                        Access::ReadOnly
+                    } else if bridge_addr.is_some() {
                         Access::Canvas
                     } else if standalone
                         .load(snapshot_path)
@@ -270,7 +336,7 @@ pub fn run_mcp_server_stdio(
                     } else {
                         Access::Standalone
                     };
-                    let tools = schemas_for(access);
+                    let tools = stdio_schemas(access, live_bridge);
                     write_mcp(
                         &mut stdout,
                         &json!({
@@ -289,6 +355,15 @@ pub fn run_mcp_server_stdio(
                     // Never replay a failed live request against a stale local copy.
                     // A timed-out mutation may already have committed in the desktop app.
                     let output = match (bridge_addr.as_deref(), bridge_token.as_deref()) {
+                        _ if tool_name == COMPARE_PREVIEW && !(read_only && live_bridge) => {
+                            Err("A live Code session is required for visual comparison.".into())
+                        }
+                        _ if allowed
+                            .as_ref()
+                            .is_some_and(|names| !names.iter().any(|name| name == tool_name)) =>
+                        {
+                            Err("Read-only MCP context. Tool unavailable in Code.".into())
+                        }
                         (Some(addr), Some(token)) => {
                             call_live_bridge(addr, token, tool_name, &args)
                         }
@@ -497,16 +572,37 @@ pub fn mcp_tool_schemas() -> Value {
 }
 
 pub(crate) fn session_tool_names(live: bool) -> Vec<String> {
-    schemas_for(if live {
+    tool_names(schemas_for(if live {
         Access::Canvas
     } else {
         Access::ReadOnly
-    })
-    .as_array()
-    .into_iter()
-    .flatten()
-    .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
-    .collect()
+    }))
+}
+
+pub(crate) fn code_tool_names() -> Vec<String> {
+    tool_names(stdio_schemas(Access::ReadOnly, true))
+}
+
+fn tool_names(schemas: Value) -> Vec<String> {
+    schemas
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn stdio_schemas(access: Access, live_bridge: bool) -> Value {
+    let compare = access == Access::ReadOnly && live_bridge;
+    let mut tools = schemas_for(access);
+    if compare {
+        tools.as_array_mut().unwrap().push(json!({
+            "name": COMPARE_PREVIEW,
+            "description": "Compare the shared Chrome tab at scroll origin with animations stabilized 1:1 to the Figma selection attached to this Code turn. Live screenshots may differ. If the samples remain unstable, the measurement is withheld. Do not edit based on motion or scrolling. Returns differing pixel counts, pctAbove16, mean absolute RGB error, affected regions and expected styles. Inspect those regions with Chrome DevTools. After edits, wait for Fast Refresh or live updates and verify the expected DOM or style change in the same tab before measuring again. If unconfirmed, stop corrections and ask the user before reloading. Takes no paths and writes no files.",
+            "inputSchema": {"type":"object","properties":{},"additionalProperties":false}
+        }));
+    }
+    tools
 }
 
 fn schemas_for(access: Access) -> Value {
@@ -654,7 +750,7 @@ fn schemas_for(access: Access) -> Value {
         },
         {
             "name": "insert_ds_component",
-            "description": "Insert an INSTANCE of a component from the active Design System (e.g., LaranjaButton, Button, Card, Input) directly into the Canvas.",
+            "description": "Insert an INSTANCE of a component from the active Design System (e.g., Button, Card, Input) directly into the Canvas.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1369,8 +1465,6 @@ mod editor_tests {
     #[test]
     fn test_mcp_write_tools_create_layout_and_undo() {
         let mut ws = WorkspaceState::initialize_with_sample();
-        // Activate Banco Laranja DS
-        ws.design_systems.set_active("banco-laranja").unwrap();
 
         // 1. Create a new mobile document via MCP
         let (doc_res_str, mutated) = execute_mcp_tool_on_workspace(
@@ -1397,14 +1491,14 @@ mod editor_tests {
         );
         assert!(m_al);
 
-        // 3. Insert a Banco Laranja DS component directly into Canvas via MCP
+        // 3. Insert a mapped DS component directly into Canvas via MCP
         let (btn_res_str, m_btn) = execute_mcp_tool_on_workspace(
             &mut ws,
             "insert_ds_component",
             &json!({
                 "docId": doc_id,
                 "parentId": root_frame_id,
-                "componentName": "LaranjaButton",
+                "componentName": "Button",
                 "labelText": "Transferir via Pix"
             }),
         );

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { componentJsx, mappedProps, withImport } from "../src/lib/componentSnippet.ts";
+import { findCodeConnectEntry, generateNodeTsx } from "../src/lib/figmaGeometry.ts";
 
 test("JSX keeps disabled booleans and numbers distinct from string props", () => {
   const definitions = [
@@ -30,11 +31,42 @@ test("copying a component includes only a valid configured import", () => {
   assert.equal(withImport({ ...named, importPath: "" }, "<Card />"), "<Card />");
 });
 
-test("mapping an override renames the source prop without duplicating it", () => {
+test("only mapped overrides are emitted, with fixed values ahead of overrides and variants", () => {
   const props = mappedProps([
     { figmaProp: "label", codeProp: "children", fixedValue: null, defaultValue: "Salvar" },
     { figmaProp: "active", codeProp: "checked", fixedValue: null, defaultValue: "true" },
     { figmaProp: "size", codeProp: "size", fixedValue: "md", defaultValue: "sm" },
-  ], { Label: "Continuar", Active: false, size: "lg", title: "Pedido" }, []);
-  assert.deepEqual(props, { children: "Continuar", checked: "false", size: "md", title: "Pedido" });
+    { figmaProp: "tone", codeProp: "color", fixedValue: null, defaultValue: "success" },
+  ], { Label: "Continuar", Active: false, size: "lg", title: "Pedido" }, { Tone: "warning", active: "true" });
+  assert.deepEqual(props, { children: "Continuar", checked: "false", size: "md", color: "warning" });
+});
+
+test("Inspector TSX follows Code Connect key, exact name and wildcard priorities", () => {
+  const wildcard = { figmaNamePattern: "Button/*" };
+  const exact = { figmaNamePattern: "Button/Primary" };
+  const keyed = {
+    figmaComponentKey: "ds:primary", figmaNamePattern: "Button/Main",
+    componentName: "Button", exportType: "default", importPath: "@app/ui/button",
+    propMappings: [
+      { figmaProp: "title", codeProp: "label", propType: "string" },
+      { figmaProp: "disabled", codeProp: "disabled", propType: "boolean" },
+      { figmaProp: "tone", codeProp: "kind", propType: "enum" },
+    ],
+  };
+  const registry = { entries: [wildcard, exact, keyed] };
+  const node = {
+    name: "Button/Primary", nodeType: "INSTANCE", variantProperties: { tone: "brand" },
+    instanceRef: {
+      componentKey: "ds:primary",
+      overrides: { Title: "A & B", disabled: false, children: "unsupported" },
+    },
+  };
+  assert.equal(findCodeConnectEntry(node, registry), keyed);
+  assert.equal(generateNodeTsx(node, keyed),
+    'import Button from "@app/ui/button";\n\n<Button label={"A & B"} disabled={false} kind="brand" />');
+  const symbol = { nodeType: "SYMBOL", name: "Button/Primary" };
+  assert.equal(findCodeConnectEntry(symbol, registry), exact);
+  assert.equal(findCodeConnectEntry({ ...symbol, name: "Button/Danger" }, registry), wildcard);
+  assert.equal(findCodeConnectEntry({ ...symbol, nodeType: "FRAME" }, registry), null);
+  assert.equal(findCodeConnectEntry({ ...symbol, nodeType: "FRAME", isComponentSet: true }, registry), exact);
 });

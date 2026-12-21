@@ -1,7 +1,7 @@
 //! Multi-Design-System Profile engine with clean 3-Layer Modeling:
 //!
 //! 1. **Design System (Brand / Visual Layer):** `name`, `brand_color`, tokens, component catalog,
-//!    Code Connect mappings, and brand accuracy rules (e.g. `Cupertino UI`, `Banco Laranja DS`, `shadcn/ui Default`).
+//!    Code Connect mappings, and brand accuracy rules for built-in and local profiles.
 //! 2. **Architecture / Spec (`spec`):** how components are distributed & structured
 //!    (`shadcn-registry`, `npm-package`, `local-custom`) + `registry_url`, `package_scope`, `utils_import`.
 //! 3. **Headless Primitives Engine (`primitives`):** behavioral/a11y composition API
@@ -14,6 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::figma::tokens::DesignToken;
 use crate::storybook::{ComponentPropSpec, ScannedComponent};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -39,7 +40,7 @@ pub struct DesignSystemProfile {
     /// Optional shadcn `registry.json` URL or local path when `spec == "shadcn-registry"`
     #[serde(default)]
     pub registry_url: Option<String>,
-    /// Default import prefix (e.g. "@/components/ui" or "@banco-laranja/ui")
+    /// Default import prefix (e.g. "@/components/ui" or "@studio/ui")
     pub package_scope: String,
     /// Optional class-merging utility import (e.g. "@/lib/utils" for `cn()` in shadcn spec)
     #[serde(default)]
@@ -59,6 +60,10 @@ pub struct DesignSystemProfile {
 }
 
 impl DesignSystemProfile {
+    pub(crate) fn is_retired_preset(&self) -> bool {
+        self.is_builtin && self.id == "banco-laranja"
+    }
+
     /// Generate precise technical API rules derived automatically from Layer 2 (`spec`)
     /// and Layer 3 (`primitives`) so Devin CLI never confuses Radix `asChild` vs Base UI `render`.
     pub fn build_acp_context_block(&self) -> String {
@@ -175,13 +180,21 @@ impl Default for DesignSystemStore {
     }
 }
 
+fn same_export(a: &ScannedComponent, b: &ScannedComponent) -> bool {
+    a.name == b.name && a.import_path == b.import_path && a.export_type == b.export_type
+}
+
+fn profiles_path(dir: &Path) -> AppResult<PathBuf> {
+    crate::acp::files::scoped_entry(dir, ".figforge/design-systems.json")
+        .map_err(AppError::InvalidInput)
+}
+
 impl DesignSystemStore {
     pub fn with_builtin_presets() -> Self {
         Self {
             active_id: "acme-ds".into(),
             profiles: vec![
                 preset_acme_ds(),
-                preset_banco_laranja(),
                 preset_material_design_3(),
                 preset_shadcn_ui(),
                 preset_cupertino_ui(),
@@ -243,42 +256,41 @@ impl DesignSystemStore {
             &Uuid::new_v4().to_string()[..6]
         );
 
-        let (mut code_connect, reference_tokens, mut catalog_components) =
-            if let Some(ref clone_id) = input.clone_from_id {
-                if let Some(src) = self.profiles.iter().find(|p| &p.id == clone_id) {
-                    let mut cc = src.code_connect.clone();
-                    cc.styling = input.styling.clone();
-                    let old_scope = src.package_scope.trim_end_matches('/');
-                    let new_scope = input.package_scope.trim_end_matches('/');
+        let (mut code_connect, reference_tokens, catalog_components) =
+            if let Some(clone_id) = &input.clone_from_id {
+                let src = self
+                    .profiles
+                    .iter()
+                    .find(|p| &p.id == clone_id)
+                    .ok_or_else(|| {
+                        AppError::NotFound(format!("Design System '{clone_id}' not found"))
+                    })?;
+                let mut cc = src.code_connect.clone();
+                let mut components = src.catalog_components.clone();
+                let old_scope = src.package_scope.trim_end_matches('/');
+                let new_scope = input.package_scope.trim().trim_end_matches('/');
+                let rebase = |path: &mut String| {
                     if !old_scope.is_empty() && !new_scope.is_empty() && old_scope != new_scope {
-                        for e in &mut cc.entries {
-                            e.import_path = e.import_path.replace(old_scope, new_scope);
+                        if let Some(suffix) = path
+                            .strip_prefix(old_scope)
+                            .filter(|s| s.is_empty() || s.starts_with('/'))
+                        {
+                            *path = format!("{new_scope}{suffix}");
                         }
                     }
-                    let mut comps = src.catalog_components.clone();
-                    for c in &mut comps {
-                        c.id = format!("{}-{}", id, c.name.to_lowercase());
-                        if !old_scope.is_empty() && !new_scope.is_empty() {
-                            c.import_path = c.import_path.replace(old_scope, new_scope);
-                        }
-                    }
-                    (cc, src.reference_tokens.clone(), comps)
-                } else {
-                    (
-                        CodeConnectRegistry {
-                            styling: input.styling.clone(),
-                            ..CodeConnectRegistry::default()
-                        },
-                        vec![],
-                        vec![],
-                    )
+                };
+                for entry in &mut cc.entries {
+                    rebase(&mut entry.import_path);
                 }
+                for (index, comp) in components.iter_mut().enumerate() {
+                    comp.id = format!("{id}-component-{index}");
+                    rebase(&mut comp.import_path);
+                }
+                (cc, src.reference_tokens.clone(), components)
             } else {
+                // A package name alone does not imply a Button export or its props.
                 (
-                    CodeConnectRegistry {
-                        styling: input.styling.clone(),
-                        ..CodeConnectRegistry::default()
-                    },
+                    CodeConnectRegistry::default(),
                     vec![DesignToken {
                         id: format!("{}-brand-primary", id),
                         name: "color/brand/primary".into(),
@@ -293,50 +305,6 @@ impl DesignSystemStore {
             };
 
         code_connect.styling = input.styling.clone();
-        if catalog_components.is_empty() {
-            let scope = input.package_scope.trim_end_matches('/');
-            let file_name = if input.spec == "shadcn-registry" {
-                "button"
-            } else {
-                "Button"
-            };
-            let imp = if scope.is_empty() {
-                format!("@/components/ui/{}", file_name)
-            } else {
-                format!("{}/{}", scope, file_name)
-            };
-            catalog_components.push(ScannedComponent {
-                id: format!("{}-button", id),
-                name: "Button".into(),
-                file_path: format!("src/components/{}/{}.tsx", slug, file_name),
-                import_path: imp,
-                export_type: "named".into(),
-                description: Some(format!("Primary button component for {}.", input.name)),
-                props: vec![
-                    ComponentPropSpec {
-                        name: "variant".into(),
-                        prop_type: "'primary' | 'secondary' | 'ghost'".into(),
-                        required: false,
-                        options: vec!["primary".into(), "secondary".into(), "ghost".into()],
-                        default_value: Some("primary".into()),
-                    },
-                    ComponentPropSpec {
-                        name: "children".into(),
-                        prop_type: "ReactNode".into(),
-                        required: true,
-                        options: vec![],
-                        default_value: Some("Continuar".into()),
-                    },
-                ],
-                story_file: None,
-                storybook_id: None,
-                source_preview: format!(
-                    "export function Button({{ variant = 'primary', children }}: ButtonProps) {{\n  // {} ({} + {})\n  return <button data-variant={{variant}}>{{children}}</button>;\n}}",
-                    input.name, input.spec, input.primitives
-                ),
-            });
-        }
-
         let profile = DesignSystemProfile {
             id: id.clone(),
             name: input.name.trim().to_string(),
@@ -409,14 +377,15 @@ impl DesignSystemStore {
 
     pub fn add_component_to_active(
         &mut self,
-        comp: ScannedComponent,
+        mut comp: ScannedComponent,
     ) -> AppResult<DesignSystemProfile> {
         let active = self.active_mut();
         if let Some(existing) = active
             .catalog_components
             .iter_mut()
-            .find(|c| c.name.eq_ignore_ascii_case(&comp.name))
+            .find(|c| (!comp.id.is_empty() && c.id == comp.id) || same_export(c, &comp))
         {
+            comp.id = existing.id.clone();
             *existing = comp;
         } else {
             active.catalog_components.push(comp);
@@ -438,12 +407,15 @@ impl DesignSystemStore {
         if let Some(prim) = detected_primitives {
             active.primitives = prim;
         }
-        for comp in components {
+        for mut comp in components {
             if !active
                 .catalog_components
                 .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(&comp.name))
+                .any(|c| same_export(c, &comp))
             {
+                if active.catalog_components.iter().any(|c| c.id == comp.id) {
+                    comp.id = Uuid::new_v4().to_string();
+                }
                 active.catalog_components.push(comp);
                 added += 1;
             }
@@ -452,25 +424,49 @@ impl DesignSystemStore {
     }
 
     pub fn save_to_path(&self, dir: &Path) -> AppResult<PathBuf> {
-        let target_dir = dir.join(".figforge");
-        std::fs::create_dir_all(&target_dir)?;
-        let path = target_dir.join("design-systems.json");
-        let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, json)?;
+        let path = profiles_path(dir)?;
+        let target_dir = path.parent().expect("scoped .figforge path");
+        std::fs::create_dir_all(target_dir)?;
+        let mut next = tempfile::NamedTempFile::new_in(target_dir)?;
+        next.write_all(&serde_json::to_vec_pretty(self)?)?;
+        // Built-in profiles could be edited. Keep the exact prior file once,
+        // immediately before the first save that would discard those edits.
+        if path.try_exists()? {
+            let raw = std::fs::read(&path)?;
+            let previous: Self = serde_json::from_slice(&raw)?;
+            if previous
+                .profiles
+                .iter()
+                .any(DesignSystemProfile::is_retired_preset)
+            {
+                let mut backup = tempfile::Builder::new()
+                    .prefix("design-systems-backup-")
+                    .suffix(".json")
+                    .tempfile_in(target_dir)?;
+                backup.write_all(&raw)?;
+                backup.keep().map_err(|e| e.error)?;
+            }
+        }
+        next.persist(&path).map_err(|e| e.error)?;
         Ok(path)
     }
 
     pub fn load_from_path(dir: &Path) -> AppResult<Option<Self>> {
-        let path = dir.join(".figforge").join("design-systems.json");
+        let path = profiles_path(dir)?;
         if !path.exists() {
             return Ok(None);
         }
         let raw = std::fs::read_to_string(&path)?;
         let mut loaded: Self = serde_json::from_str(&raw)?;
-        for builtin in Self::with_builtin_presets().profiles {
+        loaded.profiles.retain(|p| !p.is_retired_preset());
+        let defaults = Self::with_builtin_presets();
+        for builtin in defaults.profiles {
             if !loaded.profiles.iter().any(|p| p.id == builtin.id) {
                 loaded.profiles.push(builtin);
             }
+        }
+        if !loaded.profiles.iter().any(|p| p.id == loaded.active_id) {
+            loaded.active_id = defaults.active_id;
         }
         Ok(Some(loaded))
     }
@@ -980,233 +976,7 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
     }
 }
 
-/// Preset 4: `Banco Laranja DS` — 100% Proprietary Brand Design System (aligned with LaranjaPay Showcase)
-fn preset_banco_laranja() -> DesignSystemProfile {
-    let entries = vec![
-        CodeConnectEntry {
-            id: "bl-btn-primary".into(),
-            figma_component_key: Some("bl:btn:primary-md".into()),
-            figma_name_pattern: "variant=Primary*".into(),
-            component_name: "LaranjaButton".into(),
-            import_path: "@banco-laranja/ui/Button".into(),
-            export_type: "named".into(),
-            storybook_id: Some("banco-laranja-button--primary".into()),
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("brand".into()), default_value: Some("brand".into()) },
-                PropMapping { figma_prop: "size".into(), code_prop: "size".into(), prop_type: "enum".into(), fixed_value: None, default_value: Some("md".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Confirmar Pix".into()) },
-            ],
-            slots: vec!["leadingIcon".into()],
-            notes: Some("Botão institucional Laranja (#EC7000) com foco acessível WCAG AA".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "bl-btn-secondary".into(),
-            figma_component_key: Some("bl:btn:secondary-md".into()),
-            figma_name_pattern: "variant=Secondary*".into(),
-            component_name: "LaranjaButton".into(),
-            import_path: "@banco-laranja/ui/Button".into(),
-            export_type: "named".into(),
-            storybook_id: Some("banco-laranja-button--secondary".into()),
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outline".into()), default_value: Some("outline".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Agendar".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Botão secundário institucional".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "bl-btn-outline".into(),
-            figma_component_key: Some("bl:btn:outline-md".into()),
-            figma_name_pattern: "variant=Outline*".into(),
-            component_name: "LaranjaButton".into(),
-            import_path: "@banco-laranja/ui/Button".into(),
-            export_type: "named".into(),
-            storybook_id: Some("banco-laranja-button--outline".into()),
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outline".into()), default_value: Some("outline".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Saiba mais".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Botão contorno institucional laranja".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "bl-btn-danger".into(),
-            figma_component_key: Some("bl:btn:danger-md".into()),
-            figma_name_pattern: "variant=Danger*".into(),
-            component_name: "LaranjaButton".into(),
-            import_path: "@banco-laranja/ui/Button".into(),
-            export_type: "named".into(),
-            storybook_id: Some("banco-laranja-button--danger".into()),
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("danger".into()), default_value: Some("danger".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Bloquear".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Botão de ação crítica / bloqueio de segurança".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "bl-tag-status".into(),
-            figma_component_key: Some("bl:badge:brand".into()),
-            figma_name_pattern: "tone=*".into(),
-            component_name: "LaranjaTag".into(),
-            import_path: "@banco-laranja/ui/Tag".into(),
-            export_type: "named".into(),
-            storybook_id: Some("banco-laranja-tag--brand".into()),
-            prop_mappings: vec![
-                PropMapping { figma_prop: "tone".into(), code_prop: "tone".into(), prop_type: "enum".into(), fixed_value: Some("brand".into()), default_value: Some("brand".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Conta Prime".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Tag semântica do Banco Laranja DS (Success / Warning / Brand)".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "bl-input".into(),
-            figma_component_key: Some("bl:input:field".into()),
-            figma_name_pattern: "LaranjaInput".into(),
-            component_name: "LaranjaTextField".into(),
-            import_path: "@banco-laranja/ui/TextField".into(),
-            export_type: "named".into(),
-            storybook_id: Some("banco-laranja-textfield--default".into()),
-            prop_mappings: vec![
-                PropMapping { figma_prop: "label".into(), code_prop: "label".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Chave Pix".into()) },
-                PropMapping { figma_prop: "placeholder".into(), code_prop: "placeholder".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("CPF, e-mail ou chave aleatória".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Campo de formulário com suporte a máscaras bancárias e validação".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "bl-kpi-card".into(),
-            figma_component_key: Some("bl:card:surface".into()),
-            figma_name_pattern: "LaranjaCard".into(),
-            component_name: "LaranjaKpiCard".into(),
-            import_path: "@banco-laranja/ui/KpiCard".into(),
-            export_type: "named".into(),
-            storybook_id: Some("banco-laranja-kpicard--default".into()),
-            prop_mappings: vec![
-                PropMapping { figma_prop: "title".into(), code_prop: "label".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Saldo / Fatura".into()) },
-                PropMapping { figma_prop: "value".into(), code_prop: "value".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("R$ 48.920,45".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Card financeiro para indicadores, transações e valores monetários".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "bl-quick-action".into(),
-            figma_component_key: Some("bl:tile:quick-action".into()),
-            figma_name_pattern: "QuickActionTile".into(),
-            component_name: "LaranjaQuickAction".into(),
-            import_path: "@banco-laranja/ui/QuickAction".into(),
-            export_type: "named".into(),
-            storybook_id: Some("banco-laranja-quickaction--default".into()),
-            prop_mappings: vec![
-                PropMapping { figma_prop: "label".into(), code_prop: "label".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Área Pix".into()) },
-                PropMapping { figma_prop: "icon".into(), code_prop: "icon".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("pix".into()) },
-            ],
-            slots: vec!["icon".into()],
-            notes: Some("Atalho rápido do SuperApp (Pix, Pagar, Cartões, Investir)".into()),
-            source: "manual".into(),
-        },
-    ];
-
-    let catalog_components = vec![
-        ScannedComponent {
-            id: "bl-comp-button".into(), name: "LaranjaButton".into(), file_path: "packages/ui/src/Button/LaranjaButton.tsx".into(), import_path: "@banco-laranja/ui/Button".into(), export_type: "named".into(),
-            description: Some("Botão institucional do Banco Laranja DS com identidade #EC7000.".into()),
-            props: vec![
-                ComponentPropSpec { name: "variant".into(), prop_type: "'brand' | 'outline' | 'ghost' | 'danger'".into(), required: false, options: vec!["brand".into(), "outline".into(), "ghost".into(), "danger".into()], default_value: Some("brand".into()) },
-                ComponentPropSpec { name: "size".into(), prop_type: "'sm' | 'md' | 'lg'".into(), required: false, options: vec!["sm".into(), "md".into(), "lg".into()], default_value: Some("md".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Confirmar Pix".into()) },
-            ],
-            story_file: None, storybook_id: Some("banco-laranja-button--primary".into()),
-            source_preview: "import { LaranjaButton } from '@banco-laranja/ui/Button';".into(),
-        },
-        ScannedComponent {
-            id: "bl-comp-tag".into(), name: "LaranjaTag".into(), file_path: "packages/ui/src/Tag/LaranjaTag.tsx".into(), import_path: "@banco-laranja/ui/Tag".into(), export_type: "named".into(),
-            description: Some("Tag de status e destaque institucional do Banco Laranja.".into()),
-            props: vec![
-                ComponentPropSpec { name: "tone".into(), prop_type: "'brand' | 'positive' | 'warning' | 'neutral'".into(), required: false, options: vec!["brand".into(), "positive".into(), "warning".into(), "neutral".into()], default_value: Some("brand".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Conta Prime".into()) },
-            ],
-            story_file: None, storybook_id: Some("banco-laranja-tag--brand".into()),
-            source_preview: "import { LaranjaTag } from '@banco-laranja/ui/Tag';".into(),
-        },
-        ScannedComponent {
-            id: "bl-comp-kpicard".into(), name: "LaranjaKpiCard".into(), file_path: "packages/ui/src/KpiCard/LaranjaKpiCard.tsx".into(), import_path: "@banco-laranja/ui/KpiCard".into(), export_type: "named".into(),
-            description: Some("Card de resumo financeiro com tipografia tabular-nums.".into()),
-            props: vec![
-                ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Saldo Disponível".into()) },
-                ComponentPropSpec { name: "value".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("R$ 48.920,45".into()) },
-            ],
-            story_file: None, storybook_id: Some("banco-laranja-kpicard--default".into()),
-            source_preview: "import { LaranjaKpiCard } from '@banco-laranja/ui/KpiCard';".into(),
-        },
-        ScannedComponent {
-            id: "bl-comp-textfield".into(), name: "LaranjaTextField".into(), file_path: "packages/ui/src/TextField/LaranjaTextField.tsx".into(), import_path: "@banco-laranja/ui/TextField".into(), export_type: "named".into(),
-            description: Some("Campo de texto acessível do Banco Laranja DS.".into()),
-            props: vec![
-                ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Chave Pix".into()) },
-                ComponentPropSpec { name: "placeholder".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("CPF, e-mail ou celular".into()) },
-            ],
-            story_file: None, storybook_id: Some("banco-laranja-textfield--default".into()),
-            source_preview: "import { LaranjaTextField } from '@banco-laranja/ui/TextField';".into(),
-        },
-        ScannedComponent {
-            id: "bl-comp-quickaction".into(), name: "LaranjaQuickAction".into(), file_path: "packages/ui/src/QuickAction/LaranjaQuickAction.tsx".into(), import_path: "@banco-laranja/ui/QuickAction".into(), export_type: "named".into(),
-            description: Some("Tile de ação rápida com ícone vetorial do SuperApp LaranjaPay.".into()),
-            props: vec![
-                ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Área Pix".into()) },
-                ComponentPropSpec { name: "icon".into(), prop_type: "'pix' | 'barcode' | 'card' | 'chart'".into(), required: false, options: vec!["pix".into(), "barcode".into(), "card".into(), "chart".into()], default_value: Some("pix".into()) },
-            ],
-            story_file: None, storybook_id: Some("banco-laranja-quickaction--default".into()),
-            source_preview: "import { LaranjaQuickAction } from '@banco-laranja/ui/QuickAction';".into(),
-        },
-        ScannedComponent {
-            id: "bl-comp-banner".into(), name: "LaranjaBanner".into(), file_path: "packages/ui/src/Banner/LaranjaBanner.tsx".into(), import_path: "@banco-laranja/ui/Banner".into(), export_type: "named".into(),
-            description: Some("Banner promocional e de avisos institucionais Banco Laranja.".into()),
-            props: vec![
-                ComponentPropSpec { name: "tone".into(), prop_type: "'brand' | 'info' | 'warning'".into(), required: false, options: vec!["brand".into(), "info".into(), "warning".into()], default_value: Some("brand".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Ative o Cashback Turbo 5% no Pix Parcelado.".into()) },
-            ],
-            story_file: None, storybook_id: Some("banco-laranja-banner--brand".into()),
-            source_preview: "import { LaranjaBanner } from '@banco-laranja/ui/Banner';".into(),
-        },
-    ];
-
-    let reference_tokens = vec![
-        DesignToken { id: "bl-tok-orange-500".into(), name: "color/brand/orange-500".into(), css_var: "--bl-orange-500".into(), collection: "Banco Laranja DS".into(), token_type: "color".into(), value: "#EC7000".into(), source_doc: "Preset: Banco Laranja DS".into() },
-        DesignToken { id: "bl-tok-orange-600".into(), name: "color/brand/orange-600".into(), css_var: "--bl-orange-600".into(), collection: "Banco Laranja DS".into(), token_type: "color".into(), value: "#CC5E00".into(), source_doc: "Preset: Banco Laranja DS".into() },
-        DesignToken { id: "bl-tok-navy-900".into(), name: "color/surface/navy-900".into(), css_var: "--bl-navy-900".into(), collection: "Banco Laranja DS".into(), token_type: "color".into(), value: "#141210".into(), source_doc: "Preset: Banco Laranja DS".into() },
-        DesignToken { id: "bl-tok-surface-card".into(), name: "color/surface/card".into(), css_var: "--bl-surface-card".into(), collection: "Banco Laranja DS".into(), token_type: "color".into(), value: "#1F1B18".into(), source_doc: "Preset: Banco Laranja DS".into() },
-        DesignToken { id: "bl-tok-radius-md".into(), name: "radius/md".into(), css_var: "--bl-radius-md".into(), collection: "Banco Laranja DS".into(), token_type: "dimension".into(), value: "12px".into(), source_doc: "Preset: Banco Laranja DS".into() },
-    ];
-
-    DesignSystemProfile {
-        id: "banco-laranja".into(),
-        name: "Banco Laranja DS".into(),
-        description: "Stack 100% proprietária e independente do Banco Laranja (`@banco-laranja/ui`, CSS + Design Tokens `--bl-*`, zero shadcn/Tailwind/Radix).".into(),
-        brand_color: "#EC7000".into(),
-        spec: "proprietary-ds".into(),
-        registry_url: None,
-        package_scope: "@banco-laranja/ui".into(),
-        utils_import: None,
-        primitives: "proprietary".into(),
-        framework: "react".into(),
-        styling: "tokens_css".into(),
-        prompt_guidelines: "- Stack 100% proprietária e independente: NÃO use Tailwind CSS, NÃO use shadcn/ui, NÃO use Radix UI.\n- O catálogo Banco Laranja é uma demonstração. Importe de `@banco-laranja/ui/*` somente quando o pacote estiver disponível no projeto. Caso contrário, use os componentes locais ou HTML semântico com os tokens de referência.\n- Estilize layouts extras apenas com CSS Modules / CSS padrão consumindo os Design Tokens `--bl-*` (`--bl-orange-500`, `--bl-navy-900`, `--bl-surface-card`, `--bl-radius-md`).\n- Garanta contraste mínimo WCAG AA em textos sobre fundo laranja `#EC7000`, use `font-variant-numeric: tabular-nums` e formatação monetária BRL (`R$`).".into(),
-        is_builtin: true,
-        code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tokens_css".into(), entries },
-        reference_tokens,
-        catalog_components,
-    }
-}
-
-/// Preset 5: `Material Design 3 (Google / MUI)` — 100% independent stack (`@mui/material` + `sx` + M3 tokens)
+/// Preset 4: `Material Design 3 (Google / MUI)` — `@mui/material` + `sx` + M3 tokens.
 fn preset_material_design_3() -> DesignSystemProfile {
     let entries = vec![
         CodeConnectEntry {
@@ -1397,52 +1167,233 @@ fn preset_material_design_3() -> DesignSystemProfile {
 mod tests {
     use super::*;
 
+    fn new_profile() -> CreateDesignSystemInput {
+        CreateDesignSystemInput {
+            name: "Studio UI".into(),
+            description: "Componentes React do projeto".into(),
+            brand_color: "#1560BD".into(),
+            spec: "npm-package".into(),
+            registry_url: None,
+            package_scope: "@studio/ui".into(),
+            utils_import: None,
+            primitives: "native".into(),
+            styling: "tokens_css".into(),
+            prompt_guidelines: "Use os tokens do projeto".into(),
+            clone_from_id: None,
+        }
+    }
+
     #[test]
-    fn test_multi_design_system_3_layer_modeling() {
-        let mut store = DesignSystemStore::with_builtin_presets();
-        assert_eq!(store.profiles.len(), 5);
-
-        // Verify Banco Laranja DS is 100% independent of shadcn/Tailwind/Radix
-        let bl = store.set_active("banco-laranja").unwrap();
-        assert_eq!(bl.spec, "proprietary-ds");
-        assert_eq!(bl.primitives, "proprietary");
-        assert_eq!(bl.styling, "tokens_css");
-        assert!(bl.build_acp_context_block().contains("DO NOT introduce shadcn, Tailwind, Radix"));
-
-        // Verify Material Design 3 is 100% independent
+    fn builtin_profiles_and_explicit_clones_keep_their_own_architecture() {
+        let mut store = DesignSystemStore::default();
+        assert!(store.set_active("banco-laranja").is_err());
+        assert!(store
+            .create_profile(CreateDesignSystemInput {
+                clone_from_id: Some("banco-laranja".into()),
+                ..new_profile()
+            })
+            .is_err());
         let m3 = store.set_active("material-design-3").unwrap();
         assert_eq!(m3.spec, "material-design");
         assert_eq!(m3.primitives, "material-ui");
         assert_eq!(m3.styling, "mui_sx");
 
-        // Verify Cupertino UI uses shadcn Registry + Base UI
         let cupertino = store.set_active("cupertino-ui").unwrap();
         assert_eq!(cupertino.spec, "shadcn-registry");
         assert_eq!(cupertino.primitives, "base-ui");
         let acp_block = cupertino.build_acp_context_block();
         assert!(acp_block.contains("Base UI"));
         assert!(acp_block.contains("DO NOT use Radix `asChild`"));
+        store.active_mut().code_connect.entries[1].import_path =
+            "@/components/ui-extras/Button".into();
 
         let created = store
             .create_profile(CreateDesignSystemInput {
-                name: "Banco Laranja OpenCode".into(),
-                description: "Versão shadcn registry do Banco Laranja".into(),
-                brand_color: "#FF6200".into(),
-                spec: "shadcn-registry".into(),
-                registry_url: Some("https://ds.bancolaranja.internal/r/registry.json".into()),
-                package_scope: "@/components/laranja".into(),
-                utils_import: Some("@/lib/utils".into()),
-                primitives: "base-ui".into(),
-                styling: "tailwind".into(),
-                prompt_guidelines: "Use tokens institucionais".into(),
-                clone_from_id: Some("banco-laranja".into()),
+                clone_from_id: Some("cupertino-ui".into()),
+                ..new_profile()
             })
             .unwrap();
+        assert_eq!(created.code_connect.styling, "tokens_css");
+        assert_eq!(
+            created.code_connect.entries[0].import_path,
+            "@studio/ui/button"
+        );
+        assert_eq!(
+            created.code_connect.entries[1].import_path,
+            "@/components/ui-extras/Button"
+        );
+        assert_eq!(
+            created.catalog_components[0].import_path,
+            "@studio/ui/button"
+        );
+    }
 
-        assert_eq!(created.spec, "shadcn-registry");
-        assert_eq!(created.primitives, "base-ui");
-        assert!(created.code_connect.entries[0]
-            .import_path
-            .starts_with("@/components/laranja"));
+    #[test]
+    fn a_new_profile_only_publishes_components_registered_in_that_profile() {
+        let mut store = DesignSystemStore::default();
+        let created = store.create_profile(new_profile()).unwrap();
+        assert_eq!(store.active_id, created.id);
+        assert!(created.catalog_components.is_empty());
+        assert!(created.code_connect.entries.is_empty());
+        assert_eq!(created.reference_tokens[0].value, created.brand_color);
+        assert!(created.build_acp_context_block().contains("@studio/ui"));
+
+        let component = ScannedComponent {
+            id: "action".into(),
+            name: "Action".into(),
+            file_path: "packages/ui/src/Action.tsx".into(),
+            import_path: "@studio/ui/Action".into(),
+            export_type: "named".into(),
+            description: None,
+            props: vec![],
+            story_file: None,
+            storybook_id: None,
+            source_preview: "export function Action() { return <button />; }".into(),
+        };
+        store.add_component_to_active(component).unwrap();
+        store
+            .active_mut()
+            .code_connect
+            .upsert_entry(CodeConnectEntry {
+                id: "action-binding".into(),
+                figma_component_key: Some("studio:action".into()),
+                figma_name_pattern: "Action".into(),
+                component_name: "Action".into(),
+                import_path: "@studio/ui/Action".into(),
+                export_type: "named".into(),
+                storybook_id: None,
+                prop_mappings: vec![],
+                slots: vec![],
+                notes: None,
+                source: "manual".into(),
+            });
+        let repo = tempfile::tempdir().unwrap();
+        store.save_to_path(repo.path()).unwrap();
+        let loaded = DesignSystemStore::load_from_path(repo.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.active_id, created.id);
+        let profile = loaded.active();
+        assert_eq!(profile.catalog_components.len(), 1);
+        assert_eq!(profile.code_connect.entries.len(), 1);
+        assert_eq!(
+            profile
+                .code_connect
+                .find_match(Some("studio:action"), "Action")
+                .unwrap()
+                .import_path,
+            profile.catalog_components[0].import_path,
+        );
+    }
+
+    #[test]
+    fn catalogs_preserve_same_named_exports_on_add_edit_merge_and_clone() {
+        let mut store = DesignSystemStore::default();
+        let profile = store.create_profile(new_profile()).unwrap();
+        let mut first = preset_cupertino_ui().catalog_components.remove(0);
+        let mut other = first.clone();
+        other.id = "other".into();
+        other.import_path = "@other/ui".into();
+        store.add_component_to_active(first.clone()).unwrap();
+        store.add_component_to_active(other.clone()).unwrap();
+        first.id = "second-add".into();
+        first.description = Some("Updated".into());
+        store.add_component_to_active(first).unwrap();
+        other.import_path = "@other/ui/Button".into();
+        store.add_component_to_active(other.clone()).unwrap();
+        assert_eq!(store.active().catalog_components.len(), 2);
+        other.export_type = "default".into();
+        let count =
+            store.merge_registry_components_into_active(vec![other.clone(), other], None, None);
+        assert_eq!(count, 1);
+        let cloned = store
+            .create_profile(CreateDesignSystemInput {
+                clone_from_id: Some(profile.id),
+                ..new_profile()
+            })
+            .unwrap();
+        let items = &cloned.catalog_components;
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].description.as_deref(), Some("Updated"));
+        assert_eq!(items[1].import_path, "@other/ui/Button");
+        assert_eq!(items[2].export_type, "default");
+        assert_eq!(
+            items
+                .iter()
+                .map(|c| &c.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            3
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_io_rejects_symlinks_in_the_directory_or_the_file() {
+        use std::os::unix::fs::symlink;
+        let store = DesignSystemStore::default();
+        let outside = tempfile::tempdir().unwrap();
+        let original = store.save_to_path(outside.path()).unwrap();
+        for directory_link in [true, false] {
+            let repo = tempfile::tempdir().unwrap();
+            let folder = repo.path().join(".figforge");
+            if directory_link {
+                symlink(original.parent().unwrap(), &folder).unwrap();
+            } else {
+                std::fs::create_dir(&folder).unwrap();
+                symlink(&original, folder.join("design-systems.json")).unwrap();
+            }
+            assert!(store.save_to_path(repo.path()).is_err());
+            assert!(DesignSystemStore::load_from_path(repo.path()).is_err());
+        }
+    }
+
+    #[test]
+    fn migration_keeps_project_edits_and_backs_up_the_original_only_on_save() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut old = DesignSystemStore::default();
+        let custom = old.create_profile(new_profile()).unwrap();
+        let mut retired = preset_acme_ds();
+        retired.id = "banco-laranja".into();
+        retired.code_connect.entries[0].import_path = "@private/updated-button".into();
+        old.profiles.insert(0, retired);
+        old.active_id = "banco-laranja".into();
+        let path = old.save_to_path(repo.path()).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        let loaded = DesignSystemStore::load_from_path(repo.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.active_id, DesignSystemStore::default().active_id);
+        assert!(loaded.profiles.iter().all(|p| p.id != "banco-laranja"));
+        assert!(loaded.profiles.iter().any(|p| p.id == custom.id));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let count_files = || std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(count_files(), 1);
+        loaded.save_to_path(repo.path()).unwrap();
+        loaded.save_to_path(repo.path()).unwrap();
+        assert_eq!(count_files(), 2);
+        let backup = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p != &path)
+            .unwrap();
+        assert_eq!(std::fs::read(backup).unwrap(), original);
+    }
+
+    #[test]
+    fn migration_never_retires_custom_profiles_or_changes_a_valid_selection() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut old = DesignSystemStore::default();
+        let mut local = old.create_profile(new_profile()).unwrap();
+        local.id = "banco-laranja".into();
+        old.active_id = local.id.clone();
+        old.profiles = vec![local];
+        old.save_to_path(repo.path()).unwrap();
+        let loaded = DesignSystemStore::load_from_path(repo.path())
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.active_id, old.active_id);
+        assert_eq!(loaded.active().name, "Studio UI");
     }
 }

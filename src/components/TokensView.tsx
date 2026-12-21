@@ -104,7 +104,7 @@ export function TokensView({
 
         <div className="flex items-center gap-2">
           <button type="button" disabled={!frameIr} className="rounded-lg bg-selected px-3 py-2 text-xs text-accent disabled:opacity-50" onClick={onUseInAgent}>
-            Revisar frame no Agent
+            Revisar frame em Code
           </button>
           <button
             type="button"

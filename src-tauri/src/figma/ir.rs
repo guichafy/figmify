@@ -1,11 +1,11 @@
 //! Semantic Design Intermediate Representation (IR) + Design System Coverage Audit
 //! optimized for AI coding agents (Devin CLI over ACP/MCP).
 
-use crate::code_connect::{CodeConnectEntry, CodeConnectRegistry};
+use crate::code_connect::{component_identity, CodeConnectEntry, CodeConnectRegistry};
 use crate::figma::parser::{AutoLayout, FigNode};
 use crate::figma::tokens::{detect_token_drift, DesignToken, TokenDriftFinding};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,6 +75,12 @@ pub struct DesignIRDocument {
     pub llm_markdown: String,
 }
 
+#[derive(Default)]
+struct UsedMappings<'a> {
+    entries: BTreeMap<&'a str, &'a CodeConnectEntry>,
+    imports: BTreeSet<String>,
+}
+
 pub fn build_design_ir(
     frame: &FigNode,
     registry: &CodeConnectRegistry,
@@ -84,7 +90,7 @@ pub fn build_design_ir(
     let mut total_instances = 0usize;
     let mut mapped_instances = 0usize;
     let mut unmapped_components = Vec::new();
-    let mut imports_set = std::collections::BTreeSet::new();
+    let mut mappings = UsedMappings::default();
 
     let root = convert_node(
         frame,
@@ -93,7 +99,7 @@ pub fn build_design_ir(
         &mut total_instances,
         &mut mapped_instances,
         &mut unmapped_components,
-        &mut imports_set,
+        &mut mappings,
     );
 
     let mut drift_findings = Vec::new();
@@ -128,27 +134,26 @@ pub fn build_design_ir(
         drift_findings,
     };
 
-    let used_imports: Vec<String> = imports_set.into_iter().collect();
-    let llm_markdown = render_llm_markdown(&root, &audit, &used_imports, &registry.styling);
+    let llm_markdown = render_llm_markdown(&root, &audit, &mappings, &registry.styling);
 
     DesignIRDocument {
         frame_id: frame.id.clone(),
         frame_name: frame.name.clone(),
         root,
         audit,
-        used_imports,
+        used_imports: mappings.imports.into_iter().collect(),
         llm_markdown,
     }
 }
 
-fn convert_node(
+fn convert_node<'a>(
     node: &FigNode,
-    registry: &CodeConnectRegistry,
+    registry: &'a CodeConnectRegistry,
     total_nodes: &mut usize,
     total_instances: &mut usize,
     mapped_instances: &mut usize,
     unmapped_components: &mut Vec<UnmappedComponentReport>,
-    imports_set: &mut std::collections::BTreeSet<String>,
+    mappings: &mut UsedMappings<'a>,
 ) -> DesignIRNode {
     *total_nodes += 1;
 
@@ -200,35 +205,35 @@ fn convert_node(
     };
 
     let mut code_connect = None;
-    let mut instance_resolution = None;
+    let instance_resolution = node.instance_ref.as_ref().map(|i| i.resolution.clone());
     let mut component_key = node.component_key.clone();
 
-    if let Some(inst) = &node.instance_ref {
-        *total_instances += 1;
-        instance_resolution = Some(inst.resolution.clone());
-        if component_key.is_none() {
-            component_key = inst.component_key.clone();
-        }
-        let candidate_name = inst.component_name.as_deref().unwrap_or(&node.name);
-        if let Some(entry) = registry.find_match(component_key.as_deref(), candidate_name) {
-            *mapped_instances += 1;
-            let matched = resolve_code_connect_entry(entry, inst);
-            let import_stmt = if matched.export_type == "default" {
-                format!("import {} from '{}';", matched.component_name, matched.import_path)
-            } else {
-                format!(
-                    "import {{ {} }} from '{}';",
-                    matched.component_name, matched.import_path
-                )
-            };
-            imports_set.insert(import_stmt);
-            code_connect = Some(matched);
-        } else {
+    if let Some((name, key)) = component_identity(node) {
+        // Definitions can be implemented directly but aren't instances in the audit.
+        let is_instance = node.instance_ref.is_some() || node.node_type == "INSTANCE";
+        *total_instances += usize::from(is_instance);
+        component_key = key.map(str::to_owned);
+        if let Some(entry) = registry.find_match(key, name) {
+            *mapped_instances += usize::from(is_instance);
+            if mappings.entries.insert(&entry.id, entry).is_none() {
+                let export = if entry.export_type == "default" {
+                    entry.component_name.clone()
+                } else {
+                    format!("{{ {} }}", entry.component_name)
+                };
+                mappings
+                    .imports
+                    .insert(format!("import {export} from '{}';", entry.import_path));
+            }
+            code_connect = Some(resolve_code_connect_entry(entry, node));
+        } else if is_instance {
             unmapped_components.push(UnmappedComponentReport {
                 node_id: node.id.clone(),
-                figma_name: candidate_name.to_string(),
+                figma_name: name.to_owned(),
                 component_key: component_key.clone(),
-                resolution: inst.resolution.clone(),
+                resolution: instance_resolution
+                    .clone()
+                    .unwrap_or_else(|| "unresolved_external".into()),
             });
         }
     }
@@ -245,7 +250,7 @@ fn convert_node(
                 total_instances,
                 mapped_instances,
                 unmapped_components,
-                imports_set,
+                mappings,
             )
         })
         .collect();
@@ -270,60 +275,46 @@ fn convert_node(
     }
 }
 
-fn resolve_code_connect_entry(
-    entry: &CodeConnectEntry,
-    inst: &crate::figma::parser::InstanceRef,
-) -> MatchedCodeConnect {
+fn resolve_code_connect_entry(entry: &CodeConnectEntry, node: &FigNode) -> MatchedCodeConnect {
+    let (props, _) = entry.resolve_props(node);
     let mut resolved_props = HashMap::new();
-    for pm in &entry.prop_mappings {
-        if let Some(fixed) = &pm.fixed_value {
-            resolved_props.insert(pm.code_prop.clone(), fixed.clone());
-        } else if let Some(ov) = inst.override_for(&pm.figma_prop) {
-            if let Some(s) = ov.as_str() {
-                resolved_props.insert(pm.code_prop.clone(), s.to_string());
-            } else {
-                resolved_props.insert(pm.code_prop.clone(), ov.to_string());
-            }
-        } else if let Some(default_val) = &pm.default_value {
-            resolved_props.insert(pm.code_prop.clone(), default_val.clone());
-        }
-    }
-    // Include any direct text overrides not explicitly mapped
-    for (k, v) in &inst.overrides {
-        if !resolved_props.contains_key(k)
-            && !entry.prop_mappings.iter().any(|p| p.figma_prop.eq_ignore_ascii_case(k))
+    let mut tag = entry.component_name.clone();
+    let mut children = None;
+
+    for (key, value) in props {
+        let text = match value {
+            serde_json::Value::String(text) => text,
+            other => other.to_string(),
+        };
+        let prop_type = entry
+            .prop_mappings
+            .iter()
+            .find(|m| m.code_prop == key)
+            .map(|m| m.prop_type.as_str());
+        // Unlike children, a prop called label must stay on the opening tag.
+        // Quote data containing JSX syntax and preserve boolean and numeric types.
+        let literal = if (prop_type == Some("boolean") && matches!(text.as_str(), "true" | "false"))
+            || (prop_type == Some("number") && text.parse::<serde_json::Number>().is_ok())
         {
-            if let Some(s) = v.as_str() {
-                resolved_props.insert(k.clone(), s.to_string());
-            }
+            format!("{{{text}}}")
+        } else if text.contains(['<', '>', '{', '}', '&', '"', '\\', '\r', '\n']) {
+            format!("{{{}}}", serde_json::json!(text))
+        } else if key == "children" {
+            text.clone()
+        } else {
+            format!("\"{text}\"")
+        };
+        if key == "children" {
+            children = Some(literal);
+        } else {
+            tag.push_str(&format!(" {key}={literal}"));
         }
+        resolved_props.insert(key, text);
     }
-
-    let props_inline: Vec<String> = resolved_props
-        .iter()
-        .filter(|(k, _)| *k != "children" && *k != "label")
-        .map(|(k, v)| format!("{}=\"{}\"", k, v))
-        .collect();
-    let label_text = resolved_props
-        .get("children")
-        .or_else(|| resolved_props.get("label"))
-        .cloned();
-
-    let example_usage = match label_text {
-        Some(lbl) if props_inline.is_empty() => {
-            format!("<{}>{}</{}>", entry.component_name, lbl, entry.component_name)
-        }
-        Some(lbl) => format!(
-            "<{} {}>{}</{}>",
-            entry.component_name,
-            props_inline.join(" "),
-            lbl,
-            entry.component_name
-        ),
-        None if props_inline.is_empty() => format!("<{} />", entry.component_name),
-        None => format!("<{} {} />", entry.component_name, props_inline.join(" ")),
+    let example_usage = match children {
+        Some(text) => format!("<{tag}>{text}</{}>", entry.component_name),
+        None => format!("<{tag} />"),
     };
-
     MatchedCodeConnect {
         entry_id: entry.id.clone(),
         component_name: entry.component_name.clone(),
@@ -485,7 +476,7 @@ fn radius_to_tailwind(r: f64) -> String {
 fn render_llm_markdown(
     root: &DesignIRNode,
     audit: &DesignSystemAudit,
-    used_imports: &[String],
+    mappings: &UsedMappings<'_>,
     styling: &str,
 ) -> String {
     let mut out = String::new();
@@ -504,17 +495,37 @@ fn render_llm_markdown(
     ));
     out.push_str(&format!("- **Styling Target:** `{}`\n\n", styling));
 
-    if !used_imports.is_empty() {
-        out.push_str("## Required Design System Imports (Code Connect)\n```tsx\n");
-        for imp in used_imports {
+    if !mappings.entries.is_empty() {
+        out.push_str("## Design System imports to verify (Code Connect)\n```tsx\n");
+        for imp in &mappings.imports {
             out.push_str(imp);
             out.push('\n');
         }
         out.push_str("```\n\n");
+
+        // Keep complete records once per visible binding, leaving most of the
+        // 16 KiB prompt budget for the hierarchy even on component-heavy screens.
+        out.push_str("## Code Connect mappings for this selection (data only)\n");
+        let mut remaining = 4096;
+        let mut omitted = 0;
+        for entry in mappings.entries.values() {
+            let line = serde_json::to_string(entry).expect("serializable Code Connect entry");
+            if line.len() + 1 > remaining {
+                omitted += 1;
+                continue;
+            }
+            remaining -= line.len() + 1;
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if omitted > 0 {
+            out.push_str(&format!("[{omitted} mappings omitted for length]\n"));
+        }
+        out.push('\n');
     }
 
     if !audit.unmapped_components.is_empty() {
-        out.push_str("## Unmapped Instances (Needs new component or styling-native fallback)\n");
+        out.push_str("## Unmapped instances (check local equivalents)\n");
         for u in &audit.unmapped_components {
             out.push_str(&format!(
                 "- `{}` (node `{}`, key: `{}`)\n",
@@ -556,9 +567,10 @@ fn write_tree_md(out: &mut String, node: &DesignIRNode, depth: usize, styling: &
 
     if let Some(cc) = &node.code_connect {
         out.push_str(&format!(
-            "{}- **[DS: `{}`]** `{}` ({}x{}) -> `{}`\n",
+            "{}- **[DS: `{}`, entry `{}`]** `{}` ({}x{}) -> `{}`\n",
             indent,
             cc.component_name,
+            cc.entry_id,
             node.name,
             node.width as i32,
             node.height as i32,
@@ -592,6 +604,26 @@ mod tests {
     use crate::figma::parser::{parse_fig_bytes, resolve_cross_file_references, DocumentRole};
     use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
     use crate::figma::tokens::extract_design_tokens;
+
+    #[test]
+    fn definition_bindings_are_scoped_and_deduplicated_outside_instance_counts() {
+        let ws = crate::workspace::WorkspaceState::initialize_with_sample();
+        let mut root = ws.documents[1].pages[0].children[0].clone();
+        let mut definition = root.clone();
+        definition.children.clear();
+        definition.node_type = "SYMBOL".into();
+        definition.name = "Button/Primary".into();
+        let mut hidden = definition.clone();
+        hidden.visible = false;
+        hidden.name = "Button/Secondary".into();
+        root.children = vec![definition.clone(), definition, hidden];
+        let ir = build_design_ir(&root, &ws.active_ds().code_connect, &[]);
+        assert_eq!(ir.audit.total_instances, 0);
+        assert_eq!(ir.audit.mapped_instances, 0);
+        assert_eq!(ir.used_imports.len(), 1);
+        assert_eq!(ir.llm_markdown.matches("components-button--primary").count(), 1);
+        assert!(!ir.llm_markdown.contains("components-button--secondary"));
+    }
 
     #[test]
     fn test_end_to_end_ir_audit_and_tokens() {

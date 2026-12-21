@@ -2,7 +2,7 @@
 //!
 //! Architectural boundary (zero conflict with TopBar Active Design System):
 //! - **Active Design System (TopBar)** owns brand identity (`brandColor`), stack, components,
-//!   and semantic `referenceTokens` (e.g. Banco Laranja `#EC7000`, Material 3 `#6750A4`, Cupertino `#007AFF`).
+//!   and semantic `referenceTokens` (e.g. Material 3 `#6750A4`, Cupertino `#007AFF`).
 //! - **Variable Modes (Canvas / Frame)** own orthogonal appearance/context modes *within* the active DS
 //!   (`dark`, `light`, `high-contrast`, or any native `VariableCollection` modes imported from a `.fig` file).
 
@@ -81,7 +81,6 @@ fn resolve_ds_aware_mode_color(
         "light" => {
             if norm.contains("surface/canvas") || norm.contains("bg/canvas") || norm.contains("background") {
                 match ds_id {
-                    "banco-laranja" => "#FAF7F4",
                     "material-design-3" => "#FEF7FF",
                     "cupertino-ui" => "#F5F5F7",
                     _ => "#F8FAFC",
@@ -93,13 +92,11 @@ fn resolve_ds_aware_mode_color(
                 }
             } else if norm.contains("text/primary") || norm.contains("foreground") {
                 match ds_id {
-                    "banco-laranja" => "#1C1917",
                     "material-design-3" => "#1D1B20",
                     _ => "#0F172A",
                 }
             } else if norm.contains("text/muted") || norm.contains("muted") {
                 match ds_id {
-                    "banco-laranja" => "#57534E",
                     "material-design-3" => "#49454F",
                     _ => "#475569",
                 }
@@ -132,14 +129,12 @@ fn resolve_ds_aware_mode_color(
         _ => {
             if norm.contains("surface/canvas") || norm.contains("bg/canvas") || norm.contains("background") {
                 match ds_id {
-                    "banco-laranja" => "#141210",
                     "material-design-3" => "#141218",
                     "cupertino-ui" => "#000000",
                     _ => "#0F1118",
                 }
             } else if norm.contains("surface/card") || norm.contains("surface") || norm.contains("card") {
                 match ds_id {
-                    "banco-laranja" => "#1F1B18",
                     "material-design-3" => "#211F26",
                     "cupertino-ui" => "#1C1C1E",
                     _ => "#191C27",

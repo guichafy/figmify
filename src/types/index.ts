@@ -362,9 +362,12 @@ export interface StorybookCatalog {
   localComponents: ScannedComponent[];
 }
 
+export type DevinPermissionMode = "manual" | "edit" | "smart" | "bypass";
+
 export interface AcpHarnessConfig {
   binary: string;
   args: string[];
+  permissionMode?: DevinPermissionMode;
   model: string | null;
   agentType: string | null;
   useMockAgent: boolean;
@@ -401,6 +404,7 @@ export interface AcpSessionInfo {
   isMock: boolean;
   mcpAttached: boolean;
   mcpLive: boolean;
+  devtoolsAttached: boolean;
   details: {
     options: AcpSetting[];
     commands: { name: string; category: string | null }[] | null;
@@ -437,6 +441,8 @@ export type AcpUiEvent =
       tool_call_id: string | null;
       title: string;
       description: string | null;
+      full_command?: string | null;
+      full_function?: string | null;
       options: PermissionOption[];
     }
   | { eventType: "file_written"; path: string; bytes: number }
@@ -711,7 +717,7 @@ export interface WorkspaceSnapshot {
   devinPath: string | null;
 }
 
-export type StudioTab = "canvas" | "code-connect" | "storybook" | "tokens" | "agent";
+export type StudioTab = "canvas" | "code" | "storybook" | "tokens";
 
 export interface ProjectSkill {
   id: string;
@@ -728,7 +734,32 @@ export type VisualIssue = "layout" | "color" | "typography";
 
 export type AgentMode = "design" | "code";
 
+export interface VisualReport {
+  width: number;
+  height: number;
+  total: number;
+  above16: number;
+  pctAbove16: number;
+  maeRgb: number;
+  regionsTruncated: boolean;
+  regions: {
+    id: string; name: string; x: number; y: number; width: number; height: number;
+    above16: number; pctAbove16: number;
+    sample?: { x: number; y: number; expected: string; actual: string };
+  }[];
+}
+
+export interface VisualComparison {
+  initial?: VisualReport | null;
+  reference: string;
+  comparisonImage?: string;
+  final: VisualReport;
+  checks: number;
+  measurements: number[];
+}
+
 export interface AgentResult {
+  comparison?: VisualComparison | null;
   model: string | null;
   appliedSkills: string[];
   inputTokens: number | null;
@@ -736,5 +767,6 @@ export interface AgentResult {
   stopReason: string;
   warnings: string[];
   screenshot: string | null;
+  screenshotPath?: string | null;
   activity: { completedTools: number; failedTools: number; filesWritten: string[] };
 }

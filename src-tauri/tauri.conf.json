@@ -28,7 +28,12 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "resources": ["fonts/Inter-LICENSE.txt"],
+    "resources": {
+      "fonts/Inter-LICENSE.txt": "fonts/Inter-LICENSE.txt",
+      "../node_modules/chrome-devtools-mcp/out/Default/gen/src": "chrome-devtools-mcp/out/Default/gen/src",
+      "../node_modules/chrome-devtools-mcp/package.json": "chrome-devtools-mcp/package.json",
+      "../node_modules/chrome-devtools-mcp/LICENSE": "chrome-devtools-mcp/LICENSE"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

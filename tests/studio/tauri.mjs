@@ -1,0 +1,259 @@
+// Runs inside the page. Only mock the desktop boundary so navigation, IPC
+// arguments, listeners and both chat controllers exercise the production build.
+export function installTauri() {
+  if (window.top !== window) return;
+  const path = "/projects/Loja";
+  const codeConnect = { version: "1.0", framework: "react", styling: "tailwind", entries: [] };
+  const workspace = {
+    documents: [], history: {}, activeDesignSystemId: "shadcn", codeConnect,
+    designSystems: [{
+      id: "shadcn", name: "shadcn/ui", brandColor: "#18181b", spec: "shadcn-registry",
+      primitives: "radix-ui", framework: "react", styling: "tailwind", isBuiltin: true,
+      referenceTokens: [], catalogComponents: [], packageScope: "@/components/ui", codeConnect,
+    }],
+    storybook: { mode: "local", connectedUrl: null, localComponents: [], externalStories: [] },
+    acpConfig: { binary: "devin", args: ["acp"], useMockAgent: false, attachMcpServer: true, env: {} },
+  };
+  const listeners = new Map();
+  const sessions = new Map();
+  const permissions = new Map();
+  let browser;
+  const history = [];
+  let index = 0;
+  function frame() {
+    return {
+      url: history[index], width: browser.width, height: browser.height,
+      canBack: index > 0, canForward: index < history.length - 1,
+      image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+    };
+  }
+  function session(mode, connected = false) {
+    return {
+      connected, sessionId: connected ? mode : null, agentName: "Devin", isMock: false, cwd: path,
+      mcpLive: connected, mcpAttached: connected, devtoolsAttached: connected && mode === "code" && !!browser?.share,
+      details: {
+        options: connected ? [
+          { id: "model", current: "modelo-" + mode, choices: [] },
+          { id: "mode", current: "accept-edits", choices: [{ value: "accept-edits", name: "Code" }] },
+        ] : [],
+        commands: null, plugins: null, usage: null, capabilities: [], mcpTools: [],
+      },
+    };
+  }
+
+  window.prompts = [];
+  window.permissionRequests = [];
+  window.permissionResponses = [];
+  window.savedConfigs = [];
+  window.designSystemRequests = [];
+  window.browserRequests = [];
+  window.browserActions = [];
+  window.fastRefreshRequests = [];
+  window.frameFailures = 0;
+  window.unexpectedCommands = [];
+  window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: (name) => listeners.delete(name),
+  };
+  window.__TAURI_INTERNALS__ = {
+    transformCallback: (callback) => callback,
+    async invoke(command, args) {
+      const { mode, relativePath } = args;
+      switch (command) {
+        case "plugin:event|listen":
+          listeners.set(args.event, args.handler);
+          return listeners.size;
+        case "plugin:app|set_app_theme":
+        case "plugin:event|unlisten": return;
+        case "plugin:dialog|open": return path;
+        case "get_workspace_state": return { ...workspace, targetRepoPath: null };
+        case "start_project": return { ...workspace, targetRepoPath: args.request.path };
+        case "create_design_system": {
+          window.designSystemRequests.push({ command, input: args.input });
+          const profile = {
+            ...args.input, id: "custom-ui", framework: "react", isBuiltin: false,
+            referenceTokens: [], catalogComponents: [],
+            codeConnect: { ...codeConnect, styling: args.input.styling, entries: [] },
+          };
+          workspace.designSystems = [...workspace.designSystems, profile];
+          workspace.activeDesignSystemId = profile.id;
+          workspace.codeConnect = profile.codeConnect;
+          return { ...workspace, targetRepoPath: path };
+        }
+        case "add_ds_component": {
+          const id = workspace.activeDesignSystemId;
+          window.designSystemRequests.push({ command, id, component: args.component });
+          const active = workspace.designSystems.find((ds) => ds.id === id);
+          const catalogComponents = [...active.catalogComponents, args.component];
+          workspace.designSystems = workspace.designSystems.map((ds) =>
+            ds.id === id ? { ...ds, catalogComponents } : ds
+          );
+          workspace.storybook = { ...workspace.storybook, localComponents: catalogComponents };
+          return { ...workspace, targetRepoPath: path };
+        }
+        case "create_new_document": {
+          const frame = {
+            docId: "design", id: "1:1", nodeType: "FRAME", name: "Checkout",
+            width: 1040, height: 720, x: 0, y: 0, rotation: 0, opacity: 1, visible: true,
+            fills: [], strokes: [], effects: [], children: [], boundVariables: {}, variantProperties: {},
+          };
+          if (window.nestedStrokes) {
+            const solid = (r, g, b) => [{
+              paintType: "SOLID", color: { r, g, b, a: 1 }, opacity: 1, visible: true,
+            }];
+            const child = {
+              ...frame, id: "1:3", nodeType: "RECTANGLE", name: "Action",
+              x: 20, y: 86, width: 180, height: 48, fills: solid(1, 0, 1),
+            };
+            const card = {
+              ...frame, id: "1:2", name: "Card", x: 72, y: 40, width: 600, height: 320,
+              fills: solid(0, 0, 1), strokes: solid(0, 0, 0), strokeWeight: 6, children: [child],
+            };
+            Object.assign(frame, {
+              fills: solid(0, 1, 1), strokes: solid(0, 0, 0), strokeWeight: 4, children: [card],
+            });
+          }
+          const section = { ...frame, id: "1:0", nodeType: "CANVAS", name: "Telas", children: [frame] };
+          const doc = {
+            id: frame.docId, name: args.name, role: args.role, pages: [section],
+            images: {}, components: {}, variableCollections: [], variables: [], nodeCount: window.nestedStrokes ? 4 : 2,
+          };
+          window.setFrameImage = (image) => {
+            const updated = structuredClone(doc);
+            updated.pages[0].children[0].fills = [
+              { paintType: "IMAGE", imageHash: "avatar", opacity: 1, visible: true },
+            ];
+            updated.images.avatar = image;
+            listeners.get("workspace:updated")({ payload: { ...workspace, targetRepoPath: path, documents: [updated] } });
+          };
+          return { ...workspace, targetRepoPath: path, documents: [doc] };
+        }
+        case "get_frame_ir": return {
+          frameId: args.nodeId, frameName: "Checkout", usedImports: [], llmMarkdown: "# Checkout",
+          root: { id: args.nodeId, children: [] },
+          audit: { frameId: args.nodeId, totalNodes: 1, mappedInstances: 0, totalInstances: 0,
+            boundTokensCount: 0, hardcodedValuesCount: 0, unmappedInstances: 0 },
+        };
+        case "list_templates":
+        case "list_skills": return [];
+        case "get_design_tokens":
+          return { tokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "" };
+        case "acp_status": return sessions.get(mode) ?? session(mode);
+        case "acp_inventory": return { servers: [], skills: [] };
+        case "update_acp_config": {
+          const config = args.config;
+          const resetPreview = workspace.acpConfig.binary !== config.binary ||
+            JSON.stringify(workspace.acpConfig.args) !== JSON.stringify(config.args);
+          for (const active of sessions.keys()) {
+            listeners.get("acp:" + active)({ payload: { eventType: "disconnected", reason: "config" } });
+          }
+          sessions.clear();
+          window.savedConfigs.push(args.config);
+          workspace.acpConfig = args.config;
+          return { config, resetPreview, reconnect: true };
+        }
+        case "acp_connect":
+          sessions.set(mode, session(mode, true));
+          return sessions.get(mode);
+        case "acp_disconnect":
+          sessions.delete(mode);
+          return;
+        case "acp_respond_permission":
+          if (!permissions.has(args.requestId)) break;
+          window.permissionResponses.push(args);
+          permissions.get(args.requestId)();
+          permissions.delete(args.requestId);
+          return;
+        case "acp_send_prompt": {
+          window.prompts.push(args);
+          const current = sessions.get(mode);
+          if (!current) throw new Error("Sessão desconectada");
+          await Promise.all(window.permissionRequests.map((request, index) =>
+            new Promise((resolve) => {
+              const id = `permit-${index + 1}`;
+              permissions.set(id, resolve);
+              listeners.get("acp:" + mode)({ payload: {
+                eventType: "permission_request", request_id: id, session_id: current.sessionId,
+                options: [{ optionId: "once", kind: "allow_once", name: "Allow once" }], ...request,
+              } });
+            })
+          ));
+          listeners.get("acp:" + mode)({ payload: {
+            eventType: "session_update", session_id: current.sessionId,
+            update_type: "agent_message_chunk", text: "Resposta de " + mode,
+          } });
+          return {
+            model: "modelo-" + mode, appliedSkills: [], stopReason: "end_turn", warnings: [],
+            activity: { completedTools: 0, failedTools: 0, filesWritten: [] }, screenshot: null,
+            ...(current.devtoolsAttached && window.saveCapture ? {
+              activity: { completedTools: 1, failedTools: 0, filesWritten: ["index.html"] },
+              screenshot: frame().image, screenshotPath: ".figforge/preview-studio.png",
+              comparison: args.visualReference ? window.visualComparison : null,
+            } : {}),
+          };
+        }
+        case "inspect_fast_refresh":
+          if (window.inspectionError) throw window.inspectionError;
+          return window.fastRefreshPlan ?? null;
+        case "configure_fast_refresh":
+          window.fastRefreshRequests.push(args);
+          if (window.configureDelay) await window.configureDelay;
+          if (window.configureError) throw window.configureError;
+          window.configuredFile = window.fastRefreshPlan.configFile;
+          window.fastRefreshPlan = null;
+          return;
+        case "list_repository_directory":
+          if (relativePath === "") {
+            const entries = [{ name: "src", directory: true }];
+            if (window.configuredFile) entries.push({ name: window.configuredFile, directory: false });
+            return { entries, truncated: false };
+          }
+          if (relativePath === "src") return { entries: [{ name: "Card.tsx", directory: false }], truncated: false };
+          break;
+        case "read_repository_file":
+          if (relativePath === "src/Card.tsx") return "export function Card() {\n  return <h1>Produtos</h1>;\n}\n";
+          break;
+        case "open_code_browser":
+          window.browserRequests.push(args);
+          if (args.share && sessions.delete("code")) {
+            listeners.get("acp:code")({ payload: { eventType: "disconnected", reason: "sharing" } });
+          }
+          browser = args;
+          index = 0;
+          history.splice(0, history.length, args.url);
+          return { id: "browser-1", devtools: args.share, frame: frame() };
+        case "compare_code_browser":
+          if (args.reference.width !== browser.width || args.reference.height !== browser.height) break;
+          if (window.comparisonError) throw new Error(window.comparisonError);
+          window.manualReference = args.reference;
+          return {image: frame().image, comparison:{reference: frame().image, checks:0,
+            final:{width:browser.width,height:browser.height,pctAbove16:0,above16:0,total:748800,maeRgb:0,regions:[]}}};
+        case "code_browser_action":
+          if (!browser || args.id !== "browser-1") break;
+          window.browserActions.push(args.action.kind);
+          if (args.action.kind === "frame" && window.frameFailures > 0) {
+            window.frameFailures--;
+            if (window.frameDelay) await window.frameDelay;
+            throw new Error("O Chrome demorou a responder.");
+          }
+          if (args.action.kind === "frame" && window.liveImage) return { ...frame(), image: window.liveImage };
+          if (args.action.kind === "resize") {
+            browser.width = args.action.width;
+            browser.height = args.action.height;
+          } else if (args.action.kind === "navigate") {
+            history.splice(++index, history.length, args.action.url);
+          } else if (args.action.kind === "back") index--;
+          else if (args.action.kind === "forward") index++;
+          return frame();
+        case "close_code_browser":
+          if (args.id !== "browser-1") break;
+          if (browser.share && sessions.delete("code")) {
+            listeners.get("acp:code")({ payload: { eventType: "disconnected", reason: "closed" } });
+          }
+          browser = undefined;
+          return;
+      }
+      window.unexpectedCommands.push({ command, args });
+      throw new Error("Comando inesperado: " + command);
+    },
+  };
+}

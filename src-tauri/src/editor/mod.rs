@@ -334,14 +334,14 @@ mod tests {
                 ops: vec![EditorOp::UpdateNode {
                     node_id: card1_id.clone(),
                     patch: NodePatch {
-                        name: Some("Saldo Banco Laranja".into()),
+                        name: Some("Saldo da Conta".into()),
                         ..Default::default()
                     },
                 }],
             },
         )
         .unwrap();
-        assert_eq!(find_node(&doc, &card1_id).unwrap().name, "Saldo Banco Laranja");
+        assert_eq!(find_node(&doc, &card1_id).unwrap().name, "Saldo da Conta");
 
         // 3. Undo twice -> back to empty starter frame
         undo_document(&mut doc, &mut history).unwrap();
@@ -593,20 +593,20 @@ mod tests {
         reconcile_instances_for_mutated_symbols(&mut docs, &[sec_sym_id]);
         assert!((find_node(&docs[0], &inst_id).unwrap().corner_radius - 24.0).abs() < 0.01);
 
-        // 5. Switch Root Frame to orthogonal "light" Mode under Active DS = Banco Laranja DS ->
-        //    brand token resolves to Banco Laranja #EC7000 while canvas surface adapts to Light (#FAF7F4)!
-        let mut ds_store = crate::design_systems::DesignSystemStore::with_builtin_presets();
-        let bl_ds = ds_store.set_active("banco-laranja").unwrap().clone();
+        // A project-defined brand survives light and dark mode switches.
+        let mut profile = crate::design_systems::DesignSystemStore::default().active().clone();
+        profile.is_builtin = false;
+        profile.id = "project-theme".into();
+        profile.brand_color = "#A156CC".into();
         let docs_ro = docs.clone();
-        apply_variable_mode_to_node(&docs_ro, &mut docs[0], &root_id, "light", Some(&bl_ds)).unwrap();
+        apply_variable_mode_to_node(&docs_ro, &mut docs[0], &root_id, "light", Some(&profile)).unwrap();
         let primary_sym = find_node(&docs[0], &sets[0].variants[0].symbol_id).unwrap();
         let hex = primary_sym.fills[0].color.as_ref().unwrap().to_hex();
-        assert_eq!(hex, "#EC7000");
+        assert_eq!(hex, profile.brand_color);
 
-        // Switching to "dark" Mode under the SAME Banco Laranja DS keeps #EC7000 brand primary!
         let docs_ro2 = docs.clone();
-        apply_variable_mode_to_node(&docs_ro2, &mut docs[0], &root_id, "dark", Some(&bl_ds)).unwrap();
+        apply_variable_mode_to_node(&docs_ro2, &mut docs[0], &root_id, "dark", Some(&profile)).unwrap();
         let primary_sym_dark = find_node(&docs[0], &sets[0].variants[0].symbol_id).unwrap();
-        assert_eq!(primary_sym_dark.fills[0].color.as_ref().unwrap().to_hex(), "#EC7000");
+        assert_eq!(primary_sym_dark.fills[0].color.as_ref().unwrap().to_hex(), profile.brand_color);
     }
 }

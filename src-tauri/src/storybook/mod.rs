@@ -10,7 +10,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -519,8 +519,10 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
     // First collect story files so we can associate them with components
     let mut story_files: HashMap<String, String> = HashMap::new();
     let mut candidate_files = Vec::new();
+    let mut packages = HashMap::new();
 
     for entry in WalkDir::new(repo_dir)
+        .follow_root_links(false)
         .max_depth(8)
         .into_iter()
         .filter_entry(|e| {
@@ -544,6 +546,13 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
             continue;
         }
         let path = entry.path();
+        if entry.file_name() == "package.json" {
+            if let Some(dir) = path.parent() {
+                // Only load manifests for packages that actually contain a candidate.
+                packages.insert(dir.to_owned(), std::sync::OnceLock::new());
+            }
+            continue;
+        }
         let rel = path
             .strip_prefix(repo_dir)
             .unwrap_or(path)
@@ -607,7 +616,17 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
             props_by_name.insert(props_type_name, specs);
         }
 
-        let import_path = derive_import_path(&rel_path);
+        // The closest package owns the source, even when it exports nothing.
+        let import_path = abs_path
+            .ancestors()
+            .skip(1)
+            .find_map(|dir| {
+                packages
+                    .get(dir)
+                    .map(|cache| cache.get_or_init(|| package_exports(dir).unwrap_or_default()))
+            })
+            .and_then(|exports| exports.get(&abs_path).cloned())
+            .unwrap_or_else(|| derive_import_path(&rel_path));
         let preview: String = content.lines().take(28).collect::<Vec<_>>().join("\n");
 
         for cap in fn_re.captures_iter(&content) {
@@ -640,6 +659,76 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
 
     components.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(components)
+}
+
+/// Match only explicit source files. Never open export targets or infer that a
+/// compiled file, barrel re-export or pattern refers to a particular component.
+fn package_exports(dir: &Path) -> Option<HashMap<PathBuf, String>> {
+    let path = dir.join("package.json");
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
+    }
+    let manifest: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let name = manifest.get("name")?.as_str()?;
+    let valid_part = |s: &str| {
+        !s.is_empty()
+            && !matches!(s, "." | ".." | "node_modules")
+            && s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    };
+    match name.strip_prefix('@') {
+        Some(scoped) => {
+            let (org, pkg) = scoped.split_once('/')?;
+            if !valid_part(org) || !valid_part(pkg) {
+                return None;
+            }
+        }
+        None if !valid_part(name) => return None,
+        _ => {}
+    }
+
+    let mut by_file = HashMap::new();
+    let mut record = |key: &str, value: &Value| {
+        let public = match key {
+            "." => name.to_owned(),
+            _ => {
+                let subpath = key.strip_prefix("./")?;
+                if !subpath.split('/').all(valid_part) {
+                    return None;
+                }
+                format!("{name}/{subpath}")
+            }
+        };
+        // Only the ESM entry or an unconditional fallback is relevant for React imports.
+        let target = value
+            .get("import")
+            .or_else(|| value.get("default"))
+            .unwrap_or(value);
+        let file = target.as_str()?.strip_prefix("./")?;
+        if file.ends_with(".tsx") && file.split('/').all(valid_part) {
+            by_file.entry(dir.join(file)).or_insert(public);
+        }
+        Some(())
+    };
+    let exports = manifest.get("exports")?;
+    if let Some(entries) = exports
+        .as_object()
+        .filter(|m| m.keys().any(|k| k.starts_with('.')))
+    {
+        // Prefer the package root if it also lists a subpath for the same file.
+        if let Some(root) = entries.get(".") {
+            record(".", root);
+        }
+        for (key, target) in entries {
+            if key != "." {
+                record(key, target);
+            }
+        }
+    } else {
+        record(".", exports);
+    }
+    Some(by_file)
 }
 
 fn derive_import_path(rel_path: &str) -> String {
@@ -675,6 +764,111 @@ fn extract_leading_jsdoc(content: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_components_use_public_exports_and_keep_their_export_style() {
+        let repo = tempfile::tempdir().unwrap();
+        let ui = repo.path().join("packages/ui");
+        std::fs::create_dir_all(ui.join("src")).unwrap();
+        std::fs::write(
+            ui.join("package.json"),
+            r#"{"name":"@org/ui","exports":{
+              "./controls/Button":"./src/Button.tsx",
+              ".":"./src/index.tsx",
+              "./Tag":{"types":"./dist/Tag.d.ts","import":"./src/Tag.tsx"},
+              "./Hidden":"./dist/Hidden.js"
+            }}"#,
+        )
+        .unwrap();
+        for (file, source) in [
+            ("Button", "export function Button() { return null; }"),
+            ("index", "export default function Theme() { return null; }"),
+            ("Tag", "export const Tag = () => null;"),
+            ("Hidden", "export const Hidden = () => null;"),
+        ] {
+            std::fs::write(ui.join(format!("src/{file}.tsx")), source).unwrap();
+        }
+        let found = scan_repository_components(repo.path()).unwrap();
+        let paths: Vec<_> = found
+            .iter()
+            .map(|c| {
+                (
+                    c.name.as_str(),
+                    c.import_path.as_str(),
+                    c.export_type.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                ("Button", "@org/ui/controls/Button", "named"),
+                ("Hidden", "./packages/ui/src/Hidden", "named"),
+                ("Tag", "@org/ui/Tag", "named"),
+                ("Theme", "@org/ui", "default"),
+            ]
+        );
+        assert_eq!(found[0].file_path, "packages/ui/src/Button.tsx");
+    }
+
+    #[test]
+    fn direct_root_export_respects_nested_package_boundaries_and_invalid_manifests() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path().join("src/ui");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            repo.path().join("package.json"),
+            r#"{"name":"outer","exports":{"./Card":"./src/ui/Card.tsx"}}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("Card.tsx"), "export const Card = () => null;").unwrap();
+        for (manifest, expected) in [
+            (r#"{"name":"inner","exports":"./Card.tsx"}"#, "inner"),
+            (
+                r#"{"name":"inner","exports":{"./../Card":"./Card.tsx"}}"#,
+                "@/ui/Card",
+            ),
+            (
+                r#"{"name":"inner","exports":{"./Card":"../Card.tsx"}}"#,
+                "@/ui/Card",
+            ),
+            (
+                r#"{"name":"inner","exports":{"types":"./Card.tsx"}}"#,
+                "@/ui/Card",
+            ),
+            ("{}", "@/ui/Card"),
+            ("{broken", "@/ui/Card"),
+        ] {
+            std::fs::write(dir.join("package.json"), manifest).unwrap();
+            let found = scan_repository_components(repo.path()).unwrap();
+            assert_eq!(found[0].import_path, expected, "{manifest}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scanner_ignores_symlinked_manifests_and_directories() {
+        use std::os::unix::fs::symlink;
+        let repo = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let manifest = external.path().join("package.json");
+        std::fs::write(&manifest, r#"{"name":"external","exports":"./Card.tsx"}"#).unwrap();
+        std::fs::write(
+            external.path().join("Other.tsx"),
+            "export const Other = () => null;",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.path().join("Card.tsx"),
+            "export const Card = () => null;",
+        )
+        .unwrap();
+        symlink(&manifest, repo.path().join("package.json")).unwrap();
+        symlink(external.path(), repo.path().join("linked")).unwrap();
+        let found = scan_repository_components(repo.path()).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].import_path, "./Card");
+    }
 
     #[test]
     fn pasted_links_keep_the_storybook_mount_point() {

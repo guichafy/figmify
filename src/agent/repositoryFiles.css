@@ -1,0 +1,139 @@
+.repo-files {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  background: var(--color-panel);
+  font-size: 12px;
+}
+.repo-files aside:not([hidden]),
+.repo-source {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.repo-files aside {
+  flex: 0 0 clamp(180px, 26%, 280px);
+  border-right: 1px solid var(--color-line);
+  background: var(--color-workspace);
+}
+.repo-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-body);
+}
+.repo-files button {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 6px;
+  border-radius: 6px;
+  min-height: 30px;
+  padding: 4px 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-body);
+}
+.repo-files button svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.repo-files button:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+.repo-tree {
+  overflow: auto;
+  padding: 7px;
+}
+.repo-tree ul ul {
+  margin-left: 14px;
+  border-left: 1px solid var(--color-line);
+}
+.repo-tree ul { min-width: 112px; }
+.repo-tree button {
+  justify-content: flex-start;
+  width: 100%;
+  text-align: left;
+  font-weight: 400;
+}
+.repo-tree button[aria-expanded] svg:last-of-type {
+  color: var(--color-accent);
+}
+.repo-tree button:not([aria-expanded]) svg {
+  margin-left: 21px;
+  color: var(--color-muted);
+}
+.repo-tree button[aria-current="true"] {
+  background: var(--color-selected);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+.repo-tree p {
+  padding: 7px;
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
+.repo-message {
+  margin: auto;
+  padding: 16px;
+  font-size: 13px;
+  text-align: center;
+  color: var(--color-muted);
+  max-width: 40ch;
+}
+.repo-message > svg {
+  margin: 0 auto 14px;
+  color: var(--color-accent);
+}
+.repo-message strong {
+  display: block;
+  color: var(--color-ink);
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.repo-source {
+  flex: 1;
+  position: relative;
+}
+.repo-copy {
+  position: absolute;
+  z-index: 1;
+  top: 45px;
+  right: 10px;
+  padding: 6px 12px;
+  background: var(--color-panel);
+  border-radius: 6px;
+  box-shadow: var(--shadow-control);
+}
+.repo-code {
+  flex: 1;
+  display: flex;
+  overflow: auto;
+  tab-size: 2;
+  line-height: 20px;
+  font-variant-ligatures: none;
+}
+.repo-code pre {
+  padding: 12px 14px;
+  flex: none;
+  font: 12px/20px ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+.repo-code pre:first-child {
+  position: sticky;
+  left: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  text-align: right;
+  min-width: 46px;
+  height: max-content;
+  min-height: 100%;
+  color: var(--color-muted);
+  background: var(--color-panel);
+  border-right: 1px solid var(--color-line);
+}

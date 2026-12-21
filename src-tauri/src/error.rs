@@ -29,6 +29,12 @@ pub enum AppError {
 
     #[error("Invalid input: {0}")]
     InvalidInput(String),
+
+    #[error("A URL ultrapassa o limite de 8.192 bytes. Encurte o endereço e tente novamente.")]
+    PreviewUrlTooLong,
+
+    #[error("Comparação suspensa. A imagem continua instável no início da página. Não corrija o código com base nessas diferenças. Aguarde a estabilização e meça novamente.")]
+    UnstableComparison,
 }
 
 impl Serialize for AppError {

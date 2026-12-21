@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { componentJsx, mappedProps, withImport } from "../lib/componentSnippet";
+import { findCodeConnectEntry } from "../lib/figmaGeometry";
 import { DesignSystemPreview } from "./DesignSystemPreview";
 import {
   FigmaMiniPreview,
@@ -29,6 +30,7 @@ import type {
   CodeConnectRegistry,
   DesignIRDocument,
   DesignSystemProfile,
+  FigNode,
   ParsedFigDocument,
   PropMapping,
   ScannedComponent,
@@ -41,6 +43,7 @@ interface CodeConnectViewProps {
   registry: CodeConnectRegistry;
   storybook: StorybookCatalog;
   frameIr: DesignIRDocument | null;
+  selection?: FigNode | null;
   draftEntry: CodeConnectEntry | null;
   selectedEntryId?: string | null;
   onClearDraft: () => void;
@@ -92,6 +95,7 @@ export function CodeConnectView({
   registry,
   storybook,
   frameIr,
+  selection = null,
   draftEntry,
   selectedEntryId,
   onClearDraft,
@@ -112,12 +116,13 @@ export function CodeConnectView({
   const [suggestions, setSuggestions] = useState<CodeConnectEntry[]>([]);
   const [pending, setPending] = useState(false);
   const [copiedJsx, setCopiedJsx] = useState(false);
+  const selectedMapping = useMemo(() => findCodeConnectEntry(selection, registry), [selection, registry]);
 
   // Opening from the inspector selects a draft or a saved entry. Workspace
   // refreshes must not overwrite in-progress edits. The parent keys by repo and DS.
   const [editing, setEditing] = useState<CodeConnectEntry>(() =>
     draftEntry ?? registry.entries.find((entry) => entry.id === selectedEntryId)
-      ?? registry.entries[0] ?? EMPTY_ENTRY
+      ?? selectedMapping ?? registry.entries[0] ?? EMPTY_ENTRY
   );
   const [activeCatalogKey, setActiveCatalogKey] = useState(() =>
     editing.id ? `mapped:${editing.id}` : `unmapped:${editing.figmaNamePattern}`
@@ -200,23 +205,26 @@ export function CodeConnectView({
     });
   }, [catalogItems, filterMode, searchText]);
 
-  const resolvedFigma = useMemo(
-    () =>
-      findFigmaNodeForPreview(
-        documents,
-        editing.figmaComponentKey,
-        editing.figmaNamePattern
-      ),
-    [documents, editing.figmaComponentKey, editing.figmaNamePattern]
-  );
+  // Show the selected instance and its overrides when editing that binding.
+  // Other bindings still use a representative definition from the library.
+  const matchesSelection = selection && (!editing.id || editing.id === selectedMapping?.id) &&
+    !!findCodeConnectEntry(selection, { ...registry, entries: [editing] });
+  const resolvedFigma = useMemo(() => {
+    if (matchesSelection && selection) {
+      const doc = documents.find((d) => d.id === selection.docId);
+      if (doc) return { node: selection, docName: doc.name, docRole: doc.role };
+    }
+    return findFigmaNodeForPreview(documents, editing.figmaComponentKey, editing.figmaNamePattern);
+  }, [documents, editing.figmaComponentKey, editing.figmaNamePattern, selection, matchesSelection]);
 
   const matchedScannedComp: ScannedComponent | null = useMemo(
     () =>
       storybook.localComponents.find(
         (c) =>
-          c.name.toLowerCase() === editing.componentName.trim().toLowerCase()
+          c.name === editing.componentName.trim() && c.importPath === editing.importPath.trim() &&
+          c.exportType === editing.exportType
       ) ?? null,
-    [storybook.localComponents, editing.componentName]
+    [storybook.localComponents, editing.componentName, editing.importPath, editing.exportType]
   );
 
   const matchedStory = useMemo(() => {
@@ -262,20 +270,17 @@ export function CodeConnectView({
   const previewProps = useMemo(
     () => mappedProps(
       editing.propMappings,
-      resolvedFigma?.node.instanceRef?.overrides ?? {},
-      matchedScannedComp?.props ?? []
+      resolvedFigma?.node.instanceRef?.overrides,
+      resolvedFigma?.node.variantProperties
     ),
-    [editing.propMappings, matchedScannedComp, resolvedFigma]
+    [editing.propMappings, resolvedFigma]
   );
 
   const liveJsxSnippet = useMemo(() => {
     const name = editing.componentName.trim();
     if (!name || !existsInCatalog) return "";
-    const definitions = matchedScannedComp?.props ?? editing.propMappings.map(
-      ({ codeProp, propType }) => ({ name: codeProp, propType })
-    );
-    return componentJsx(name, previewProps, definitions);
-  }, [editing.componentName, editing.propMappings, matchedScannedComp, existsInCatalog, previewProps]);
+    return componentJsx(name, previewProps, editing.propMappings);
+  }, [editing.componentName, editing.propMappings, existsInCatalog, previewProps]);
 
   const selectCatalogItem = (item: CatalogRowItem) => {
     onClearDraft();
@@ -383,6 +388,7 @@ export function CodeConnectView({
         importPath: editing.importPath.trim(),
         figmaComponentKey: editing.figmaComponentKey?.trim() || null,
         storybookId: editing.storybookId?.trim() || null,
+        slots: [...new Set(editing.slots.map((slot) => slot.trim()).filter(Boolean))],
         notes: editing.notes?.trim() || null,
       });
       setSuggestions((prev) => prev.filter((item) => item.id !== editing.id));
@@ -748,7 +754,7 @@ export function CodeConnectView({
                           <option value="">Escolher do DS...</option>
                           {storybook.localComponents.map((c) => (
                             <option key={c.id} value={c.id}>
-                              &lt;{c.name} /&gt;
+                              {c.name} · {c.importPath} ({c.exportType})
                             </option>
                           ))}
                         </select>
@@ -799,7 +805,7 @@ export function CodeConnectView({
                       >
                         <Bot className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>
-                          Criar com Devin
+                          Criar em Code
                         </span>
                       </button>
                     </div>
@@ -1052,6 +1058,28 @@ export function CodeConnectView({
                   </datalist>
                 )}
               </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <label className="text-[11px] font-medium text-body">
+                Slots separados por vírgula
+                <input
+                  className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs font-normal text-ink"
+                  placeholder="leftIcon, rightIcon"
+                  value={editing.slots.join(",")}
+                  onChange={(e) => setEditing({ ...editing, slots: e.target.value.split(",") })}
+                />
+              </label>
+              <label className="text-[11px] font-medium text-body md:col-span-2">
+                Notas de uso para o agente
+                <textarea
+                  className="mt-1 block w-full resize-y rounded-lg border border-line bg-workspace px-2.5 py-1.5 text-xs font-normal text-ink"
+                  rows={1}
+                  placeholder="Descreva quando usar o componente e como combinar os slots."
+                  value={editing.notes ?? ""}
+                  onChange={(e) => setEditing({ ...editing, notes: e.target.value })}
+                />
+              </label>
             </div>
 
             {/* Interactive Prop Mapping Rows */}

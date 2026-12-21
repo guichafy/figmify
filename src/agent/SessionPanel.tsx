@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, ChevronDown, Cpu, Plug, RefreshCw, Settings2 } from "lucide-react";
 import type { AcpHarnessConfig, AcpSessionInfo, AcpSetting, DevinInventory } from "../types";
 import { api } from "../lib/tauri";
-import { choiceName, contextWindow, launchOptions, modelName, modelOption } from "./session";
+import { announcedMode, choiceName, contextWindow, launchOptions, modelName, modelOption, permissionModes } from "./session";
 
 interface Props {
   session: AcpSessionInfo;
@@ -228,11 +228,14 @@ export function SessionPanel({ session, config, busy, connect, settings, project
         <div className="session-line">MCP integrado <strong>
           {!mcp ? "Desativado" : !connected ? "Configurado" : session.mcpLive ? "Ponte ao vivo" : "Só leitura"}
         </strong></div>
+        {session.devtoolsAttached && (
+          <div className="session-line">Chrome DevTools MCP <strong>Enviado à sessão</strong></div>
+        )}
         {mcp && connected && (
           <details>
             <summary>Ferramentas oferecidas <strong>{mcpTools.length}</strong></summary>
             <small>Servidor MCP integrado</small>
-            {session.mcpLive && <small>Escrita no Canvas apenas durante “Criar no Figma”.</small>}
+            {session.mcpLive && <small>Edição disponível apenas no chat de Canvas & IR.</small>}
             <ul>{mcpTools.map((t) => <li key={t}>{t}</li>)}</ul>
           </details>
         )}
@@ -254,7 +257,13 @@ export function SessionPanel({ session, config, busy, connect, settings, project
         {launch.model && <div className="session-line">Modelo solicitado <strong>{launch.model}</strong></div>}
         {launch.agentType && <div className="session-line">Tipo solicitado <strong>{launch.agentType}</strong></div>}
         {launch.process && <div className="session-line">Processo <strong>{launch.process}</strong></div>}
-        {launch.permission && <div className="session-line">Permissão solicitada <strong>{launch.permission}</strong></div>}
+        {launch.permission && <div className="session-line">Permissão solicitada <strong>{permissionModes[launch.permission].label}</strong></div>}
+        {launch.permission && connected && (
+          <div className="session-line">Modo anunciado <strong>{announcedMode(session) ?? "Não informado"}</strong></div>
+        )}
+        {launch.permission === "manual" && (
+          <small>O Vibe Web pede confirmação para gravações via ACP mesmo se o Devin anunciar Code.</small>
+        )}
         {launch.sandbox && <div className="session-line">Sandbox <strong>Solicitado</strong></div>}
         {launch.fallback && <div className="session-line">Modelo alternativo <strong>{launch.fallback}</strong></div>}
         {sessionId && <><small className="mt-3">{session.cwd}</small><small>ID da sessão · {sessionId}</small></>}

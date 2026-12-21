@@ -31,7 +31,12 @@ fn main() {
                     .find(|w| w[0] == "--bridge-token")
                     .map(|w| w[1].clone())
             });
-        figforge_lib::mcp_server::run_mcp_server_stdio(&snapshot_path, bridge_addr, bridge_token);
+        figforge_lib::mcp_server::run_mcp_server_stdio(
+            &snapshot_path,
+            bridge_addr,
+            bridge_token,
+            args.iter().any(|a| a == "--read-only"),
+        );
     }
 
     // Standard Desktop GUI mode

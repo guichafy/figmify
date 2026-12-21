@@ -1,3 +1,4 @@
+import { componentJsx, mappedProps, withImport } from "./componentSnippet.ts";
 import type {
   CodeConnectEntry,
   CodeConnectRegistry,
@@ -408,15 +409,19 @@ export function findCodeConnectEntry(
   node: FigNode | null,
   registry: CodeConnectRegistry
 ): CodeConnectEntry | null {
-  if (!node?.instanceRef) return null;
-  const key = node.componentKey ?? node.instanceRef.componentKey;
-  const name = (node.instanceRef.componentName ?? node.name).toLowerCase();
+  if (!node || (!node.instanceRef && !isComponentLike(node))) return null;
+  const key = node.componentKey ?? node.instanceRef?.componentKey;
+  const name = (node.instanceRef?.componentName ?? node.name).trim().toLowerCase();
+  const { entries } = registry;
+  // Key, exact name, then wildcard, in the same order as CodeConnectRegistry::find_match.
   return (
-    registry.entries.find((e) => {
-      if (key && e.figmaComponentKey === key) return true;
-      const pat = e.figmaNamePattern.toLowerCase();
-      return pat === name || (pat.endsWith("*") && name.startsWith(pat.slice(0, -1)));
-    }) ?? null
+    (key != null ? entries.find((entry) => entry.figmaComponentKey === key) : null) ??
+    entries.find((entry) => entry.figmaNamePattern.trim().toLowerCase() === name) ??
+    entries.find((entry) => {
+      const pattern = entry.figmaNamePattern.trim().toLowerCase();
+      return pattern.endsWith("*") && name.startsWith(pattern.slice(0, -1));
+    }) ??
+    null
   );
 }
 
@@ -424,6 +429,7 @@ export function isComponentLike(node: FigNode): boolean {
   return (
     node.nodeType === "INSTANCE" ||
     node.nodeType === "SYMBOL" ||
+    node.nodeType === "COMPONENT" ||
     node.isComponentSet
   );
 }
@@ -607,37 +613,9 @@ export function generateNodeTsx(
   entry: CodeConnectEntry | null
 ): string {
   if (entry) {
-    const imp =
-      entry.exportType === "default"
-        ? `import ${entry.componentName} from '${entry.importPath}';`
-        : `import { ${entry.componentName} } from '${entry.importPath}';`;
-
-    const resolved: Record<string, string> = {};
-    const overrides = node.instanceRef?.overrides ?? {};
-    for (const pm of entry.propMappings) {
-      if (pm.fixedValue) {
-        resolved[pm.codeProp] = pm.fixedValue;
-      } else if (typeof overrides[pm.figmaProp] === "string") {
-        resolved[pm.codeProp] = overrides[pm.figmaProp] as string;
-      } else if (pm.defaultValue) {
-        resolved[pm.codeProp] = pm.defaultValue;
-      }
-    }
-    const children = resolved.children ?? resolved.label;
-    const attrs = Object.entries(resolved)
-      .filter(([k]) => k !== "children" && k !== "label")
-      .map(([k, v]) => `${k}="${v}"`)
-      .join(" ");
-
-    const jsx = children
-      ? attrs
-        ? `<${entry.componentName} ${attrs}>\n  ${children}\n</${entry.componentName}>`
-        : `<${entry.componentName}>${children}</${entry.componentName}>`
-      : attrs
-        ? `<${entry.componentName} ${attrs} />`
-        : `<${entry.componentName} />`;
-
-    return `${imp}\n\n${jsx}`;
+    const props = mappedProps(entry.propMappings, node.instanceRef?.overrides, node.variantProperties);
+    const jsx = componentJsx(entry.componentName, props, entry.propMappings);
+    return withImport({ ...entry, name: entry.componentName }, jsx);
   }
 
   const tw = generateNodeTailwind(node);

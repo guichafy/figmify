@@ -249,7 +249,7 @@ export function StorybookView({
                   </span>
                   <button className="rounded-lg bg-selected px-3 py-2 text-xs text-accent"
                     onClick={() => onUseInAgent(`Implemente a seleção usando a story “${selectedStory.title} / ${selectedStory.name}” (ID ${selectedStory.id}) como referência. Valide as props no projeto.`)}>
-                    Usar no Agent
+                    Usar em Code
                   </button>
                   {!selectedStory.externalPreviewOnly && (
                     <OpenStory key={selectedStory.iframeUrl} story={selectedStory} />
@@ -354,7 +354,7 @@ export function StorybookView({
                 )}
                 <button className="rounded-lg bg-selected px-3 py-2 text-xs text-accent"
                   onClick={() => onUseInAgent(`Implemente a seleção com o componente de ${selectedComp.importPath}. Confira a API local e utilize esta configuração do Workbench como referência.\n${generatedJsx}`)}>
-                  Usar no Agent
+                  Usar em Code
                 </button>
                 <button
                   type="button"

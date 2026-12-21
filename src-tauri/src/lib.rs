@@ -1,18 +1,25 @@
 pub mod acp;
 mod agent_turn;
+mod browser;
+mod code_browser;
+mod fast_refresh;
 pub mod code_connect;
 pub mod design_systems;
 pub mod editor;
 pub mod error;
 pub mod figma;
 pub mod mcp_server;
+mod visual_diff;
+mod visual_review;
+mod repository_files;
 pub mod skills;
 pub mod storybook;
 mod template_studio;
 pub mod workspace;
 
-use crate::acp::client::{AcpClientManager, EventEmitter};
+use crate::acp::client::{AcpClientManager, EventEmitter, SessionServers};
 use crate::acp::protocol::{AcpHarnessConfig, AcpSessionInfo, AcpUiEvent};
+use crate::agent_turn::Mode;
 use crate::code_connect::CodeConnectEntry;
 use crate::design_systems::registry::load_shadcn_registry_source;
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput};
@@ -46,7 +53,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,10 +71,43 @@ pub struct SaveFigResponse {
 
 pub struct ManagedAppState {
     pub workspace: Arc<Mutex<WorkspaceState>>,
-    pub acp: Arc<AcpClientManager>,
+    design: AcpClientManager,
+    code: AcpClientManager,
+    preview: code_browser::PreviewSlot,
+    reference_cache: visual_review::ReferenceCache,
+    visual_gate: visual_review::Gate,
     canvas_write: Arc<AtomicBool>,
     turn: tokio::sync::Mutex<()>,
-    pub mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
+    mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
+    code_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
+}
+
+impl ManagedAppState {
+    fn client(&self, mode: Mode) -> &AcpClientManager {
+        match mode {
+            Mode::Design => &self.design,
+            Mode::Code => &self.code,
+        }
+    }
+
+    fn reserve_turn(&self) -> AppResult<tokio::sync::MutexGuard<'_, ()>> {
+        self.turn
+            .try_lock()
+            .map_err(|_| AppError::Acp("Aguarde a execução atual.".into()))
+    }
+
+    async fn reset_sessions(&self) {
+        self.design.disconnect().await;
+        self.code.disconnect().await;
+        *self.preview.lock().await = None;
+    }
+}
+
+fn event_channel(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Design => "acp:design",
+        Mode::Code => "acp:code",
+    }
 }
 
 #[tauri::command]
@@ -87,9 +127,13 @@ async fn start_project(
     let mut workspace = tokio::task::spawn_blocking(move || request.load(&profiles))
         .await
         .map_err(|error| AppError::InvalidInput(error.to_string()))??;
-    state.acp.disconnect().await;
+    state.reset_sessions().await;
+    state.reference_cache.clear();
     let mut current = state.workspace.lock();
     workspace.acp_config = current.acp_config.clone();
+    if current.target_repo_path.is_some() && current.target_repo_path != workspace.target_repo_path {
+        workspace.acp_config.reset_bypass();
+    }
     *current = workspace;
     Ok(current.to_snapshot())
 }
@@ -134,6 +178,7 @@ fn open_fig_file(
         .position(|d| d.file_path.as_deref() == Some(path.as_str()))
     {
         let old_id = ws.documents[pos].id.clone();
+        state.reference_cache.discard_document(&old_id);
         ws.raw_archives.remove(&old_id);
         ws.history.by_doc.remove(&old_id);
         ws.documents[pos] = parsed;
@@ -254,6 +299,7 @@ fn remove_fig_document(
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
     ws.documents.retain(|d| d.id != doc_id);
+    state.reference_cache.discard_document(&doc_id);
     ws.raw_archives.remove(&doc_id);
     ws.history.by_doc.remove(&doc_id);
     resolve_cross_file_references(&mut ws.documents);
@@ -572,9 +618,12 @@ async fn set_active_design_system(
     profile_id: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
-    state.acp.disconnect().await;
+    let _turn = state.reserve_turn()?;
+    state.reset_sessions().await;
     let mut ws = state.workspace.lock();
-    ws.design_systems.set_active(&profile_id)?;
+    let mut next = ws.design_systems.clone();
+    next.set_active(&profile_id)?;
+    commit_design_systems(&mut ws, next)?;
     let active = ws.active_ds().clone();
     refresh_active_modes_for_design_system(&mut ws.documents, &active);
     Ok(ws.to_snapshot())
@@ -603,15 +652,23 @@ fn failed_profile_write_preserves_the_current_workspace() {
 }
 
 #[tauri::command]
-fn create_design_system(
+async fn create_design_system(
     input: CreateDesignSystemInput,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
-    let mut ws = state.workspace.lock();
-    let mut next = ws.design_systems.clone();
-    next.create_profile(input)?;
-    commit_design_systems(&mut ws, next)?;
-    Ok(ws.to_snapshot())
+    let _turn = state.reserve_turn()?;
+    let (snapshot, changed) = {
+        let mut ws = state.workspace.lock();
+        let mut next = ws.design_systems.clone();
+        next.create_profile(input)?;
+        let changed = ws.design_systems.active_id != next.active_id;
+        commit_design_systems(&mut ws, next)?;
+        (ws.to_snapshot(), changed)
+    };
+    if changed {
+        state.reset_sessions().await;
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -627,15 +684,23 @@ fn update_design_system(
 }
 
 #[tauri::command]
-fn delete_design_system(
+async fn delete_design_system(
     profile_id: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
-    let mut ws = state.workspace.lock();
-    let mut next = ws.design_systems.clone();
-    next.delete_profile(&profile_id)?;
-    commit_design_systems(&mut ws, next)?;
-    Ok(ws.to_snapshot())
+    let _turn = state.reserve_turn()?;
+    let (snapshot, changed) = {
+        let mut ws = state.workspace.lock();
+        let mut next = ws.design_systems.clone();
+        next.delete_profile(&profile_id)?;
+        let changed = ws.design_systems.active_id != next.active_id;
+        commit_design_systems(&mut ws, next)?;
+        (ws.to_snapshot(), changed)
+    };
+    if changed {
+        state.reset_sessions().await;
+    }
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -718,12 +783,14 @@ async fn set_target_repository(
     repo_path: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
+    let _turn = state.reserve_turn()?;
     let dir = project::directory(std::path::Path::new(&repo_path))?;
     let repo = tokio::task::spawn_blocking(move || Repository::load(dir))
         .await
         .map_err(|error| AppError::InvalidInput(error.to_string()))??;
 
-    state.acp.disconnect().await;
+    state.reset_sessions().await;
+    state.reference_cache.clear();
     let mut ws = state.workspace.lock();
     repo.apply(&mut ws);
     Ok(ws.to_snapshot())
@@ -735,7 +802,9 @@ fn upsert_code_connect(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<(WorkspaceSnapshot, CodeConnectEntry)> {
     let mut ws = state.workspace.lock();
-    let saved = ws.active_ds_mut().code_connect.upsert_entry(entry);
+    let mut next = ws.design_systems.clone();
+    let saved = next.active_mut().code_connect.upsert_entry(entry);
+    commit_design_systems(&mut ws, next)?;
     Ok((ws.to_snapshot(), saved))
 }
 
@@ -745,7 +814,9 @@ fn delete_code_connect(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
-    ws.active_ds_mut().code_connect.remove_entry(&entry_id);
+    let mut next = ws.design_systems.clone();
+    next.active_mut().code_connect.remove_entry(&entry_id);
+    commit_design_systems(&mut ws, next)?;
     Ok(ws.to_snapshot())
 }
 
@@ -757,7 +828,7 @@ fn save_code_connect_to_repo(state: State<'_, ManagedAppState>) -> AppResult<Str
             "Selecione um repositório antes de exportar figforge.connect.json".into(),
         )
     })?;
-    let _ = ws.design_systems.save_to_path(repo);
+    ws.design_systems.save_to_path(repo)?;
     ws.active_ds().code_connect.save_to_repo(repo)
 }
 
@@ -806,15 +877,34 @@ fn disconnect_storybook(state: State<'_, ManagedAppState>) -> AppResult<Storyboo
     Ok(ws.merged_storybook_catalog())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpConfigUpdate {
+    config: AcpHarnessConfig,
+    reconnect: bool,
+    reset_preview: bool,
+}
+
 #[tauri::command]
 async fn update_acp_config(
     config: AcpHarnessConfig,
     state: State<'_, ManagedAppState>,
-) -> AppResult<AcpHarnessConfig> {
-    state.acp.disconnect().await;
+) -> AppResult<AcpConfigUpdate> {
+    let _turn = state.reserve_turn()?;
+    let mut previous = state.workspace.lock().acp_config.clone();
+    let reconnect = previous != config;
+    previous.permission_mode = config.permission_mode;
+    let reset_preview = previous != config;
+    if reset_preview {
+        state.reset_sessions().await;
+    } else if reconnect {
+        // Keep the same preview and MCP endpoint across a permissions-only change.
+        state.design.disconnect().await;
+        state.code.disconnect().await;
+    }
     let mut ws = state.workspace.lock();
     ws.acp_config = config.clone();
-    Ok(config)
+    Ok(AcpConfigUpdate { config, reconnect, reset_preview })
 }
 
 #[tauri::command]
@@ -845,8 +935,8 @@ fn report_visual_issue(
 }
 
 #[tauri::command]
-async fn acp_status(state: State<'_, ManagedAppState>) -> AppResult<AcpSessionInfo> {
-    Ok(state.acp.status().await)
+async fn acp_status(mode: Mode, state: State<'_, ManagedAppState>) -> AppResult<AcpSessionInfo> {
+    Ok(state.client(mode).status().await)
 }
 
 #[tauri::command]
@@ -854,7 +944,12 @@ async fn acp_inventory(
     session_id: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<acp::inventory::Inventory> {
-    let session = state.acp.status().await;
+    let code = state.code.status().await;
+    let session = if code.session_id.as_deref() == Some(&session_id) {
+        code
+    } else {
+        state.design.status().await
+    };
     let config = state.workspace.lock().acp_config.clone();
     if session.session_id.as_deref() != Some(&session_id)
         || session.is_mock
@@ -869,11 +964,16 @@ async fn acp_inventory(
 
 #[tauri::command]
 async fn acp_connect(
+    mode: Mode,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<AcpSessionInfo> {
-    let bridge_tuple = state
-        .mcp_bridge
+    let _turn = state.reserve_turn()?;
+    let bridge = match mode {
+        Mode::Code => &state.code_bridge,
+        Mode::Design => &state.mcp_bridge,
+    };
+    let bridge_tuple = bridge
         .lock()
         .as_ref()
         .map(|b| (b.addr.clone(), b.token.clone()));
@@ -895,18 +995,35 @@ async fn acp_connect(
     };
 
     let emitter: EventEmitter = Arc::new(move |evt: AcpUiEvent| {
-        let _ = app.emit("acp:event", evt);
+        let _ = app.emit(event_channel(mode), evt);
     });
 
+    let devtools = if mode == Mode::Code {
+        state
+            .preview
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|p| p.server.clone())
+    } else {
+        None
+    };
+    let servers = SessionServers {
+        snapshot: snapshot_path,
+        bridge: bridge_tuple,
+        read_only: mode == Mode::Code,
+        devtools,
+    };
     state
-        .acp
-        .connect(config, cwd, snapshot_path, bridge_tuple, emitter)
+        .client(mode)
+        .connect_with_servers(config, cwd, servers, emitter)
         .await
 }
 
 #[tauri::command]
-async fn acp_disconnect(state: State<'_, ManagedAppState>) -> AppResult<()> {
-    state.acp.disconnect().await;
+async fn acp_disconnect(mode: Mode, state: State<'_, ManagedAppState>) -> AppResult<()> {
+    let _turn = state.reserve_turn()?;
+    state.client(mode).disconnect().await;
     Ok(())
 }
 
@@ -924,6 +1041,7 @@ async fn acp_send_prompt(
     prompt: String,
     attach_frame_doc_id: Option<String>,
     attach_frame_node_id: Option<String>,
+    visual_reference: Option<visual_review::Reference>,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<Value> {
@@ -931,15 +1049,16 @@ async fn acp_send_prompt(
         .turn
         .try_lock()
         .map_err(|_| AppError::Acp("Já existe uma execução em andamento.".into()))?;
-    let session = state.acp.status().await;
+    let cancel = state.client(mode).cancellation();
+    let session = state.client(mode).status().await;
     let design = mode == agent_turn::Mode::Design;
     if design && !session.mcp_live {
         return Err(AppError::Acp(
-            "Criar no Figma requer o MCP ao vivo. Ative o MCP e reconecte o agente.".into(),
+            "Editar o Canvas requer o MCP ao vivo. Ative o MCP e reconecte o agente.".into(),
         ));
     }
     let mut warnings = Vec::new();
-    let (enriched_prompt, plan, preview) = {
+    let (mut enriched_prompt, plan, mut preview, reference) = {
         let ws = state.workspace.lock();
         let repo = ws
             .target_repo_path
@@ -970,33 +1089,148 @@ async fn acp_send_prompt(
                 })
                 .ok()
         });
-        let preview = (!design && target.is_some()).then(|| agent_turn::Preview::new(repo));
-        let enriched = agent_turn::prompt(
+        let preview = (!design && (target.is_some() || session.devtools_attached))
+            .then(|| agent_turn::Preview::new(repo));
+        let mut enriched = agent_turn::prompt(
             mode,
             &prompt,
             &ws.active_ds().build_acp_context_block(),
             target.as_ref().map(|(doc, ir)| (doc.as_str(), ir)),
             session.mcp_attached,
             plan.as_ref().map_or("", |p| p.context.as_str()),
-            preview.as_ref(),
+            preview.as_ref().filter(|_| !session.devtools_attached),
         );
-        (enriched, plan, preview)
+        if !design && session.devtools_attached {
+            enriched.push_str(code_browser::INSPECTION);
+        }
+        let reference = match (visual_reference, target.as_ref()) {
+            (Some(r), Some((doc, ir))) if !design && session.devtools_attached => {
+                r.validate(
+                    doc,
+                    &ir.frame_id,
+                    ir.root.width as u32,
+                    ir.root.height as u32,
+                )
+                .map_err(AppError::InvalidInput)?;
+                Some(r)
+            }
+            _ => None,
+        };
+        (enriched, plan, preview, reference)
     };
 
+    // Compare the shared page with itself even for a detached prompt or a
+    // viewport that cannot be compared to Figma. Keep the user's actual view
+    // for preview tracking, separate from the normalized Figma measurements.
+    let mut interrupted = cancel.clone();
+    let before = if let Some(preview) = preview.as_mut().filter(|_| session.devtools_attached) {
+        tokio::select! {
+            biased;
+            _ = interrupted.changed() => None,
+            (capture, tracking) = async {
+                tokio::join!(code_browser::capture_shared(&state.preview), preview.track_implementation())
+            } => {
+                if let Err(e) = tracking {
+                    warnings.push(format!("{e} Prévia automática desativada neste pedido."));
+                }
+                match capture {
+                    Ok(image) => Some(image),
+                    Err(e) => {
+                        warnings.push(format!("Sem captura inicial do Chrome. Só edições registradas pelo ACP salvam a prévia neste pedido · {e}"));
+                        enriched_prompt.push_str("\nSem captura inicial do Chrome. Não invente métricas.\n");
+                        None
+                    }
+                }
+            }
+        }
+    } else {
+        None
+    };
+    let mut review = None;
+    let mut initial = None;
+    if let Some(reference) = reference.filter(|_| before.is_some()) {
+        let measure = async {
+            // An unstable first sample must not become a baseline. Keep the
+            // reference available for fresh checks if the page settles later.
+            let (run, image) = tokio::join!(
+                reference.render(&state.reference_cache),
+                code_browser::comparison_shared(&state.preview)
+            );
+            let run = run?;
+            let report = match image {
+                Ok(image) => Some(run.measure(image).await?),
+                Err(AppError::UnstableComparison) => None,
+                Err(e) => return Err(e.to_string()),
+            };
+            Ok::<_, String>((run, report))
+        };
+        let measured = tokio::select! {
+            biased;
+            _ = interrupted.changed() => Err("Medição cancelada.".into()),
+            result = measure => result,
+        };
+        match measured {
+            Ok((run, report)) => {
+                if session.mcp_live {
+                    enriched_prompt.push_str(visual_review::INSTRUCTIONS);
+                } else {
+                    let reason = "Sem o MCP ao vivo do Vibe Web. Apenas as medições inicial e final estão disponíveis. Use o Chrome DevTools MCP para conferir as alterações.";
+                    warnings.push(reason.to_string());
+                    enriched_prompt.push_str(reason);
+                }
+                if let Some(report) = report {
+                    enriched_prompt.push_str("\nMedição inicial do Canvas e Chrome (dados)\n");
+                    enriched_prompt.push_str(&run.evidence(&report).to_string());
+                    initial = Some(report);
+                } else {
+                    let warning = AppError::UnstableComparison.to_string();
+                    enriched_prompt.push_str(&format!("\n{warning}\n"));
+                    warnings.push(warning);
+                }
+                review = Some(run);
+            }
+            Err(e) => {
+                let warning = format!("Comparação 1:1 indisponível · {e}");
+                enriched_prompt.push_str(&format!("\n{warning}. Não invente métricas.\n"));
+                warnings.push(warning);
+            }
+        }
+    }
     let emitter: EventEmitter = Arc::new(move |evt: AcpUiEvent| {
-        let _ = app.emit("acp:event", evt);
+        let _ = app.emit(event_channel(mode), evt);
     });
     state.canvas_write.store(design, Ordering::Release);
     let access = CanvasAccess(&state.canvas_write);
-    let result = state.acp.send_prompt(enriched_prompt, emitter).await?;
+    let visual_access = review
+        .as_ref()
+        .filter(|_| session.mcp_live && !cancel.has_changed().unwrap_or(true))
+        .map(|r| state.visual_gate.start(r.clone()));
+    let result = state
+        .client(mode)
+        .send_prepared_prompt(enriched_prompt, emitter, &cancel)
+        .await?;
     drop(access);
+    drop(visual_access);
     let applied_skills = plan.as_ref().map(|p| p.titles.clone()).unwrap_or_default();
-    let mut screenshot = None;
+    let mut capture = code_browser::TurnCapture::default();
     if result["stopReason"] == "end_turn" {
         if let Some(preview) = preview {
-            match preview.read() {
-                Ok(data) => screenshot = data,
-                Err(e) => warnings.push(e.to_string()),
+            if session.devtools_attached {
+                let changed_files = result["figforge"]["changedFiles"] == true;
+                if changed_files || before.is_some() {
+                    tokio::select! {
+                        biased;
+                        _ = interrupted.changed() => {}
+                        finished = code_browser::finish_preview(
+                            &state.preview, preview, before, changed_files, review, initial.as_ref(),
+                        ) => capture = finished,
+                    }
+                }
+            } else {
+                match preview.read() {
+                    Ok(data) => capture.image = data,
+                    Err(e) => warnings.push(e.to_string()),
+                }
             }
         }
         if let Some(plan) = plan {
@@ -1005,6 +1239,7 @@ async fn acp_send_prompt(
             }
         }
     }
+    warnings.extend(capture.warnings);
     Ok(serde_json::json!({
         "stopReason": result["stopReason"],
         "activity": result["figforge"],
@@ -1012,24 +1247,34 @@ async fn acp_send_prompt(
         "appliedSkills": applied_skills,
         "inputTokens": result["usage"]["inputTokens"].as_u64(),
         "outputTokens": result["usage"]["outputTokens"].as_u64(),
-        "screenshot": screenshot,
+        "screenshot": capture.image,
+        "screenshotPath": capture.path,
+        "comparison": capture.comparison,
         "warnings": warnings,
     }))
 }
 
 #[tauri::command]
-async fn acp_cancel_turn(state: State<'_, ManagedAppState>) -> AppResult<()> {
-    state.canvas_write.store(false, Ordering::Release);
-    state.acp.cancel_turn().await
+async fn acp_cancel_turn(mode: Mode, state: State<'_, ManagedAppState>) -> AppResult<()> {
+    if mode == Mode::Design {
+        state.canvas_write.store(false, Ordering::Release);
+    } else {
+        state.visual_gate.stop();
+    }
+    state.client(mode).cancel_turn().await
 }
 
 #[tauri::command]
 async fn acp_respond_permission(
+    mode: Mode,
     request_id: String,
     option_id: Option<String>,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<()> {
-    state.acp.respond_permission(&request_id, option_id).await
+    state
+        .client(mode)
+        .respond_permission(&request_id, option_id)
+        .await
 }
 
 #[tauri::command]
@@ -1053,12 +1298,20 @@ pub fn run() {
     let workspace = Arc::new(Mutex::new(WorkspaceState::empty()));
     let mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>> = Arc::new(Mutex::new(None));
 
+    let code_bridge = Arc::new(Mutex::new(None));
+    let preview = code_browser::PreviewSlot::default();
+    let visual_gate = visual_review::Gate::default();
     let canvas_write = Arc::new(AtomicBool::new(false));
     let managed = ManagedAppState {
         canvas_write: canvas_write.clone(),
         turn: tokio::sync::Mutex::new(()),
         workspace: workspace.clone(),
-        acp: Arc::new(AcpClientManager::default()),
+        design: AcpClientManager::default(),
+        code: AcpClientManager::default(),
+        preview: preview.clone(),
+        reference_cache: visual_review::ReferenceCache::default(),
+        visual_gate: visual_gate.clone(),
+        code_bridge: code_bridge.clone(),
         mcp_bridge: mcp_bridge.clone(),
     };
 
@@ -1069,6 +1322,20 @@ pub fn run() {
             let handle = app.handle().clone();
             let ws_clone = workspace.clone();
             let bridge_slot = mcp_bridge.clone();
+            // A different token/gate keeps the Code session read-only even while
+            // the design client is allowed to mutate this same document.
+            let code_workspace = workspace.clone();
+            let code_slot = code_bridge.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(endpoint) = mcp_server::start_code_mcp_bridge(
+                    code_workspace,
+                    visual_gate.callback(preview),
+                )
+                .await
+                {
+                    *code_slot.lock() = Some(endpoint);
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 let handle_emit = handle.clone();
                 if let Ok(endpoint) = start_guarded_mcp_bridge(
@@ -1124,6 +1391,10 @@ pub fn run() {
             import_shadcn_registry,
             save_design_systems_to_repo,
             set_target_repository,
+            fast_refresh::inspect_fast_refresh,
+            fast_refresh::configure_fast_refresh,
+            repository_files::list_repository_directory,
+            repository_files::read_repository_file,
             upsert_code_connect,
             delete_code_connect,
             save_code_connect_to_repo,
@@ -1135,6 +1406,10 @@ pub fn run() {
             set_skill_enabled,
             remove_skill,
             report_visual_issue,
+            code_browser::open_code_browser,
+            code_browser::compare_code_browser,
+            code_browser::code_browser_action,
+            code_browser::close_code_browser,
             acp_status,
             acp_inventory,
             acp_connect,
@@ -1144,6 +1419,14 @@ pub fn run() {
             acp_respond_permission,
             write_generated_file,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Vibe Web");
+        .build(tauri::generate_context!())
+        .expect("error while building Vibe Web")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<ManagedAppState>();
+                tauri::async_runtime::block_on(async {
+                    state.reset_sessions().await;
+                });
+            }
+        });
 }

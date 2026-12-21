@@ -193,6 +193,19 @@ impl SessionDetails {
         details
     }
 
+    pub(super) fn mode(&self) -> Option<&str> {
+        self.options
+            .iter()
+            .find(|o| o.matches("mode"))
+            .map(|o| o.current.as_str())
+    }
+
+    pub(super) fn offers_mode(&self, id: &str) -> bool {
+        self.options
+            .iter()
+            .any(|o| o.matches("mode") && o.choices.iter().any(|choice| choice.value == id))
+    }
+
     pub fn model(&self) -> Option<&str> {
         self.options
             .iter()

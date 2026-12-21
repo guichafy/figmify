@@ -181,7 +181,9 @@ pub(crate) async fn prepare_template(
             blocking(move || project::read_fig(&path)).await?,
         ),
         Input::Agent { prompt } => {
-            let config = state.workspace.lock().acp_config.clone();
+            let mut config = state.workspace.lock().acp_config.clone();
+            // The template has its own temporary workspace outside the project.
+            config.reset_bypass();
             let emit: EventEmitter = Arc::new(move |event| {
                 if matches!(
                     &event,

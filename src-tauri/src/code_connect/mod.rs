@@ -4,9 +4,10 @@
 //! props, slots, and Storybook IDs, with automatic repository component discovery.
 
 use crate::error::AppResult;
-use crate::figma::parser::ComponentCatalogEntry;
+use crate::figma::parser::{ComponentCatalogEntry, FigNode};
 use crate::storybook::ScannedComponent;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -36,6 +37,72 @@ pub struct CodeConnectEntry {
     pub notes: Option<String>,
     /// "manual" | "auto_discovered" | "agent_suggested"
     pub source: String,
+}
+
+/// The semantic IR and get_implementation_context must resolve the same component.
+/// Normal frames and text with coincidentally matching names are not components.
+pub(crate) fn component_identity(node: &FigNode) -> Option<(&str, Option<&str>)> {
+    let instance = node.instance_ref.as_ref();
+    if instance.is_none()
+        && !node.is_component_set
+        && !matches!(node.node_type.as_str(), "SYMBOL" | "COMPONENT" | "INSTANCE")
+    {
+        return None;
+    }
+    let name = instance
+        .and_then(|i| i.component_name.as_deref())
+        .unwrap_or(&node.name);
+    let key = node
+        .component_key
+        .as_deref()
+        .or_else(|| instance?.component_key.as_deref());
+    Some((name, key))
+}
+
+impl CodeConnectEntry {
+    /// Only mapped props belong on the target component. A layer override with
+    /// no mapping may still be useful to the agent as separate design data.
+    pub(crate) fn resolve_props(&self, node: &FigNode) -> (Map<String, Value>, Vec<&str>) {
+        let mut props = Map::new();
+        let mut defaults = Vec::new();
+        for mapping in &self.prop_mappings {
+            if mapping.code_prop.trim().is_empty() {
+                continue;
+            }
+            let value = mapping
+                .fixed_value
+                .as_ref()
+                .map(|v| Value::String(v.clone()))
+                .or_else(|| {
+                    node.instance_ref
+                        .as_ref()?
+                        .override_for(&mapping.figma_prop)
+                        .filter(|value| !value.is_null())
+                        .cloned()
+                })
+                .or_else(|| {
+                    node.variant_properties
+                        .get(&mapping.figma_prop)
+                        .or_else(|| {
+                            node.variant_properties
+                                .iter()
+                                .find(|(name, _)| name.eq_ignore_ascii_case(&mapping.figma_prop))
+                                .map(|(_, value)| value)
+                        })
+                        .map(|v| Value::String(v.clone()))
+                })
+                .or_else(|| {
+                    mapping.default_value.as_ref().map(|v| {
+                        defaults.push(mapping.code_prop.as_str());
+                        Value::String(v.clone())
+                    })
+                });
+            if let Some(value) = value {
+                props.insert(mapping.code_prop.clone(), value);
+            }
+        }
+        (props, defaults)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

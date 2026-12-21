@@ -1,6 +1,8 @@
+.studio-sidebar {
+  width: clamp(350px, 27vw, 418px);
+}
 .agent-root {
-  display: grid;
-  grid-template-columns: clamp(370px, 30vw, 480px) minmax(0, 1fr);
+  display: flex;
   width: 100%;
   min-height: 0;
   font-size: 13px;
@@ -15,7 +17,6 @@
 }
 .agent-chat {
   background: var(--color-panel);
-  border-right: 1px solid var(--color-line);
 }
 .agent-root :where(button, select) {
   border-radius: 7px;
@@ -78,7 +79,7 @@
   align-items: center;
   gap: 5px;
   min-height: 49px;
-  padding: 8px 14px;
+  padding: 7px 12px;
   background: var(--color-panel);
   font-size: 12px;
   color: var(--color-muted);
@@ -105,10 +106,10 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   flex: 1;
-  padding: 0 24px 15px;
+  padding: 0 21px 15px;
 }
 .agent-welcome {
-  padding-top: clamp(24px, 6vh, 88px);
+  padding-top: clamp(20px, 4vh, 60px);
 }
 .agent-mark {
   width: 66px;
@@ -117,7 +118,7 @@
   color: var(--color-accent);
 }
 .agent-welcome h2 {
-  font-size: 23px;
+  font-size: 21px;
   letter-spacing: -0.04em;
 }
 .agent-welcome p {
@@ -133,7 +134,7 @@
   justify-content: flex-start;
   gap: 12px;
   text-align: left;
-  padding: 13px 2px;
+  padding: 11px 2px;
   font-size: 13px;
   border-radius: 0;
   border-top: 1px solid var(--color-line);
@@ -365,41 +366,12 @@
     animation: none;
   }
 }
-.agent-mode {
-  margin: 16px 18px 0;
-  padding: 4px;
-  background: var(--color-surface);
-  display: flex;
-  border-radius: 10px;
-}
-.agent-mode button {
-  flex: 1;
-  white-space: nowrap;
-}
-.agent-mode button[aria-pressed="true"] {
-  background: var(--color-panel);
-  box-shadow: var(--shadow-control);
-  color: var(--color-ink);
-  font-weight: 600;
-}
-.agent-mode button[aria-pressed="true"] svg {
-  color: var(--color-accent);
-}
-.agent-workspace {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-}
 .agent-stage {
   flex: 1;
 }
 @media (max-height: 840px) {
-  .agent-mode {
-    margin-top: 9px;
-  }
   .agent-welcome {
-    padding-top: clamp(18px, 20vh - 122px, 44px);
+    padding-top: clamp(12px, 20vh - 122px, 44px);
   }
   .agent-welcome p {
     margin-bottom: 10px;
@@ -417,7 +389,7 @@
 .agent-root .session-bar {
   flex-shrink: 0;
   justify-content: flex-start;
-  padding: 8px 22px;
+  padding: 8px 18px;
   background: var(--color-panel);
   color: var(--color-body);
   border-bottom: 1px solid var(--color-line);
@@ -533,4 +505,23 @@
   width: 100%;
   margin: 6px 0;
   padding: 6px 10px;
+}
+
+
+.agent-welcome strong {
+  color: var(--color-body);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.agent-project { flex-shrink: 1; }
+.agent-context + .agent-input { margin-top: 8px; }
+.agent-project + button { color: var(--color-accent); }
+@media (max-height: 755px) {
+  .agent-welcome h2 { font-size: 18px; }
+  .agent-welcome p { margin-top: 5px; font-size: 12px; line-height: 1.45; }
+  .agent-welcome .agent-mark { display: none; }
+  .agent-compose { padding-block: 6px; }
+  .agent-input textarea { height: 52px; }
+  .agent-root .agent-facts { margin-bottom: 3px; }
+  .agent-suggestions button { padding-block: 6px; }
 }

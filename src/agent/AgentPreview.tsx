@@ -9,8 +9,6 @@ import {
   Frame,
   ImagePlus,
   Layers2,
-  Globe,
-  RefreshCw,
   Maximize2,
   Minus,
   Plus,
@@ -19,7 +17,8 @@ import {
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
 import type { FigNode, VisualIssue } from "../types";
 import { api } from "../lib/tauri";
-import { localPreviewUrl, outputsFor, type Target, type Turn } from "./turn";
+import { outputsFor, type Target, type Turn } from "./turn";
+import { ComparisonDetails, type VisualCapture } from "./visualReview";
 
 type View = "design" | "preview" | "compare" | "code";
 const views = [
@@ -30,7 +29,7 @@ const views = [
 ] as const;
 
 interface Props {
-  design: boolean;
+  capture: VisualCapture | null;
   node: FigNode | null;
   images?: Record<string, string>;
   target: Target | null;
@@ -126,13 +125,20 @@ function Code({
   );
 }
 
-export function AgentPreview({ design, node, target, images, turns, busy, onIssue, onOpenFig, onCanvas, notify }: Props) {
+export function AgentPreview({
+  capture,
+  node,
+  target,
+  images,
+  turns,
+  busy,
+  onIssue,
+  onOpenFig,
+  onCanvas,
+  notify,
+}: Props) {
   const [view, setView] = useState<View>("design");
   const [version, setVersion] = useState("");
-  const [address, setAddress] = useState("");
-  const [live, setLive] = useState("");
-  const [connect, setConnect] = useState(false);
-  const [revision, setRevision] = useState(0);
   const [upload, setUpload] = useState("");
   const [opacity, setOpacity] = useState(50);
   const [diff, setDiff] = useState(false);
@@ -144,24 +150,30 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
   const outputs = useMemo(() => outputsFor(turns, target), [turns, target]);
   const latest = outputs.at(-1);
   const output = outputs.find((o) => o.turn.id === version) ?? latest;
-  const png = live ? null : upload || output?.png;
+  const comparison = upload
+    ? upload === capture?.image ? capture.comparison : null
+    : output?.turn.result?.comparison;
+  const png = (view === "compare" && comparison?.comparisonImage) || upload || output?.png;
   const html = useMemo(() => (output?.html ? staticPreview(output.html) : ""), [output?.html]);
-  const visual = Boolean(live || png || html);
+  const visual = Boolean(png || html);
   const code = output?.code ?? [];
   const latestVisual = !!(latest?.png || latest?.html);
 
   useEffect(() => {
     setVersion("");
-    if (live) {
-      setView("preview");
-      return;
-    }
     if (latestVisual) {
       setUpload("");
       setView("preview");
     } else if (latest) setView("code");
     else setView("design");
   }, [latest?.turn.id, latestVisual]);
+
+  useEffect(() => {
+    if (capture) {
+      setUpload(capture.image);
+      setView("compare");
+    }
+  }, [capture]);
 
   useLayoutEffect(() => {
     const board = stage.current;
@@ -174,10 +186,10 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
     const resize = new ResizeObserver(measure);
     resize.observe(board);
     return () => resize.disconnect();
-  }, [view, !!node, design]);
+  }, [view, !!node]);
   useEffect(
     () => () => {
-      if (upload) URL.revokeObjectURL(upload);
+      if (upload.startsWith("blob:")) URL.revokeObjectURL(upload);
     },
     [upload],
   );
@@ -187,181 +199,125 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
   const h = Math.max(1, node?.height ?? 1);
   const fit = Math.max(0.01, Math.min(1, (space.w - 72) / w, (space.h - 80) / h));
   const scale = zoom ?? fit;
-  const label = live
-    ? "Servidor local"
-    : upload
-      ? "Captura importada"
-      : png
-        ? "PNG do agente"
-        : output?.turn.mock
-          ? "Simulação HTML"
-          : "Prévia HTML estática";
+  const label =
+    (upload && upload === capture?.image) || (!upload && (comparison || output?.turn.result?.screenshotPath))
+      ? "Captura do Chrome"
+      : upload
+        ? "Captura importada"
+        : png
+          ? "PNG do agente"
+          : output?.turn.mock
+            ? "Simulação HTML"
+            : "Prévia HTML estática";
   const noOutput = view === "code" ? !code.length : !visual;
-  const current = design || noOutput ? "design" : view;
+  const current = noOutput ? "design" : view;
 
   return (
     <section className="agent-stage" aria-label="Área de preview">
-      {!design && (
-        <div className="agent-bar">
-          <div className="agent-tabs">
-            {views.map(([id, title, Icon]) => {
-              const disabled = id === "code" ? !code.length
-                : id === "compare" ? !node || !visual
-                : id === "preview" && !visual;
-              return (
-                <button
-                  key={id}
-                  aria-pressed={current === id}
-                  disabled={disabled}
-                  onClick={() => setView(id)}
-                  title={
-                    disabled
-                      ? id === "code"
-                        ? "Aguardando bloco de código"
-                        : "Importe uma captura ou aguarde uma prévia do agente"
-                      : title
-                  }
-                >
-                  <Icon />
-                  {title}
-                </button>
-              );
-            })}
-          </div>
-          <div className="ml-auto flex items-center gap-1">
-            {outputs.length > 0 && !live && (
-              <select
-                value={output?.turn.id}
-                aria-label="Versão do agente"
-                onChange={(e) => {
-                  setLive("");
-                  setUpload("");
-                  setVersion(e.target.value);
-                  const chosen = outputs.find((o) => o.turn.id === e.target.value);
-                  setView(chosen?.html || chosen?.png ? "preview" : "code");
-                }}
-              >
-                {outputs.map((o, i) => (
-                  <option key={o.turn.id} value={o.turn.id}>
-                    v{i + 1}
-                  </option>
-                ))}
-              </select>
-            )}
-            <input
-              type="file"
-              hidden
-              accept="image/png,image/jpeg"
-              ref={input}
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = "";
-                if (!file) return;
-                if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 16 * 1024 * 1024) {
-                  notify("Selecione uma imagem PNG ou JPEG de até 16 MiB.");
-                  return;
+      <div className="agent-bar">
+        <div className="agent-tabs">
+          {views.map(([id, title, Icon]) => {
+            const disabled =
+              id === "code"
+                ? !code.length
+                : id === "compare"
+                  ? !node || !visual
+                  : id === "preview" && !visual;
+            return (
+              <button
+                key={id}
+                aria-pressed={current === id}
+                disabled={disabled}
+                onClick={() => setView(id)}
+                title={
+                  disabled
+                    ? id === "code"
+                      ? "Aguardando bloco de código"
+                      : "Importe uma captura ou aguarde uma prévia do agente"
+                    : title
                 }
-                setLive("");
-                setUpload(URL.createObjectURL(file));
-                setView("compare");
-              }}
-            />
-            <button
-              aria-pressed={!!live || connect}
-              disabled={!node}
-              onClick={() => setConnect(!connect)}
-              title="Conectar servidor local"
-            >
-              <Globe />
-              Local
-            </button>
-            <button
-              disabled={!node}
-              onClick={() => input.current?.click()}
-              title="Importar captura da implementação (PNG ou JPEG)"
-            >
-              <ImagePlus />
-              <span className="hidden xl:inline">Importar captura</span>
-            </button>
-            {upload && (
-              <button
-                onClick={() => {
-                  setUpload("");
-                  setView("design");
-                }}
-                aria-label="Remover captura"
               >
-                <X />
+                <Icon />
+                {title}
               </button>
-            )}
-          </div>
+            );
+          })}
         </div>
-      )}
-
-      {!design && (connect || live) && (
-        <form
-          className="agent-bar flex-wrap"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const url = localPreviewUrl(address, location.origin);
-            if (!url) {
-              notify("Use http://localhost:porta ou 127.0.0.1 com a porta do projeto.");
-              return;
-            }
-            setLive(url);
-            setUpload("");
-            setConnect(false);
-            setView("preview");
-            setRevision((r) => r + 1);
-          }}
-        >
-          {connect ? (
-            <>
-              <input
-                className="min-w-0 flex-1 rounded-md bg-surface px-3 py-1.5"
-                type="url"
-                required
-                placeholder="http://localhost:5173/minha-tela"
-                value={address}
-                aria-label="URL do servidor local"
-                onChange={(e) => setAddress(e.target.value)}
-              />
-              <button className="primary" type="submit">
-                Abrir
-              </button>
-              <button type="button" onClick={() => setConnect(false)} aria-label="Fechar endereço">
-                <X />
-              </button>
-              <span className="basis-full">
-                Use um servidor local de confiança. A página executa scripts do projeto e precisa permitir
-                iframe.
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="min-w-0 flex-1 truncate">{live}</span>
-              <button
-                type="button"
-                onClick={() => setRevision((r) => r + 1)}
-                aria-label="Recarregar preview"
-              >
-                <RefreshCw />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLive("");
-                  setView("design");
-                }}
-              >
-                Fechar preview local
-              </button>
-            </>
+        <div className="ml-auto flex items-center gap-1">
+          {outputs.length > 0 && (
+            <select
+              value={output?.turn.id}
+              aria-label="Versão do agente"
+              onChange={(e) => {
+                setUpload("");
+                setVersion(e.target.value);
+                const chosen = outputs.find((o) => o.turn.id === e.target.value);
+                setView(chosen?.html || chosen?.png ? "preview" : "code");
+              }}
+            >
+              {outputs.map((o, i) => (
+                <option key={o.turn.id} value={o.turn.id}>
+                  v{i + 1}
+                </option>
+              ))}
+            </select>
           )}
-        </form>
+          <input
+            type="file"
+            hidden
+            accept="image/png,image/jpeg"
+            ref={input}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 16 * 1024 * 1024) {
+                notify("Selecione uma imagem PNG ou JPEG de até 16 MiB.");
+                return;
+              }
+              setUpload(URL.createObjectURL(file));
+              setView("compare");
+            }}
+          />
+          <button
+            disabled={!node}
+            onClick={() => input.current?.click()}
+            title="Importar captura da implementação (PNG ou JPEG)"
+          >
+            <ImagePlus />
+            <span className="hidden xl:inline">Importar captura</span>
+          </button>
+          {upload && (
+            <button
+              onClick={() => {
+                setUpload("");
+                setView("design");
+              }}
+              aria-label="Remover captura"
+            >
+              <X />
+            </button>
+          )}
+        </div>
+      </div>
+      {comparison && (current === "compare" || current === "preview") && (
+        current === "preview" && comparison.comparisonImage ? (
+          <p className="shrink-0 border-b border-line bg-panel px-4 py-2.5 text-xs text-muted">
+            Esta é a captura salva. Abra <strong>Comparar</strong> para ver a imagem usada na medição.
+          </p>
+        ) : (
+          <ComparisonDetails comparison={comparison} />
+        )
+      )}
+      {upload && upload === capture?.image && capture.warning && (
+        <p className="px-4 py-2 text-xs text-warning" role="alert">{capture.warning}</p>
       )}
       {current === "code" ? (
         <Code key={output?.turn.id} blocks={code} name={target?.name ?? "Screen"} notify={notify} />
+      ) : !node && current === "preview" && png ? (
+        <div className="agent-board ff-canvas-grid ff-scroll">
+          <img className="m-auto max-h-full max-w-full object-contain" alt={label} src={png} />
+        </div>
       ) : !node && current === "preview" && html ? (
         <iframe sandbox="" title={label} srcDoc={html} className="w-full flex-1 border-0" />
       ) : !node ? (
@@ -369,7 +325,9 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
           <Frame className="mx-auto mb-3 text-accent" aria-hidden="true" />
           <p className="text-sm font-semibold text-ink">Selecione um frame para começar</p>
           <div className="mt-4 flex justify-center gap-2">
-            <button className="primary" onClick={onOpenFig}>Abrir .fig</button>
+            <button className="primary" onClick={onOpenFig}>
+              Abrir .fig
+            </button>
             <button onClick={onCanvas}>Ir ao Canvas</button>
           </div>
         </div>
@@ -392,7 +350,14 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
                 </span>
               </div>
               <div className="absolute inset-0 isolate overflow-hidden">
-                {current !== "preview" && (
+                {current === "compare" && comparison?.reference ? (
+                  <img
+                    alt="Referência medida do Canvas"
+                    src={comparison.reference}
+                    className="absolute left-0 top-0 origin-top-left"
+                    style={{ width: w, height: h, maxWidth: "none", transform: `scale(${scale})` }}
+                  />
+                ) : current !== "preview" && (
                   <DomSvgRenderer
                     rootFrame={node}
                     images={images}
@@ -408,22 +373,12 @@ export function AgentPreview({ design, node, target, images, turns, busy, onIssu
                     style={{
                       width: w,
                       height: h,
-                      pointerEvents: live && current === "preview" ? "auto" : "none",
                       transform: `scale(${scale})`,
                       opacity: current === "compare" && !diff ? opacity / 100 : 1,
                       mixBlendMode: current === "compare" && diff ? "difference" : "normal",
                     }}
                   >
-                    {live ? (
-                      <iframe
-                        key={revision}
-                        title={label}
-                        sandbox="allow-scripts allow-same-origin"
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full border-0"
-                        src={live}
-                      />
-                    ) : png ? (
+                    {png ? (
                       <img
                         alt={label}
                         src={png}

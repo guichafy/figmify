@@ -3,7 +3,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowRight,
-  Bot,
+  MessageSquare,
   Check,
   CheckCircle2,
   Code2,
@@ -24,6 +24,7 @@ import {
   paintToHex,
   tokenToCssVar,
 } from "../lib/figmaGeometry";
+import { componentImport, mappedProps } from "../lib/componentSnippet";
 import { DesignEditorPanel } from "./DesignEditorPanel";
 import type { ImportImages } from "./ImagePicker";
 import { DesignSystemPreview } from "./DesignSystemPreview";
@@ -41,6 +42,10 @@ import type {
 } from "../types";
 
 interface InspectorPanelProps {
+  chat: React.ReactNode;
+  tab: InspectorTab;
+  setTab: (tab: InspectorTab) => void;
+  needsPermission: boolean;
   onImportImages: ImportImages;
   notify: (message: string) => void;
   activeDesignSystem: DesignSystemProfile | null;
@@ -67,10 +72,14 @@ interface InspectorPanelProps {
   onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
 
-type InspectorTab = "inspect" | "design" | "ir";
+export type InspectorTab = "chat" | "inspect" | "design" | "ir";
 type CodeFormat = "tailwind" | "css" | "tsx";
 
 export function InspectorPanel({
+  chat,
+  tab,
+  setTab,
+  needsPermission,
   onImportImages,
   notify,
   activeDesignSystem,
@@ -92,7 +101,6 @@ export function InspectorPanel({
   onInstantiateComponent,
   onExportAsset,
 }: InspectorPanelProps) {
-  const [tab, setTab] = useState<InspectorTab>("design");
   const [codeFormat, setCodeFormat] = useState<CodeFormat>("tailwind");
   const [irView, setIrView] = useState<"markdown" | "json">("markdown");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -134,33 +142,26 @@ export function InspectorPanel({
     return generateNodeTailwind(selectedNode);
   }, [selectedNode, codeFormat, matchedEntry]);
 
-  const matchedPreviewProps = useMemo(() => {
-    const out: Record<string, string> = {};
-    if (!matchedEntry || !selectedNode) return out;
-    const overrides = selectedNode.instanceRef?.overrides ?? {};
-    for (const pm of matchedEntry.propMappings) {
-      if (pm.fixedValue) out[pm.codeProp] = pm.fixedValue;
-      else if (typeof overrides[pm.figmaProp] === "string") {
-        out[pm.codeProp] = overrides[pm.figmaProp] as string;
-      } else if (pm.defaultValue) {
-        out[pm.codeProp] = pm.defaultValue;
-      }
-    }
-    return out;
-  }, [matchedEntry, selectedNode]);
+  const matchedPreviewProps = useMemo(
+    () => matchedEntry && selectedNode
+      ? mappedProps(matchedEntry.propMappings, selectedNode.instanceRef?.overrides, selectedNode.variantProperties)
+      : {},
+    [matchedEntry, selectedNode]
+  );
 
   const compLike = selectedNode ? isComponentLike(selectedNode) : false;
 
   return (
     <aside
       aria-label="Inspetor de propriedades estilo Figma Dev Mode"
-      className="flex w-[340px] shrink-0 flex-col border-l border-line bg-panel"
+      className="studio-sidebar flex shrink-0 flex-col border-l border-line bg-panel"
     >
       {/* Top Figma Segmented Inspector Tabs */}
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-2.5">
-        <div role="tablist" aria-label="Modo do inspetor" className="flex items-center gap-1">
+      <div className="flex h-11 shrink-0 items-center border-b border-line px-2.5">
+        <div role="tablist" aria-label="Modo do inspetor" className="flex w-full items-center justify-between gap-0.5">
           {(
             [
+              ["chat", "Chat"],
               ["design", "Design"],
               ["inspect", "Inspect"],
               ["ir", "IR & Audit"],
@@ -174,13 +175,15 @@ export function InspectorPanel({
                 type="button"
                 aria-selected={active}
                 onClick={() => setTab(id)}
-                className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                className={`flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
                   active
                     ? "bg-selected text-accent"
                     : "text-muted hover:text-body"
                 }`}
               >
+                {id === "chat" && <MessageSquare size={14} aria-hidden="true" />}
                 {label}
+                {id === "chat" && needsPermission && <span className="size-2 rounded-full bg-warning" aria-label="Permissão pendente" />}
                 {id === "ir" && frameIr && frameIr.audit.unmappedInstances > 0 && (
                   <span className="ml-1.5 rounded-full bg-warning/15 px-1.5 py-px font-mono text-[9px] text-warning">
                     {frameIr.audit.unmappedInstances}
@@ -191,17 +194,9 @@ export function InspectorPanel({
           })}
         </div>
 
-        <span
-          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
-            tab === "design"
-              ? "bg-selected text-accent"
-              : "bg-success/8 text-success"
-          }`}
-        >
-          {tab === "design" ? "Edit" : "</> Dev"}
-        </span>
       </div>
-
+      <div className={tab === "chat" ? "flex min-h-0 flex-1" : "hidden"}>{chat}</div>
+      {tab !== "chat" && <>
       {/* Selected Layer Identity Header */}
       {selectedNode && (
         <div className="flex items-center justify-between gap-2 border-b border-line px-3.5 py-2.5">
@@ -242,14 +237,14 @@ export function InspectorPanel({
         ) : tab === "inspect" ? (
           <div className="divide-y divide-line">
             {/* 1. Code Connect (Figma Dev Mode Top Card) */}
-            {selectedNode.instanceRef && (
+            {(selectedNode.instanceRef || compLike) && (
               <section className="p-3.5">
                 <div className="mb-2 flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-body">
                     Code Connect
                   </span>
                   <span className="rounded bg-workspace px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                    {selectedNode.instanceRef.resolution}
+                    {selectedNode.instanceRef?.resolution ?? selectedNode.nodeType}
                   </span>
                 </div>
 
@@ -265,9 +260,7 @@ export function InspectorPanel({
                         onClick={() =>
                           copyValue(
                             "cc-import",
-                            matchedEntry.exportType === "default"
-                              ? `import ${matchedEntry.componentName} from '${matchedEntry.importPath}';`
-                              : `import { ${matchedEntry.componentName} } from '${matchedEntry.importPath}';`
+                            componentImport({ ...matchedEntry, name: matchedEntry.componentName })
                           )
                         }
                         className="flex items-center gap-1 rounded bg-panel px-1.5 py-0.5 text-[10px] text-body hover:text-ink"
@@ -304,7 +297,7 @@ export function InspectorPanel({
                   <div className="rounded-xl border border-warning/35 bg-warning/8 p-2.5">
                     <div className="flex items-center gap-1.5 text-xs font-medium text-warning">
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Instância não conectada ao DS</span>
+                      <span>Componente sem vínculo com o DS</span>
                     </div>
                     <button
                       type="button"
@@ -717,10 +710,11 @@ export function InspectorPanel({
           disabled={!frameIr}
           className="flex w-full min-h-9 items-center justify-center gap-2 rounded-xl bg-action px-3 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-action-hover disabled:opacity-40"
         >
-          <Bot className="h-4 w-4" aria-hidden="true" />
-          <span>Gerar código React via Devin (ACP)</span>
+          <Code2 className="h-4 w-4" aria-hidden="true" />
+          <span>Implementar em Code</span>
         </button>
       </div>
+      </>}
     </aside>
   );
 }

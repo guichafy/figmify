@@ -1,6 +1,6 @@
 //! End-to-end stdio tests using an isolated child test binary. No CLI, internet or
 //! external credentials are required.
-use super::client::{AcpClientManager, EventEmitter};
+use super::client::{AcpClientManager, EventEmitter, SessionServers};
 use super::protocol::{AcpHarnessConfig, AcpUiEvent};
 use crate::workspace::WorkspaceState;
 use serde_json::json;
@@ -14,6 +14,29 @@ fn stdio_fixture() {
     // from the first NDJSON message.
     if std::env::var_os("FIGFORGE_TEST_STDIO").is_some() {
         println!();
+        if let Ok(area @ ("code" | "design")) = std::env::var("FIGFORGE_TEST_STDIO").as_deref() {
+            let mut lines = std::io::stdin().lines();
+            lines.next().unwrap().unwrap();
+            println!("{}", json!({"id":1,"result":{"protocolVersion":1}}));
+            let session: serde_json::Value =
+                serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+            let servers = session["params"]["mcpServers"].as_array().unwrap();
+            let read_only = servers[0]["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "--read-only");
+            assert_eq!(read_only, area == "code");
+            if area == "code" {
+                assert_eq!(servers.len(), 2);
+                assert_eq!(servers[1]["name"], "chrome-devtools");
+            } else {
+                assert_eq!(servers.len(), 1);
+            }
+            println!("{}", json!({"id":2,"result":{"sessionId":area}}));
+            lines.next();
+            return;
+        }
         if std::env::var("FIGFORGE_TEST_STDIO").as_deref() == Ok("force-write") {
             // A non-compliant external agent attempts to edit code in a Design turn.
             let mut lines = std::io::stdin().lines();
@@ -124,7 +147,7 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
     timeout(Duration::from_secs(12), async {
         let temp = tempfile::tempdir().unwrap();
         let repo = temp.path().to_owned();
-        let ws = WorkspaceState::initialize_with_sample();
+        let ws = WorkspaceState::legacy_fixture();
         let snapshot = repo.join("PRIVATE.json");
         crate::mcp_server::persist_standalone_snapshot(&ws, &snapshot).unwrap();
         let doc = ws.documents.last().unwrap();
@@ -154,6 +177,20 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
             .mcp_tools
             .iter()
             .any(|name| name == "compose_frame"));
+
+        // Cancel while Code is rendering its baseline, before session/prompt.
+        let preparation = client.cancellation();
+        client.cancel_turn().await.unwrap();
+        let cancelled = client
+            .send_prepared_prompt(
+                "Audite a seleção sem editar arquivos.".to_string(),
+                emit.clone(),
+                &preparation,
+            )
+            .await
+            .unwrap();
+        assert_eq!(cancelled["stopReason"], "cancelled");
+        assert_eq!(cancelled["figforge"]["completedTools"], 0);
 
         let review = client
             .send_prompt(
@@ -504,4 +541,45 @@ async fn template_agent_creates_an_editable_archive_only_after_consent() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_canvas_and_code_sessions_keep_separate_tools_and_lifetimes() {
+    let folder = tempfile::tempdir().unwrap();
+    let code = AcpClientManager::default();
+    let canvas = AcpClientManager::default();
+    for (area, client) in [("code", &code), ("design", &canvas)] {
+        let mut cfg = config();
+        cfg.env.insert("FIGFORGE_TEST_STDIO".into(), area.into());
+        let read_only = area == "code";
+        let servers = SessionServers {
+            bridge: Some(("localhost".into(), "PRIVATE".into())),
+            read_only,
+            devtools: read_only
+                .then(|| json!({"name":"chrome-devtools","command":"node","args":[],"env":[]})),
+            ..Default::default()
+        };
+        let info = client
+            .connect_with_servers(cfg, folder.path().into(), servers, Arc::new(|_| {}))
+            .await
+            .unwrap();
+        assert_eq!(info.session_id.as_deref(), Some(area));
+        assert_eq!(info.devtools_attached, read_only);
+        assert_eq!(
+            info.details
+                .mcp_tools
+                .iter()
+                .any(|name| name == "compose_frame"),
+            !read_only
+        );
+        assert!(info
+            .details
+            .mcp_tools
+            .iter()
+            .any(|name| name == "get_implementation_context"));
+    }
+    code.disconnect().await;
+    assert!(!code.status().await.connected);
+    assert!(canvas.status().await.connected);
+    canvas.disconnect().await;
 }

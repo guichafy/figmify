@@ -61,7 +61,6 @@ export function projectTemplates(profileId: string) {
     { id: "dashboard", label: "Painel" },
     { id: "checkout", label: "Checkout" },
   ];
-  if (profileId === "banco-laranja") choices.push({ id: "example", label: "LaranjaPay" });
   if (profileId === "acme-ds") choices.push({ id: "example", label: "Acme Checkout" });
   return choices;
 }

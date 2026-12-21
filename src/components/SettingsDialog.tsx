@@ -1,7 +1,15 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { X } from "lucide-react";
-import { contextWindow, launchOptions, modelName, modelOption } from "../agent/session";
-import type { AcpHarnessConfig, AcpSessionInfo } from "../types";
+import { ShieldAlert, X } from "lucide-react";
+import {
+  announcedMode,
+  contextWindow,
+  launchOptions,
+  modelName,
+  modelOption,
+  permissionModes,
+  permissionSettings,
+} from "../agent/session";
+import type { AcpHarnessConfig, AcpSessionInfo, DevinPermissionMode } from "../types";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -24,8 +32,12 @@ export function SettingsDialog({
 }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const formId = useId();
+  const initial = permissionSettings(config);
   const [binary, setBinary] = useState(config.binary);
-  const [argsText, setArgsText] = useState(config.args.join(" "));
+  const [argsText, setArgsText] = useState(initial.args.join(" "));
+  const [permissionMode, setPermissionMode] = useState<DevinPermissionMode>(initial.permissionMode ?? "manual");
+  const [bypassConfirmed, setBypassConfirmed] = useState(false);
   const [model, setModel] = useState(config.model ?? "");
   const [agentType, setAgentType] = useState(config.agentType ?? "");
   const [useMock, setUseMock] = useState(config.useMockAgent);
@@ -35,8 +47,13 @@ export function SettingsDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const args = argsText.trim().split(/\s+/).filter(Boolean);
-  const launch = launchOptions({ ...config, binary: binary.trim() || "devin", args, useMockAgent: useMock });
+  const args = argsText === initial.args.join(" ") ? initial.args : argsText.trim().split(/\s+/).filter(Boolean);
+  const draft = { ...config, binary: binary.trim() || "devin", args, useMockAgent: useMock, permissionMode };
+  const launch = launchOptions(draft);
+  const permissions = permissionSettings(draft);
+  const permissionArg = permissions.args.length !== args.length;
+  const mustConfirm = permissions.permissionMode === "bypass" && !bypassConfirmed;
+  const currentMode = announcedMode(session);
   const modelArg = args.some((arg) => arg === "--model" || arg.startsWith("--model="));
   const typeArg = args.some((arg) => arg === "--agent-type" || arg.startsWith("--agent-type="));
   const models = open && session.connected && !session.isMock && !launch.cloud && binary === config.binary
@@ -44,14 +61,21 @@ export function SettingsDialog({
     : undefined;
 
   useEffect(() => {
+    const saved = permissionSettings(config);
     setBinary(config.binary);
-    setArgsText(config.args.join(" "));
+    setArgsText(saved.args.join(" "));
+    setPermissionMode(saved.permissionMode ?? "manual");
+    setBypassConfirmed(false);
     setModel(config.model ?? "");
     setAgentType(config.agentType ?? "");
     setUseMock(config.useMockAgent);
     setAttachMcp(config.attachMcpServer);
     setApiKey(config.env["WINDSURF_API_KEY"] ?? "");
   }, [config, open]);
+
+  useEffect(() => {
+    setBypassConfirmed(false);
+  }, [argsText, binary, permissionMode, useMock]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -110,7 +134,7 @@ export function SettingsDialog({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || mustConfirm || permissions.invalid) return;
     setSaving(true);
     setError(null);
     const env: Record<string, string> = { ...config.env };
@@ -121,8 +145,9 @@ export function SettingsDialog({
     }
     try {
       await onSave({
-        binary: binary.trim() || "devin",
-        args,
+        binary: draft.binary,
+        args: permissions.args,
+        ...(permissions.permissionMode && { permissionMode: permissions.permissionMode }),
         model: modelArg ? null : model.trim() || null,
         agentType: typeArg ? null : agentType.trim() || null,
         useMockAgent: useMock,
@@ -144,7 +169,7 @@ export function SettingsDialog({
       className="ff-dialog"
       {...({ closedby: "any" } as Record<string, string>)}
     >
-      <div className="flex items-center justify-between border-b border-line px-5 py-4">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-5 py-4">
         <h1 id={titleId} className="text-sm font-semibold text-ink">
           Agente e contexto do projeto
         </h1>
@@ -158,11 +183,12 @@ export function SettingsDialog({
         </button>
       </div>
 
-      <form onSubmit={handleSubmit} className="ff-scroll space-y-4 overflow-y-auto p-5 text-xs">
+      <form id={formId} onSubmit={handleSubmit} className="ff-scroll space-y-4 overflow-y-auto p-5 text-xs">
         {session.connected && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-selected px-3 py-2 text-accent">
             <strong>Sessão atual · {modelName(session) ?? "Modelo não informado"}</strong>
             <span>{session.isMock ? "Sem inferência" : contextWindow(session)?.label ?? "Contexto não informado"}</span>
+            {currentMode && <span>Modo anunciado · {currentMode}</span>}
           </div>
         )}
         <div className="rounded-xl border border-line bg-workspace p-3">
@@ -180,7 +206,7 @@ export function SettingsDialog({
             </span>
           </div>
           <p className="mt-1 text-[11px] text-muted">
-            O Vibe Web usa <code>devin acp</code> por padrão. Para trocar de agente, ajuste o executável e os argumentos. Salvar encerra a sessão atual.
+            O Vibe Web usa <code>devin acp</code> por padrão. Trocar de agente ou alterar os argumentos fecha o navegador local.
           </p>
         </div>
 
@@ -273,6 +299,55 @@ export function SettingsDialog({
         {launch.cloud && (
           <p className="text-warning">O Devin Cloud ignora as opções locais de modelo e tipo de agente. Consulte os valores da sessão após conectar.</p>
         )}
+        <section className="space-y-2 rounded-xl border border-line bg-workspace p-3">
+          <div className="flex items-center justify-between gap-3">
+            <label htmlFor="cfg-permission" className="font-semibold text-ink">Modo de permissão do Devin</label>
+            <select
+              id="cfg-permission"
+              aria-describedby="cfg-permission-help"
+              value={permissions.permissionMode ?? ""}
+              disabled={!permissions.permissionMode || permissionArg}
+              onChange={(event) => setPermissionMode(event.target.value as DevinPermissionMode)}
+              className="min-w-32 rounded-lg border border-edge bg-panel px-2.5 py-1.5 font-medium text-ink disabled:opacity-60"
+            >
+              {!permissions.permissionMode && <option value="">Indisponível</option>}
+              {Object.entries(permissionModes).map(([value, mode]) => (
+                <option key={value} value={value}>{mode.label}</option>
+              ))}
+            </select>
+          </div>
+          <div id="cfg-permission-help" className="space-y-1 text-[11px] leading-relaxed text-muted">
+            {permissions.invalid ? (
+              <p role="alert" className="text-danger">Remova o argumento <code>--permission-mode</code> duplicado ou inválido para escolher o modo aqui.</p>
+            ) : permissions.permissionMode ? (
+              <>
+                {permissionArg && (
+                  <p>Modo definido em Argumentos. Ao salvar, o Vibe Web transfere <code>--permission-mode</code> para este seletor.</p>
+                )}
+                <p className={permissions.permissionMode === "bypass" ? "text-warning" : "text-body"}>
+                  {permissionModes[permissions.permissionMode].description}
+                </p>
+                <p>Vale em Canvas &amp; IR e Code até fechar o Vibe Web. A configuração global do Devin permanece igual.</p>
+                {permissions.permissionMode === "bypass" && (
+                  <p className="font-medium text-warning">Ao trocar de repositório, a permissão volta a Manual.</p>
+                )}
+                {permissions.permissionMode !== initial.permissionMode && (
+                  <p>Alterar só o modo mantém a página e o histórico visíveis. O próximo pedido de cada chat inicia uma nova sessão sem o contexto anterior.</p>
+                )}
+              </>
+            ) : (
+              <p>Disponível com <code>devin acp</code> local, sem simulador, <code>--cloud</code> ou <code>--sandbox</code>.</p>
+            )}
+          </div>
+          {permissions.permissionMode === "bypass" && (
+            <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-warning/10 p-2.5 font-medium text-warning">
+              <input type="checkbox" required checked={bypassConfirmed}
+                onChange={(e) => setBypassConfirmed(e.target.checked)} className="mt-0.5 size-4 shrink-0" />
+              <span>Confirmo o uso de Bypass em Canvas &amp; IR e Code, inclusive para comandos e alterações de arquivos sem aprovação prévia.</span>
+              <ShieldAlert size={16} className="shrink-0" aria-hidden="true" />
+            </label>
+          )}
+        </section>
         <div>
           <label htmlFor="cfg-apikey" className="block font-medium text-body">
             <code>WINDSURF_API_KEY</code> (opcional — usa <code>devin auth login</code> se vazio)
@@ -301,29 +376,29 @@ export function SettingsDialog({
               Conectar o servidor MCP do Vibe Web
             </div>
             <p className="mt-0.5 text-[11px] text-muted">
-              Em Design para código, o agente consulta camadas, imagens, tokens, Code Connect e skills. Criar no Figma permite editar o Canvas pela ponte local. O executável externo mantém suas próprias permissões no computador.
+              Em Code, o agente consulta camadas, imagens, tokens, Code Connect e skills. Em Canvas & IR, o chat edita o documento pela ponte local. O executável externo mantém suas próprias permissões no computador.
             </p>
           </div>
         </label>
-
-        {error && <p role="alert" className="break-words text-danger">{error}</p>}
-        <div className="flex items-center justify-end gap-2 border-t border-line pt-4">
-          <button
-            type="button"
-            onClick={() => dialogRef.current?.close()}
-            className="min-h-8 rounded-lg border border-line px-3.5 py-1.5 text-xs text-body hover:bg-surface"
-          >
-            Cancelar
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="min-h-8 rounded-lg bg-action px-4 py-1.5 text-xs font-semibold text-white hover:bg-action-hover"
-          >
-            {saving ? "Salvando…" : "Salvar configuração"}
-          </button>
-        </div>
       </form>
+      <footer className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-5 py-3">
+        {error && <p role="alert" className="mr-auto min-w-0 break-words text-xs text-danger">{error}</p>}
+        <button
+          type="button"
+          onClick={() => dialogRef.current?.close()}
+          className="min-h-8 shrink-0 rounded-lg border border-line px-3.5 py-1.5 text-xs text-body hover:bg-surface"
+        >
+          Cancelar
+        </button>
+        <button
+          type="submit"
+          form={formId}
+          disabled={saving || mustConfirm || permissions.invalid}
+          className="min-h-8 shrink-0 rounded-lg bg-action px-4 py-1.5 text-xs font-semibold text-white hover:bg-action-hover"
+        >
+          {saving ? "Salvando…" : "Salvar configuração"}
+        </button>
+      </footer>
     </dialog>
   );
 }

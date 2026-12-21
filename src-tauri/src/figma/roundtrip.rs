@@ -2275,13 +2275,13 @@ mod tests {
             Some("bl:btn:primary-md")
         );
 
-        // Verify exact WorkspaceState -> save_document_to_fig_file path for default LaranjaPayApp.fig
-        let ws = crate::workspace::WorkspaceState::initialize_with_showcase("laranjapay");
+        // Verify exact WorkspaceState -> save_document_to_fig_file path for a multi-page archive
+        let ws = crate::workspace::WorkspaceState::legacy_fixture();
         let default_app = ws
             .documents
             .iter()
             .find(|d| d.role == DocumentRole::Screen)
-            .expect("default LaranjaPayApp screen document must exist");
+            .expect("fixture screen document must exist");
         let default_arch = ws.raw_archives.get(&default_app.id);
         let ws_saved = serialize_document_to_fig_bytes_with_thumbnail(
             default_app,

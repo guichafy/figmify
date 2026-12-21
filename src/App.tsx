@@ -8,7 +8,8 @@ import { ClipboardDialog } from "./components/ClipboardDialog";
 import { CodeConnectView } from "./components/CodeConnectView";
 import { DesignSystemsDialog } from "./components/DesignSystemsDialog";
 import { findFigmaNodeForPreview } from "./components/FigmaMiniPreview";
-import { InspectorPanel } from "./components/InspectorPanel";
+import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
+import { InspectorPanel, type InspectorTab } from "./components/InspectorPanel";
 import { LayerTree } from "./components/LayerTree";
 import { ProjectHome } from "./components/ProjectHome";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -88,6 +89,9 @@ export default function App() {
   const [showProjects, setShowProjects] = useState(true);
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>("canvas");
+  const [inspector, setInspector] = useState<InspectorTab>("chat");
+  const [codePage, setCodePage] = useState<CodePage>("files");
+  const [projectRevision, setProjectRevision] = useState(0);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
@@ -116,9 +120,25 @@ export default function App() {
   }, []);
 
   const catalogKey = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId]);
-  const scope = JSON.stringify([projectPath, workspace?.targetRepoPath, workspace?.activeDesignSystemId,
+  const scope = JSON.stringify([projectRevision, projectPath, workspace?.targetRepoPath, workspace?.activeDesignSystemId,
     workspace?.acpConfig.binary, workspace?.acpConfig.args, workspace?.acpConfig.useMockAgent]);
-  const agent = useAgent(scope, notify);
+  const canvas = useAgent("design", scope, notify);
+  const code = useAgent("code", scope, notify);
+  const agentBusy = canvas.busy || code.busy;
+  const activeAgent = activeTab === "code" ? code : canvas;
+
+  function openArea(tab: StudioTab) {
+    if (tab === "canvas" && canvas.permissions.length) setInspector("chat");
+    if (tab === "code" && code.permissions.length && codePage === "connect") setCodePage("files");
+    setActiveTab(tab);
+  }
+
+  useEffect(() => {
+    if (canvas.permissions.length) setInspector("chat");
+  }, [canvas.permissions.length]);
+  useEffect(() => {
+    if (code.permissions.length) setCodePage((page) => page === "connect" ? "files" : page);
+  }, [code.permissions.length]);
 
   const refreshTokens = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -192,7 +212,7 @@ export default function App() {
     const added = snap.documents[snap.documents.length - 1];
     const firstFrame = added?.pages.flatMap((p) => p.children)[0];
     if (added && firstFrame) {
-      setActiveTab((tab) => tab === "agent" ? tab : "canvas");
+      setActiveTab((tab) => tab === "code" ? tab : "canvas");
       setSelectedDocId(added.id);
       setSelectedFrameId(firstFrame.id);
       setSelectedNodeId(firstFrame.id);
@@ -286,12 +306,12 @@ export default function App() {
   // A design turn can create a new page/frame in one MCP transaction.
   // Keep subsequent edits focused on that frame, including undo/redo.
   const previousDocuments = useRef<ParsedFigDocument[]>([]);
-  const lastMode = agent.turns.at(-1)?.mode;
+  const hasDesigned = canvas.turns.length > 0;
   useEffect(() => {
     if (!workspace) return;
     const before = previousDocuments.current;
     previousDocuments.current = workspace.documents;
-    if (lastMode !== "design" || !before.length || before === workspace.documents) return;
+    if (!hasDesigned || before === workspace.documents) return;
     const previous = new Map(before.map(doc => [doc.id, new Set(doc.pages.flatMap(p => p.children.map(f => f.id)))]));
     const newFrame = workspace.documents.flatMap(doc =>
       doc.pages.flatMap(p => p.children.filter(f => !previous.get(doc.id)?.has(f.id))
@@ -303,7 +323,7 @@ export default function App() {
       setSelectedFrameId(focus.frameId);
       setSelectedNodeId(focus.frameId);
     }
-  }, [workspace, lastMode, rootFrame]);
+  }, [workspace, hasDesigned, rootFrame]);
 
   const selectedNode = useMemo(() => {
     if (!rootFrame || !selectedNodeId) return rootFrame;
@@ -321,6 +341,7 @@ export default function App() {
   );
 
   const handleSelectDesignSystem = async (profileId: string) => {
+    if (workspace?.activeDesignSystemId === profileId) return;
     const snap = await api.setActiveDesignSystem(profileId);
     setWorkspace(snap);
     setDraftCodeConnect(null);
@@ -394,6 +415,9 @@ export default function App() {
     previousDocuments.current = [];
     setWorkspace(snap);
     setProjectPath(snap.targetRepoPath);
+    setProjectRevision((revision) => revision + 1);
+    setCodePage("files");
+    setInspector("chat");
     setSelectedDocId(init.docId);
     setSelectedFrameId(init.frameId);
     setSelectedNodeId(init.nodeId);
@@ -632,11 +656,12 @@ export default function App() {
   );
 
   const handleSelectRepo = async () => {
-    if (agent.busy) { notify("Aguarde o agente antes de trocar de projeto."); return; }
+    if (agentBusy) { notify("Aguarde o agente antes de trocar de projeto."); return; }
     try {
       const dir = await pickDirectoryDialog("Selecionar repositório React / Design System");
       if (!dir) return;
       const snap = await api.setTargetRepository(dir);
+      setProjectRevision((revision) => revision + 1);
       void refreshTokens();
       setDraftCodeConnect(null);
       setSelectedCodeConnectId(null);
@@ -649,10 +674,18 @@ export default function App() {
   };
 
   const handleSaveAcpConfig = async (cfg: AcpHarnessConfig) => {
-    if (agent.busy) throw new Error("Aguarde o agente antes de reconfigurar a sessão.");
-    const updated = await api.updateAcpConfig(cfg);
+    if (agentBusy) throw new Error("Aguarde o agente antes de reconfigurar a sessão.");
+    const { config: updated, reconnect, resetPreview } = await api.updateAcpConfig(cfg);
+    if (resetPreview) setProjectRevision((revision) => revision + 1);
     setWorkspace((prev) => (prev ? { ...prev, acpConfig: updated } : prev));
-    notify("Configuração ACP atualizada.");
+    notify(reconnect && !resetPreview
+      ? "Permissões atualizadas. O agente usará uma nova sessão no próximo pedido."
+      : "Configuração ACP atualizada.");
+  };
+
+  const openMappings = () => {
+    setCodePage("connect");
+    setActiveTab("code");
   };
 
   const handleCreateMappingForNode = (node: FigNode) => {
@@ -671,7 +704,13 @@ export default function App() {
       notes: "",
       source: "manual",
     });
-    setActiveTab("code-connect");
+    openMappings();
+  };
+
+  const requestImplementation = (text: string) => {
+    setAgentPrefillPrompt(text);
+    setCodePage("preview");
+    setActiveTab("code");
   };
 
   const handleAskDevinToCreateComponent = (
@@ -690,21 +729,12 @@ export default function App() {
     const suggestedComp =
       figmaName.split("/")[0].replace(/[^A-Za-z0-9]/g, "") || "NewComponent";
     const ds = activeDesignSystem;
-    const stackDesc =
-      ds?.styling === "tokens_css"
-        ? `React + TypeScript seguindo a stack proprietária de ${ds.name} (${ds.packageScope} + CSS Tokens, SEM Tailwind/shadcn/Radix)`
-        : ds?.styling === "mui_sx"
-          ? `React + TypeScript usando ${ds.name} (${ds.packageScope} + sx prop, SEM Tailwind/shadcn)`
-          : `React + TypeScript + Tailwind CSS v4 seguindo ${ds?.name ?? "o Design System ativo"} (${ds?.primitives ?? "radix-ui"})`;
-    setAgentPrefillPrompt(
-      `O componente do Figma "${figmaName}"${componentKey ? ` (key: ${componentKey})` : ""} ainda não existe no Design System "${ds?.name ?? "ativo"}". Crie o componente <${suggestedComp} /> em ${stackDesc} seguindo os Design Tokens extraídos (sem cores hardcoded), adicione uma story de exemplo e sugira a entrada correspondente em figforge.connect.json.`
+    const stackDesc = ds
+      ? `${ds.name} (${ds.spec}, ${ds.packageScope}, ${ds.primitives}, ${ds.styling})`
+      : "o Design System ativo";
+    requestImplementation(
+      `Confira no projeto se existe um componente para "${figmaName}"${componentKey ? ` (key: ${componentKey})` : ""} em ${stackDesc}. Use o export real se já existir. Caso contrário, crie <${suggestedComp} /> em React e TypeScript com os tokens do projeto e uma story de exemplo. Sugira o vínculo no Code Connect com o caminho de importação e as propriedades verificadas.`
     );
-    setActiveTab("agent");
-  };
-
-  const requestImplementation = (text: string) => {
-    setAgentPrefillPrompt(text);
-    setActiveTab("agent");
   };
 
   const handleGenerateFromInspector = () => {
@@ -746,6 +776,18 @@ export default function App() {
     );
   }
 
+  const chat = {
+    workspace, docId: selectedDocId, frame: rootFrame, selection: selectedNode, frameIr, notify,
+    onSelectRepo: handleSelectRepo,
+    onSelect: (docId: string, frameId: string) => {
+      setSelectedDocId(docId);
+      setSelectedFrameId(frameId);
+      setSelectedNodeId(frameId);
+    },
+    onOpenSettings: () => setSettingsOpen(true),
+    onMappings: openMappings,
+  };
+
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-workspace text-ink">
       {showProjects ? (
@@ -761,7 +803,7 @@ export default function App() {
         <TopBar
           onProjects={() => setShowProjects(true)}
           activeTab={activeTab}
-          onSelectTab={setActiveTab}
+          onSelectTab={openArea}
           designSystems={workspace?.designSystems ?? []}
           activeDesignSystem={activeDesignSystem}
           onSelectDesignSystem={(id) => {
@@ -769,9 +811,8 @@ export default function App() {
           }}
           onOpenDesignSystemsManager={() => setDesignSystemsOpen(true)}
           targetRepoPath={workspace?.targetRepoPath ?? null}
-          acpSession={agent.session}
-          agentBusy={agent.busy}
-          permissionCount={agent.permissions.length}
+          canvas={canvas}
+          code={code}
           onOpenScreenFig={() => handleOpenFig("screen")}
           onOpenDsFig={() => handleOpenFig("design_system")}
           onOpenClipboardModal={() => setClipboardOpen(true)}
@@ -865,44 +906,57 @@ export default function App() {
               onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
               onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
-            <InspectorPanel
-              onImportImages={handleImageFiles}
-              notify={notify}
-              activeDesignSystem={activeDesignSystem}
-              selectedNode={selectedNode}
-              isRootFrame={!!selectedNode && selectedNode.id === rootFrame?.id}
-              parentHasAutoLayout={
-                !!selectedNode &&
-                !!rootFrame &&
-                !!findParentInTree(rootFrame, selectedNode.id)?.autoLayout
-              }
-              tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
-              componentSets={workspace.componentSets ?? []}
-              availableModes={workspace.availableModes ?? []}
-              frameIr={frameIr}
-              codeConnect={workspace.codeConnect}
-              onSelectNode={(nid) => setSelectedNodeId(nid)}
-              onCreateMappingForNode={handleCreateMappingForNode}
-              onGenerateWithDevin={handleGenerateFromInspector}
-              onJumpToCodeConnect={(entryId) => {
-                setDraftCodeConnect(null);
-                setSelectedCodeConnectId(entryId ?? null);
-                setActiveTab("code-connect");
-              }}
-              onDispatchOps={handleDispatchOps}
-              onSwitchVariant={(nid, props) => void handleSwitchVariant(nid, props)}
-              onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
-              onInstantiateComponent={(sdoc, snode) =>
-                void handleInstantiateComponent(sdoc, snode)
-              }
-              onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
-            />
           </>
         )}
+        <div className={activeTab === "canvas" ? "flex" : "hidden"}>
+          <InspectorPanel
+            tab={inspector}
+            setTab={setInspector}
+            needsPermission={!!canvas.permissions.length}
+            chat={<AgentPanel key={scope} {...chat} agent={canvas} busyElsewhere={code.busy}
+              visible={activeTab === "canvas" && inspector === "chat"}
+              onImplement={handleGenerateFromInspector} />}
+            onImportImages={handleImageFiles}
+            notify={notify}
+            activeDesignSystem={activeDesignSystem}
+            selectedNode={selectedNode}
+            isRootFrame={!!selectedNode && selectedNode.id === rootFrame?.id}
+            parentHasAutoLayout={
+              !!selectedNode &&
+              !!rootFrame &&
+              !!findParentInTree(rootFrame, selectedNode.id)?.autoLayout
+            }
+            tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
+            componentSets={workspace.componentSets ?? []}
+            availableModes={workspace.availableModes ?? []}
+            frameIr={frameIr}
+            codeConnect={workspace.codeConnect}
+            onSelectNode={(nid) => setSelectedNodeId(nid)}
+            onCreateMappingForNode={handleCreateMappingForNode}
+            onGenerateWithDevin={handleGenerateFromInspector}
+            onJumpToCodeConnect={(entryId) => {
+              setDraftCodeConnect(null);
+              setSelectedCodeConnectId(entryId ?? null);
+              openMappings();
+            }}
+            onDispatchOps={handleDispatchOps}
+            onSwitchVariant={(nid, props) => void handleSwitchVariant(nid, props)}
+            onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
+            onInstantiateComponent={(sdoc, snode) =>
+              void handleInstantiateComponent(sdoc, snode)
+            }
+            onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
+          />
+        </div>
 
-        {activeTab === "code-connect" && workspace && (
+        <CodeWorkspace key={scope} {...chat} agent={code} busyElsewhere={canvas.busy}
+          visible={activeTab === "code"} page={codePage} onPage={setCodePage}
+          onCanvas={() => setActiveTab("canvas")} onOpenFig={() => handleOpenFig("screen")}
+          onPrepare={setAgentPrefillPrompt} prefill={agentPrefillPrompt}
+          onClearPrefill={() => setAgentPrefillPrompt(null)}>
           <CodeConnectView
             key={catalogKey}
+            selection={selectedNode}
             onSelectRepo={handleSelectRepo}
             onOpenLibrary={() => handleOpenFig("design_system")}
             notify={notify}
@@ -935,7 +989,7 @@ export default function App() {
             onAutoDiscover={() => api.autoDiscoverCodeConnect()}
             onAskDevinToCreateComponent={handleAskDevinToCreateComponent}
           />
-        )}
+        </CodeWorkspace>
 
         {activeTab === "storybook" && workspace && (
           <StorybookView
@@ -978,35 +1032,6 @@ export default function App() {
           />
         )}
 
-        {workspace && (
-          <div className={activeTab === "agent" ? "flex min-w-0 flex-1" : "hidden"}>
-            <AgentPanel
-              key={scope}
-              onSelectRepo={handleSelectRepo}
-              onCanvas={() => setActiveTab("canvas")}
-              onOpenFig={() => handleOpenFig("screen")}
-              onSave={() => void handleSaveFig(true)}
-              onCopy={() => { if (selectedNode) void handleCopyAsFigma(selectedNode.id); }}
-              onUndo={handleUndo}
-              onRedo={handleRedo}
-              workspace={workspace}
-              agent={agent}
-              docId={selectedDocId}
-              frame={rootFrame}
-              selection={selectedNode}
-              frameIr={frameIr}
-              prefill={agentPrefillPrompt}
-              onClearPrefill={() => setAgentPrefillPrompt(null)}
-              onSelect={(docId, frameId) => {
-                setSelectedDocId(docId);
-                setSelectedFrameId(frameId);
-                setSelectedNodeId(frameId);
-              }}
-              notify={notify}
-              onOpenSettings={() => setSettingsOpen(true)}
-            />
-          </div>
-        )}
       </main>}
 
       {workspace && (
@@ -1058,7 +1083,7 @@ export default function App() {
         <SettingsDialog
           open={settingsOpen}
           config={workspace.acpConfig}
-          session={agent.session}
+          session={activeAgent.session}
           devinDetected={workspace.devinDetected}
           devinPath={workspace.devinPath}
           onClose={() => setSettingsOpen(false)}

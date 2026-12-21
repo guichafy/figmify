@@ -226,7 +226,7 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
             .unwrap_or_default()
             .to_lowercase();
         if request.contains("criar um novo frame no canvas") {
-            self.stream("Escolha “Criar no Figma” para montar um rascunho editável no Canvas.")?;
+            self.stream("Abra o chat de Canvas & IR para montar um rascunho editável no Canvas.")?;
             return Ok("end_turn");
         }
         let selection = prompt.lines().find_map(|line| {

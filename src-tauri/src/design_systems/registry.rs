@@ -1,7 +1,6 @@
 //! Official shadcn `components.json` detector and `registry.json` importer.
 //!
-//! Enables any shadcn-spec Design System (shadcn/ui official, Cupertino UI, or private
-//! enterprise registries like a shadcn-based Banco Laranja registry) to auto-populate its
+//! Enables any shadcn-spec Design System, including private registries, to auto-populate its
 //! component catalog, import aliases, and headless primitive engine (`radix-ui` vs `base-ui`).
 
 use crate::error::{AppError, AppResult};

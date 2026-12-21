@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { contextWindow, launchOptions, modelName, sessionEvent } from "../src/agent/session.ts";
+import { pagePoint, queueAction } from "../src/agent/browser.ts";
+import { announcedMode, contextWindow, launchOptions, modelName, permissionSettings, sessionEvent } from "../src/agent/session.ts";
 import { applyUpdate, artifacts, localPreviewUrl, outputsFor, responseText } from "../src/agent/turn.ts";
 
 const target = { docId: "doc", nodeId: "1:2", name: "Card" };
@@ -67,6 +68,8 @@ test("local server URLs are limited to loopback ports, excluding the app origin"
   const parse = (input) => localPreviewUrl(input, "http://localhost:1420");
   for (const bad of [
     "http://localhost:1420",
+    "http://127.0.0.1:1420",
+    "http://localhost:0",
     "https://localhost.example:3333",
     "http://localhost:3000@example.com",
     "http://name@localhost:3000",
@@ -130,4 +133,72 @@ test("launch options exclude credentials and do not claim overrides in cloud or 
   assert(!JSON.stringify(launchOptions(config)).includes("PRIVATE"));
   assert.equal(launchOptions({ ...config, args: ["acp", "--cloud"] }).model, null);
   assert.equal(launchOptions({ ...config, useMockAgent: true }).model, null);
+});
+
+test("permission requests are local to Devin ACP and default to Manual", () => {
+  const devin = { binary: "/usr/local/bin/devin", args: ["acp"] };
+  assert.equal(launchOptions(devin).permission, "manual");
+  for (const mode of ["manual", "edit", "smart", "bypass"]) {
+    assert.equal(launchOptions({ ...devin, permissionMode: mode }).permission, mode);
+  }
+  for (const overrides of [
+    { useMockAgent: true },
+    { binary: "not-devin" },
+    { args: ["other"] },
+    { args: ["acp", "--cloud"] },
+    { args: ["--sandbox", "acp"] },
+  ]) {
+    const config = { ...devin, permissionMode: "bypass", ...overrides };
+    assert.equal(launchOptions(config).permission, null);
+    assert.deepEqual(permissionSettings(config).args, config.args);
+  }
+});
+
+test("old permission arguments migrate once and unrelated argument boundaries survive", () => {
+  const custom = ["--config", "/project/dir with space/settings.toml", "acp", "--process-model=in-process"];
+  const devin = { binary: "devin", permissionMode: "smart" };
+  for (const [legacy, expected] of [
+    ["normal", "manual"], ["accept-edits", "edit"], ["smart", "smart"], ["dangerous", "bypass"],
+  ]) {
+    for (const flag of [["--permission-mode", legacy], ["--permission-mode=" + legacy]]) {
+      const args = [...flag, ...custom];
+      const parsed = permissionSettings({ ...devin, args });
+      assert.equal(parsed.permissionMode, expected);
+      assert.deepEqual(parsed.args, custom);
+      assert.deepEqual(args, [...flag, ...custom]);
+    }
+  }
+  for (const flag of [["--permission-mode"], ["--permission-mode=unknown"], ["--permission-mode=smart", "--permission-mode=dangerous"]]) {
+    const config = { ...devin, args: ["acp", ...flag] };
+    assert.equal(permissionSettings(config).invalid, true);
+    assert.equal(launchOptions(config).permission, null);
+  }
+});
+
+test("the ACP session mode is independent of the app's requested permission mode", () => {
+  const mode = { id: "mode", current: "accept-edits", choices: [{ value: "accept-edits", name: "Code" }] };
+  const session = { connected: true, details: { options: [mode] } };
+  assert.equal(announcedMode(session), "Code (accept-edits)");
+  assert.equal(announcedMode({ ...session, isMock: true }), null);
+  assert.equal(announcedMode({ ...session, connected: false }), null);
+  assert.equal(announcedMode({ ...session, details: { options: [] } }), null);
+});
+
+test("preview maps pointer events to Chrome pixels at the scaled viewport", () => {
+  const rect = { left: 40, top: 36, width: 195, height: 422 };
+  const frame = { width: 390, height: 844 };
+  assert.deepEqual(pagePoint(rect, frame, 105, 100), { x: 130, y: 128 });
+  assert.deepEqual(pagePoint(rect, frame, -1, 499), { x: 0, y: 843 });
+});
+
+test("preview coalesces motion while preserving clicks, scroll distance and keyboard input", () => {
+  const queue = [];
+  const mouse = (event, x, deltaY) => ({ kind: "mouse", event, x, y: 4, deltaX: 0, deltaY });
+  const click = mouse("mousePressed", 34);
+  const key = { kind: "key", event: "keyDown", key: "a" };
+  for (const action of [
+    { kind: "frame" }, mouse("mouseMoved", 32), mouse("mouseMoved", 34), click,
+    mouse("mouseWheel", 35, 3), mouse("mouseWheel", 36, 7), key,
+  ]) queueAction(queue, action);
+  assert.deepEqual(queue, [mouse("mouseMoved", 34), click, mouse("mouseWheel", 36, 10), key]);
 });

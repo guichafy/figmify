@@ -2,8 +2,7 @@ import { useRef, useState } from "react";
 import logo from "../assets/vibe-web.svg";
 import {
   BookOpen,
-  Bot,
-  Braces,
+  CodeXml,
   Check,
   ChevronDown,
   ClipboardPaste,
@@ -17,7 +16,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ThemeSwitch } from "./ThemeSwitch";
-import type { AcpSessionInfo, DesignSystemProfile, StudioTab } from "../types";
+import type { DesignSystemProfile, StudioTab } from "../types";
+import type { AgentController } from "../agent/useAgent";
 
 interface TopBarProps {
   activeTab: StudioTab;
@@ -27,9 +27,8 @@ interface TopBarProps {
   onSelectDesignSystem: (profileId: string) => void;
   onOpenDesignSystemsManager: () => void;
   targetRepoPath: string | null;
-  acpSession: AcpSessionInfo;
-  agentBusy: boolean;
-  permissionCount: number;
+  canvas: AgentController;
+  code: AgentController;
   onProjects: () => void;
   onOpenScreenFig: () => void;
   onOpenDsFig: () => void;
@@ -39,9 +38,8 @@ interface TopBarProps {
 }
 
 const NAV_ITEMS: { id: StudioTab; label: string; icon: LucideIcon }[] = [
-  { id: "agent", label: "Agent", icon: Bot },
   { id: "canvas", label: "Canvas & IR", icon: Frame },
-  { id: "code-connect", label: "Code Connect", icon: Braces },
+  { id: "code", label: "Code", icon: CodeXml },
   { id: "storybook", label: "Storybook", icon: BookOpen },
   { id: "tokens", label: "Tokens", icon: SwatchBook },
 ];
@@ -65,9 +63,8 @@ export function TopBar({
   onSelectDesignSystem,
   onOpenDesignSystemsManager,
   targetRepoPath,
-  acpSession,
-  agentBusy,
-  permissionCount,
+  canvas,
+  code,
   onProjects,
   onOpenScreenFig,
   onOpenDsFig,
@@ -75,6 +72,7 @@ export function TopBar({
   onSelectRepo,
   onOpenSettings,
 }: TopBarProps) {
+  const agentBusy = canvas.busy || code.busy;
   const [dsMenuOpen, setDsMenuOpen] = useState(false);
 
   const dsTrigger = useRef<HTMLButtonElement>(null);
@@ -94,7 +92,6 @@ export function TopBar({
         </button>
         <span className="h-5 w-px shrink-0 bg-line" aria-hidden="true" />
 
-        {/* Active Design System Switcher (Multi-DS: shadcn/ui, Banco Laranja DS, Custom N DS) */}
         <div
           className="relative -mx-2 min-w-0"
           onBlur={(event) => {
@@ -119,7 +116,7 @@ export function TopBar({
               setDsMenuOpen((v) => !v);
             }}
             className="flex min-h-8 max-w-full items-center gap-2 rounded-lg px-2 text-xs font-medium text-body hover:bg-surface aria-expanded:bg-surface"
-            title="Trocar Design System alvo (shadcn/ui, Banco Laranja DS ou perfis customizados)"
+            title="Trocar Design System do projeto"
           >
             <span
               className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-edge"
@@ -203,22 +200,27 @@ export function TopBar({
       </div>
 
       <nav aria-label="Áreas do projeto" className="flex h-full shrink-0 items-stretch gap-1 min-[1400px]:gap-2">
-        {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
-          <button
-            key={id}
-            type="button"
-            aria-current={activeTab === id ? "page" : undefined}
-            onClick={() => onSelectTab(id)}
-            className="group relative flex items-center gap-1.5 px-2 text-xs font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:text-accent min-[1400px]:px-2.5 xl:text-[13px]"
-          >
-            <Icon className="hidden size-4 min-[1350px]:block" strokeWidth={1.8} aria-hidden="true" />
-            {id === "agent" && permissionCount ? "Permissão" : label}
-            {id === "agent" && (agentBusy || acpSession.connected) && (
-              <span className={`size-1.5 rounded-full ${permissionCount ? "bg-warning" : agentBusy ? "motion-safe:animate-pulse bg-accent" : "bg-success"}`} />
-            )}
-            <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-t bg-transparent group-hover:bg-edge group-aria-[current=page]:bg-accent" />
-          </button>
-        ))}
+        {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+          const agent = id === "canvas" ? canvas : id === "code" ? code : null;
+          const pending = !!agent?.permissions.length;
+          return (
+            <button
+              key={id}
+              type="button"
+              aria-current={activeTab === id ? "page" : undefined}
+              onClick={() => onSelectTab(id)}
+              className="group relative flex items-center gap-1.5 px-2 text-xs font-medium whitespace-nowrap text-muted hover:text-ink aria-[current=page]:text-accent min-[1400px]:px-2.5 xl:text-[13px]"
+            >
+              <Icon className="hidden size-4 min-[1350px]:block" strokeWidth={1.8} aria-hidden="true" />
+              {label}
+              {pending ? <span className="text-warning">· Permissão</span> :
+                agent && (agent.busy || agent.session.connected) && (
+                  <span title={agent.busy ? "Em execução" : "Agente conectado"} className={`size-1.5 rounded-full ${agent.busy ? "motion-safe:animate-pulse bg-accent" : "bg-success"}`} />
+                )}
+              <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-t bg-transparent group-hover:bg-edge group-aria-[current=page]:bg-accent" />
+            </button>
+          );
+        })}
       </nav>
 
       <div className="flex shrink-0 items-center gap-1.5">

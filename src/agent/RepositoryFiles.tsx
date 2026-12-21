@@ -1,0 +1,230 @@
+import { memo, useEffect, useMemo, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FileCode2,
+  Folder,
+  FolderGit2,
+  FolderOpen,
+  MessageSquarePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  RefreshCw,
+} from "lucide-react";
+import { api } from "../lib/tauri";
+import "./repositoryFiles.css";
+
+interface Props {
+  repoPath: string | null;
+  onSelectRepo: () => void;
+  busy: boolean;
+  revision: string;
+  onAsk: (relativePath: string) => void;
+}
+
+// Each open folder and the selected document refresh independently. Keep existing
+// results mounted during a refresh to preserve scroll and expansion state.
+function useEntry<T>(load: (path: string) => Promise<T>, path: string, revision: string) {
+  const [result, setResult] = useState<{ data?: T; error?: string }>({});
+  useEffect(() => {
+    let current = true;
+    load(path).then(
+      (data) => { if (current) setResult({ data }); },
+      (error) => { if (current) setResult({ error: String(error) }); },
+    );
+    return () => { current = false; };
+  }, [load, path, revision]);
+  return result;
+}
+
+interface FolderProps {
+  path: string;
+  selected: string;
+  select: (path: string) => void;
+  revision: string;
+}
+
+function Directory({ path, selected, select, revision }: FolderProps) {
+  const { data, error } = useEntry(api.listRepositoryDirectory, path, revision);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+
+  function toggle(name: string) {
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
+  if (error) return <p role="alert">{error}</p>;
+  if (!data) return <p role="status">Carregando…</p>;
+  if (!data.entries.length) return <p>Sem arquivos visíveis.</p>;
+  return (
+    <ul>
+      {data.entries.map(({ name, directory }) => {
+        const child = path ? path + "/" + name : name;
+        const expanded = directory && open.has(name);
+        return (
+          <li key={name}>
+            <button
+              title={child}
+              aria-expanded={directory ? expanded : undefined}
+              aria-current={child === selected ? "true" : undefined}
+              onClick={() => directory ? toggle(name) : select(child)}
+            >
+              {directory ? (
+                expanded ? <><ChevronDown /><FolderOpen /></> : <><ChevronRight /><Folder /></>
+              ) : <FileCode2 />}
+              <span className="truncate">{name}</span>
+            </button>
+            {expanded && (
+              <Directory path={child} selected={selected} select={select} revision={revision} />
+            )}
+          </li>
+        );
+      })}
+      {data.truncated && <li><p>Lista limitada a {data.entries.length} itens.</p></li>}
+    </ul>
+  );
+}
+
+const FileTree = memo(Directory);
+
+interface SourceProps extends Pick<Props, "revision" | "busy" | "onAsk"> {
+  path: string;
+  toggleFiles: () => void;
+  showFiles: boolean;
+}
+
+function Source({ path, revision, busy, onAsk, showFiles, toggleFiles }: SourceProps) {
+  const { data: text, error } = useEntry(api.readRepositoryFile, path, revision);
+  const [copy, setCopy] = useState("");
+  const numbers = useMemo(
+    () => text?.split(/\r\n?|\n/).map((_, i) => i + 1).join("\n"),
+    [text],
+  );
+  useEffect(() => {
+    if (!copy) return;
+    const timeout = setTimeout(() => setCopy(""), 2500);
+    return () => clearTimeout(timeout);
+  }, [copy]);
+
+  const label = showFiles ? "Ocultar arquivos" : "Exibir arquivos";
+  return (
+    <section className="repo-source" aria-label={path}>
+      <div className="repo-bar">
+        <button onClick={toggleFiles} title={label} aria-label={label} aria-expanded={showFiles}>
+          {showFiles ? <PanelLeftClose /> : <PanelLeftOpen />}
+        </button>
+        <span className="min-w-0 flex-1 truncate" title={path}>{path}</span>
+        {text !== undefined && (
+          <>
+            <button
+              title="Copiar conteúdo"
+              aria-label="Copiar conteúdo"
+              disabled={!text}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(text);
+                  setCopy("Copiado");
+                } catch {
+                  setCopy("Não foi possível copiar o arquivo.");
+                }
+              }}
+            >
+              {copy === "Copiado" ? <Check /> : <Copy />}
+            </button>
+            <button
+              disabled={busy}
+              onClick={() => onAsk(path)}
+              title="Preparar um pedido no chat com o caminho deste arquivo"
+            >
+              <MessageSquarePlus />
+              Pedir ao agente
+            </button>
+          </>
+        )}
+      </div>
+      {copy && <div className="repo-copy" role="status">{copy}</div>}
+      {error ? (
+        <p className="repo-message" role="alert">
+          {error}
+          {path.toLowerCase().endsWith(".fig") && " Abra o arquivo .fig em Canvas & IR para ver o design."}
+        </p>
+      ) : !text ? (
+        <p className="repo-message" role="status">
+          {text === "" ? "Arquivo vazio." : "Carregando arquivo…"}
+        </p>
+      ) : (
+        <div className="repo-code ff-scroll" role="region" tabIndex={0} aria-label="Conteúdo do arquivo">
+          <pre aria-hidden="true">{numbers}</pre>
+          <pre><code>{text}</code></pre>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Explorer({ repoPath, busy, onAsk, revision }: Omit<Props, "onSelectRepo">) {
+  const [selected, setSelected] = useState("");
+  const [showFiles, setShowFiles] = useState(true);
+  const [refresh, setRefresh] = useState(0);
+  const version = revision + "/" + refresh;
+  return (
+    <section className="repo-files" aria-label="Arquivos do repositório">
+      <aside hidden={!showFiles}>
+        <div className="repo-bar">
+          <FolderGit2 size={15} aria-hidden="true" />
+          <strong className="min-w-0 flex-1 truncate" title={repoPath ?? undefined}>
+            {repoPath?.split(/[\\/]/).filter(Boolean).at(-1)}
+          </strong>
+          <button
+            title="Atualizar arquivos"
+            aria-label="Atualizar arquivos"
+            onClick={() => setRefresh((n) => n + 1)}
+          >
+            <RefreshCw />
+          </button>
+        </div>
+        <nav className="repo-tree ff-scroll" aria-label="Pastas e arquivos">
+          <FileTree path="" selected={selected} select={setSelected} revision={version} />
+        </nav>
+      </aside>
+      {selected ? (
+        <Source
+          key={selected}
+          path={selected}
+          revision={version}
+          busy={busy}
+          onAsk={onAsk}
+          showFiles={showFiles}
+          toggleFiles={() => setShowFiles(!showFiles)}
+        />
+      ) : (
+        <div className="repo-message">
+          <FileCode2 size={32} strokeWidth={1.5} aria-hidden="true" />
+          <strong>Selecione um arquivo</strong>
+          Consulte o código e peça ajustes no chat.
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function RepositoryFiles({ repoPath, onSelectRepo, busy, revision, onAsk }: Props) {
+  if (!repoPath) {
+    return (
+      <div className="repo-message">
+        <FolderGit2 size={32} strokeWidth={1.5} aria-hidden="true" />
+        <strong>Abra a pasta do projeto</strong>
+        <button className="primary" onClick={onSelectRepo} disabled={busy}>
+          Selecionar repositório
+        </button>
+      </div>
+    );
+  }
+  return <Explorer key={repoPath} repoPath={repoPath} busy={busy} onAsk={onAsk} revision={revision} />;
+}

@@ -3,11 +3,12 @@ import { api, isTauriRuntime } from "../lib/tauri";
 import type { AcpUiEvent, AgentMode } from "../types";
 import { applyUpdate, type Target, type Turn } from "./turn";
 import { offline, sessionEvent } from "./session";
+import type { VisualReference } from "./visualReview";
 
 type Permission = Extract<AcpUiEvent, { eventType: "permission_request" }>;
 type Wire = Extract<AcpUiEvent, { eventType: "raw_wire_log" }>;
 
-export function useAgent(scope: string, notify: (message: string) => void) {
+export function useAgent(mode: AgentMode, scope: string, notify: (message: string) => void) {
   const [session, setSession] = useState(offline);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [permissions, setPermissions] = useState<Permission[]>([]);
@@ -26,7 +27,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let disposed = false;
-    const subscription = api.listenAcpEvents((evt) => {
+    const subscription = api.listenAcpEvents(mode, (evt) => {
       if (disposed) return;
       switch (evt.eventType) {
         case "connected":
@@ -56,7 +57,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
     void subscription
       .then(async () => {
         const revision = sessionRevision.current;
-        const info = await api.acpStatus();
+        const info = await api.acpStatus(mode);
         if (!disposed && revision === sessionRevision.current) setSession(info);
       })
       .catch((e) => notify(String(e)));
@@ -64,11 +65,11 @@ export function useAgent(scope: string, notify: (message: string) => void) {
       disposed = true;
       void subscription.then((unlisten) => unlisten());
     };
-  }, [notify]);
+  }, [mode, notify]);
 
   async function respond(requestId: string, optionId: string | null) {
     try {
-      await api.acpRespondPermission(requestId, optionId);
+      await api.acpRespondPermission(mode, requestId, optionId);
       setPermissions((p) => p.filter((v) => v.request_id !== requestId));
     } catch (err) {
       notify(String(err));
@@ -78,7 +79,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
   async function connect() {
     // The event channel can deliver newer session updates before invoke resolves.
     const revision = sessionRevision.current;
-    const info = await api.acpConnect();
+    const info = await api.acpConnect(mode);
     if (revision === sessionRevision.current) setSession(info);
   }
 
@@ -87,7 +88,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
     setPhase("connecting");
     try {
       if (session.connected) {
-        await api.acpDisconnect();
+        await api.acpDisconnect(mode);
         setSession(offline);
       } else await connect();
     } catch (err) {
@@ -97,7 +98,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
     }
   }
 
-  async function send(mode: AgentMode, request: string, target: Target | null, mock: boolean) {
+  async function send(request: string, target: Target | null, mock: boolean, reference?: VisualReference) {
     if (!request.trim() || active.current || busy) return;
     const id = crypto.randomUUID?.() ?? String(Date.now());
     active.current = id;
@@ -111,7 +112,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
         await connect();
       }
       setPhase("working");
-      const result = await api.acpSendPrompt(mode, request, target?.docId, target?.nodeId);
+      const result = await api.acpSendPrompt(mode, request, target?.docId, target?.nodeId, reference);
       setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, result } : turn)));
     } catch (err) {
       setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, error: String(err) } : turn)));
@@ -125,7 +126,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
   async function cancel() {
     setPhase("cancelling");
     try {
-      await api.acpCancelTurn();
+      await api.acpCancelTurn(mode);
       setPermissions([]);
     } catch (err) {
       notify(String(err));
@@ -133,7 +134,7 @@ export function useAgent(scope: string, notify: (message: string) => void) {
     }
   }
 
-  return { session, turns, permissions, logs, busy, phase, respond, toggleConnection, send, cancel };
+  return { mode, session, turns, permissions, logs, busy, phase, respond, toggleConnection, send, cancel };
 }
 
 export type AgentController = ReturnType<typeof useAgent>;

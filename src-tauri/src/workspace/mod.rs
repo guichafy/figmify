@@ -1,6 +1,6 @@
 //! Workspace state managing loaded `.fig` documents (DS + Screens + Clipboard),
-//! target React/TypeScript repository path, Multi-Design-System profiles (`shadcn/ui`,
-//! `Banco Laranja DS`, custom DSs), Hybrid Storybook catalog, and ACP harness config.
+//! target React/TypeScript repository path, Design System profiles, Storybook
+//! catalog, and ACP harness config.
 
 pub(crate) mod library;
 pub(crate) mod project;
@@ -18,7 +18,6 @@ use crate::figma::parser::{
     RawFigArchive, VariableMode,
 };
 use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
-use crate::figma::showcase::{generate_showcase_app_fig, generate_showcase_ds_fig};
 use crate::mcp_server::persist_read_only_snapshot;
 use crate::storybook::{
     match_story, scan_repository_components, ScannedComponent, StorybookCatalog,
@@ -77,17 +76,35 @@ pub(crate) struct Repository {
 
 impl Repository {
     pub fn load(path: PathBuf) -> AppResult<Self> {
+        let profiles = DesignSystemStore::load_from_path(&path)?;
+        // The legacy export has no profile ID. Even a stale or invalid export
+        // must not override or prevent opening a project's scoped mappings.
+        let mappings = if profiles.is_none() {
+            CodeConnectRegistry::load_from_repo(&path)?.and_then(|mut registry| {
+                let before = registry.entries.len();
+                registry.entries.retain(|e| {
+                    e.import_path != "@banco-laranja/ui"
+                        && !e.import_path.starts_with("@banco-laranja/ui/")
+                });
+                (before == 0 || !registry.entries.is_empty()).then_some(registry)
+            })
+        } else {
+            None
+        };
         Ok(Self {
             components: scan_repository_components(&path)?,
             shadcn: detect_shadcn_components_json(&path),
-            profiles: DesignSystemStore::load_from_path(&path)?,
-            mappings: CodeConnectRegistry::load_from_repo(&path)?,
+            profiles,
+            mappings,
             path,
         })
     }
 
     pub fn apply(self, ws: &mut WorkspaceState) {
         if ws.target_repo_path.as_ref() != Some(&self.path) {
+            if ws.target_repo_path.is_some() {
+                ws.acp_config.reset_bypass();
+            }
             let mut fresh = DesignSystemStore::with_builtin_presets();
             // Preserve the chosen built-in preset, never its project-specific contents.
             let _ = fresh.set_active(&ws.active_ds().id);
@@ -99,86 +116,50 @@ impl Repository {
         ws.repo_scanned_components = self.components;
         if let Some(store) = self.profiles {
             ws.design_systems = store;
-        }
-        if let Some(mappings) = self.mappings {
+        } else if let Some(mappings) = self.mappings {
             ws.active_ds_mut().code_connect = mappings;
         }
     }
 }
 
 impl WorkspaceState {
+    /// Load the Acme example independently of the current repository.
     pub fn initialize_with_sample() -> Self {
-        Self::initialize_with_showcase("laranjapay")
+        Self::sample_documents(
+            ("AcmeDesignSystem.fig", generate_sample_design_system_fig()),
+            ("CheckoutDashboard.fig", generate_sample_screen_fig()),
+        )
     }
 
-    /// Initialize workspace with a built-in `.fig` Showcase preset:
-    /// - `"laranjapay"` (default): Rich multi-page `LaranjaPayDS.fig` + `LaranjaPayApp.fig` (4 screens,
-    ///   Component Sets, 3 native `.fig` Variable Modes, binary vectors, gradients, blend modes, embedded image)
-    ///   paired with `Banco Laranja DS`.
-    /// - `"acme"`: Minimal `AcmeDesignSystem.fig` + `CheckoutDashboard.fig` paired with `Acme Design System`.
-    pub fn initialize_with_showcase(preset: &str) -> Self {
-        let mut docs = Vec::new();
-        let mut raw_archives = HashMap::new();
-        let is_acme = preset.eq_ignore_ascii_case("acme");
+    /// Exercise the original multi-page archive without exposing its former
+    /// profile or template as a product option.
+    #[cfg(test)]
+    pub(crate) fn legacy_fixture() -> Self {
+        use crate::figma::showcase::{generate_showcase_app_fig, generate_showcase_ds_fig};
+        Self::sample_documents(
+            ("Library.ds.fig", generate_showcase_ds_fig()),
+            ("Screens.fig", generate_showcase_app_fig()),
+        )
+    }
 
-        if is_acme {
-            if let Ok(ds_bytes) = generate_sample_design_system_fig() {
-                if let Ok((ds_doc, archive)) = parse_fig_bytes_with_archive(
-                    &ds_bytes,
-                    None,
-                    "AcmeDesignSystem.fig".into(),
-                    DocumentRole::DesignSystem,
-                ) {
-                    raw_archives.insert(ds_doc.id.clone(), archive);
-                    docs.push(ds_doc);
-                }
-            }
-            if let Ok(screen_bytes) = generate_sample_screen_fig() {
-                if let Ok((screen_doc, archive)) = parse_fig_bytes_with_archive(
-                    &screen_bytes,
-                    None,
-                    "CheckoutDashboard.fig".into(),
-                    DocumentRole::Screen,
-                ) {
-                    raw_archives.insert(screen_doc.id.clone(), archive);
-                    docs.push(screen_doc);
-                }
-            }
-        } else {
-            if let Ok(ds_bytes) = generate_showcase_ds_fig() {
-                if let Ok((ds_doc, archive)) = parse_fig_bytes_with_archive(
-                    &ds_bytes,
-                    None,
-                    "LaranjaPayDS.fig".into(),
-                    DocumentRole::DesignSystem,
-                ) {
-                    raw_archives.insert(ds_doc.id.clone(), archive);
-                    docs.push(ds_doc);
-                }
-            }
-            if let Ok(app_bytes) = generate_showcase_app_fig() {
-                if let Ok((app_doc, archive)) = parse_fig_bytes_with_archive(
-                    &app_bytes,
-                    None,
-                    "LaranjaPayApp.fig".into(),
-                    DocumentRole::Screen,
-                ) {
-                    raw_archives.insert(app_doc.id.clone(), archive);
-                    docs.push(app_doc);
-                }
+    fn sample_documents(
+        library: (&str, AppResult<Vec<u8>>),
+        screen: (&str, AppResult<Vec<u8>>),
+    ) -> Self {
+        let mut ws = Self::empty();
+        for ((name, bytes), role) in [
+            (library, DocumentRole::DesignSystem),
+            (screen, DocumentRole::Screen),
+        ] {
+            if let Ok((doc, archive)) =
+                bytes.and_then(|data| parse_fig_bytes_with_archive(&data, None, name.into(), role))
+            {
+                ws.raw_archives.insert(doc.id.clone(), archive);
+                ws.documents.push(doc);
             }
         }
-        resolve_cross_file_references(&mut docs);
-
-        // Examples always use their own mappings, independent of the launch directory.
-        let mut design_systems = DesignSystemStore::with_builtin_presets();
-        let _ = design_systems.set_active(if is_acme { "acme-ds" } else { "banco-laranja" });
-        Self {
-            documents: docs,
-            raw_archives,
-            design_systems,
-            ..Self::empty()
-        }
+        resolve_cross_file_references(&mut ws.documents);
+        ws
     }
 
     /// Desktop startup has no implicit repository or example documents.
@@ -223,15 +204,15 @@ impl WorkspaceState {
         self.design_systems.active_mut()
     }
 
-    /// Merge the active Design System profile's component catalog with any components scanned
-    /// from the user's local repository (preferring repo-scanned definitions on name collision).
+    /// Prefer a scanned definition only when it is the same export of the same module.
     pub fn merged_storybook_catalog(&self) -> StorybookCatalog {
         let mut merged: Vec<ScannedComponent> = self.repo_scanned_components.clone();
         for profile_comp in &self.active_ds().catalog_components {
-            if !merged
-                .iter()
-                .any(|c| c.name.eq_ignore_ascii_case(&profile_comp.name))
-            {
+            if !merged.iter().any(|c| {
+                c.name == profile_comp.name
+                    && c.import_path == profile_comp.import_path
+                    && c.export_type == profile_comp.export_type
+            }) {
                 merged.push(profile_comp.clone());
             }
         }
@@ -333,6 +314,76 @@ fn detect_devin_binary() -> (bool, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_registry_takes_precedence_over_stale_or_invalid_legacy_exports() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut ws = WorkspaceState::empty();
+        let mut profiles = DesignSystemStore::default();
+        profiles.active_mut().code_connect.entries.clear();
+        profiles.save_to_path(repo.path()).unwrap();
+        let path = CodeConnectRegistry::sample_acme_registry()
+            .save_to_repo(repo.path())
+            .unwrap();
+        Repository::load(repo.path().into()).unwrap().apply(&mut ws);
+        assert!(ws.active_ds().code_connect.entries.is_empty());
+        std::fs::write(&path, "not json").unwrap();
+        Repository::load(repo.path().into()).unwrap().apply(&mut ws);
+        assert!(ws.active_ds().code_connect.entries.is_empty());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "not json");
+    }
+
+    #[test]
+    fn standalone_exports_still_load_without_reintroducing_the_retired_catalog() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut ws = WorkspaceState::empty();
+        let original = ws.active_ds().code_connect.entries.len();
+        let mut exported = CodeConnectRegistry::sample_acme_registry();
+        exported.entries.truncate(1);
+        exported.entries[0].import_path = "@banco-laranja/ui/Button".into();
+        exported.save_to_repo(repo.path()).unwrap();
+        Repository::load(repo.path().into()).unwrap().apply(&mut ws);
+        assert_eq!(ws.active_ds().code_connect.entries.len(), original);
+        let mut local = exported.entries[0].clone();
+        local.id = "project-button".into();
+        local.import_path = "@project/ui/Button".into();
+        exported.entries.push(local);
+        exported.save_to_repo(repo.path()).unwrap();
+        Repository::load(repo.path().into()).unwrap().apply(&mut ws);
+        let entries = &ws.active_ds().code_connect.entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "project-button");
+        assert_eq!(
+            CodeConnectRegistry::load_from_repo(repo.path())
+                .unwrap()
+                .unwrap()
+                .entries
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn merged_catalog_prefers_the_repository_only_for_the_same_export() {
+        let mut ws = WorkspaceState::empty();
+        let mut button = ws.active_ds().catalog_components[0].clone();
+        let mut package = button.clone();
+        package.id = "package".into();
+        package.import_path = "@project/ui/Button".into();
+        let mut default = button.clone();
+        default.id = "default".into();
+        default.export_type = "default".into();
+        ws.active_ds_mut().catalog_components = vec![button.clone(), package, default];
+        button.id = "local".into();
+        ws.repo_scanned_components.push(button);
+        let catalog = ws.merged_storybook_catalog();
+        let ids: Vec<_> = catalog
+            .local_components
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(ids, ["local", "package", "default"]);
+    }
 
     #[test]
     fn switching_repositories_isolates_profiles_mappings_and_storybook() {

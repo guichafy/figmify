@@ -183,7 +183,10 @@ export function TemplateBuilder({ workspace, profiles, initialProfileId, busy, r
                   <p className="mb-3 flex items-center gap-2 font-medium text-ink"><ShieldAlert size={16} />O agente pede permissão</p>
                   <p className="break-words">{p.title}</p>
                   {p.description && <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs text-muted">{p.description}</p>}
-                  <PermissionActions options={p.options} respond={option => respond(p.request_id, option)} />
+                  <PermissionActions
+                    permission={p}
+                    respond={option => respond(p.request_id, option)}
+                  />
                 </div>
               )) : (
                 <p role="status" className="flex flex-col items-center gap-3 break-words">

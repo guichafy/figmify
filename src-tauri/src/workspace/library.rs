@@ -137,9 +137,15 @@ impl Library {
         {
             return Err(invalid("Template indisponível."));
         }
-        Ok(serde_json::from_slice(&fs::read(
-            dir.join("template.json"),
-        )?)?)
+        let mut record: Record = serde_json::from_slice(&fs::read(dir.join("template.json"))?)?;
+        // Template summaries can add profiles to the project picker. Retain
+        // the user's screen without reintroducing a retired built-in profile.
+        if record.profile.is_retired_preset() {
+            record.profile = crate::design_systems::DesignSystemStore::default()
+                .active()
+                .clone();
+        }
+        Ok(record)
     }
 
     pub fn list(&self) -> AppResult<Vec<Summary>> {
@@ -276,6 +282,30 @@ mod tests {
             draft.bytes
         );
         assert_eq!(lib.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn legacy_template_stays_available_without_restoring_the_retired_preset() {
+        let root = tempfile::tempdir().unwrap();
+        let lib = Library(root.path().into());
+        let store = DesignSystemStore::default();
+        let mut profile = store.active().clone();
+        profile.id = "banco-laranja".into();
+        let draft = Draft {
+            id: "preview".into(),
+            profile,
+            origin: Origin::Figma,
+            bytes: generate_sample_screen_fig().unwrap(),
+        };
+        let item = lib.save(&draft, "Tela antiga").unwrap();
+        let metadata = root.path().join(&item.id).join("template.json");
+        let original = fs::read(&metadata).unwrap();
+        let summary = lib.list().unwrap().pop().unwrap();
+        assert_eq!(summary.profile_id, store.active_id);
+        let (profile, bytes) = lib.load(&item.id, &summary.profile_id).unwrap();
+        assert_eq!(profile.id, store.active_id);
+        assert_eq!(draft.bytes, bytes);
+        assert_eq!(fs::read(metadata).unwrap(), original);
     }
 
     #[test]

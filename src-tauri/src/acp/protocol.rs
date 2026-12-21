@@ -4,13 +4,37 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    #[default]
+    Manual,
+    Edit,
+    Smart,
+    Bypass,
+}
+
+impl PermissionMode {
+    pub(crate) fn acp_id(self) -> &'static str {
+        match self {
+            // Devin ACP's "ask" is read-only. Manual needs Code capabilities,
+            // with explicit write approval enforced on the client side.
+            Self::Manual | Self::Edit => "accept-edits",
+            Self::Smart => "smart",
+            Self::Bypass => "bypass",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpHarnessConfig {
     /// Executable name or absolute path (default: "devin")
     pub binary: String,
     /// Subcommand & flags passed before session args (default: ["acp"])
     pub args: Vec<String>,
+    #[serde(default)]
+    pub permission_mode: Option<PermissionMode>,
     /// Optional model override (passed as `--model <model>` for `devin acp`)
     pub model: Option<String>,
     /// Optional agent type override (passed as `--agent-type <type>` for `devin acp`)
@@ -23,11 +47,20 @@ pub struct AcpHarnessConfig {
     pub env: HashMap<String, String>,
 }
 
+impl AcpHarnessConfig {
+    pub(crate) fn reset_bypass(&mut self) {
+        if self.permission_mode == Some(PermissionMode::Bypass) {
+            self.permission_mode = Some(PermissionMode::Manual);
+        }
+    }
+}
+
 impl Default for AcpHarnessConfig {
     fn default() -> Self {
         Self {
             binary: "devin".into(),
             args: vec!["acp".into()],
+            permission_mode: Some(PermissionMode::Manual),
             model: None,
             agent_type: None,
             use_mock_agent: false,
@@ -50,6 +83,8 @@ pub struct AcpSessionInfo {
     pub mcp_attached: bool,
     #[serde(default)]
     pub mcp_live: bool,
+    #[serde(default)]
+    pub devtools_attached: bool,
     #[serde(default)]
     pub details: Box<super::details::SessionDetails>,
 }
@@ -87,6 +122,10 @@ pub enum AcpUiEvent {
         tool_call_id: Option<String>,
         title: String,
         description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        full_command: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        full_function: Option<String>,
         options: Vec<PermissionOption>,
     },
     FileWritten {

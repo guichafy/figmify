@@ -13,7 +13,7 @@ O aplicativo desktop começa em **Projetos**. Use **Abrir projeto** e escolha um
 Para **Criar projeto**, escolha uma das três opções, dê um nome ao projeto e indique onde criar a nova pasta.
 
 - **Em branco** cria uma tela vazia para desktop, tablet ou celular.
-- **Usar template** permite selecionar um Design System e conferir a prévia de Login, Painel ou Checkout. Os templates usam a cor da marca e os componentes disponíveis no perfil. Banco Laranja DS também oferece LaranjaPay e Acme Design System oferece Acme Checkout. Use **Gerenciar** para configurar um perfil. Para criar um template com um perfil específico de outro projeto, abra esse projeto antes de voltar a **Projetos**.
+- **Usar template** permite selecionar um Design System e conferir a prévia de Login, Painel ou Checkout. Os templates usam a cor da marca e os componentes disponíveis no perfil. O perfil Acme Design System também oferece Acme Checkout. Use **Gerenciar** para configurar um perfil. Para criar um template com um perfil específico de outro projeto, abra esse projeto antes de voltar a **Projetos**.
 - **Importar do Figma** usa uma cópia local `.fig`. O arquivo original permanece intacto.
 
 Clique em **Criar projeto** para abrir o Canvas. A nova pasta contém `Telas.fig`, o perfil escolhido em `.figforge/design-systems.json` e, nos exemplos com biblioteca, `Biblioteca.ds.fig`. Use **Salvar .fig** para gravar as alterações do documento. A lista de recentes guarda somente os caminhos neste computador. Remover um item da lista mantém a pasta no disco.
@@ -37,14 +37,72 @@ O Vibe Web abre em modo claro no primeiro uso. Use o sol ou a lua na barra super
 
 ## Do pedido à tela
 
-Com o projeto aberto, selecione uma tela no Canvas e vá para **Agent**. Para experimentar sem credenciais, ative **Usar simulador local** nas configurações e crie um projeto com **Usar template → Banco Laranja DS → LaranjaPay**.
+O projeto abre em **Canvas & IR**. O painel da direita reúne **Chat**, **Design**, **Inspect** e **IR & Audit**. Para experimentar sem credenciais, ative **Usar simulador local** nas configurações e crie um projeto com **Usar template → Acme Design System → Acme Checkout**.
 
-1. Em **Criar no Figma**, peça “Crie uma tela de login”. O agente usa a ponte MCP para editar o Canvas do Vibe Web. A criação com `compose_frame` insere até 128 camadas em uma transação. Confira o resultado, desfaça ou refaça a operação e ajuste no Canvas. **Copiar para Figma** copia a seleção. **Salvar .fig** exporta o documento local. A integração não publica no Figma online.
-2. Clique em **Implementar** para preparar um pedido em **Design para código** com a seleção atual. Revise o pedido antes de enviar. Também é possível iniciar pelo Inspector, Code Connect, Storybook ou Tokens. O agente recebe o perfil ativo, a IR da seleção anexada e as skills relevantes. Clique na linha de camadas e tokens para inspecionar o contexto. Desmarcar **Anexar** omite a seleção do prompt. O servidor MCP continua disponível se estiver habilitado.
-3. Acompanhe as ferramentas, o plano, as solicitações de permissão e a resposta. Para autorizar só a ação exibida, escolha **Permitir uma vez**. Use **Enter** para enviar e **Shift+Enter** para uma nova linha. A aba **Código** apresenta os blocos retornados pelo agente. O agente pode editar o projeto sem incluir blocos na resposta.
-4. Em **Preview**, confira a origem do resultado. O agente recebe um caminho exclusivo em `.figforge/preview-<id>.png` para uma captura a 1x da interface renderizada (até 8 MiB e 32 megapixels). Se não puder capturar, pode retornar uma aproximação HTML isolada e sem scripts. A lista de versões é temporária e separada por seleção. As capturas no repositório permanecem no disco. Ignore `.figforge/` no Git se não quiser versioná-las.
-5. Para ver a aplicação real, inicie seu servidor e use **Local** com uma URL de loopback com porta, por exemplo `http://localhost:5173/checkout`. Use apenas servidores de confiança. O iframe roda scripts do projeto e pode ser bloqueado pelas políticas do servidor. Também é possível importar um PNG ou JPEG.
-6. Em **Comparar**, alterne a opacidade ou use **Diferença**. Preto representa pixels iguais no tamanho exibido. Confira em 100% e observe avisos de redimensionamento. A referência é a renderização local do arquivo, sujeita à disponibilidade de fontes e assets. Compare também o comportamento responsivo e os estados do componente no projeto.
+1. Em **Chat**, peça “Crie uma tela de login” ou selecione uma camada e descreva o ajuste. O agente edita o Canvas local pela ponte MCP. A criação com `compose_frame` insere até 128 camadas em uma transação. Confira o resultado e use desfazer ou refazer no Canvas. **Copiar p/ Figma** copia a seleção e **Salvar .fig** grava o documento local. A integração não publica no Figma online.
+2. Clique em **Implementar** para preparar um pedido em **Code** com a seleção atual. Revise antes de enviar. Também é possível iniciar pelo inspetor, Code Connect, Storybook ou Tokens. Clique na linha de camadas e tokens para inspecionar o contexto. Desmarcar **Anexar** omite a seleção do pedido. O MCP do Vibe Web continua disponível se habilitado.
+3. Cada área tem rascunho, histórico, permissões e sessão ACP próprios. A seleção e o Design System são comuns às duas áreas. Um pedido pode ser executado por vez. Quando houver uma permissão pendente, clique na área sinalizada no menu. **Enter** envia o pedido e **Shift+Enter** quebra a linha.
+
+### Conectar uma biblioteca React ao projeto
+
+1. Abra o repositório da aplicação. Em **Design Systems → Gerenciar → Novo Design System**, escolha **Começar do zero**. Use **Pacote npm** para uma dependência instalada ou **Biblioteca local** para componentes do próprio projeto. Informe o prefixo usado nos imports, a estilização e os primitivos reais. Clique em **Criar e ativar**.
+2. O perfil começa sem componentes e sem vínculos. Para uma biblioteca instalada, cadastre o nome do componente, o caminho de importação exato e o tipo de exportação. Para `import { Button } from "@mui/material"`, use `Button`, `@mui/material` e **Exportação nomeada**. Para `import Button from "@mui/material/Button"`, use o subcaminho e **Exportação padrão**. As variantes são opcionais. Cadastrar o componente não instala nem executa a biblioteca.
+3. Em **Code → Code Connect**, escolha a instância do Figma e o export correspondente. Os componentes TSX detectados no repositório ficam disponíveis diretamente. O scanner reconhece entradas públicas de `package.json` que apontam diretamente ao arquivo TSX. Para reexportações ou caminhos definidos no build, confira o módulo manualmente. Configure propriedades, slots e instruções de uso e salve o vínculo.
+4. Em **Canvas & IR**, selecione o frame e confira a cobertura. A contagem indica quais instâncias têm vínculo. Valide o uso do pacote com o build TypeScript, os componentes renderizados e a inspeção da página no Chrome.
+
+Os perfis ficam em `.figforge/design-systems.json`. Esse arquivo tem prioridade sobre a exportação legada `figforge.connect.json`, que não identifica o perfil. Se um projeto usava o perfil de demonstração Banco Laranja, ele abre com Acme até você escolher outro perfil. Os perfis personalizados e arquivos `.fig` são preservados. No primeiro salvamento da configuração migrada, o app guarda o JSON anterior em `.figforge/design-systems-backup-<id>.json`.
+
+### Implementar e conferir em Code
+
+- **Arquivos** abre a árvore do repositório selecionado em modo de leitura. Escolha um arquivo e use **Pedir ao agente** para preparar uma mensagem com o caminho relativo. Atualize a árvore após alterações externas. O leitor aceita texto UTF-8 até 1 MiB e 20 mil linhas. Exibe até mil entradas por pasta e omite caminhos ocultos, links simbólicos e pastas de dependências e build.
+- **Code Connect** vincula componentes, imports, variantes, props e slots do Design System. As notas de uso ficam disponíveis ao agente. A IR e o MCP resolvem a mesma instância, priorizando valor fixo, override, variante e valor padrão, nessa ordem. O agente recebe os vínculos da seleção e instruções para verificar os imports e as APIs no repositório. Salvar e remover vínculos atualiza o perfil do projeto. **Exportar JSON** também grava uma cópia do perfil ativo em `figforge.connect.json`.
+- **Figma e prévias** reúne a referência, as versões do agente, a comparação e os blocos de código. O agente pode editar o repositório sem incluir blocos na resposta. Sem uma aba compartilhada, para implementações com seleção o agente recebe um caminho exclusivo em `.figforge/preview-<id>.png` para uma captura a 1x (até 8 MiB e 32 megapixels). Se não puder capturar, pode retornar uma aproximação HTML estática e isolada. A lista de versões é temporária e separada por seleção. As capturas gravadas no repositório permanecem no disco.
+- **Navegador** mostra o site em execução. Inicie o servidor do projeto e abra uma URL local com porta, como `http://localhost:5173/checkout`. São aceitos `localhost`, `127.0.0.1` e `[::1]`. As portas do app (1420) e de depuração são reservadas. O limite de 8.192 bytes vale para a URL completa, incluindo os parâmetros e o fragmento após `#`, tanto ao abrir o site quanto ao capturar a imagem. A página pode carregar scripts e outros recursos externos. Use um projeto de confiança.
+
+O navegador controla uma aba do Chrome com perfil temporário. Clique na página para interagir, use **Esc** para voltar ao endereço e escolha o tamanho da janela no seletor. A opção **Seleção** usa as medidas do Figma quando cabem em 3840 × 2160 px. **Comparar com Figma** obtém um PNG da aba. Também é possível importar PNG ou JPEG em **Figma e prévias**. Use **Diferença** em 100% para verificar a sobreposição. Áreas pretas representam pixels iguais no tamanho exibido. Confira avisos de redimensionamento, fontes e imagens.
+
+Ao abrir a prévia, o Vibe Web espera o Chrome ativar a página antes de consultar o histórico. Se houver um redirecionamento local, ele usa o endereço de destino. Essa espera não recarrega a página nem consome as tentativas de recuperação da imagem.
+
+Quando o Chrome confirma uma navegação ou mudança de rota durante uma captura, o Vibe Web descarta a imagem anterior e pede uma nova. O mesmo vale para a comparação com o Figma e para o salvamento da prévia. Essa troca não repete cliques ou recargas e não consome as tentativas de recuperação. O Chrome decide a posição de rolagem após uma recarga. Cada comparação restaura a posição que encontrou na página ao iniciar a medição.
+
+Se o Chrome falhar ao enviar a imagem, o navegador mantém a última prévia visível e tenta atualizá-la mais três vezes, com intervalos de 0,5 s, 1 s e 2 s. Quando a janela ou a aba do navegador está oculta, as tentativas ficam em pausa. Se a falha persistir, cada clique em **Tentar novamente** solicita uma imagem. Assim que uma nova imagem chega, a atualização contínua é retomada. A recuperação preserva a página aberta, a rolagem e a sessão do agente.
+
+**Compartilhar com o agente de Code** vem marcado para agentes locais. Desmarque antes de abrir se quiser manter o site fora da sessão. O [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) pode ler e controlar a página, inclusive console e rede. Evite credenciais e outros dados sensíveis. O simulador e o modo `--cloud` não recebem esse servidor.
+
+Com o Chrome compartilhado, o Vibe Web verifica localmente os arquivos da implementação no início e no fim de cada pedido em **Code**. Rolagem, animações, redimensionamento e mudanças de conteúdo na aba, por si só, não criam uma prévia. Se os arquivos voltarem ao estado inicial, o app também descarta a captura, mesmo que o ACP tenha registrado uma edição.
+
+Quando há uma mudança nos arquivos, o app salva a captura final em `.figforge/preview-<id>.png` e mostra o caminho no chat se o ACP registrou uma edição ou se a imagem mudou. Assim, uma edição pelo terminal pode gerar uma prévia mesmo sem registro no ACP e sem uma seleção no Figma. O PNG salvo preserva a posição e o instante da aba no fim do pedido. A medição com o Figma é independente e pode aparecer no chat mesmo quando nenhuma prévia é salva.
+
+A verificação compara os caminhos e o conteúdo de arquivos de código, estilos, dados e recursos web. Ela ignora links simbólicos, pastas ocultas como `.figforge`, dependências em `node_modules` e saídas como `dist`, `build` e `coverage`. Apenas o resumo local é mantido durante o pedido. Se a leitura falhar ou exceder 50 mil entradas ou 256 MiB de arquivos verificados, o chat avisa e o app pula o salvamento automático. Pedidos cancelados e páginas abertas sem compartilhar também ficam de fora. Se o PNG passar de 8 MiB, a prévia fica apenas no histórico da sessão.
+
+O ACP negocia servidores ao iniciar a sessão. Abrir ou fechar uma página compartilhada encerra a sessão de Code. O chat permanece visível, mas o agente se reconecta no próximo pedido sem o histórico anterior. A sessão do Canvas continua aberta. **Inspecionar e corrigir** prepara um pedido para conferir a página atual, ajustar os arquivos e validar o resultado na mesma aba. Revise e envie. A indicação de MCP enviado à sessão confirma a configuração enviada ao agente. Confira na conversa quais ferramentas ele realmente usou.
+
+### React com Vite e Fast Refresh
+
+Ao entrar em **Code** e depois de um pedido, o Vibe Web lê o `package.json` e a configuração do Vite na raiz do repositório. A análise é local e não executa o projeto. Se faltar o plugin, **Arquivos** e **Navegador** oferecem **Configurar Fast Refresh**. Você pode dispensar o aviso até voltar a Code.
+
+1. Abra **Configurar Fast Refresh** e confira a pasta, os arquivos e o comando. Use a instalação em projetos de confiança. **Cancelar** mantém os arquivos intactos.
+2. **Aplicar configuração** reutiliza o plugin React ou SWC declarado. Quando é preciso instalar `@vitejs/plugin-react`, o app identifica npm ou pnpm, usa npm se não houver indicação e desativa os scripts de instalação. O gerenciador pode acessar o registro e atualizar `package.json`, o arquivo de dependências travadas e `node_modules`. Se a instalação falhar, confira as dependências antes de tentar novamente.
+3. O app cria `vite.config.mjs` ou acrescenta o plugin a uma configuração ESM estática existente, preservando os outros plugins e opções. Em configurações dinâmicas, HMR desativado ou gerenciadores conflitantes, siga o aviso para revisar o projeto. Se a configuração mudar após a análise, verifique novamente antes de aplicar.
+
+Se o servidor já estiver aberto, o Vite pode recarregar uma vez ou exigir um reinício para reconhecer o plugin. Em edições compatíveis de componentes React, o Fast Refresh ajuda a manter a rolagem, as animações e o estado. Alterações que remontam componentes ou exigem uma recarga ainda podem reiniciar esse estado.
+
+### Comparação automática em Code
+
+1. Selecione uma tela no **Canvas & IR**, clique em **Implementar** e abra **Code → Navegador**. Com uma seleção visível de até 3840 × 2160 px, a página abre por padrão no tamanho da seleção. Para recuperar esse tamanho, use o botão **Usar** com as dimensões do frame.
+2. Abra o servidor local com o compartilhamento marcado, mantenha a seleção anexada e ative o MCP do Vibe Web. Confira se a página corresponde à seleção. A medição volta ao início da página automaticamente. Em **Inspecionar e corrigir**, revise e envie o pedido. As permissões do agente continuam valendo. Em **Manual**, confirme cada operação que o agente solicitar.
+3. O Vibe Web mede a página antes de enviar o pedido. O Devin recebe as áreas divergentes, a geometria, os estilos renderizados pelo Canvas e amostras de cor. Após editar o projeto, ele é orientado a esperar a atualização e conferir a mudança na mesma aba com o Chrome DevTools MCP antes de chamar `compare_preview_to_figma` com `{}`. Se não conseguir confirmar a atualização, deve suspender os ajustes e pedir autorização no chat antes de recarregar. A orientação é tentar até três rodadas, parar sem progresso ou ao atingir até 0,2% sem problemas relevantes. A ferramenta aceita até seis consultas por pedido.
+4. Ao final, o Vibe Web repete a medição. Confira a variação no chat. Para ver as camadas de uma versão salva, abra **Figma e prévias → Comparar** e expanda **Diferença visual**. O contador de consultas MCP distingue as chamadas ao comparador feitas pelo agente das duas medições automáticas. Sem o MCP ao vivo do Vibe Web, o agente não consegue pedir medidas intermediárias.
+
+**Comparar com Figma** também mede manualmente, inclusive sem compartilhar com o agente. A referência é o Canvas DOM/SVG da seleção local na hora do pedido. O app renderiza essa referência em um Chrome temporário separado, sem scripts do documento nem acesso à rede. A página de implementação não recebe o desenho. O relatório compara PNGs na escala 1×, compondo transparência sobre branco. Cada pixel com diferença maior que 16 em algum canal RGB entra uma vez no total. As regiões podem se sobrepor e a lista é limitada às 12 mais divergentes entre as camadas analisadas. A sobreposição usa a mesma imagem de referência do relatório.
+
+**Comparar com Figma** e o chat de Code reutilizam a última imagem de referência do Canvas em memória. Comparar outro documento, outra camada, novas dimensões ou conteúdo visual diferente, inclusive uma imagem substituída, gera uma nova referência. Trocar de projeto ou repositório e fechar o documento de referência também libera essa imagem. Cada comparação captura o site novamente. As medições e o limite de consultas MCP são independentes por pedido.
+
+Todas as medições 1×, inclusive as de `compare_preview_to_figma`, usam a origem da página e dos painéis roláveis. O Vibe Web oculta as barras de rolagem durante a leitura e estabiliza os efeitos CSS e Web Animations. Para ciclos contínuos, usa o estilo base. Para animações finitas que mantêm o último quadro, usa o estado final. Depois, restaura a rolagem e os efeitos da aba. Em **Comparar**, a sobreposição usa os pixels medidos. Em **Preview**, você vê a captura original da versão.
+
+Se duas capturas com intervalo de pelo menos 100 ms ainda diferirem, o Vibe Web suspende aquela medição. O Devin recebe um aviso para evitar ajustes baseados no movimento. A prévia continua disponível. Tente medir novamente quando a página se estabilizar. Mudanças lentas ou intermitentes, como um relógio que atualiza a cada segundo, podem escapar desse intervalo. Fontes ausentes e dados diferentes ainda podem influenciar o resultado.
+
+Tamanhos diferentes permitem uma sobreposição manual sem pontuação. Verifique separadamente acessibilidade, comportamento e responsividade.
 
 ### Copiar e colar entre o Figma e o Vibe Web no macOS
 
@@ -92,19 +150,34 @@ Em **Comparar**, registrar **Layout**, **Tipografia** ou **Cor** salva uma prefe
 
 ### Inspecionar a sessão do Devin
 
-Em **Agent**, selecione o repositório e clique na faixa **Sessão ACP** abaixo da barra do agente. Use **Conectar agente** para consultar a sessão sem enviar um pedido. Depois de conectar, a faixa mostra o modelo informado pelo agente e, quando disponível, a porcentagem de contexto ocupada.
+No chat de **Canvas & IR** ou de **Code**, selecione o repositório e clique na faixa **Sessão ACP** abaixo da barra do agente. Use **Conectar agente** para consultar a sessão sem enviar um pedido. Depois de conectar, a faixa mostra o modelo informado pelo agente e, quando disponível, a porcentagem de contexto ocupada.
 
-- **Opções da sessão** mostra a configuração atual e as alternativas que o agente anunciou. Expanda **Modelo** para buscar por nome ou ID. Modo do agente, raciocínio, velocidade e outras opções dependem da versão, da conta e do agente. O modo do agente é independente da escolha entre **Criar no Figma** e **Design para código**.
+- **Opções da sessão** mostra a configuração atual e as alternativas que o agente anunciou. Expanda **Modelo** para buscar por nome ou ID. Modo do agente, raciocínio, velocidade e outras opções dependem da versão, da conta e do agente. O modo do agente é independente da escolha entre **Canvas & IR** e **Code**.
 - **Janela de contexto** mostra uso e capacidade em tokens quando o ACP envia `usage_update`. Se houver apenas uma opção de tamanho, o painel mostra esse valor. Sem esses dados, o tamanho fica indisponível. Os tokens de entrada e saída da resposta aparecem separadamente na conversa, junto do modelo selecionado ao enviar e das skills do Vibe Web que entraram no pedido.
 - **Recursos da sessão** reúne os comandos, skills por comando, plugins ativos e capacidades anunciadas. **Devin CLI local** consulta `devin skills list --json` e `devin mcp list --json` no diretório da sessão. Use **Atualizar** após mudar a configuração local. Uma skill listada pode nunca ter sido invocada. Um MCP habilitado pode estar indisponível. A consulta local fica desativada no Cloud, no simulador e em outros agentes.
 - **Vibe Web** mostra as ferramentas oferecidas pelo MCP integrado e as verificações habilitadas no projeto. Gerencie essas verificações em **Skills**. O painel omite argumentos de servidores, URLs, variáveis de ambiente e credenciais do inventário.
-- **Conexão** distingue o modelo solicitado do modelo confirmado pela sessão. Em **Configurar**, o campo **Modelo solicitado** sugere IDs anunciados pela conexão atual. Salvar desconecta o agente. Reconecte para verificar como o CLI resolveu a solicitação. No Devin Cloud, as opções locais de modelo e tipo de agente são ignoradas.
+- **Conexão** distingue o modelo solicitado do modelo confirmado pela sessão. Em **Configurar**, o campo **Modelo solicitado** sugere IDs anunciados pela conexão atual. Alterar a configuração do agente encerra as duas sessões e fecha o navegador do projeto, com a exceção abaixo. No Devin Cloud, as opções locais de modelo e tipo de agente são ignoradas.
+
+### Permissões do Devin local
+
+Em **Configurar agente → Modo de permissão do Devin**, escolha como o agente pode agir em Canvas e Code. A escolha vale enquanto o Vibe Web estiver aberto. Alterar apenas o modo preserva a página do Chrome e as mensagens visíveis. Os dois agentes recebem sessões novas no próximo pedido, sem o contexto anterior. O app mantém as configurações globais do Devin intactas.
+
+| Modo | Comportamento |
+| --- | --- |
+| **Manual** (padrão) | Você aprova cada gravação de arquivo solicitada ao Vibe Web via ACP e decide os demais pedidos de permissão que o Devin encaminhar. |
+| **Edit** | O Devin pode gravar arquivos no projeto sem confirmação do Vibe Web. As demais ações seguem as regras de permissão do agente. |
+| **Smart** | O Devin libera edições no projeto e avalia outras ações antes de executá-las. Pode pedir confirmação. |
+| **Bypass** | Com confirmação explícita ao salvar, permite ao agente executar comandos e ferramentas sem pedir aprovação individual. Ao trocar de repositório, volta para Manual. A geração de templates em uma pasta temporária também usa Manual nesse caso. |
+
+O [Devin aplica as regras da organização](https://docs.devin.ai/cli/reference/permissions) em todos os modos. O seletor é exclusivo do Devin local com ACP, fora do simulador, Cloud e sandbox. O app confere o modo anunciado ao conectar e antes de enviar. Manual e Edit usam o modo de edição `accept-edits` anunciado como Code pelo ACP. Em Manual, o Vibe Web também intercepta `fs/write_text_file` antes de gravar. Essa proteção cobre as gravações delegadas ao app pelo ACP. Comandos de shell e ferramentas externas têm suas próprias permissões. O cartão de permissão mostra um resumo dos argumentos quando disponíveis.
+
+Se o resumo cortar um comando do terminal, abra **Ver comando completo**. Para revisar o código de `evaluate_script` do Chrome DevTools MCP, abra **Ver função JavaScript completa**. Expandir ou recolher o texto mantém o pedido pendente. **Permitir uma vez** vale apenas para aquele pedido. O Vibe Web oculta comandos e funções em que detecta credenciais e avisa quando o texto excede 256 KiB.
 
 ### Conexão e limites
 
 O padrão é `devin acp`. As configurações aceitam outro executável e argumentos compatíveis com ACP v1 via stdio. O simulador oferece modelos editáveis de exemplo e uma prévia HTML/TSX limitada a 128 camadas, com suporte parcial a imagens e efeitos. Não executa inferência nem alimenta o aprendizado automático.
 
-A ponte ao vivo só permite edição durante uma execução de design. Os callbacks ACP de escrita são bloqueados nesse modo. Em código, os callbacks ficam restritos ao repositório e o MCP permite apenas leitura. Essas restrições não isolam o processo do agente nem ferramentas externas que ele controla. Revise as permissões do CLI e do repositório. O parser funciona offline, mas um agente conectado pode enviar o contexto ao provedor.
+A ponte ao vivo só permite edição durante uma execução de design. Os callbacks ACP de escrita são bloqueados nesse modo. Em código, os callbacks ficam restritos ao repositório e o MCP do Vibe Web permite apenas leitura. Essas restrições não isolam o processo do agente nem ferramentas externas que ele controla. Revise as permissões do CLI e do repositório. O parser funciona offline, mas um agente conectado pode enviar o contexto ao provedor.
 
 ## Arquitetura & Funcionalidades
 
@@ -117,7 +190,7 @@ A ponte ao vivo só permite edição durante uma execução de design. Os callba
   - Inspetor lateral com abas **`Inspect`**, **`Design`** e **`IR & Audit`**, Box Model visual do Auto Layout, swatches de cores/tokens e snippets adaptados à stack (`CSS`, `TSX` ou `Tailwind`).
 - **Multi-Design System em 3 Camadas (`src-tauri/src/design_systems/`)**
   - Separa **1. Design System (Marca/Visual)**, **2. Arquitetura/Spec** (`proprietary-ds`, `material-design`, `shadcn-registry`, `npm-package`, `local-custom`) e **3. Primitivos Headless** (`proprietary`, `material-ui`, `radix-ui`, `base-ui`, `react-aria`, `native`).
-  - Presets prontos: **Banco Laranja DS** (stack proprietária independente sem Tailwind/shadcn), **Material Design 3 (Google / MUI)**, **Cupertino UI** (`shadcn-registry` + `base-ui`), **shadcn/ui (Default)** (`shadcn-registry` + `radix-ui`) e **Acme DS**, além de suporte a criar/clonar N Design Systems customizados e importar `registry.json` / detectar `components.json`.
+  - Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e shadcn/ui. O gerenciador permite criar ou clonar perfis, importar `registry.json` e detectar `components.json`.
 - **Code Connect Visual Lado a Lado (`src/components/CodeConnectView.tsx`)**
   - Comparação visual **Figma (`.fig`) vs. Design System (React / Storybook)** em modo **Lado a Lado** ou **Sobreposição (Onion-Skin)**, diagnóstico claro de pendências/ausências no repositório, auto-descoberta e atalho direto para criar componentes ausentes via Devin (ACP).
 - **Storybook Híbrido & Workbench (`src-tauri/src/storybook/`)**
@@ -125,14 +198,15 @@ A ponte ao vivo só permite edição durante uma execução de design. Os callba
 - **Design Tokens (W3C DTCG) & Detector de Drift (`src-tauri/src/figma/tokens.rs`)**
   - Exporta **W3C DTCG JSON**, **CSS Custom Properties** e **Tailwind v4 `@theme`**, sinalizando cores hardcoded sem vínculo com tokens.
 - **ACP e servidor MCP próprio** (`src-tauri/src/acp/`, `src-tauri/src/mcp_server/`)
-  - O cliente conecta o servidor `figforge-design-studio` por `session/new.mcpServers`. A ponte ao vivo anuncia 24 ferramentas, incluindo `get_implementation_context` paginado, `get_image_asset`, `get_project_skills` e `compose_frame`. Sem ponte, o snapshot do desktop fornece 11 ferramentas de leitura.
+  - O cliente conecta o servidor `figforge-design-studio` por `session/new.mcpServers`. Em Canvas & IR a ponte ao vivo anuncia 24 ferramentas, incluindo `get_implementation_context` paginado, `get_image_asset`, `get_project_skills` e `compose_frame`. Em Code, a ponte tem credencial própria e anuncia 11 ferramentas de leitura. O snapshot de contingência também oferece só leitura.
   - O cliente acompanha streaming, permissões, cancelamento e atividade da execução. A aba de eventos mostra metadados de transporte.
 
 ## Como executar
 
 ### Pré-requisitos
 - Rust estável com `cargo` e `rustc`
-- Node.js 20+ e `pnpm`
+- Node.js 22.12+ e `pnpm` (CI com Node.js 24)
+- Para o navegador integrado, instale o Google Chrome ou defina `CHROME_PATH` com o caminho absoluto do executável. O aplicativo inclui o pacote `chrome-devtools-mcp` e procura o Node.js no PATH ou nos diretórios usuais do Homebrew.
 - Opcional para geração real: `devin-cli` instalado e autenticado (`devin auth login` ou `WINDSURF_API_KEY`)
 
 ### Desenvolvimento, Testes e Build
@@ -182,7 +256,10 @@ A suíte roda sem Figma Desktop, arquivos privados, credenciais do Devin ou um S
 | `pnpm test:rust` | Rust e integrações com os arquivos de referência |
 | `pnpm test:figma` | Apenas o ciclo de salvar e reabrir, a recuperação de imagens e a importação do HTML da seleção |
 | `pnpm test:storybook` | Compilação do Storybook, associação de componentes no Rust e comparação visual no Chromium |
-| `pnpm test:ci` | Todos os itens acima, build do frontend e testes locais da ponte MCP |
+| `pnpm test:studio` | Build do frontend e navegação no Chromium em 1100 × 700 e 1440 × 900, com IPC do Tauri simulado |
+| `pnpm test:fast-refresh` | Teste opcional com npm, pnpm, registro de pacotes e Chromium. Configura projetos temporários com Vite 8 e 6, edita um componente React e verifica o DOM, a rolagem, a animação e o estado do componente |
+| `pnpm test:ci` | Todos os itens acima e testes locais da ponte MCP |
+| `pnpm test:browser` | Testes opcionais com Chrome, servidor local temporário e DevTools MCP reais. Verificam navegação, comparação na origem com animações estabilizadas, restauração da página ao cancelar, suspensão de medições instáveis, prévias após edição pelo terminal, limpeza do perfil, recarga lenta e isolamento da referência 1× |
 
 Os [arquivos de referência](src-tauri/tests/fixtures/figma) são sintéticos e ficam no repositório. O arquivo LaranjaPay tem três páginas, 117 camadas e uma imagem. A seleção `.fig` conserva apenas a referência à imagem. O HTML contém os três frames e a imagem incorporada. Os testes gravam cópias em uma pasta temporária e mantêm os originais intactos.
 

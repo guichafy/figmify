@@ -17,7 +17,6 @@ use crate::figma::{
     parser::{parse_fig_file_with_archive, resolve_cross_file_references, DocumentRole},
     roundtrip::serialize_document_to_fig_bytes,
     sample::{generate_sample_design_system_fig, generate_sample_screen_fig},
-    showcase::{generate_showcase_app_fig, generate_showcase_ds_fig},
 };
 use serde::Deserialize;
 use std::fs;
@@ -273,20 +272,13 @@ impl Source {
                     Template::Checkout => ("Checkout", Layout::Checkout),
                     Template::Example => {
                         let ds = configured()?;
-                        let (screen, library) = match ds.id.as_str() {
-                            "banco-laranja" => {
-                                (generate_showcase_app_fig()?, generate_showcase_ds_fig()?)
-                            }
-                            "acme-ds" => (
-                                generate_sample_screen_fig()?,
-                                generate_sample_design_system_fig()?,
-                            ),
-                            _ => return Err(invalid("Escolha um template deste Design System.")),
-                        };
+                        if ds.id != "acme-ds" {
+                            return Err(invalid("Escolha um template deste Design System."));
+                        }
                         return Ok(ProjectFiles {
                             ds,
-                            screen,
-                            library: Some(library),
+                            screen: generate_sample_screen_fig()?,
+                            library: Some(generate_sample_design_system_fig()?),
                         });
                     }
                 };
@@ -425,22 +417,26 @@ mod tests {
     }
 
     #[test]
-    fn examples_open_only_in_their_own_profile_with_a_library() {
+    fn only_acme_offers_the_example_with_a_library() {
         let parent = tempfile::tempdir().unwrap();
         let current = WorkspaceState::empty();
-        for id in ["acme-ds", "banco-laranja"] {
+        for profile in &current.design_systems.profiles {
             let files = Source::Template {
                 template: Template::Example,
             }
-            .resolve(&current.design_systems, id, Library::local)
-            .unwrap();
-            let ws = create(parent.path(), id, files).unwrap();
-            assert_eq!(ws.active_ds().id, id);
+            .resolve(&current.design_systems, &profile.id, Library::local);
+            if profile.id != "acme-ds" {
+                assert!(files.is_err());
+                continue;
+            }
+            let ws = create(parent.path(), &profile.id, files.unwrap()).unwrap();
+            assert_eq!(ws.active_ds().id, profile.id);
             assert_eq!(ws.documents.len(), 2);
             assert!(matches!(ws.documents[0].role, DocumentRole::DesignSystem));
             assert!(matches!(ws.documents[1].role, DocumentRole::Screen));
             assert_eq!(ws.raw_archives.len(), 2);
         }
+        assert!(preview(&current.design_systems, "banco-laranja", Template::Example).is_err());
     }
 
     #[test]

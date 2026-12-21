@@ -1,0 +1,466 @@
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Globe,
+  Layers2,
+  LoaderCircle,
+  RefreshCw,
+  ScanEye,
+  X,
+} from "lucide-react";
+import { api } from "../lib/tauri";
+import type { AcpHarnessConfig, AcpSessionInfo, FigNode } from "../types";
+import { localPreviewUrl } from "./turn";
+import { makeReference, selectionSize, type VisualCapture } from "./visualReview";
+import { pagePoint, queueAction, type BrowserAction, type OpenBrowser } from "./browser";
+
+const FRAME_RETRY_DELAYS = [500, 1000, 2000];
+
+interface Props {
+  active: boolean;
+  config: AcpHarnessConfig;
+  session: AcpSessionInfo;
+  node: FigNode | null;
+  docId: string | null;
+  images?: Record<string, string>;
+  busy: boolean;
+  onShared: (shared: boolean) => void;
+  onInspect: () => void;
+  onCompare: (capture: VisualCapture) => void;
+}
+
+export function CodeBrowser({
+  active,
+  config,
+  session,
+  node,
+  docId,
+  images,
+  busy,
+  onShared,
+  onInspect,
+  onCompare,
+}: Props) {
+  const [address, setAddress] = useState("");
+  const [browser, setBrowser] = useState<OpenBrowser | null>(null);
+  const [viewport, setViewport] = useState("frame");
+  const [share, setShare] = useState(true);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [frameFailure, setFrameFailure] = useState<{ count: number; message: string } | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  const [comparisonWarning, setComparisonWarning] = useState("");
+  const queue = useRef<BrowserAction[]>([]);
+  const running = useRef(false);
+  const current = useRef("");
+  const field = useRef<HTMLInputElement>(null);
+  const frame = browser?.frame;
+  const frameDelay = frameFailure ? FRAME_RETRY_DELAYS.at(frameFailure.count - 1) : 220;
+  const framePaused = frameDelay === undefined;
+  const localAgent = !config.useMockAgent && !config.args.includes("--cloud");
+  const selection = selectionSize(node);
+  const matches = frame && selection && frame.width === selection[0] && frame.height === selection[1];
+  const sizes = [
+    { id: "auto", name: "Desktop", pixels: [1440, 900] },
+    { id: "tablet", name: "Tablet", pixels: [768, 1024] },
+    { id: "mobile", name: "Celular", pixels: [390, 844] },
+    ...(selection ? [{ id: "frame", name: "Seleção", pixels: selection }] : []),
+  ];
+
+  const selectedSize = sizes.find((size) => size.id === viewport);
+  const customSize =
+    frame &&
+    (!selectedSize || frame.width !== selectedSize.pixels[0] || frame.height !== selectedSize.pixels[1]);
+
+  async function send(action: BrowserAction) {
+    const id = current.current;
+    if (!id || (action.kind === "frame" && running.current)) return;
+    queueAction(queue.current, action);
+    if (running.current) return;
+    running.current = true;
+    try {
+      while (id === current.current && queue.current.length) {
+        const next = queue.current.shift()!;
+        try {
+          const result = await api.codeBrowserAction(id, next);
+          if (current.current !== id) break;
+          if (next.kind === "capture") onCompare({ image: result.image });
+          else {
+            setBrowser((prev) => prev && { ...prev, frame: result });
+            setFrameFailure(null);
+          }
+          if (next.kind !== "frame") setError("");
+        } catch (err) {
+          if (current.current !== id) break;
+          if (next.kind === "frame") {
+            // A missed read must not discard input queued while Chrome was busy.
+            const message = err instanceof Error ? err.message : String(err).replace(/^Invalid input: /, "");
+            setFrameFailure((prev) => ({ count: (prev?.count ?? 0) + 1, message }));
+          } else {
+            setError(String(err));
+            queue.current = [];
+          }
+        }
+      }
+    } finally {
+      running.current = false;
+    }
+  }
+
+  async function retryFrame() {
+    if (running.current) return;
+    setRetrying(true);
+    try {
+      await send({ kind: "frame" });
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  useEffect(() => {
+    if (active && !browser) field.current?.focus();
+  }, [active, browser?.id]);
+
+  useEffect(() => {
+    if (frame?.url) setAddress(frame.url);
+  }, [frame?.url]);
+
+  useEffect(() => {
+    setComparisonWarning("");
+  }, [frame?.url, frame?.width, frame?.height, docId, node?.id]);
+
+  useEffect(() => {
+    // After the last retry, wait for an explicit request without navigating the tab.
+    if (!active || !browser || frameDelay === undefined || pending) return;
+    const timer = setInterval(() => {
+      if (!document.hidden && !document.querySelector("dialog[open]")) void send({ kind: "frame" });
+    }, frameDelay);
+    return () => clearInterval(timer);
+  }, [active, browser?.id, frameDelay, pending]);
+
+  async function open() {
+    const url = localPreviewUrl(address, location.origin);
+    if (!url) {
+      setError("Informe uma URL local com a porta do servidor, como http://localhost:5173.");
+      return;
+    }
+    setError("");
+    if (browser) {
+      await send({ kind: "navigate", url });
+      return;
+    }
+    setPending(true);
+    try {
+      const [width, height] = (sizes.find((s) => s.id === viewport) ?? sizes[0]).pixels;
+      const opened = await api.openCodeBrowser(url, width, height, share && localAgent);
+      current.current = opened.id;
+      setBrowser(opened);
+      onShared(opened.devtools);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function compare() {
+    if (!browser || !node || !docId) return;
+    setComparisonWarning("");
+    if (!matches) return send({ kind: "capture" });
+    setPending(true);
+    try {
+      const capture = await api.compareCodeBrowser(browser.id, makeReference(docId, node, images));
+      if (current.current === browser.id) onCompare(capture);
+    } catch (err) {
+      if (current.current === browser.id) setComparisonWarning(String(err));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function close() {
+    if (!browser) return;
+    setPending(true);
+    try {
+      await api.closeCodeBrowser(browser.id);
+      current.current = "";
+      queue.current = [];
+      setBrowser(null);
+      setFrameFailure(null);
+      onShared(false);
+      setError("");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function pointer(
+    e: PointerEvent<HTMLImageElement>,
+    event: "mousePressed" | "mouseReleased" | "mouseMoved",
+  ) {
+    if (!frame || e.button > 0) return;
+    if (event === "mousePressed") {
+      e.currentTarget.focus();
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+    const point = pagePoint(e.currentTarget.getBoundingClientRect(), frame, e.clientX, e.clientY);
+    void send({
+      kind: "mouse",
+      event,
+      ...point,
+      buttons: e.buttons,
+      clickCount: event === "mouseMoved" ? 0 : 1,
+    });
+  }
+
+  function keyboard(e: KeyboardEvent<HTMLImageElement>) {
+    // Escape returns to the address bar. Keep native paste and backwards focus traversal.
+    if (e.key === "Escape") {
+      field.current?.focus();
+      return;
+    }
+    if (e.key === "Tab" && e.shiftKey) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const down = e.type === "keydown";
+    const modifiers =
+      Number(e.altKey) + 2 * Number(e.ctrlKey) + 4 * Number(e.metaKey) + 8 * Number(e.shiftKey);
+    const text = e.key === "Enter" ? "\r" : e.key.length === 1 ? e.key : "";
+    void send({
+      kind: "key",
+      event: down ? "keyDown" : "keyUp",
+      key: e.key,
+      code: e.code,
+      keyCode: e.keyCode,
+      modifiers,
+      text: down && !e.metaKey && !e.ctrlKey ? text : "",
+    });
+  }
+
+  return (
+    <section className={active ? "agent-root agent-stage" : "hidden"} aria-label="Navegador local">
+      <form
+        className="agent-bar"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void open();
+        }}
+      >
+        <button
+          disabled={!frame?.canBack}
+          title="Voltar"
+          type="button"
+          onClick={() => send({ kind: "back" })}
+        >
+          <ArrowLeft />
+        </button>
+        <button
+          disabled={!frame?.canForward}
+          title="Avançar"
+          type="button"
+          onClick={() => send({ kind: "forward" })}
+        >
+          <ArrowRight />
+        </button>
+        <button
+          disabled={!browser}
+          title="Recarregar"
+          type="button"
+          onClick={() => send({ kind: "reload" })}
+        >
+          <RefreshCw />
+        </button>
+        <label className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-surface px-3 focus-within:ring-1 focus-within:ring-accent">
+          <Globe size={14} className="shrink-0" />
+          <input
+            type="url"
+            required
+            aria-label="URL do servidor local"
+            placeholder="http://localhost:5173"
+            className="min-w-0 flex-1 py-2 text-body outline-none"
+            spellCheck={false}
+            ref={field}
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+          />
+        </label>
+        <button className="primary" type="submit" disabled={pending || (!browser && busy)}>
+          {pending ? <LoaderCircle className="animate-spin" /> : "Abrir"}
+        </button>
+        <select
+          aria-label="Tamanho da página"
+          disabled={pending}
+          value={customSize ? "current" : (selectedSize?.id ?? "auto")}
+          onChange={(e) => {
+            const size = sizes.find((s) => s.id === e.target.value)!;
+            setViewport(size.id);
+            if (browser) void send({ kind: "resize", width: size.pixels[0], height: size.pixels[1] });
+          }}
+        >
+          {customSize && (
+            <option disabled value="current">
+              Atual · {frame.width} × {frame.height}
+            </option>
+          )}
+          {sizes.map(({ id, name, pixels }) => (
+            <option key={id} value={id}>
+              {name} · {pixels.join(" × ")}
+            </option>
+          ))}
+        </select>
+        {browser && (
+          <button
+            type="button"
+            disabled={pending || busy}
+            onClick={close}
+            title={browser.devtools ? "Fechar Chrome e desconectar a sessão de Code" : "Fechar Chrome"}
+            aria-label="Fechar preview local"
+          >
+            <X />
+          </button>
+        )}
+      </form>
+      {(error || comparisonWarning) && (
+        <p role="alert" className={`border-b border-line bg-panel px-5 py-3 text-xs ${error ? "text-danger" : "text-warning"}`}>
+          {error || comparisonWarning}
+        </p>
+      )}
+      {browser && frame ? (
+        <>
+          {frameFailure && (
+            <div className="agent-bar" role={framePaused ? "alert" : "status"}>
+              {framePaused ? (
+                <>
+                  <span className="min-w-0 wrap-anywhere text-warning">
+                    Prévia pausada após {FRAME_RETRY_DELAYS.length} tentativas. {frameFailure.message}
+                  </span>
+                  <button className="primary ml-auto shrink-0" disabled={pending || retrying} onClick={retryFrame}>
+                    {retrying ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+                    Tentar novamente
+                  </button>
+                </>
+              ) : (
+                <>
+                  <LoaderCircle className="animate-spin" />
+                  Recuperando a prévia · tentativa {frameFailure.count} de {FRAME_RETRY_DELAYS.length}
+                </>
+              )}
+            </div>
+          )}
+          <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas">
+            <img
+              tabIndex={0}
+              className="max-h-full max-w-full select-none focus-visible:outline-offset-[-2px]"
+              draggable={false}
+              src={frame.image}
+              alt="Página interativa do Chrome. Escape volta ao endereço."
+              onPointerDown={(e) => pointer(e, "mousePressed")}
+              onPointerUp={(e) => pointer(e, "mouseReleased")}
+              onPointerMove={(e) => pointer(e, "mouseMoved")}
+              onWheel={(e) => {
+                const point = pagePoint(
+                  e.currentTarget.getBoundingClientRect(),
+                  frame,
+                  e.clientX,
+                  e.clientY,
+                );
+                void send({
+                  kind: "mouse",
+                  event: "mouseWheel",
+                  ...point,
+                  deltaX: e.deltaX,
+                  deltaY: e.deltaY,
+                });
+              }}
+              onKeyDown={keyboard}
+              onKeyUp={keyboard}
+              onPaste={(e) => {
+                e.preventDefault();
+                void send({ kind: "insert", text: e.clipboardData.getData("text/plain") });
+              }}
+            />
+          </div>
+          {node && !matches && (
+            <div className="agent-bar border-t border-line">
+              {selection ? (
+                <>
+                  A medição 1:1 requer o tamanho da seleção.
+                  <button disabled={pending || busy} className="ml-auto" onClick={() => {
+                    setViewport("frame");
+                    void send({ kind: "resize", width: selection[0], height: selection[1] });
+                  }}>Usar {selection.join(" × ")}</button>
+                </>
+              ) : "Para medir em 1:1, selecione uma camada visível de até 3840 × 2160 px."}
+            </div>
+          )}
+          <div className="agent-bar border-t border-line">
+            <span className="truncate">
+              {frame.width} × {frame.height} ·{" "}
+              {browser.devtools
+                ? session.devtoolsAttached
+                  ? "DevTools MCP enviado à sessão"
+                  : "DevTools MCP configurado"
+                : "Chrome isolado"}
+            </span>
+            <button disabled={!node || pending || busy} className="ml-auto" onClick={compare}>
+              {pending ? <LoaderCircle className="animate-spin" /> : <Layers2 />}
+              Comparar com Figma
+            </button>
+            {browser.devtools && (
+              <button className="primary" disabled={busy || pending || (!!node && !matches)} onClick={onInspect}>
+                <ScanEye />
+                Inspecionar e corrigir
+              </button>
+            )}
+          </div>
+        </>
+      ) : (
+        <div className="ff-canvas-grid flex flex-1 items-center justify-center">
+          <div className="max-w-[390px] px-6 text-body">
+            <Globe className="mb-4 text-accent" size={34} strokeWidth={1.5} />
+            <h2 className="text-ink">Abra o site do projeto</h2>
+            <p className="mt-2">
+              Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa
+              um perfil temporário.
+            </p>
+            {localAgent ? (
+              <>
+                <label className="mt-5 flex items-center gap-2 font-medium text-ink">
+                  <input
+                    type="checkbox"
+                    checked={share}
+                    disabled={pending}
+                    onChange={(e) => setShare(e.target.checked)}
+                  />
+                  Compartilhar com o agente de Code
+                </label>
+                {share && (
+                  <p className="mt-2 text-xs leading-relaxed text-muted">
+                    O Chrome DevTools MCP pode ler e controlar esta página, inclusive console e rede.
+                    Evite dados sensíveis. O Vibe Web confere os arquivos do projeto antes de salvar a
+                    prévia em <code>.figforge</code>. Só rolar a página ou reproduzir animações não gera uma versão.
+                    Com a seleção anexada em 1×, o agente recebe as diferenças visuais por camada.
+                    {session.connected && (
+                      <strong className="mt-2 block text-warning">
+                        Ao abrir, Code encerra a sessão atual. O chat fica visível, mas o agente se
+                        reconecta sem o contexto anterior no próximo pedido.
+                      </strong>
+                    )}
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="mt-4 text-xs text-muted">
+                Para usar o Chrome DevTools MCP, conecte um agente local fora do simulador.
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

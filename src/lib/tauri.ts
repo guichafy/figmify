@@ -1,3 +1,5 @@
+import type { BrowserAction, BrowserFrame, OpenBrowser } from "../agent/browser";
+import type { VisualCapture, VisualReference } from "../agent/visualReview";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PersonalTemplate, ProfileOption, ProjectRequest, ProjectTemplate, TemplateDraft, TemplateInput, TemplatePreview } from "./projects";
@@ -83,6 +85,20 @@ export async function pickDirectoryDialog(title = "Selecionar repositório alvo"
     multiple: false,
   });
   return typeof selected === "string" ? selected : null;
+}
+
+export interface RepositoryDirectory {
+  entries: { name: string; directory: boolean }[];
+  truncated: boolean;
+}
+
+export interface FastRefreshPlan {
+  configFile: string;
+  createConfig: boolean;
+  plugin: string;
+  command: string | null;
+  lockFile: string | null;
+  revision: string;
 }
 
 export const api = {
@@ -179,6 +195,12 @@ export const api = {
   saveDesignSystemsToRepo: () => invoke<string>("save_design_systems_to_repo"),
   setTargetRepository: (repoPath: string) =>
     invoke<WorkspaceSnapshot>("set_target_repository", { repoPath }),
+  inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),
+  configureFastRefresh: (revision: string) => invoke<void>("configure_fast_refresh", { revision }),
+  listRepositoryDirectory: (relativePath: string) =>
+    invoke<RepositoryDirectory>("list_repository_directory", { relativePath }),
+  readRepositoryFile: (relativePath: string) =>
+    invoke<string>("read_repository_file", { relativePath }),
   upsertCodeConnect: (entry: CodeConnectEntry) =>
     invoke<[WorkspaceSnapshot, CodeConnectEntry]>("upsert_code_connect", { entry }),
   deleteCodeConnect: (entryId: string) =>
@@ -188,39 +210,48 @@ export const api = {
   connectStorybook: (url: string) => invoke<StorybookCatalog>("connect_storybook", { url }),
   disconnectStorybook: () => invoke<StorybookCatalog>("disconnect_storybook"),
   updateAcpConfig: (config: AcpHarnessConfig) =>
-    invoke<AcpHarnessConfig>("update_acp_config", { config }),
+    invoke<{ config: AcpHarnessConfig; reconnect: boolean; resetPreview: boolean }>("update_acp_config", { config }),
   listSkills: () => invoke<ProjectSkill[]>("list_skills"),
   setSkillEnabled: (id: string, enabled: boolean) =>
     invoke<ProjectSkill[]>("set_skill_enabled", { id, enabled }),
   removeSkill: (id: string) => invoke<ProjectSkill[]>("remove_skill", { id }),
   reportVisualIssue: (issue: VisualIssue) =>
     invoke<ProjectSkill[]>("report_visual_issue", { issue }),
-  acpStatus: () => invoke<AcpSessionInfo>("acp_status"),
+  openCodeBrowser: (url: string, width: number, height: number, share: boolean) =>
+    invoke<OpenBrowser>("open_code_browser", { url, width, height, share }),
+  codeBrowserAction: (id: string, action: BrowserAction) =>
+    invoke<BrowserFrame>("code_browser_action", { id, action }),
+  compareCodeBrowser: (id: string, reference: VisualReference) =>
+    invoke<VisualCapture>("compare_code_browser", { id, reference }),
+  closeCodeBrowser: (id: string) => invoke<void>("close_code_browser", { id }),
+  acpStatus: (mode: AgentMode) => invoke<AcpSessionInfo>("acp_status", { mode }),
   acpInventory: (sessionId: string) => invoke<DevinInventory>("acp_inventory", { sessionId }),
-  acpConnect: () => invoke<AcpSessionInfo>("acp_connect"),
-  acpDisconnect: () => invoke<void>("acp_disconnect"),
+  acpConnect: (mode: AgentMode) => invoke<AcpSessionInfo>("acp_connect", { mode }),
+  acpDisconnect: (mode: AgentMode) => invoke<void>("acp_disconnect", { mode }),
   acpSendPrompt: (
     mode: AgentMode,
     prompt: string,
     attachFrameDocId?: string | null,
-    attachFrameNodeId?: string | null
+    attachFrameNodeId?: string | null,
+    visualReference?: VisualReference,
   ) =>
     invoke<AgentResult>("acp_send_prompt", {
       mode,
       prompt,
       attachFrameDocId: attachFrameDocId ?? null,
       attachFrameNodeId: attachFrameNodeId ?? null,
+      visualReference: visualReference ?? null,
     }),
-  acpCancelTurn: () => invoke<void>("acp_cancel_turn"),
-  acpRespondPermission: (requestId: string, optionId: string | null) =>
-    invoke<void>("acp_respond_permission", { requestId, optionId }),
+  acpCancelTurn: (mode: AgentMode) => invoke<void>("acp_cancel_turn", { mode }),
+  acpRespondPermission: (mode: AgentMode, requestId: string, optionId: string | null) =>
+    invoke<void>("acp_respond_permission", { mode, requestId, optionId }),
   writeGeneratedFile: (relativePath: string, content: string) =>
     invoke<string>("write_generated_file", { relativePath, content }),
-  listenAcpEvents: async (cb: (evt: AcpUiEvent) => void): Promise<UnlistenFn> => {
+  listenAcpEvents: async (mode: AgentMode, cb: (evt: AcpUiEvent) => void): Promise<UnlistenFn> => {
     if (!isTauriRuntime()) {
       return () => {};
     }
-    return listen<AcpUiEvent>("acp:event", (event) => cb(event.payload));
+    return listen<AcpUiEvent>(`acp:${mode}`, (event) => cb(event.payload));
   },
   listenWorkspaceUpdates: async (
     cb: (snap: WorkspaceSnapshot) => void
