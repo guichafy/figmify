@@ -49,3 +49,8 @@ Thumbs.db
 *.swp
 *.swo
 *~
+
+# Locally built Storybook and browser diagnostics
+/storybook-static/
+/test-results/
+/playwright-report/

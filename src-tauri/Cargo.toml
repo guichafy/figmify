@@ -38,3 +38,15 @@ rustybuzz = "0.20.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+
+# Keep checks requiring external inputs out of blanket --include-ignored runs.
+[features]
+integration-inputs = []
+
+[[test]]
+name = "figma_compat"
+required-features = ["integration-inputs"]
+
+[[test]]
+name = "storybook"
+required-features = ["integration-inputs"]

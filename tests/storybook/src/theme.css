@@ -1,0 +1,52 @@
+@font-face {
+  font-family: Inter;
+  src: url("../../../src-tauri/fonts/Inter.ttf") format("truetype");
+  font-weight: 100 900;
+}
+
+.acme-button {
+  padding: 12px 22px;
+  font: 600 15px/20px Inter, sans-serif;
+  color: #090a25;
+  background: #6366f1;
+  border: 0;
+  border-radius: 8px;
+}
+
+.acme-button:disabled {
+  opacity: 0.45;
+}
+
+.laranja-kpi {
+  width: 268px;
+  padding: 20px;
+  color: #291a11;
+  font: 500 14px/20px Inter, sans-serif;
+  border: 1px solid #e5ded7;
+  border-radius: 16px;
+  background: #fffaf5;
+}
+
+.laranja-kpi header {
+  border-left: 4px solid #ec7000;
+  padding-left: 8px;
+}
+
+.laranja-kpi strong {
+  display: block;
+  margin: 14px 0;
+  font-size: 30px;
+  line-height: 36px;
+  letter-spacing: -1px;
+}
+
+.laranja-kpi p {
+  margin: 0;
+  color: #655345;
+  font-size: 12px;
+}
+
+.laranja-kpi span {
+  color: #126044;
+  margin-right: 4px;
+}
