@@ -12,5 +12,5 @@ mod tests;
 
 pub const BRIDGE_TOKEN_ENV: &str = "FIGFORGE_MCP_BRIDGE_TOKEN";
 
-pub const DESIGN_PREFIX: &str = "Camadigo mode: design\n";
+pub const DESIGN_PREFIX: &str = "Vibe Web mode: design\n";
 mod mock_design;

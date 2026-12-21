@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100" fill="none">
+  <defs>
+    <linearGradient id="tile" x1="15" y1="0" x2="80" y2="100" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#477dff"/>
+      <stop offset=".48" stop-color="#3447f3"/>
+      <stop offset="1" stop-color="#4717c4"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="47" y1="43" x2="77" y2="56" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2940cc"/>
+      <stop offset=".47" stop-color="#29dfff"/>
+      <stop offset="1" stop-color="#87ffeb"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="50" y1="0" x2="50" y2="100" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff" stop-opacity=".32"/>
+      <stop offset=".48" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#160094" stop-opacity=".5"/>
+    </linearGradient>
+  </defs>
+  <rect width="100" height="100" rx="24" fill="url(#tile)"/>
+  <rect x=".5" y=".5" width="99" height="99" rx="23.5" stroke="url(#rim)"/>
+  <g stroke-width="14" stroke-linecap="round">
+    <path d="M49 39C55 52 54 69 61 69S71 40 83 31" stroke="url(#wave)"/>
+    <path d="M17 31C24 40 24 69 32 69S43 40 55 31" stroke="#fff"/>
+  </g>
+</svg>

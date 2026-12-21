@@ -3,10 +3,10 @@
 //! - When saving a `.fig` originally imported from Figma, preserves the original `KiwiSchema`,
 //!   top-level `Message` fields (`blobs`, `sessionID`, etc.), untouched `NodeChange`s, `images/*`,
 //!   and `thumbnail.png`, patching only mutated/created/deleted nodes.
-//! - When saving a brand-new document created inside Camadigo, serializes using our
+//! - When saving a brand-new document created inside Vibe Web, serializes using our
 //!   Figma-compatible Kiwi schema + ZIP container (`canvas.fig` + `meta.json`).
 //! - Also exports selected nodes as official Figma Clipboard HTML (`<!--(figmeta)...-->` +
-//!   `<!--(figma)...-->`) for copy/paste interoperability with Figma and Camadigo.
+//!   `<!--(figma)...-->`) for copy/paste interoperability with Figma and Vibe Web.
 
 use crate::error::{AppError, AppResult};
 use crate::figma::compat::{
@@ -248,7 +248,7 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                 raw.extra_zip_files.clone(),
             )
         } else {
-            // Brand-new document created inside Camadigo — emit 100% real-Figma v101 Kiwi binary!
+            // Brand-new document created inside Vibe Web — emit 100% real-Figma v101 Kiwi binary!
             let schema = build_figma_compatible_schema();
             let local_symbols: HashSet<String> = flat_nodes
                 .iter()
@@ -374,7 +374,7 @@ pub fn save_document_to_fig_file_with_thumbnail(
 }
 
 /// Export selected nodes from `doc` into official Figma Clipboard HTML (`<!--(figma)...(/figma)-->`)
-/// so users can Copy in Camadigo and Paste directly into Figma or back into Camadigo!
+/// so users can Copy in Vibe Web and Paste directly into Figma or back into Vibe Web!
 pub fn export_nodes_to_figma_clipboard(
     doc: &ParsedFigDocument,
     node_ids: &[String],
@@ -561,7 +561,7 @@ pub fn export_workspace_clipboard(
 
     let paste_id = chrono::Utc::now().timestamp_millis() as u64 % 1_000_000_000;
     let meta_json = json!({
-        "fileKey": format!("camadigo-{}", doc.id.chars().take(8).collect::<String>()),
+        "fileKey": format!("vibe-web-{}", doc.id.chars().take(8).collect::<String>()),
         "pasteID": paste_id,
         "dataType": "scene"
     })
@@ -1127,7 +1127,7 @@ fn fig_node_to_new_node_change(
 ) -> Value {
     // Real Figma rejects standalone INSTANCE nodes whose symbolID is external/missing or that
     // own direct non-override child NodeChanges. Emit them as valid FRAMEs on the wire while
-    // preserving Camadigo instance metadata (`figforgeRole`, `figforgeSymbolId`, `componentKey`).
+    // preserving Vibe Web instance metadata (`figforgeRole`, `figforgeSymbolId`, `componentKey`).
     let is_external_or_nested_instance = node.node_type == "INSTANCE"
         && (!node.children.is_empty()
             || node
@@ -1686,7 +1686,7 @@ mod tests {
         assert!(meta.unwrap()["fileKey"]
             .as_str()
             .unwrap()
-            .starts_with("camadigo-"));
+            .starts_with("vibe-web-"));
         let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
         assert_eq!(pasted.name, "Home · Conta Digital");
         assert_eq!(pasted.pages[0].children.len(), 1);
@@ -2250,12 +2250,12 @@ mod tests {
                 }
             }
 
-            // Confirm Camadigo still sees clean visible pages (Internal Only Canvas filtered out!)
+            // Confirm Vibe Web still sees clean visible pages (Internal Only Canvas filtered out!)
             assert!(!reparsed.pages.is_empty());
             assert!(reparsed.pages.iter().all(|p| p.name != "Internal Only Canvas"));
         }
 
-        // Confirm Camadigo restored the newly inserted DS button as a real INSTANCE on reload!
+        // Confirm Vibe Web restored the newly inserted DS button as a real INSTANCE on reload!
         let (reloaded_app, _) = parse_fig_bytes_with_archive(
             &saved_app,
             None,

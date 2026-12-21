@@ -180,7 +180,7 @@ export function SettingsDialog({
             </span>
           </div>
           <p className="mt-1 text-[11px] text-muted">
-            O Camadigo usa <code>devin acp</code> por padrão. Para trocar de agente, ajuste o executável e os argumentos. Salvar encerra a sessão atual.
+            O Vibe Web usa <code>devin acp</code> por padrão. Para trocar de agente, ajuste o executável e os argumentos. Salvar encerra a sessão atual.
           </p>
         </div>
 
@@ -298,7 +298,7 @@ export function SettingsDialog({
           />
           <div>
             <div className="font-semibold text-ink">
-              Conectar o servidor MCP do Camadigo
+              Conectar o servidor MCP do Vibe Web
             </div>
             <p className="mt-0.5 text-[11px] text-muted">
               Em Design para código, o agente consulta camadas, imagens, tokens, Code Connect e skills. Criar no Figma permite editar o Canvas pela ponte local. O executável externo mantém suas próprias permissões no computador.

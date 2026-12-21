@@ -1,7 +1,7 @@
 //! Async Tokio Agent Client Protocol (ACP v1) JSON-RPC 2.0 Client over `stdio`.
 //!
-//! Spawns `devin acp` (or any ACP-compatible agent binary, or Camadigo's built-in `--acp-mock-agent`)
-//! as a child process, performs `initialize` -> `session/new` (attaching Camadigo's embedded MCP
+//! Spawns `devin acp` (or any ACP-compatible agent binary, or Vibe Web's built-in `--acp-mock-agent`)
+//! as a child process, performs `initialize` -> `session/new` (attaching Vibe Web's embedded MCP
 //! server), streams `session/update` notifications to the Tauri UI, and handles bidirectional
 //! Agent -> Client requests (`session/request_permission`, `fs/read_text_file`, `fs/write_text_file`).
 
@@ -355,8 +355,8 @@ impl Connection {
                         "session": {"configOptions":{"boolean":{}}}
                     },
                     "clientInfo": {
-                        "name": "camadigo",
-                        "title": "Camadigo",
+                        "name": "vibe-web",
+                        "title": "Vibe Web",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }),

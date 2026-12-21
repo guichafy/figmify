@@ -224,7 +224,7 @@ export function SessionPanel({ session, config, busy, connect, settings, project
         </>
       )}
       <section>
-        <h3>Camadigo</h3>
+        <h3>Vibe Web</h3>
         <div className="session-line">MCP integrado <strong>
           {!mcp ? "Desativado" : !connected ? "Configurado" : session.mcpLive ? "Ponte ao vivo" : "Só leitura"}
         </strong></div>
@@ -239,7 +239,7 @@ export function SessionPanel({ session, config, busy, connect, settings, project
         {projectSkills ? (
           <details>
             <summary>Skills do projeto habilitadas <strong>{projectSkills.length}</strong></summary>
-            <small>O Camadigo inclui as verificações relevantes ao anexar uma seleção.</small>
+            <small>O Vibe Web inclui as verificações relevantes ao anexar uma seleção.</small>
             <ul>{projectSkills.map((title) => <li key={title}>{title}</li>)}</ul>
           </details>
         ) : <small>Skills do projeto indisponíveis. Confira a aba Skills.</small>}

@@ -1129,5 +1129,5 @@ pub fn run() {
             write_generated_file,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Camadigo");
+        .expect("error while running Vibe Web");
 }

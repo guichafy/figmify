@@ -15,9 +15,9 @@ pub struct AcpHarnessConfig {
     pub model: Option<String>,
     /// Optional agent type override (passed as `--agent-type <type>` for `devin acp`)
     pub agent_type: Option<String>,
-    /// When true, spawns Camadigo's built-in ACP v1 stdio simulator (uses the real JSON-RPC stdio client)
+    /// When true, spawns Vibe Web's built-in ACP v1 stdio simulator (uses the real JSON-RPC stdio client)
     pub use_mock_agent: bool,
-    /// Pass Camadigo's embedded MCP server inside `session/new.mcpServers`
+    /// Pass Vibe Web's embedded MCP server inside `session/new.mcpServers`
     pub attach_mcp_server: bool,
     /// Optional extra environment variables (e.g. WINDSURF_API_KEY)
     pub env: HashMap<String, String>,

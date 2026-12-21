@@ -710,7 +710,7 @@ export function AgentPanel({
                     <WandSparkles />
                   </button>
                   <span
-                    title="Servidor de contexto do Camadigo"
+                    title="Servidor de contexto do Vibe Web"
                     className={mcp ? "text-accent" : "text-muted"}
                   >
                     MCP{" "}

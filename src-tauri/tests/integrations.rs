@@ -8,9 +8,9 @@ use figforge_lib::workspace::WorkspaceState;
 use std::{collections::HashSet, env, path::PathBuf};
 
 #[test]
-#[ignore = "set CAMADIGO_FIG to an external .fig file"]
+#[ignore = "set VIBE_WEB_FIG to an external .fig file"]
 fn external_fig_round_trip() {
-    let input = PathBuf::from(env::var_os("CAMADIGO_FIG").expect("CAMADIGO_FIG"));
+    let input = PathBuf::from(env::var_os("VIBE_WEB_FIG").expect("VIBE_WEB_FIG"));
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("reopened.fig");
     let (doc, archive) = parse_fig_file_with_archive(&input, DocumentRole::Screen).unwrap();
@@ -43,13 +43,13 @@ fn external_fig_round_trip() {
 }
 
 #[test]
-#[ignore = "set CAMADIGO_SELECTION_FIG and CAMADIGO_SOURCE_FIG to a hash-only selection and its local source"]
+#[ignore = "set VIBE_WEB_SELECTION_FIG and VIBE_WEB_SOURCE_FIG to a hash-only selection and its local source"]
 fn local_fig_image_recovery() {
     use figforge_lib::figma::image_recovery::{missing, read_fig_images};
     use figforge_lib::figma::roundtrip::export_nodes_to_figma_clipboard;
 
-    let selection = PathBuf::from(env::var_os("CAMADIGO_SELECTION_FIG").unwrap());
-    let source = PathBuf::from(env::var_os("CAMADIGO_SOURCE_FIG").unwrap());
+    let selection = PathBuf::from(env::var_os("VIBE_WEB_SELECTION_FIG").unwrap());
+    let source = PathBuf::from(env::var_os("VIBE_WEB_SOURCE_FIG").unwrap());
     let (mut doc, archive) = parse_fig_file_with_archive(&selection, DocumentRole::Screen).unwrap();
     let required = missing(&doc);
     assert!(!required.is_empty());
@@ -84,19 +84,19 @@ fn local_fig_image_recovery() {
 }
 
 #[test]
-#[ignore = "set CAMADIGO_CLIPBOARD to HTML copied from Figma"]
+#[ignore = "set VIBE_WEB_CLIPBOARD to HTML copied from Figma"]
 fn external_clipboard() {
-    let path = env::var_os("CAMADIGO_CLIPBOARD").expect("CAMADIGO_CLIPBOARD");
+    let path = env::var_os("VIBE_WEB_CLIPBOARD").expect("VIBE_WEB_CLIPBOARD");
     let html = std::fs::read_to_string(path).unwrap();
     let doc = parse_figma_clipboard(&html, None).unwrap();
     assert!(doc.pages.iter().any(|page| !page.children.is_empty()));
 }
 
 #[tokio::test]
-#[ignore = "set CAMADIGO_STORYBOOK and CAMADIGO_REPO to a running Storybook and its source"]
+#[ignore = "set VIBE_WEB_STORYBOOK and VIBE_WEB_REPO to a running Storybook and its source"]
 async fn published_story_matches_local_component() {
-    let url = env::var("CAMADIGO_STORYBOOK").expect("CAMADIGO_STORYBOOK");
-    let repo = PathBuf::from(env::var_os("CAMADIGO_REPO").expect("CAMADIGO_REPO"));
+    let url = env::var("VIBE_WEB_STORYBOOK").expect("VIBE_WEB_STORYBOOK");
+    let repo = PathBuf::from(env::var_os("VIBE_WEB_REPO").expect("VIBE_WEB_REPO"));
     let mut ws = WorkspaceState::initialize_with_sample();
     ws.repo_scanned_components = scan_repository_components(&repo).unwrap();
     ws.external_stories = fetch_storybook_index(&url).await.unwrap();

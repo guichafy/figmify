@@ -1666,7 +1666,7 @@ fn reconstruct_node(
         }
     }
 
-    // Figma edits the visible TEXT layer without updating Camadigo plugin data.
+    // Figma edits the visible TEXT layer without updating Vibe Web plugin data.
     // Keep the component property in sync when the field comes back.
     if is_ff_instance {
         if let Some(instance) = &mut instance_ref {

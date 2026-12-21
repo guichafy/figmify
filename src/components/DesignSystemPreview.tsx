@@ -15,7 +15,7 @@ interface DesignSystemPreviewProps {
 
 /**
  * Live preview of a Design System React component — either via a real connected Storybook
- * iframe or via Camadigo's built-in interactive Workbench renderer themed to the active DS profile
+ * iframe or via Vibe Web's built-in interactive Workbench renderer themed to the active DS profile
  * (e.g. `shadcn/ui`, `Banco Laranja DS` `#EC7000`, or any custom brand DS).
  * Never fabricates a preview when `existsInCatalog` is false.
  */

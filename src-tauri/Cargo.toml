@@ -1,8 +1,8 @@
 [package]
-name = "camadigo"
+name = "vibe-web"
 version = "0.1.0"
-description = "Camadigo — Offline Figma (.fig / Kiwi) to Design System code converter via ACP & Devin CLI"
-authors = ["Camadigo"]
+description = "Vibe Web — Offline Figma (.fig / Kiwi) to Design System code converter via ACP & Devin CLI"
+authors = ["Vibe Web"]
 edition = "2021"
 
 [lib]

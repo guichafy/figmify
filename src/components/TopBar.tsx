@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import logo from "../assets/camadigo.svg";
+import logo from "../assets/vibe-web.svg";
 import {
   BookOpen,
   Bot,
@@ -49,7 +49,7 @@ export function StudioBrand() {
   return (
     <div className="flex shrink-0 items-center gap-2 text-[18px] font-semibold tracking-[-0.045em] text-ink">
       <img src={logo} alt="" className="size-7" />
-      <span>Camadigo</span>
+      <span>Vibe Web</span>
     </div>
   );
 }

@@ -22,7 +22,7 @@ export function ThemeSwitch() {
   }, [theme]);
 
   return (
-    <div role="group" aria-label="Aparência do Camadigo" className="flex rounded-full bg-surface p-[3px]">
+    <div role="group" aria-label="Aparência do Vibe Web" className="flex rounded-full bg-surface p-[3px]">
       {options.map(([value, label, Icon]) => (
         <button
           key={value}

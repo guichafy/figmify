@@ -130,7 +130,7 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
         let doc = ws.documents.last().unwrap();
         let frame = &doc.pages[0].children[0];
         let prompt = format!(
-            "PRIVATE\nCamadigo target: {}",
+            "PRIVATE\nVibe Web target: {}",
             json!({"docId":doc.id,"nodeId":frame.id})
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -259,7 +259,7 @@ async fn preview_uses_the_live_bridge_without_a_snapshot() {
         let doc = ws.documents.last().unwrap();
         let frame = &doc.pages[0].children[0];
         let prompt = format!(
-            "Camadigo target: {}",
+            "Vibe Web target: {}",
             json!({"docId":doc.id,"nodeId":frame.id})
         );
         let bridge =
@@ -333,7 +333,7 @@ async fn design_requires_consent_then_creates_editable_ds_instances_over_mcp() {
         let doc = ws.documents.last().unwrap();
         let frame = &doc.pages[0].children[0];
         let request = format!(
-            "{}Pedido do usuário\nCrie uma nova tela de login com senha\n\nCamadigo target: {}",
+            "{}Pedido do usuário\nCrie uma nova tela de login com senha\n\nVibe Web target: {}",
             super::DESIGN_PREFIX,
             json!({"docId":doc.id,"nodeId":frame.id})
         );

@@ -501,7 +501,7 @@ fn schemas_for(access: Access) -> Value {
         context::schema(),
         {
             "name": "get_project_skills",
-            "description": "List enabled Camadigo checks learned for this repository and active design system.",
+            "description": "List enabled Vibe Web checks learned for this repository and active design system.",
             "inputSchema": {"type":"object","properties":{}}
         },
         {
@@ -516,7 +516,7 @@ fn schemas_for(access: Access) -> Value {
         },
         {
             "name": "list_frames",
-            "description": "List all loaded .fig documents, pages, and top-level frames in the Camadigo workspace.",
+            "description": "List all loaded .fig documents, pages, and top-level frames in the Vibe Web workspace.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {

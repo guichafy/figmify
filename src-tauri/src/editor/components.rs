@@ -76,7 +76,7 @@ pub fn convert_node_to_component(
         is_component_set: false,
         width: target.width,
         height: target.height,
-        description: Some("Created in Camadigo".into()),
+        description: Some("Created in Vibe Web".into()),
         variant_properties: target.variant_properties.keys().cloned().collect(),
     };
     upsert_catalog_entry(doc, entry);

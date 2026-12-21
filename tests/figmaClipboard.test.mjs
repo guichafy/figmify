@@ -38,8 +38,9 @@ test("ordinary paste and incomplete markers stay with the focused control", () =
 test("a local paste never reports a new copy from Figma, even with legacy metadata", async () => {
   const { clipboardSource } = await import("../src/lib/figmaClipboard.ts");
   const scene = fileKey => `<!--(figmeta)${btoa(JSON.stringify({ fileKey, dataType: "scene" }))}(/figmeta)-->${selection}`;
-  assert.equal(clipboardSource(scene("camadigo-31e036fd")), "Camadigo");
-  assert.equal(clipboardSource(scene("figforge-31e036fd")), "Camadigo");
+  assert.equal(clipboardSource(scene("vibe-web-31e036fd")), "Vibe Web");
+  assert.equal(clipboardSource(scene("camadigo-31e036fd")), "Vibe Web");
+  assert.equal(clipboardSource(scene("figforge-31e036fd")), "Vibe Web");
   assert.equal(clipboardSource(scene("a2G9zuJ0LdKq3iD1nqQpvf")), "Figma");
   assert.equal(clipboardSource(scene("unknown")), null);
   assert.equal(clipboardSource(selection), null);

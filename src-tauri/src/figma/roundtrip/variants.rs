@@ -50,6 +50,7 @@ fn stable_key(node: &FigNode, set: &FigNode) -> String {
             return k.clone();
         }
     }
+    // Keep the original namespace so re-exported variants retain their Figma keys.
     let key = format!(
         "camadigo:{}:{}",
         set.component_key.as_ref().unwrap_or(&set.name),

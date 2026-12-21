@@ -620,7 +620,7 @@ export default function App() {
           return;
         }
         notify(
-          `${exp.nodeCount === 1 ? "1 camada copiada" : `${exp.nodeCount} camadas copiadas`} para colar no Figma ou no Camadigo.`
+          `${exp.nodeCount === 1 ? "1 camada copiada" : `${exp.nodeCount} camadas copiadas`} para colar no Figma ou no Vibe Web.`
         );
       } catch (err) {
         notify(`Erro ao copiar como Figma: ${String(err)}`);
@@ -718,7 +718,7 @@ export default function App() {
           <h1 className="mt-8 text-xl font-semibold tracking-tight">Abra o aplicativo desktop</h1>
           <p className="mt-2 text-sm leading-relaxed text-muted">
             O editor de arquivos .fig e a conexão com o agente usam o ambiente nativo do Tauri.
-            Para iniciar o Camadigo, execute este comando na pasta do projeto.
+            Para iniciar o Vibe Web, execute este comando na pasta do projeto.
           </p>
           <pre className="mt-5 rounded-lg bg-surface px-4 py-3 text-sm text-body"><code>pnpm tauri:dev</code></pre>
         </section>
