@@ -373,6 +373,43 @@ fn on_event(
     }
 }
 
+// Page-controlled text (e.g. an iframe name) can contain half of an emoji.
+// Chrome forwards that UTF-16 as an unpaired \uD83D escape, which serde_json
+// rejects. Replace it so a site cannot make the worker close the browser.
+fn parse_message(raw: &str) -> Option<Value> {
+    if let Ok(msg) = serde_json::from_str(raw) {
+        return Some(msg);
+    }
+    let unit = |s: &str| {
+        let hex = s.strip_prefix("\\u")?.get(..4)?;
+        u16::from_str_radix(hex, 16).ok()
+    };
+    let mut fixed = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('\\') {
+        fixed.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let len = match unit(rest) {
+            Some(0xD800..=0xDBFF)
+                if matches!(rest.get(6..).and_then(unit), Some(0xDC00..=0xDFFF)) =>
+            {
+                12
+            }
+            Some(0xD800..=0xDFFF) => {
+                fixed.push_str("\\uFFFD");
+                rest = &rest[6..];
+                continue;
+            }
+            // Consume both characters so an escaped backslash can't start a new escape.
+            _ => 2,
+        };
+        fixed.push_str(rest.get(..len)?);
+        rest = &rest[len..];
+    }
+    fixed.push_str(rest);
+    serde_json::from_str(&fixed).ok()
+}
+
 type Request = (Value, oneshot::Sender<Value>);
 
 // Chrome can leave a screenshot unanswered when a navigation replaces the
@@ -476,7 +513,7 @@ impl Browser {
                             Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                             _ => break,
                         };
-                        let Ok(msg) = serde_json::from_str::<Value>(&raw) else { break };
+                        let Some(msg) = parse_message(&raw) else { break };
                         if let Some(response_id) = msg["id"].as_u64() {
                             if pending.as_ref().is_some_and(|(n, _)| *n == response_id) {
                                 if let Some((_, reply)) = pending.take() {

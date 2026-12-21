@@ -94,6 +94,27 @@ fn child_frame_route_changes_do_not_invalidate_the_page() {
     }
 }
 
+#[test]
+fn unpaired_surrogates_from_the_page_do_not_invalidate_a_message() {
+    for (name, expected) in [
+        (r"half \ud83d", "half \u{fffd}"),
+        (r"\uDE00 half", "\u{fffd} half"),
+        (r"\ud83d\ud83d\ude00", "\u{fffd}\u{1f600}"),
+        (r"\ud83d\u0041\n", "\u{fffd}A\n"),
+        // This is an escaped backslash followed by plain text.
+        (r"\\ud83d \ud83d", "\\ud83d \u{fffd}"),
+        (r"\ud83d\ude00 é", "\u{1f600} é"),
+    ] {
+        let raw = format!(r#"{{"id":7,"result":{{"name":"{name}"}}}}"#);
+        let msg = parse_message(&raw).unwrap_or_else(|| panic!("{raw}"));
+        assert_eq!(msg["id"], 7);
+        assert_eq!(msg["result"]["name"], expected);
+    }
+    for raw in ["", "{", r#"{"id":"\"#, r#"{"id":"\é"}"#, r#"{"a":"\ud83"}"#] {
+        assert!(parse_message(raw).is_none(), "{raw}");
+    }
+}
+
 fn test_browser(
     requests: mpsc::Sender<Request>,
     committed: watch::Receiver<()>,
@@ -506,6 +527,43 @@ async fn chrome_first_capture_after_local_redirect_needs_no_retry_or_reload() {
         "returnByValue":true
     })).await.unwrap();
     assert_eq!(navigation["result"]["value"], json!([["navigate", 1]]));
+}
+
+#[cfg(feature = "integration-inputs")]
+#[tokio::test]
+#[ignore = "Requer Google Chrome local e sockets loopback"]
+async fn chrome_stays_open_when_the_page_uses_an_unpaired_surrogate() {
+    let url = preview_server().await;
+    let mut site = Browser::open(&url, 390, 844).await.unwrap();
+    site.preview_capture().await.unwrap();
+    let state = site
+        .call(
+            "Runtime.evaluate",
+            json!({"userGesture":true, "awaitPromise":true, "returnByValue":true, "expression":r#"(async () => {
+                const frame = document.createElement('iframe');
+                frame.name = 'half \ud83d';
+                frame.src = '/child';
+                const loaded = new Promise(resolve => frame.onload = resolve);
+                document.body.append(frame);
+                await loaded;
+                window.open('/popup', 'half \ud83d');
+                return ['half \ud83d', performance.timeOrigin];
+            })()"#}),
+        )
+        .await
+        .unwrap();
+    // Replies are normalized as well, not only notifications.
+    assert_eq!(state["result"]["value"][0], "half \u{fffd}");
+    let frame = site.action(BrowserAction::Frame).await.unwrap();
+    assert_eq!(frame.url, url);
+    let origin = site
+        .call(
+            "Runtime.evaluate",
+            json!({"expression":"performance.timeOrigin"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(state["result"]["value"][1], origin["result"]["value"]);
 }
 
 #[cfg(feature = "integration-inputs")]
