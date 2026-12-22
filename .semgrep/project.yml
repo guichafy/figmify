@@ -1,0 +1,51 @@
+# Project conventions that community rules do not cover. ERROR blocks CI;
+# WARNING only reports existing debt. Test cases live in tests/semgrep/.
+rules:
+  - id: tauri-ipc-outside-lib
+    languages: [typescript]
+    severity: ERROR
+    message: Chame invoke e listen somente em src/lib/tauri.ts.
+    paths:
+      include: ["src"]
+      exclude: ["src/lib/tauri.ts"]
+    pattern-either:
+      - pattern: import { ... } from "@tauri-apps/api/core"
+      - pattern: import { ... } from "@tauri-apps/api/event"
+      - pattern: import * as $X from "@tauri-apps/api/core"
+      - pattern: import * as $X from "@tauri-apps/api/event"
+      - pattern: import("@tauri-apps/api/core")
+      - pattern: import("@tauri-apps/api/event")
+
+  - id: non-atomic-file-write
+    languages: [rust]
+    severity: WARNING
+    message: >-
+      fs::write trunca o destino antes de gravar e segue links simbólicos. Para
+      arquivos da pessoa ou do repositório, grave em um arquivo temporário e use
+      persist, como em src-tauri/src/acp/files.rs.
+    paths:
+      include: ["src-tauri/src"]
+      exclude: ["tests.rs"]
+    patterns:
+      - pattern-either:
+          - pattern: std::fs::write(...)
+          - pattern: fs::write(...)
+      # Every inline test module in this repository is named `tests`.
+      - pattern-not-inside: |
+          mod tests { ... }
+
+  - id: sync-tauri-command
+    languages: [rust]
+    severity: WARNING
+    message: >-
+      Comando Tauri sem async roda na thread principal. Se ele lê, grava ou
+      processa documentos, use async com spawn_blocking.
+    paths:
+      include: ["src-tauri/src"]
+    patterns:
+      - pattern: |
+          #[tauri::command]
+          fn $NAME(...) { ... }
+      - pattern-not: |
+          #[tauri::command]
+          async fn $NAME(...) { ... }

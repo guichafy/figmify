@@ -314,6 +314,20 @@ pnpm exec playwright test --config tests/storybook/playwright.config.mjs --updat
 pnpm test:storybook
 ```
 
+### Análise estática com Semgrep
+
+O workflow [semgrep.yml](.github/workflows/semgrep.yml) roda em pull requests, na `main` e uma vez por semana. Ele tem duas partes:
+
+- **Regras do projeto**, em [.semgrep/project.yml](.semgrep/project.yml). `invoke` ou `listen` fora de `src/lib/tauri.ts` derruba o CI. `fs::write` e comandos Tauri sem `async` aparecem apenas como aviso, porque já existem no código.
+- **Políticas da organização** no Semgrep AppSec Platform, com `semgrep ci`. Essa parte envia os achados e os dados do repositório para o semgrep.dev e exige o secret `SEMGREP_APP_TOKEN` no GitHub. Sem ele, como em pull requests de forks, o passo é pulado com um aviso.
+
+Para rodar na sua máquina, com [uv](https://docs.astral.sh/uv/) instalado:
+
+```bash
+pnpm lint:semgrep   # regras do projeto que bloqueiam o CI
+pnpm test:semgrep   # casos de teste das regras, em tests/semgrep/
+```
+
 ### Compatibilidade com arquivos reais do Figma e o Primer React
 
 Com os arquivos nas pastas indicadas abaixo, basta um comando na raiz do projeto.

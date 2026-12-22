@@ -1,0 +1,45 @@
+name: Semgrep
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 8 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  semgrep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: semgrep/semgrep:1.190.0@sha256:7addb2e70ff1a67e571b3b5ace219c6148b3cb0ba533008a6e1cf5d6ef164402
+    env:
+      # Absent in pull requests from forks and Dependabot, which get no secrets.
+      HAS_SEMGREP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Permitir o Git no contêiner
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Testar as regras do projeto
+        run: |
+          semgrep --test --metrics=off --config .semgrep/project.yml tests/semgrep/project.ts
+          semgrep --test --metrics=off --config .semgrep/project.yml tests/semgrep/project.rs
+      # `semgrep ci` refuses --config while logged in, so project rules run apart.
+      - name: Aplicar as regras do projeto
+        run: |
+          semgrep scan --config .semgrep/ --metrics=off
+          semgrep scan --config .semgrep/ --metrics=off --severity ERROR --error --quiet
+      - name: Analisar com as políticas da organização
+        if: ${{ !cancelled() && env.HAS_SEMGREP_TOKEN == 'true' }}
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+        run: semgrep ci
+      - name: Avisar que a análise da organização foi pulada
+        if: ${{ !cancelled() && env.HAS_SEMGREP_TOKEN != 'true' }}
+        run: echo "::warning::SEMGREP_APP_TOKEN ausente. Só as regras do projeto foram aplicadas."
