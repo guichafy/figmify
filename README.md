@@ -2,7 +2,23 @@
 
 Aplicativo desktop para abrir e editar arquivos `.fig` localmente, associar camadas aos componentes do seu Design System e gerar código com agentes via ACP.
 
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Demonstração do Figmify: Canvas & IR, Protótipo navegável, Code Connect, comparação visual com Devin via ACP e Design Tokens" width="100%">
+  <br>
+  <sub><em>Canvas &amp; IR com cobertura do Design System, reprodução de protótipo, Code Connect, comparação visual 1× em Code com Devin (ACP) e Design Tokens.</em></sub>
+</p>
+
 Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwind CSS v4**. A leitura e gravação do formato binário Kiwi são 100% offline (sem API do Figma), e o aplicativo usa o identificador `dev.figmify.app`, a pasta `.figmify/` e o arquivo `figmify.connect.json`.
+
+## Por dentro do Figmify
+
+| Canvas & IR | Code Connect |
+| :---: | :---: |
+| ![Canvas & IR com cobertura do Design System e inspetor](docs/assets/canvas-ir.png)<br><sub>Edição offline de `.fig`, bibliotecas `.ds.fig`, sobreposição de componentes mapeados e inspetor `Inspect` / Auto Layout.</sub> | ![Code Connect lado a lado entre Figma e React](docs/assets/code-connect.png)<br><sub>Comparação lado a lado entre `.fig` e componentes React reais, com mapeamento de props e JSX.</sub> |
+
+| Code, Agente ACP e Comparação 1× | Design Tokens e Drift |
+| :---: | :---: |
+| ![Code com Devin via ACP e comparação visual pixel a pixel](docs/assets/code-compare.png)<br><sub>Chat isolado com Devin (ACP), captura do Chrome compartilhado e diferença visual `4,8% → 0,1%`.</sub> | ![Design Tokens W3C DTCG, Tailwind v4 e detector de drift](docs/assets/tokens.png)<br><sub>Exportação em Tailwind v4 `@theme`, CSS `:root` e W3C DTCG JSON com alerta de valores sem token.</sub> |
 
 ## Principais recursos
 
