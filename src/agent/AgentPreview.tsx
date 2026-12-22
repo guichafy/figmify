@@ -120,7 +120,7 @@ function Code({
           </button>
         )}
       </div>
-      <pre className="ff-scroll flex-1 overflow-auto p-5 font-mono text-xs leading-5">{block.code}</pre>
+      <pre className="figmify-scroll flex-1 overflow-auto p-5 font-mono text-xs leading-5">{block.code}</pre>
     </div>
   );
 }
@@ -315,7 +315,7 @@ export function AgentPreview({
       {current === "code" ? (
         <Code key={output?.turn.id} blocks={code} name={target?.name ?? "Screen"} notify={notify} />
       ) : !node && current === "preview" && png ? (
-        <div className="agent-board ff-canvas-grid ff-scroll">
+        <div className="agent-board figmify-canvas-grid figmify-scroll">
           <img className="m-auto max-h-full max-w-full object-contain" alt={label} src={png} />
         </div>
       ) : !node && current === "preview" && html ? (
@@ -333,7 +333,7 @@ export function AgentPreview({
         </div>
       ) : (
         <>
-          <div className="agent-board ff-canvas-grid ff-scroll" ref={stage}>
+          <div className="agent-board figmify-canvas-grid figmify-scroll" ref={stage}>
             <div
               className="agent-paper"
               style={{

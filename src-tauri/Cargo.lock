@@ -987,6 +987,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "figmify"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "dirs",
+ "flate2",
+ "futures-util",
+ "objc2-app-kit",
+ "parking_lot",
+ "png",
+ "regex",
+ "reqwest 0.12.28",
+ "rustybuzz",
+ "serde",
+ "serde_json",
+ "sha2",
+ "taffy",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "tree-sitter",
+ "tree-sitter-typescript",
+ "uuid",
+ "walkdir",
+ "zip",
+ "zstd",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4302,41 +4337,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "vibe-web"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "chrono",
- "dirs",
- "flate2",
- "futures-util",
- "objc2-app-kit",
- "parking_lot",
- "png",
- "regex",
- "reqwest 0.12.28",
- "rustybuzz",
- "serde",
- "serde_json",
- "sha2",
- "taffy",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "tree-sitter",
- "tree-sitter-typescript",
- "uuid",
- "walkdir",
- "zip",
- "zstd",
-]
 
 [[package]]
 name = "vswhom"

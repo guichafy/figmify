@@ -419,7 +419,7 @@ export function CodeBrowser({
           </div>
         </>
       ) : (
-        <div className="ff-canvas-grid flex flex-1 items-center justify-center">
+        <div className="figmify-canvas-grid flex flex-1 items-center justify-center">
           <div className="max-w-[390px] px-6 text-body">
             <Globe className="mb-4 text-accent" size={34} strokeWidth={1.5} />
             <h2 className="text-ink">Abra o site do projeto</h2>
@@ -441,8 +441,8 @@ export function CodeBrowser({
                 {share && (
                   <p className="mt-2 text-xs leading-relaxed text-muted">
                     O Chrome DevTools MCP pode ler e controlar esta página, inclusive console e rede.
-                    Evite dados sensíveis. O Vibe Web confere os arquivos do projeto antes de salvar a
-                    prévia em <code>.figforge</code>. Só rolar a página ou reproduzir animações não gera uma versão.
+                    Evite dados sensíveis. O Figmify confere os arquivos do projeto antes de salvar a
+                    prévia em <code>.figmify</code>. Só rolar a página ou reproduzir animações não gera uma versão.
                     Com a seleção anexada em 1×, o agente recebe as diferenças visuais por camada.
                     {session.connected && (
                       <strong className="mt-2 block text-warning">

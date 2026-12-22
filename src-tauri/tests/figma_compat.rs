@@ -20,22 +20,22 @@ fn file(variable: &str, expected: &str) -> figma::Check<PathBuf> {
 }
 
 #[test]
-#[ignore = "VIBE_WEB_FIG"]
+#[ignore = "FIGMIFY_FIG"]
 fn external_fig_round_trip() -> figma::Check {
-    let input = file("VIBE_WEB_FIG", "uma cópia local .fig do Figma")?;
+    let input = file("FIGMIFY_FIG", "uma cópia local .fig do Figma")?;
     figma::round_trip(&input)?;
     Ok(())
 }
 
 #[test]
-#[ignore = "VIBE_WEB_SELECTION_FIG and VIBE_WEB_SOURCE_FIG"]
+#[ignore = "FIGMIFY_SELECTION_FIG and FIGMIFY_SOURCE_FIG"]
 fn local_fig_image_recovery() -> figma::Check {
     let selection = file(
-        "VIBE_WEB_SELECTION_FIG",
+        "FIGMIFY_SELECTION_FIG",
         "uma seleção .fig com imagens ausentes",
     )?;
     let source = file(
-        "VIBE_WEB_SOURCE_FIG",
+        "FIGMIFY_SOURCE_FIG",
         "um arquivo .fig original com as imagens da seleção",
     )?;
     figma::recover_images(&selection, &source)?;
@@ -43,9 +43,9 @@ fn local_fig_image_recovery() -> figma::Check {
 }
 
 #[test]
-#[ignore = "VIBE_WEB_CLIPBOARD"]
+#[ignore = "FIGMIFY_CLIPBOARD"]
 fn external_clipboard() -> figma::Check {
-    let path = file("VIBE_WEB_CLIPBOARD", "um arquivo HTML copiado do Figma")?;
+    let path = file("FIGMIFY_CLIPBOARD", "um arquivo HTML copiado do Figma")?;
     figma::clipboard(&path)?;
     Ok(())
 }

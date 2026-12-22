@@ -36,6 +36,6 @@ fn clipboard_import_preserves_three_frames_and_embedded_avatar() -> figma::Check
         .collect::<Vec<_>>();
     assert_eq!(ids, ["20:100", "20:200", "20:300"]);
     assert_eq!(doc.images.len(), 1);
-    assert!(figforge_lib::figma::image_recovery::missing(&doc).is_empty());
+    assert!(figmify_lib::figma::image_recovery::missing(&doc).is_empty());
     Ok(())
 }

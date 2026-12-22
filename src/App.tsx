@@ -18,7 +18,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { StorybookView } from "./components/StorybookView";
 import { TokensView } from "./components/TokensView";
 import { ThemeSwitch } from "./components/ThemeSwitch";
-import { StudioBrand, TopBar } from "./components/TopBar";
+import { FigmifyBrand, TopBar } from "./components/TopBar";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { nextScreenX, screenOf, screenParent, startingScreen } from "./lib/prototype";
 import {
@@ -669,7 +669,7 @@ export default function App() {
           return;
         }
         notify(
-          `${exp.nodeCount === 1 ? "1 camada copiada" : `${exp.nodeCount} camadas copiadas`} para colar no Figma ou no Vibe Web.`
+          `${exp.nodeCount === 1 ? "1 camada copiada" : `${exp.nodeCount} camadas copiadas`} para colar no Figma ou no Figmify.`
         );
       } catch (err) {
         notify(`Erro ao copiar como Figma: ${String(err)}`);
@@ -766,14 +766,14 @@ export default function App() {
 
   if (!isTauriRuntime()) {
     return (
-      <main className="ff-canvas-grid flex h-full items-center justify-center p-6">
+      <main className="figmify-canvas-grid flex h-full items-center justify-center p-6">
         <div className="absolute top-5 right-5"><ThemeSwitch /></div>
         <section className="max-w-md rounded-2xl border border-line bg-panel p-8 shadow-popover">
-          <StudioBrand />
+          <FigmifyBrand />
           <h1 className="mt-8 text-xl font-semibold tracking-tight">Abra o aplicativo desktop</h1>
           <p className="mt-2 text-sm leading-relaxed text-muted">
             O editor de arquivos .fig e a conexão com o agente usam o ambiente nativo do Tauri.
-            Para iniciar o Vibe Web, execute este comando na pasta do projeto.
+            Para iniciar o Figmify, execute este comando na pasta do projeto.
           </p>
           <pre className="mt-5 rounded-lg bg-surface px-4 py-3 text-sm text-body"><code>pnpm tauri:dev</code></pre>
         </section>
@@ -784,17 +784,17 @@ export default function App() {
   if (!workspace) {
     return (
       <main className="flex h-screen flex-col items-center justify-center gap-4 bg-workspace text-sm text-body">
-        <StudioBrand />
+        <FigmifyBrand />
         {startupError ? (
           <>
             <p className="max-w-lg break-words text-center text-danger" role="alert">
-              Não foi possível iniciar o Vibe Web. {startupError}
+              Não foi possível iniciar o Figmify. {startupError}
             </p>
             <button onClick={loadWorkspace} className="rounded-lg bg-action px-4 py-2 text-white hover:bg-action-hover">
               Tentar novamente
             </button>
           </>
-        ) : <p role="status">Iniciando o Vibe Web…</p>}
+        ) : <p role="status">Iniciando o Figmify…</p>}
       </main>
     );
   }

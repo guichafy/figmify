@@ -10,7 +10,7 @@ import {
   type PersonalTemplate, type ProfileOption, type ProjectRequest, type ProjectSource, type ProjectTemplate, type TemplatePreview,
 } from "../lib/projects";
 import type { WorkspaceSnapshot } from "../types";
-import { StudioBrand } from "./TopBar";
+import { FigmifyBrand } from "./TopBar";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { choice, DesignSystemSelect, label, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
 import { TemplateBuilder } from "./TemplateBuilder";
@@ -196,7 +196,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
   }
 
   return (
-    <dialog ref={dialog} className="project-home ff-scroll" aria-labelledby="projects-title"
+    <dialog ref={dialog} className="project-home figmify-scroll" aria-labelledby="projects-title"
       onCancel={event => {
         event.preventDefault();
         if (busy) return;
@@ -205,7 +205,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
         else if (currentPath) onResume();
       }}>
       <header className="flex h-16 items-center justify-between gap-2 border-b border-line bg-panel px-4 sm:px-7">
-        <StudioBrand />
+        <FigmifyBrand />
         <div className="flex min-w-0 items-center gap-2">
           {currentPath && (
             <button type="button" disabled={!!busy} onClick={onResume} className={secondary} title={currentPath}>
@@ -241,7 +241,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h1 ref={heading} tabIndex={-1} id="projects-title" className="text-[34px] font-semibold tracking-[-0.04em]">Projetos</h1>
-                  <p className="mt-1 text-sm text-muted">Abra uma pasta existente ou escolha como criar seu projeto.</p>
+                  <p className="mt-1 text-sm text-muted">Abra uma pasta existente ou escolha como criar seu projeto no Figmify.</p>
                 </div>
                 <button className={primary} onClick={() => openProject()}>
                   <FolderOpen size={17} aria-hidden="true" /> Abrir projeto
@@ -274,7 +274,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                 {library.length === 0 ? (
                   <p className="py-4 text-[13px] text-muted">Crie um template com o agente de código ou com um arquivo .fig e vincule-o a um Design System.</p>
                 ) : (
-                  <div className="ff-scroll max-h-56 overflow-y-auto">
+                  <div className="figmify-scroll max-h-56 overflow-y-auto">
                     {library.map(item => (
                       <div key={item.id} className="flex items-center gap-2 border-b border-line py-1">
                         <button type="button" className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-3 text-left text-sm hover:bg-hover"
@@ -363,7 +363,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                       <span className="truncate" dir="rtl"><bdi>{parent || "Escolher pasta de destino"}</bdi></span>
                     </button>
                     <p className="mt-1.5 break-words text-xs text-muted">
-                      {name.trim() ? <>O projeto será criado na nova pasta <strong className="font-medium">{name.trim()}</strong>.</> : "O Vibe Web criará uma pasta com o nome do projeto."}
+                      {name.trim() ? <>O projeto será criado na nova pasta <strong className="font-medium">{name.trim()}</strong>.</> : "O Figmify criará uma pasta com o nome do projeto."}
                     </p>
                   </div>
                   <DesignSystemSelect profile={profile} profiles={profiles} hasProject={!!currentPath}

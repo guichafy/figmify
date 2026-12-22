@@ -3,7 +3,7 @@
 //! - Mode A: Connect to an existing Storybook dev server or static build (`index.json` / `stories.json`).
 //! - Mode B: Scan any React + TypeScript repository directly (extracting exported components,
 //!   TypeScript props/union variants, JSDoc descriptions, and `.stories.tsx` files) to power
-//!   Vibe Web's built-in Component Workbench when no Storybook is configured.
+//!   Figmify's built-in Component Workbench when no Storybook is configured.
 
 use crate::error::{AppError, AppResult};
 use regex::Regex;

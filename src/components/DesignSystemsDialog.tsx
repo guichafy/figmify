@@ -326,7 +326,7 @@ export function DesignSystemsDialog({
       ref={dialogRef}
       aria-labelledby={titleId}
       style={{ maxWidth: "min(960px, calc(100vw - 32px))" }}
-      className="ff-dialog"
+      className="figmify-dialog"
       {...({ closedby: "any" } as Record<string, string>)}
     >
       <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
@@ -359,7 +359,7 @@ export function DesignSystemsDialog({
             <span>Novo Design System</span>
           </button>
 
-          <ul className="ff-scroll flex-1 space-y-1.5 overflow-y-auto">
+          <ul className="figmify-scroll flex-1 space-y-1.5 overflow-y-auto">
             {profiles.map((p) => {
               const isSelected = mode === "edit" && selectedId === p.id;
               const isActive = activeId === p.id;
@@ -406,7 +406,7 @@ export function DesignSystemsDialog({
         {/* Right 3-Layer Editor Form */}
         <form
           onSubmit={handleSave}
-          className="ff-scroll flex flex-1 flex-col gap-4 overflow-y-auto p-5 text-xs"
+          className="figmify-scroll flex flex-1 flex-col gap-4 overflow-y-auto p-5 text-xs"
         >
           {feedback && (
             <div
@@ -707,7 +707,7 @@ export function DesignSystemsDialog({
               rows={4}
               value={promptGuidelines}
               onChange={(e) => setPromptGuidelines(e.target.value)}
-              className="ff-scroll mt-1 w-full rounded-xl border border-line bg-workspace p-2.5 font-mono text-[11px] leading-relaxed text-body"
+              className="figmify-scroll mt-1 w-full rounded-xl border border-line bg-workspace p-2.5 font-mono text-[11px] leading-relaxed text-body"
             />
           </div>
 

@@ -2,7 +2,7 @@
 //! cross-file Design System resolution.
 
 use crate::error::{AppError, AppResult};
-use crate::figma::compat::get_figforge_plugin_data;
+use crate::figma::compat::get_figmify_plugin_data;
 use crate::figma::prototype::{read_flow, read_instance_links, read_links, FlowStart, PrototypeLink};
 use crate::figma::kiwi::{
     decode_binary_schema, decode_message, extract_figma_clipboard_bytes, KiwiSchema,
@@ -1311,7 +1311,7 @@ fn reconstruct_node(
     Some(node)
 }
 
-/// Figma edits the visible TEXT layer without updating Vibe Web plugin data.
+/// Figma edits the visible TEXT layer without updating Figmify plugin data.
 /// Keep the component property in sync when the field comes back.
 pub(super) fn sync_visible_texts(node: &mut FigNode, nc: &Value) {
     if nc["type"] != "FRAME" || !has_instance_metadata(nc) {
@@ -1341,8 +1341,8 @@ fn read_layer(
         .get("type")
         .and_then(|v| v.as_str())
         .unwrap_or("FRAME");
-    let is_ff_instance = raw_node_type == "FRAME" && has_instance_metadata(nc);
-    let node_type = if is_ff_instance {
+    let is_figmify_instance = raw_node_type == "FRAME" && has_instance_metadata(nc);
+    let node_type = if is_figmify_instance {
         "INSTANCE".to_string()
     } else {
         raw_node_type.to_string()
@@ -1426,10 +1426,10 @@ fn read_layer(
     };
 
     let mut fills = parse_paints(nc.get("fillPaints"));
-    let ff_fill_token = get_figforge_plugin_data(nc, "fillToken").map(|s| s.to_string());
+    let figmify_fill_token = get_figmify_plugin_data(nc, "fillToken").map(|s| s.to_string());
     for (idx, fill) in fills.iter_mut().enumerate() {
         if fill.bound_variable.is_none() && idx == 0 {
-            if let Some(ref tok) = ff_fill_token {
+            if let Some(ref tok) = figmify_fill_token {
                 fill.bound_variable = Some(tok.clone());
             }
         }
@@ -1440,7 +1440,7 @@ fn read_layer(
         }
     }
     let mut strokes = parse_paints(nc.get("strokePaints"));
-    if let Some(tok) = get_figforge_plugin_data(nc, "strokeToken") {
+    if let Some(tok) = get_figmify_plugin_data(nc, "strokeToken") {
         if let Some(first) = strokes.first_mut() {
             if first.bound_variable.is_none() {
                 first.bound_variable = Some(tok.to_string());
@@ -1589,12 +1589,12 @@ fn read_layer(
             .and_then(|sd| sd.get("symbolID"))
             .and_then(guid_to_string)
             .or_else(|| {
-                get_figforge_plugin_data(nc, "symbolId")
+                get_figmify_plugin_data(nc, "symbolId")
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
             })
             .or_else(|| {
-                nc.get("figforgeSymbolId")
+                nc.get("figmifySymbolId")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
                     .map(|s| s.to_string())
@@ -1633,7 +1633,7 @@ fn read_layer(
 
         let text = match nc.get("symbolData") {
             Some(native) => crate::figma::compat::symbol_text_overrides(native),
-            None if is_ff_instance => get_figforge_plugin_data(nc, "textOverrides")
+            None if is_figmify_instance => get_figmify_plugin_data(nc, "textOverrides")
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default(),
             None => Default::default(),
@@ -1837,12 +1837,12 @@ pub(crate) fn is_instance_layer(id: &str) -> bool {
 }
 
 fn has_instance_metadata(nc: &Value) -> bool {
-    get_figforge_plugin_data(nc, "role") == Some("INSTANCE")
-        || nc["figforgeRole"] == "INSTANCE"
+    get_figmify_plugin_data(nc, "role") == Some("INSTANCE")
+        || nc["figmifyRole"] == "INSTANCE"
 }
 
 fn component_key_for_node(nc: &Value) -> Option<String> {
-    if let Some(key) = get_figforge_plugin_data(nc, "variantKey") {
+    if let Some(key) = get_figmify_plugin_data(nc, "variantKey") {
         return Some(key.to_owned());
     }
     // Figma keeps the frame's plugin data when the user promotes it to a
@@ -1851,7 +1851,7 @@ fn component_key_for_node(nc: &Value) -> Option<String> {
         if nc["type"] == "SYMBOL" && has_instance_metadata(nc) {
             None
         } else {
-            get_figforge_plugin_data(nc, "componentKey").filter(|key| !key.is_empty())
+            get_figmify_plugin_data(nc, "componentKey").filter(|key| !key.is_empty())
         }
     }).map(str::to_owned)
 }

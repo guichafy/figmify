@@ -273,9 +273,8 @@ fn stable_key(node: &FigNode, set: &FigNode) -> String {
             return k.clone();
         }
     }
-    // Keep the original namespace so re-exported variants retain their Figma keys.
     let key = format!(
-        "camadigo:{}:{}",
+        "figmify:{}:{}",
         set.component_key.as_ref().unwrap_or(&set.name),
         node.component_key.as_ref().unwrap_or(if set.is_component_set { &node.name } else { &node.id })
     );
@@ -360,7 +359,7 @@ fn definitions(
         }
         if n.id == set.id || n.node_type == "SYMBOL" {
             if let Some(key) = &n.component_key {
-                set_figforge_plugin_data(change.as_object_mut().unwrap(), "variantKey", key);
+                set_figmify_plugin_data(change.as_object_mut().unwrap(), "variantKey", key);
             }
             change["componentKey"] = json!(stable_key(n, set));
             change["publishID"] = change["guid"].clone();
@@ -534,7 +533,7 @@ fn bind<'a>(
     edits.sort_by_key(|edit| order.iter().position(|path| *path == edit["guidPath"]).unwrap_or(order.len()));
     if let Some(entries) = change.get_mut("pluginData").and_then(Value::as_array_mut) {
         entries.retain(|e| {
-            e["pluginID"] != "figforge"
+            e["pluginID"] != "figmify"
                 || !matches!(
                     e["key"].as_str(),
                     Some(

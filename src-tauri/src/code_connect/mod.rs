@@ -1,4 +1,4 @@
-//! Local Code Connect Registry (`figforge.connect.json`) — 100% independent of Figma Dev Mode.
+//! Local Code Connect Registry (`figmify.connect.json`) — 100% independent of Figma Dev Mode.
 //!
 //! Maps Figma `componentKey`s and canonical names to React/TypeScript Design System components,
 //! props, slots, and Storybook IDs, with automatic repository component discovery.
@@ -322,9 +322,9 @@ impl CodeConnectRegistry {
         self.entries.len() < before
     }
 
-    /// Load `figforge.connect.json` from a repository directory if it exists.
+    /// Load `figmify.connect.json` from a repository directory if it exists.
     pub fn load_from_repo(repo_dir: &Path) -> AppResult<Option<Self>> {
-        let path = repo_dir.join("figforge.connect.json");
+        let path = repo_dir.join("figmify.connect.json");
         if !path.exists() {
             return Ok(None);
         }
@@ -333,9 +333,9 @@ impl CodeConnectRegistry {
         Ok(Some(parsed))
     }
 
-    /// Save `figforge.connect.json` to a repository directory.
+    /// Save `figmify.connect.json` to a repository directory.
     pub fn save_to_repo(&self, repo_dir: &Path) -> AppResult<String> {
-        let path = repo_dir.join("figforge.connect.json");
+        let path = repo_dir.join("figmify.connect.json");
         let pretty = serde_json::to_string_pretty(self)?;
         std::fs::write(&path, pretty)?;
         Ok(path.to_string_lossy().into_owned())

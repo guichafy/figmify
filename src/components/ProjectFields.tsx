@@ -8,7 +8,7 @@ export const secondary = "inline-flex h-9 items-center justify-center gap-2 roun
 export const choice = "flex items-center justify-center gap-2 rounded-lg border border-line bg-panel text-[13px] font-medium text-body hover:border-accent/60 aria-pressed:border-accent aria-pressed:bg-selected aria-pressed:text-accent";
 export const label = "mb-2 block text-[13px] font-medium text-body";
 
-export const previewPanel = "project-preview ff-canvas-grid flex min-h-[412px] min-w-0 flex-col items-center justify-center overflow-hidden rounded-xl border border-line p-4 text-center text-sm text-muted";
+export const previewPanel = "project-preview figmify-canvas-grid flex min-h-[412px] min-w-0 flex-col items-center justify-center overflow-hidden rounded-xl border border-line p-4 text-center text-sm text-muted";
 
 export function DesignSystemSelect({ profile, profiles, onSelect, onManage, hasProject }: {
   profile: ProfileOption;

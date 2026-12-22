@@ -311,7 +311,7 @@ mod tests {
         let after = png_url(1, 1, png::ColorType::Rgb, &[0, 0, 255]);
         std::fs::write(&file, "body{background:red}").unwrap();
         std::fs::write(repo.path().join("README.md"), "nota").unwrap();
-        for dir in [".figforge", "dist", "node_modules"] {
+        for dir in [".figmify", "dist", "node_modules"] {
             std::fs::create_dir(repo.path().join(dir)).unwrap();
             std::fs::write(repo.path().join(dir).join("cache.js"), "generated").unwrap();
         }

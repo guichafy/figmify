@@ -159,7 +159,7 @@ function Source({ path, revision, busy, onAsk, showFiles, toggleFiles }: SourceP
           {text === "" ? "Arquivo vazio." : "Carregando arquivo…"}
         </p>
       ) : (
-        <div className="repo-code ff-scroll" role="region" tabIndex={0} aria-label="Conteúdo do arquivo">
+        <div className="repo-code figmify-scroll" role="region" tabIndex={0} aria-label="Conteúdo do arquivo">
           <pre aria-hidden="true">{numbers}</pre>
           <pre><code>{text}</code></pre>
         </div>
@@ -189,7 +189,7 @@ function Explorer({ repoPath, busy, onAsk, revision }: Omit<Props, "onSelectRepo
             <RefreshCw />
           </button>
         </div>
-        <nav className="repo-tree ff-scroll" aria-label="Pastas e arquivos">
+        <nav className="repo-tree figmify-scroll" aria-label="Pastas e arquivos">
           <FileTree path="" selected={selected} select={setSelected} revision={version} />
         </nav>
       </aside>

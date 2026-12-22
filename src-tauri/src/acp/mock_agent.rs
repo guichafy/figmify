@@ -45,14 +45,14 @@ fn run(mut reader: impl BufRead, mut stdout: impl Write) -> io::Result<()> {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .find(|server| server["name"] == "figforge-design-studio")
+                    .find(|server| server["name"] == "figmify")
                     .cloned();
                 json!({
                     "sessionId": format!("sim-{}",uuid::Uuid::new_v4()),
                     "configOptions": [{
                         "id":"model", "name":"Modelo", "category":"model", "type":"select",
-                        "currentValue":"figforge-local",
-                        "options":[{"value":"figforge-local", "name":"Simulação local"}]
+                        "currentValue":"figmify-local",
+                        "options":[{"value":"figmify-local", "name":"Simulação local"}]
                     }]
                 })
             }
@@ -230,7 +230,7 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
             return Ok("end_turn");
         }
         let selection = prompt.lines().find_map(|line| {
-            serde_json::from_str::<Value>(line.strip_prefix("Vibe Web target: ")?).ok()
+            serde_json::from_str::<Value>(line.strip_prefix("Figmify target: ")?).ok()
         });
         if selection.is_none() && prompt.starts_with("Pedido do usuário\n") {
             self.stream("Para testar o simulador, selecione um frame e marque Anexar. O Devin também pode trabalhar sem uma seleção.")?;

@@ -3,15 +3,15 @@
 //! - When saving a `.fig` originally imported from Figma, preserves the original `KiwiSchema`,
 //!   top-level `Message` fields (`blobs`, `sessionID`, etc.), untouched `NodeChange`s, `images/*`,
 //!   and `thumbnail.png`, patching only mutated/created/deleted nodes.
-//! - When saving a brand-new document created inside Vibe Web, serializes using our
+//! - When saving a brand-new document created inside Figmify, serializes using our
 //!   Figma-compatible Kiwi schema + ZIP container (`canvas.fig` + `meta.json`).
 //! - Also exports selected nodes as official Figma Clipboard HTML (`<!--(figmeta)...-->` +
-//!   `<!--(figma)...-->`) for copy/paste interoperability with Figma and Vibe Web.
+//!   `<!--(figma)...-->`) for copy/paste interoperability with Figma and Figmify.
 
 use crate::error::{AppError, AppResult};
 use crate::figma::compat::{
     build_figma_meta_json, generate_fallback_thumbnail_png, hex_to_bytes,
-    normalize_node_changes_for_real_figma, postscript_for_font, set_figforge_plugin_data,
+    normalize_node_changes_for_real_figma, postscript_for_font, set_figmify_plugin_data,
     sort_node_changes_by_guid,
 };
 use crate::figma::kiwi::{encode_binary_schema, encode_message, KiwiSchema};
@@ -261,7 +261,7 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                 raw.extra_zip_files.clone(),
             )
         } else {
-            // Brand-new document created inside Vibe Web — emit 100% real-Figma v101 Kiwi binary!
+            // Brand-new document created inside Figmify — emit 100% real-Figma v101 Kiwi binary!
             let schema = build_figma_compatible_schema();
             let local_symbols: HashSet<String> = flat_nodes
                 .iter()
@@ -391,7 +391,7 @@ pub fn save_document_to_fig_file_with_thumbnail(
 }
 
 /// Export selected nodes from `doc` into official Figma Clipboard HTML (`<!--(figma)...(/figma)-->`)
-/// so users can Copy in Vibe Web and Paste directly into Figma or back into Vibe Web!
+/// so users can Copy in Figmify and Paste directly into Figma or back into Figmify!
 pub fn export_nodes_to_figma_clipboard(
     doc: &ParsedFigDocument,
     node_ids: &[String],
@@ -536,7 +536,7 @@ pub fn export_workspace_clipboard(
 
     let paste_id = chrono::Utc::now().timestamp_millis() as u64 % 1_000_000_000;
     let meta_json = json!({
-        "fileKey": format!("vibe-web-{}", doc.id.chars().take(8).collect::<String>()),
+        "fileKey": format!("figmify-{}", doc.id.chars().take(8).collect::<String>()),
         "pasteID": paste_id,
         "dataType": "scene"
     })
@@ -1116,7 +1116,7 @@ fn write_component_key(obj: &mut Map<String, Value>, node: &FigNode, kind: &str,
     let Some(key) = &node.component_key else { return };
     let is_figma_sha1 = key.len() == 40 && key.chars().all(|c| c.is_ascii_hexdigit());
     if !(is_figma_sha1 && (kind == "SYMBOL" || node.is_component_set)) && schema_message_has_field(schema, "NodeChange", "pluginData") {
-        set_figforge_plugin_data(obj, "componentKey", key);
+        set_figmify_plugin_data(obj, "componentKey", key);
     } else {
         obj.insert("componentKey".into(), json!(key));
     }
@@ -1132,7 +1132,7 @@ fn change_type(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     }
     // Instances that the file keeps as frames are recognized by these entries.
     if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
-        entries.retain(|e| e["pluginID"] != "figforge"
+        entries.retain(|e| e["pluginID"] != "figmify"
             || !matches!(e["key"].as_str(), Some("role" | "symbolId" | "componentKey" | "textOverrides")));
     }
     if was != node.node_type {
@@ -1234,34 +1234,34 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
 
     // Reconcile bindings on saved frames as well as on newly copied instances.
     if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
-        entries.retain(|e| e["pluginID"] != "figforge" ||
+        entries.retain(|e| e["pluginID"] != "figmify" ||
             !matches!(e["key"].as_str(), Some("fillToken" | "strokeToken")));
     }
     if curr_type == "FRAME" && node.node_type == "INSTANCE"
         && schema_message_has_field(schema, "NodeChange", "pluginData")
     {
-        set_figforge_plugin_data(obj, "role", "INSTANCE");
+        set_figmify_plugin_data(obj, "role", "INSTANCE");
         if let Some(link) = &node.instance_ref {
             if let Some(id) = &link.symbol_id {
-                set_figforge_plugin_data(obj, "symbolId", id);
+                set_figmify_plugin_data(obj, "symbolId", id);
             }
             if let Some(key) = &link.component_key {
-                set_figforge_plugin_data(obj, "componentKey", key);
+                set_figmify_plugin_data(obj, "componentKey", key);
             }
             if !link.overrides.is_empty() {
-                set_figforge_plugin_data(obj, "textOverrides", &json!(link.overrides).to_string());
+                set_figmify_plugin_data(obj, "textOverrides", &json!(link.overrides).to_string());
             }
         }
     }
     // Persist fill/stroke token bindings inside real Figma's official `pluginData`
     if let Some(tok) = node.fills.first().and_then(|f| f.bound_variable.as_deref()) {
         if !tok.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
-            set_figforge_plugin_data(obj, "fillToken", tok);
+            set_figmify_plugin_data(obj, "fillToken", tok);
         }
     }
     if let Some(tok) = node.strokes.first().and_then(|s| s.bound_variable.as_deref()) {
         if !tok.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
-            set_figforge_plugin_data(obj, "strokeToken", tok);
+            set_figmify_plugin_data(obj, "strokeToken", tok);
         }
     }
 
@@ -1369,7 +1369,7 @@ fn fig_node_to_new_node_change(
 ) -> Value {
     // Real Figma rejects standalone INSTANCE nodes whose symbolID is external/missing or that
     // own direct non-override child NodeChanges. Emit them as valid FRAMEs on the wire while
-    // preserving Vibe Web instance metadata (`figforgeRole`, `figforgeSymbolId`, `componentKey`).
+    // preserving Figmify instance metadata (`role`, `symbolId`, `componentKey`).
     let is_external_or_nested_instance = node.node_type == "INSTANCE"
         && (!node.children.is_empty()
             || node
@@ -1938,7 +1938,7 @@ mod tests {
         assert!(meta.unwrap()["fileKey"]
             .as_str()
             .unwrap()
-            .starts_with("vibe-web-"));
+            .starts_with("figmify-"));
         let pasted = parse_figma_clipboard(&clip.html, None).unwrap();
         assert_eq!(pasted.name, "Home · Conta Digital");
         assert_eq!(pasted.pages[0].children.len(), 1);
@@ -2502,12 +2502,12 @@ mod tests {
                 }
             }
 
-            // Confirm Vibe Web still sees clean visible pages (Internal Only Canvas filtered out!)
+            // Confirm Figmify still sees clean visible pages (Internal Only Canvas filtered out!)
             assert!(!reparsed.pages.is_empty());
             assert!(reparsed.pages.iter().all(|p| p.name != "Internal Only Canvas"));
         }
 
-        // Confirm Vibe Web restored the newly inserted DS button as a real INSTANCE on reload!
+        // Confirm Figmify restored the newly inserted DS button as a real INSTANCE on reload!
         let (reloaded_app, _) = parse_fig_bytes_with_archive(
             &saved_app,
             None,

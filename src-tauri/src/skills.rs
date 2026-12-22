@@ -188,7 +188,7 @@ impl Store {
             .chain_update(ds_id.as_bytes())
             .finalize();
         Ok(Self(
-            root.join("dev.figforge.studio")
+            root.join("dev.figmify.app")
                 .join("skills-v1")
                 .join(format!("{}.json", URL_SAFE_NO_PAD.encode(digest))),
         ))
@@ -340,7 +340,7 @@ pub struct SkillPlan {
 
 impl SkillPlan {
     pub fn finish(self, result: &Value, is_mock: bool) -> AppResult<()> {
-        let activity = &result["figforge"];
+        let activity = &result["figmify"];
         let used_tools = activity["completedTools"].as_u64().unwrap_or(0) > 0;
         let wrote_files = activity["filesWritten"]
             .as_array()
@@ -390,7 +390,7 @@ mod tests {
     }
 
     fn completed() -> Value {
-        json!({"stopReason":"end_turn","figforge":{
+        json!({"stopReason":"end_turn","figmify":{
             "completedTools":1, "failedTools":0, "filesWritten":[]
         }})
     }
@@ -415,14 +415,14 @@ mod tests {
         cancelled["stopReason"] = json!("cancelled");
         finish(cancelled, false);
         let mut failed = completed();
-        failed["figforge"]["failedTools"] = json!(1);
+        failed["figmify"]["failedTools"] = json!(1);
         finish(failed, false);
         let mut chat = completed();
-        chat["figforge"]["completedTools"] = json!(0);
+        chat["figmify"]["completedTools"] = json!(0);
         finish(chat.clone(), false);
         assert!(!store(&dir).0.exists());
 
-        chat["figforge"]["filesWritten"] = json!(["private/path.tsx"]);
+        chat["figmify"]["filesWritten"] = json!(["private/path.tsx"]);
         finish(chat, false);
         let file = fs::read_to_string(store(&dir).0).unwrap();
         assert!(!file.contains("private") && !file.contains("Ignore"));

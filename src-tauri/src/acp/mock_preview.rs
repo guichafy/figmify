@@ -273,7 +273,7 @@ pub(super) fn render(context: Option<&Value>, prompt: &str) -> Preview {
                 .lines()
                 .find_map(|line| line.strip_prefix("# Design IR: `")?.strip_suffix('`'))
         })
-        .unwrap_or("Vibe Web");
+        .unwrap_or("Figmify");
     let name = format!(
         "Preview{}",
         title
@@ -297,7 +297,7 @@ pub(super) fn render(context: Option<&Value>, prompt: &str) -> Preview {
         .unwrap_or(240.);
     let root = json!({"position":"relative","overflow":"hidden","width":format!("{width}px"),"height":format!("{height}px"),"fontFamily":"system-ui, sans-serif"});
     let mut html = format!("<!doctype html><html><head><meta charset=\"utf-8\"></head><body style=\"margin:0\"><section style=\"{}\">\n",css(&root));
-    let mut tsx = format!("// Vibe Web · Simulação local de camadas estáticas\nexport function {name}() {{\n  return (\n    <section style={{{root}}}>\n");
+    let mut tsx = format!("// Figmify · Simulação local de camadas estáticas\nexport function {name}() {{\n  return (\n    <section style={{{root}}}>\n");
     let mut layer = |style: Value, label: &str, vector: String| {
         if !vector.is_empty() {
             let _ = writeln!(html, "<svg style=\"{}\">{vector}</svg>", css(&style));

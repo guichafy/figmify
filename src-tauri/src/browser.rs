@@ -228,7 +228,7 @@ impl Chrome {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
-        let profile = builder.prefix("vibe-preview-").tempdir()?;
+        let profile = builder.prefix("figmify-preview-").tempdir()?;
         let child = Command::new(chrome_executable()?)
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .args([
@@ -679,7 +679,7 @@ impl Browser {
             .call(
                 "Page.createIsolatedWorld",
                 json!({
-                    "frameId":frame["id"], "worldName":"vibe-web-visual-comparison"
+                    "frameId":frame["id"], "worldName":"figmify-visual-comparison"
                 }),
             )
             .await?;

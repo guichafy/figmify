@@ -123,7 +123,7 @@ impl Library {
     pub fn local() -> AppResult<Self> {
         let root =
             dirs::data_local_dir().ok_or_else(|| invalid("Pasta de dados locais indisponível."))?;
-        Ok(Self(root.join("dev.figforge.studio").join("templates-v1")))
+        Ok(Self(root.join("dev.figmify.app").join("templates-v1")))
     }
 
     fn record(&self, id: &str) -> AppResult<Record> {

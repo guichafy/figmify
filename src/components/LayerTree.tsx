@@ -296,7 +296,7 @@ export function LayerTree({
       </div>
 
       {sidebarTab === "assets" ? (
-        <div className="ff-scroll flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+        <div className="figmify-scroll flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
           <div className="flex items-center justify-between rounded-lg border border-line bg-workspace px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-2">
               <span
@@ -325,7 +325,7 @@ export function LayerTree({
                   draggable
                   onDragStart={(e) => {
                     e.dataTransfer.setData(
-                      "application/x-figforge-ds-component",
+                      "application/x-figmify-ds-component",
                       JSON.stringify({
                         componentName: asset.componentName,
                         figmaName: asset.figmaName,
@@ -365,7 +365,7 @@ export function LayerTree({
           </div>
         </div>
       ) : (
-        <div className="ff-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-2">
+        <div className="figmify-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-2">
           {documents.map((doc) => {
             const fileName = doc.filePath?.split(/[/\\]/).pop() || doc.name;
             const isDs = doc.role === "design_system";

@@ -306,7 +306,7 @@ pub fn run_mcp_server_stdio(
                                 "protocolVersion": "2024-11-05",
                                 "capabilities": { "tools": {} },
                                 "serverInfo": {
-                                    "name": "figforge-design-studio",
+                                    "name": "figmify",
                                     "version": env!("CARGO_PKG_VERSION")
                                 }
                             }
@@ -611,7 +611,7 @@ fn schemas_for(access: Access) -> Value {
         context::schema(),
         {
             "name": "get_project_skills",
-            "description": "List enabled Vibe Web checks learned for this repository and active design system.",
+            "description": "List enabled Figmify checks learned for this repository and active design system.",
             "inputSchema": {"type":"object","properties":{}}
         },
         {
@@ -626,7 +626,7 @@ fn schemas_for(access: Access) -> Value {
         },
         {
             "name": "list_frames",
-            "description": "List all loaded .fig documents, pages, and top-level frames in the Vibe Web workspace.",
+            "description": "List all loaded .fig documents, pages, and top-level frames in the Figmify workspace.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {

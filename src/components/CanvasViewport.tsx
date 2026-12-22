@@ -1249,7 +1249,7 @@ export function CanvasViewport({
     e.preventDefault();
     setIsDragOverAsset(false);
     if (!rootFrame) return;
-    const raw = e.dataTransfer.getData("application/x-figforge-ds-component");
+    const raw = e.dataTransfer.getData("application/x-figmify-ds-component");
     if (!raw) return;
     try {
       const payload = JSON.parse(raw) as DroppedDsComponentPayload;
@@ -1279,7 +1279,7 @@ export function CanvasViewport({
 
   if (!rootFrame) {
     return (
-      <section className="ff-canvas-grid flex flex-1 flex-col items-center justify-center p-8 text-center">
+      <section className="figmify-canvas-grid flex flex-1 flex-col items-center justify-center p-8 text-center">
         <Layers className="h-10 w-10 text-muted" aria-hidden="true" />
         <h1 className="mt-3 text-base font-semibold text-body">
           {docId ? "Nenhum frame selecionado" : "Comece sua primeira tela"}
@@ -1308,18 +1308,18 @@ export function CanvasViewport({
     : [rootFrame];
 
   const cursorClass = isPanning
-    ? "ff-cursor-hand-grabbing"
+    ? "figmify-cursor-hand-grabbing"
     : effectiveTool === "hand"
-      ? "ff-cursor-hand"
+      ? "figmify-cursor-hand"
       : effectiveTool === "measure"
-        ? "ff-cursor-measure"
+        ? "figmify-cursor-measure"
         : effectiveTool === "zoom"
           ? altPressed
-            ? "ff-cursor-zoom-out"
-            : "ff-cursor-zoom-in"
+            ? "figmify-cursor-zoom-out"
+            : "figmify-cursor-zoom-in"
           : CREATION_TOOLS.has(effectiveTool)
             ? "cursor-crosshair"
-            : "ff-cursor-select";
+            : "figmify-cursor-select";
 
   const coverage = frameIr?.audit.coveragePercent ?? 100;
   const rulerOffset = showRulers ? RULER_SIZE : 0;
@@ -1786,7 +1786,7 @@ export function CanvasViewport({
           onPointerLeave={handlePointerLeave}
           onDoubleClick={handleDoubleClick}
           onDragOver={(e) => {
-            if (e.dataTransfer.types.includes("application/x-figforge-ds-component")) {
+            if (e.dataTransfer.types.includes("application/x-figmify-ds-component")) {
               e.preventDefault();
               e.dataTransfer.dropEffect = "copy";
               setIsDragOverAsset(true);
@@ -1795,7 +1795,7 @@ export function CanvasViewport({
           onDragLeave={() => setIsDragOverAsset(false)}
           onDrop={handleAssetDrop}
           className={`absolute right-0 bottom-0 overflow-hidden select-none ${
-            showGrid ? "ff-canvas-grid" : "bg-canvas"
+            showGrid ? "figmify-canvas-grid" : "bg-canvas"
           } ${cursorClass} ${isDragOverAsset ? "ring-2 ring-inset ring-accent/80" : ""}`}
         >
           {/* Pluggable Scene Painting Surface (Level 2: Skia WebGL2 + R-Tree | Level 1: DOM/SVG) */}

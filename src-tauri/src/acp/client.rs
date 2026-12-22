@@ -1,7 +1,7 @@
 //! Async Tokio Agent Client Protocol (ACP v1) JSON-RPC 2.0 Client over `stdio`.
 //!
-//! Spawns `devin acp` (or any ACP-compatible agent binary, or Vibe Web's built-in `--acp-mock-agent`)
-//! as a child process, performs `initialize` -> `session/new` (attaching Vibe Web's embedded MCP
+//! Spawns `devin acp` (or any ACP-compatible agent binary, or Figmify's built-in `--acp-mock-agent`)
+//! as a child process, performs `initialize` -> `session/new` (attaching Figmify's embedded MCP
 //! server), streams `session/update` notifications to the Tauri UI, and handles bidirectional
 //! Agent -> Client requests (`session/request_permission`, `fs/read_text_file`, `fs/write_text_file`).
 
@@ -602,8 +602,8 @@ impl Connection {
                         "session": {"configOptions":{"boolean":{}}}
                     },
                     "clientInfo": {
-                        "name": "vibe-web",
-                        "title": "Vibe Web",
+                        "name": "figmify",
+                        "title": "Figmify",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }),
@@ -647,7 +647,7 @@ impl Connection {
                 ));
             }
             mcp_servers.push(json!({
-                "name":"figforge-design-studio",
+                "name":"figmify",
                 "command":current_exe.to_string_lossy(),
                 "args":args,
                 "env":env,
@@ -788,7 +788,7 @@ impl Connection {
             // Check under the same lock as cancel_turn and session/prompt.
             // A cancellation during visual preparation must not start an edit.
             if cancel.is_some_and(|c| c.has_changed().unwrap_or(true)) {
-                return Ok(json!({"stopReason":"cancelled","figforge":Turn::default().summary()}));
+                return Ok(json!({"stopReason":"cancelled","figmify":Turn::default().summary()}));
             }
             if state.child.is_none() {
                 return Err(AppError::Acp("ACP agent disconnected".into()));
@@ -851,7 +851,7 @@ impl Connection {
                 if turn.cancelled {
                     result["stopReason"] = json!("cancelled");
                 }
-                result["figforge"] = turn.summary();
+                result["figmify"] = turn.summary();
             }
             Ok(result)
         } else {

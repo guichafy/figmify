@@ -97,7 +97,7 @@ export function DomSvgRenderer({
         width: rootW,
         height: rootH,
       }}
-      className={`${hotspots ? "ff-play " : "pointer-events-none "}absolute top-0 left-0 will-change-transform`}
+      className={`${hotspots ? "figmify-play " : "pointer-events-none "}absolute top-0 left-0 will-change-transform`}
     >
       <NodeSurface
         node={rootFrame}

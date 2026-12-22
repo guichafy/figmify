@@ -206,7 +206,7 @@ export function StorybookView({
       {/* Mode A: External Storybook Live Iframe + Index Tree */}
       {activeMode === "external" ? (
         <div className="flex flex-1 overflow-hidden">
-          <aside className="ff-scroll w-72 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
+          <aside className="figmify-scroll w-72 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
             <h2 className="mb-2 text-[11px] font-semibold text-muted">
               Stories externas
             </h2>
@@ -278,7 +278,7 @@ export function StorybookView({
       ) : (
         /* Mode B: Built-in Lightweight Component Workbench */
         <div className="flex flex-1 overflow-hidden">
-          <aside className="ff-scroll w-68 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
+          <aside className="figmify-scroll w-68 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
             <h2 className="mb-2 text-[11px] font-semibold text-muted">
               Componentes do Design System
             </h2>
@@ -324,7 +324,7 @@ export function StorybookView({
               </button>
             </div>
           ) : (
-            <div className="ff-scroll flex min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
+            <div className="figmify-scroll flex min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
               <div className="flex flex-wrap items-start gap-2">
                 <div className="min-w-0 flex-1 break-words">
                   <h2 className="font-mono text-lg font-bold text-ink">
@@ -367,7 +367,7 @@ export function StorybookView({
               </div>
 
               {/* Interactive Live Preview Stage */}
-              <div className="ff-canvas-grid flex min-h-48 items-center justify-center rounded-2xl border border-line p-8">
+              <div className="figmify-canvas-grid flex min-h-48 items-center justify-center rounded-2xl border border-line p-8">
                 <DesignSystemPreview
                   componentName={selectedComp.name}
                   props={effectiveProps}
@@ -471,11 +471,11 @@ export function StorybookView({
                     <span>JSX e código-fonte</span>
                   </div>
 
-                  <pre className="ff-scroll overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-line bg-workspace p-3 font-mono text-xs text-success">
+                  <pre className="figmify-scroll overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-line bg-workspace p-3 font-mono text-xs text-success">
                     {generatedJsx}
                   </pre>
 
-                  <pre className="ff-scroll max-h-56 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-line bg-workspace p-3 font-mono text-[11px] text-body">
+                  <pre className="figmify-scroll max-h-56 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border border-line bg-workspace p-3 font-mono text-[11px] text-body">
                     {selectedComp.sourcePreview}
                   </pre>
                 </div>

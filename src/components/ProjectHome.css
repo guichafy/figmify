@@ -26,7 +26,7 @@
   place-items: center;
   height: clamp(136px, 19vh, 180px);
 }
-.project-art.ff-canvas-grid {
+.project-art.figmify-canvas-grid {
   background-color: var(--color-selected);
   background-image: radial-gradient(color-mix(in srgb, var(--color-accent) 21%, transparent) 0.8px, transparent 1px);
   background-size: 14px 14px;

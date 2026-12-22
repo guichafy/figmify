@@ -5,7 +5,7 @@ import type { ProjectSource } from "../lib/projects";
 export function ProjectArt({ mode }: { mode: ProjectSource["mode"] }) {
   if (mode === "blank") {
     return (
-      <div className="project-art ff-canvas-grid" aria-hidden="true">
+      <div className="project-art figmify-canvas-grid" aria-hidden="true">
         <div className="relative grid h-[82px] w-[134px] place-items-center border-[1.5px] border-accent bg-panel text-accent">
           {["-top-1 -left-1", "-top-1 -right-1", "-bottom-1 -left-1", "-bottom-1 -right-1"].map(position =>
             <span key={position} className={`absolute size-[7px] border border-accent bg-panel ${position}`} />

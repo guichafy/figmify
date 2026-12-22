@@ -12,13 +12,13 @@ export function clipboardError(error: unknown) {
 }
 
 /** Display hint only. Both applications use the same Figma scene format. */
-export function clipboardSource(payload: string): "Vibe Web" | "Figma" | null {
+export function clipboardSource(payload: string): "Figmify" | "Figma" | null {
   const meta = /<!--\(figmeta\)([A-Za-z0-9+/=]{1,8192})\(\/figmeta\)-->/.exec(payload);
   if (!meta) return null;
   try {
     const { fileKey, dataType } = JSON.parse(atob(meta[1]));
     if (dataType !== "scene" || typeof fileKey !== "string") return null;
-    if (/^(vibe-web|camadigo|figforge)-/.test(fileKey)) return "Vibe Web";
+    if (/^figmify-/.test(fileKey)) return "Figmify";
     return /^[a-zA-Z0-9]{22}$/.test(fileKey) ? "Figma" : null;
   } catch {
     return null;

@@ -185,7 +185,7 @@ fn same_export(a: &ScannedComponent, b: &ScannedComponent) -> bool {
 }
 
 fn profiles_path(dir: &Path) -> AppResult<PathBuf> {
-    crate::acp::files::scoped_entry(dir, ".figforge/design-systems.json")
+    crate::acp::files::scoped_entry(dir, ".figmify/design-systems.json")
         .map_err(AppError::InvalidInput)
 }
 
@@ -425,7 +425,7 @@ impl DesignSystemStore {
 
     pub fn save_to_path(&self, dir: &Path) -> AppResult<PathBuf> {
         let path = profiles_path(dir)?;
-        let target_dir = path.parent().expect("scoped .figforge path");
+        let target_dir = path.parent().expect("scoped .figmify path");
         std::fs::create_dir_all(target_dir)?;
         let mut next = tempfile::NamedTempFile::new_in(target_dir)?;
         next.write_all(&serde_json::to_vec_pretty(self)?)?;
@@ -1336,7 +1336,7 @@ mod tests {
         let original = store.save_to_path(outside.path()).unwrap();
         for directory_link in [true, false] {
             let repo = tempfile::tempdir().unwrap();
-            let folder = repo.path().join(".figforge");
+            let folder = repo.path().join(".figmify");
             if directory_link {
                 symlink(original.parent().unwrap(), &folder).unwrap();
             } else {

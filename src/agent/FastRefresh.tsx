@@ -93,11 +93,11 @@ export function FastRefresh({ repoPath, visible, busy, onConfigured }: Props) {
       {plan && (
         <dialog
           ref={dialog}
-          className="ff-dialog"
+          className="figmify-dialog"
           aria-labelledby="fast-refresh-title"
           onCancel={(e) => { if (applying) e.preventDefault(); }}
         >
-          <div className="ff-scroll space-y-4 overflow-y-auto p-6 text-[13px] leading-relaxed text-body">
+          <div className="figmify-scroll space-y-4 overflow-y-auto p-6 text-[13px] leading-relaxed text-body">
             <div>
               <h2 id="fast-refresh-title" className="text-base font-semibold text-ink">
                 Configurar Fast Refresh

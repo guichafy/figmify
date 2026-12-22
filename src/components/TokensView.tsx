@@ -90,7 +90,7 @@ export function TokensView({
   return (
     <section
       aria-label="Design Tokens W3C DTCG e Detector de Drift"
-      className="ff-scroll flex flex-1 flex-col gap-6 overflow-y-auto p-6"
+      className="figmify-scroll flex flex-1 flex-col gap-6 overflow-y-auto p-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -216,7 +216,7 @@ export function TokensView({
             </div>
           </div>
 
-          <pre className="ff-scroll mt-3 max-h-72 overflow-auto rounded-xl border border-line bg-workspace p-3 font-mono text-xs text-body">
+          <pre className="figmify-scroll mt-3 max-h-72 overflow-auto rounded-xl border border-line bg-workspace p-3 font-mono text-xs text-body">
             {codeContent}
           </pre>
         </div>
@@ -233,7 +233,7 @@ export function TokensView({
               Nenhum valor sem token encontrado em {frameIr.frameName}.
             </p>
           ) : (
-            <ul className="ff-scroll mt-3 max-h-72 space-y-2 overflow-y-auto">
+            <ul className="figmify-scroll mt-3 max-h-72 space-y-2 overflow-y-auto">
               <li className="text-[11px] text-muted">{frameIr.frameName}</li>
               {drifts.map((d, idx) => (
                 <li

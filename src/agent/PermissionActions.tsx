@@ -47,7 +47,7 @@ export function PermissionActions({ permission, respond }: {
             role="region"
             aria-label={label}
             tabIndex={0}
-            className="ff-scroll my-1 max-h-48 overflow-auto rounded-md border border-line bg-panel p-2 whitespace-pre-wrap wrap-anywhere select-text"
+            className="figmify-scroll my-1 max-h-48 overflow-auto rounded-md border border-line bg-panel p-2 whitespace-pre-wrap wrap-anywhere select-text"
           >{text}</pre>
         </details>
       ))}

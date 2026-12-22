@@ -31,7 +31,7 @@ Exemplo no fluxo bancário: em **Transferências**, tocar em “Continuar” abr
 ## O que tornaria o resultado ruim
 
 - A reprodução alterar o documento, sujar o histórico de desfazer ou marcar o arquivo como modificado.
-- Uma ação que o Vibe Web ainda não entende ser perdida ao salvar, duplicar ou copiar.
+- Uma ação que o Figmify ainda não entende ser perdida ao salvar, duplicar ou copiar.
 - Uma instância deixar de seguir o componente principal no Figma porque a reprodução ou o painel gravou dados herdados nela.
 - O Canvas de edição passar a rolar ou a receber cliques do protótipo.
 
@@ -197,7 +197,7 @@ Cada etapa pode ser entregue separadamente.
 - **Rust (`figma/prototype/tests.rs`):** ler, editar, salvar, duplicar e copiar cada campo novo, preservando os que o painel não mostra.
 - **Interface (`tests/studio/prototype.spec.mjs`, `interactive.spec.mjs` e `masks.spec.mjs`):** modal de confirmação, lista com cabeçalho fixo, seletor com duas variantes e um carrossel que avança por clique, por arrastar e sozinho, por mouse e teclado, verificando que nenhuma operação de edição foi enviada.
 - **Regressão visual:** a comparação de Code e o Canvas continuam iguais em documentos sem protótipo.
-- **Manual:** abrir no Figma um arquivo salvo pelo Vibe Web e reproduzir. Os testes automáticos não comprovam essa compatibilidade.
+- **Manual:** abrir no Figma um arquivo salvo pelo Figmify e reproduzir. Os testes automáticos não comprovam essa compatibilidade.
 
 ## Riscos
 

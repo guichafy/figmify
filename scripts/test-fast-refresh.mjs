@@ -8,7 +8,7 @@ import { chromium } from "@playwright/test";
 assert(process.argv[2], "Uso: node scripts/test-fast-refresh.mjs <projeto temporário>");
 const root = await realpath(process.argv[2]);
 const { createServer } = createRequire(join(root, "package.json"))("vite");
-const fixture = await mkdtemp(join(root, "vibe-refresh-"));
+const fixture = await mkdtemp(join(root, "figmify-refresh-"));
 const entry = basename(fixture) + "/index.html";
 const app = join(fixture, "App.tsx");
 const component = `

@@ -190,7 +190,7 @@ fn unsupported_syntax_never_falls_back_to_an_empty_config() {
 async fn setup_and_edit_a_live_react_component() {
     for (manager, vite) in [("npm", "8.0.1"), ("pnpm", "6.4.6")] {
         let d = project(json!({
-            "name":"vibe-refresh-test","private":true,"type":"module",
+            "name":"figmify-refresh-test","private":true,"type":"module",
             "scripts":{"dev":"vite","postinstall":"node -e \"require('fs').writeFileSync('ran-script','')\""},
             "dependencies":{"react":"19.2.4","react-dom":"19.2.4"},
             "devDependencies":{"vite":vite}

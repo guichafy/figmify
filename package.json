@@ -1,5 +1,5 @@
 {
-  "name": "vibe-web",
+  "name": "figmify",
   "private": true,
   "version": "0.1.0",
   "description": "Offline Figma (.fig / Kiwi) to Design System code converter powered by Local Code Connect, Hybrid Storybook, and Devin CLI via ACP",

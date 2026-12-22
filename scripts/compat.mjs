@@ -3,15 +3,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export function compatibilityInputs(env) {
-  const figma = join(homedir(), "VibeWeb-Compat-Figma");
-  const original = env.VIBE_WEB_FIG ?? join(figma, "Travel Website Landing Page (Community).fig");
+  const figma = join(homedir(), "Figmify-Compat-Figma");
+  const original = env.FIGMIFY_FIG ?? join(figma, "Travel Website Landing Page (Community).fig");
   return {
-    VIBE_WEB_FIG: original,
-    VIBE_WEB_SOURCE_FIG: env.VIBE_WEB_SOURCE_FIG ?? original,
-    VIBE_WEB_SELECTION_FIG: env.VIBE_WEB_SELECTION_FIG ?? join(figma, "selecao.fig"),
-    VIBE_WEB_CLIPBOARD: env.VIBE_WEB_CLIPBOARD ?? join(figma, "selecao.clipboard.html"),
-    VIBE_WEB_REPO: env.VIBE_WEB_REPO ?? join(homedir(), "VibeWeb-Compat-Storybook", "primer-react", "packages", "react"),
-    VIBE_WEB_STORYBOOK: env.VIBE_WEB_STORYBOOK ?? "https://primer.github.io/react/storybook",
+    FIGMIFY_FIG: original,
+    FIGMIFY_SOURCE_FIG: env.FIGMIFY_SOURCE_FIG ?? original,
+    FIGMIFY_SELECTION_FIG: env.FIGMIFY_SELECTION_FIG ?? join(figma, "selecao.fig"),
+    FIGMIFY_CLIPBOARD: env.FIGMIFY_CLIPBOARD ?? join(figma, "selecao.clipboard.html"),
+    FIGMIFY_REPO: env.FIGMIFY_REPO ?? join(homedir(), "Figmify-Compat-Storybook", "primer-react", "packages", "react"),
+    FIGMIFY_STORYBOOK: env.FIGMIFY_STORYBOOK ?? "https://primer.github.io/react/storybook",
   };
 }
 

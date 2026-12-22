@@ -3,9 +3,9 @@ import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
-const source = "src/assets/vibe-web.svg";
+const source = "src/assets/figmify.svg";
 const { bundle } = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));
-const temp = await mkdtemp(join(tmpdir(), "vibe-web-icons-"));
+const temp = await mkdtemp(join(tmpdir(), "figmify-icons-"));
 
 try {
   await run(["icon", source, "--output", temp]);

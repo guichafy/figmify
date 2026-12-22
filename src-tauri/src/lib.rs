@@ -643,7 +643,7 @@ fn commit_design_systems(ws: &mut WorkspaceState, next: DesignSystemStore) -> Ap
 fn failed_profile_write_preserves_the_current_workspace() {
     let mut ws = WorkspaceState::initialize_with_sample();
     let original = ws.design_systems.active_id.clone();
-    // A regular file cannot contain a .figforge subdirectory.
+    // A regular file cannot contain a .figmify subdirectory.
     ws.target_repo_path = Some(std::env::current_exe().unwrap());
     let mut next = ws.design_systems.clone();
     next.active_id = "other".into();
@@ -825,7 +825,7 @@ fn save_code_connect_to_repo(state: State<'_, ManagedAppState>) -> AppResult<Str
     let ws = state.workspace.lock();
     let repo = ws.target_repo_path.as_ref().ok_or_else(|| {
         AppError::InvalidInput(
-            "Selecione um repositório antes de exportar figforge.connect.json".into(),
+            "Selecione um repositório antes de exportar figmify.connect.json".into(),
         )
     })?;
     ws.design_systems.save_to_path(repo)?;
@@ -1174,7 +1174,7 @@ async fn acp_send_prompt(
                 if session.mcp_live {
                     enriched_prompt.push_str(visual_review::INSTRUCTIONS);
                 } else {
-                    let reason = "Sem o MCP ao vivo do Vibe Web. Apenas as medições inicial e final estão disponíveis. Use o Chrome DevTools MCP para conferir as alterações.";
+                    let reason = "Sem o MCP ao vivo do Figmify. Apenas as medições inicial e final estão disponíveis. Use o Chrome DevTools MCP para conferir as alterações.";
                     warnings.push(reason.to_string());
                     enriched_prompt.push_str(reason);
                 }
@@ -1216,7 +1216,7 @@ async fn acp_send_prompt(
     if result["stopReason"] == "end_turn" {
         if let Some(preview) = preview {
             if session.devtools_attached {
-                let changed_files = result["figforge"]["changedFiles"] == true;
+                let changed_files = result["figmify"]["changedFiles"] == true;
                 if changed_files || before.is_some() {
                     tokio::select! {
                         biased;
@@ -1242,7 +1242,7 @@ async fn acp_send_prompt(
     warnings.extend(capture.warnings);
     Ok(serde_json::json!({
         "stopReason": result["stopReason"],
-        "activity": result["figforge"],
+        "activity": result["figmify"],
         "model": session.details.model(),
         "appliedSkills": applied_skills,
         "inputTokens": result["usage"]["inputTokens"].as_u64(),
@@ -1420,7 +1420,7 @@ pub fn run() {
             write_generated_file,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building Vibe Web")
+        .expect("error while building Figmify")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 let state = app.state::<ManagedAppState>();

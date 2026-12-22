@@ -12,9 +12,9 @@ use tokio::{sync::mpsc, time::timeout};
 fn stdio_fixture() {
     // A fresh subprocess runs only this test. Separate any libtest progress output
     // from the first NDJSON message.
-    if std::env::var_os("FIGFORGE_TEST_STDIO").is_some() {
+    if std::env::var_os("FIGMIFY_TEST_STDIO").is_some() {
         println!();
-        if let Ok(area @ ("code" | "design")) = std::env::var("FIGFORGE_TEST_STDIO").as_deref() {
+        if let Ok(area @ ("code" | "design")) = std::env::var("FIGMIFY_TEST_STDIO").as_deref() {
             let mut lines = std::io::stdin().lines();
             lines.next().unwrap().unwrap();
             println!("{}", json!({"id":1,"result":{"protocolVersion":1}}));
@@ -37,7 +37,7 @@ fn stdio_fixture() {
             lines.next();
             return;
         }
-        if std::env::var("FIGFORGE_TEST_STDIO").as_deref() == Ok("force-write") {
+        if std::env::var("FIGMIFY_TEST_STDIO").as_deref() == Ok("force-write") {
             // A non-compliant external agent attempts to edit code in a Design turn.
             let mut lines = std::io::stdin().lines();
             for response in [
@@ -53,7 +53,7 @@ fn stdio_fixture() {
             println!("{}", json!({"id":3,"result":{"stopReason":"end_turn"}}));
             return;
         }
-        if std::env::var("FIGFORGE_TEST_STDIO").as_deref() == Ok("details") {
+        if std::env::var("FIGMIFY_TEST_STDIO").as_deref() == Ok("details") {
             let mut lines = std::io::stdin().lines();
             let update = |id: &str, data: serde_json::Value| {
                 println!(
@@ -121,7 +121,7 @@ fn config() -> AcpHarnessConfig {
             "acp::tests::stdio_fixture".into(),
             "--nocapture".into(),
         ],
-        env: [("FIGFORGE_TEST_STDIO".into(), "1".into())].into(),
+        env: [("FIGMIFY_TEST_STDIO".into(), "1".into())].into(),
         ..Default::default()
     }
 }
@@ -153,7 +153,7 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
         let doc = ws.documents.last().unwrap();
         let frame = &doc.pages[0].children[0];
         let prompt = format!(
-            "PRIVATE\nVibe Web target: {}",
+            "PRIVATE\nFigmify target: {}",
             json!({"docId":doc.id,"nodeId":frame.id})
         );
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -166,7 +166,7 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
             .await
             .unwrap();
         assert!(session.connected && session.mcp_attached);
-        assert_eq!(session.details.model(), Some("figforge-local"));
+        assert_eq!(session.details.model(), Some("figmify-local"));
         assert!(session
             .details
             .mcp_tools
@@ -190,7 +190,7 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
             .await
             .unwrap();
         assert_eq!(cancelled["stopReason"], "cancelled");
-        assert_eq!(cancelled["figforge"]["completedTools"], 0);
+        assert_eq!(cancelled["figmify"]["completedTools"], 0);
 
         let review = client
             .send_prompt(
@@ -199,8 +199,8 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
             )
             .await
             .unwrap();
-        assert_eq!(review["figforge"]["completedTools"], 1);
-        assert!(review["figforge"]["filesWritten"]
+        assert_eq!(review["figmify"]["completedTools"], 1);
+        assert!(review["figmify"]["filesWritten"]
             .as_array()
             .unwrap()
             .is_empty());
@@ -246,9 +246,9 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
             .unwrap();
         let result = first.await.unwrap().unwrap();
         assert_eq!(result["stopReason"], "end_turn");
-        assert_eq!(result["figforge"]["completedTools"], 2);
-        assert_eq!(result["figforge"]["failedTools"], 0);
-        let file = result["figforge"]["filesWritten"][0].as_str().unwrap();
+        assert_eq!(result["figmify"]["completedTools"], 2);
+        assert_eq!(result["figmify"]["failedTools"], 0);
+        let file = result["figmify"]["filesWritten"][0].as_str().unwrap();
         assert!(std::fs::read_to_string(file)
             .unwrap()
             .contains("export function Preview"));
@@ -258,7 +258,7 @@ async fn streamed_preview_permission_and_turn_results_roundtrip() {
         client.cancel_turn().await.unwrap();
         let result = second.await.unwrap().unwrap();
         assert_eq!(result["stopReason"], "cancelled");
-        assert_eq!(result["figforge"]["filesWritten"], json!([]));
+        assert_eq!(result["figmify"]["filesWritten"], json!([]));
         assert!(client.respond_permission(&key, None).await.is_err());
 
         let last = start();
@@ -296,7 +296,7 @@ async fn preview_uses_the_live_bridge_without_a_snapshot() {
         let doc = ws.documents.last().unwrap();
         let frame = &doc.pages[0].children[0];
         let prompt = format!(
-            "Vibe Web target: {}",
+            "Figmify target: {}",
             json!({"docId":doc.id,"nodeId":frame.id})
         );
         let bridge =
@@ -328,7 +328,7 @@ async fn preview_uses_the_live_bridge_without_a_snapshot() {
                 .unwrap();
         };
         let (result, ()) = tokio::join!(prompt, review);
-        assert_eq!(result.unwrap()["figforge"]["filesWritten"], json!([]));
+        assert_eq!(result.unwrap()["figmify"]["filesWritten"], json!([]));
         assert!(!temp.path().join("generated").exists());
     })
     .await
@@ -343,7 +343,7 @@ async fn design_turn_blocks_file_writes_even_from_external_agents() {
         config.attach_mcp_server = false;
         config
             .env
-            .insert("FIGFORGE_TEST_STDIO".into(), "force-write".into());
+            .insert("FIGMIFY_TEST_STDIO".into(), "force-write".into());
         let client = AcpClientManager::default();
         let emit: EventEmitter = Arc::new(|_| {});
         client
@@ -354,7 +354,7 @@ async fn design_turn_blocks_file_writes_even_from_external_agents() {
             .send_prompt(format!("{}teste", super::DESIGN_PREFIX), emit)
             .await
             .unwrap();
-        assert_eq!(result["figforge"]["filesWritten"], json!([]));
+        assert_eq!(result["figmify"]["filesWritten"], json!([]));
         assert!(!temp.path().join("unauthorized.txt").exists());
     })
     .await
@@ -370,7 +370,7 @@ async fn design_requires_consent_then_creates_editable_ds_instances_over_mcp() {
         let doc = ws.documents.last().unwrap();
         let frame = &doc.pages[0].children[0];
         let request = format!(
-            "{}Pedido do usuário\nCrie uma nova tela de login com senha\n\nVibe Web target: {}",
+            "{}Pedido do usuário\nCrie uma nova tela de login com senha\n\nFigmify target: {}",
             super::DESIGN_PREFIX,
             json!({"docId":doc.id,"nodeId":frame.id})
         );
@@ -418,8 +418,8 @@ async fn design_requires_consent_then_creates_editable_ds_instances_over_mcp() {
             };
             let (result, ()) = tokio::join!(prompt, review);
             let result = result.unwrap();
-            assert_eq!(result["figforge"]["failedTools"], 0);
-            assert_eq!(result["figforge"]["filesWritten"], json!([]));
+            assert_eq!(result["figmify"]["failedTools"], 0);
+            assert_eq!(result["figmify"]["filesWritten"], json!([]));
         }
         let ws = workspace.lock();
         let frames = &ws.documents.last().unwrap().pages[0].children;
@@ -452,7 +452,7 @@ async fn session_details_survive_handshake_updates_and_reset_on_disconnect() {
     config.attach_mcp_server = false;
     config
         .env
-        .insert("FIGFORGE_TEST_STDIO".into(), "details".into());
+        .insert("FIGMIFY_TEST_STDIO".into(), "details".into());
     let (tx, mut rx) = mpsc::unbounded_channel();
     let emit: EventEmitter = Arc::new(move |event| tx.send(event).unwrap());
     let client = AcpClientManager::default();
@@ -550,7 +550,7 @@ async fn concurrent_canvas_and_code_sessions_keep_separate_tools_and_lifetimes()
     let canvas = AcpClientManager::default();
     for (area, client) in [("code", &code), ("design", &canvas)] {
         let mut cfg = config();
-        cfg.env.insert("FIGFORGE_TEST_STDIO".into(), area.into());
+        cfg.env.insert("FIGMIFY_TEST_STDIO".into(), area.into());
         let read_only = area == "code";
         let servers = SessionServers {
             bridge: Some(("localhost".into(), "PRIVATE".into())),

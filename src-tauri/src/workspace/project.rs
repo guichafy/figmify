@@ -200,11 +200,11 @@ fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<Workspace
         for file in [
             "Telas.fig",
             "Biblioteca.ds.fig",
-            ".figforge/design-systems.json",
+            ".figmify/design-systems.json",
         ] {
             let _ = fs::remove_file(target.join(file));
         }
-        let _ = fs::remove_dir(target.join(".figforge"));
+        let _ = fs::remove_dir(target.join(".figmify"));
         let _ = fs::remove_dir(&target);
     }
     result

@@ -1,8 +1,8 @@
 //! Live checks, run by Playwright on loopback or explicitly against an external repository.
-use figforge_lib::storybook::{
+use figmify_lib::storybook::{
     fetch_storybook_index, scan_repository_components, StorybookStoryEntry,
 };
-use figforge_lib::workspace::WorkspaceState;
+use figmify_lib::workspace::WorkspaceState;
 use std::{
     env,
     error::Error,
@@ -44,7 +44,7 @@ async fn matched_stories(repo: &Path, url: &str) -> Check<Vec<(String, Storybook
 #[tokio::test]
 #[ignore = "started by pnpm test:storybook"]
 async fn fixture_storybook() -> Check {
-    let url = env::var("VIBE_WEB_TEST_STORYBOOK")
+    let url = env::var("FIGMIFY_TEST_STORYBOOK")
         .map_err(|_| "Execute pnpm test:storybook para iniciar o servidor local.")?;
     let stories = matched_stories(Path::new("../tests/storybook"), &url).await?;
     let mut previews = std::collections::BTreeMap::new();
@@ -63,22 +63,22 @@ async fn fixture_storybook() -> Check {
         );
         previews.insert(name, &story.iframe_url);
     }
-    println!("VIBE_WEB_PREVIEWS={}", serde_json::to_string(&previews)?);
+    println!("FIGMIFY_PREVIEWS={}", serde_json::to_string(&previews)?);
     Ok(())
 }
 
 #[tokio::test]
-#[ignore = "VIBE_WEB_STORYBOOK and VIBE_WEB_REPO"]
+#[ignore = "FIGMIFY_STORYBOOK and FIGMIFY_REPO"]
 async fn published_story_matches_local_component() -> Check {
-    let url = env::var("VIBE_WEB_STORYBOOK")
+    let url = env::var("FIGMIFY_STORYBOOK")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .ok_or("Defina VIBE_WEB_STORYBOOK com a URL de um Storybook em execução.")?;
-    let repo = env::var_os("VIBE_WEB_REPO")
+        .ok_or("Defina FIGMIFY_STORYBOOK com a URL de um Storybook em execução.")?;
+    let repo = env::var_os("FIGMIFY_REPO")
         .map(PathBuf::from)
         .filter(|p| p.is_dir())
         .ok_or(
-            "Defina VIBE_WEB_REPO com o caminho da pasta do projeto React que gerou o Storybook.",
+            "Defina FIGMIFY_REPO com o caminho da pasta do projeto React que gerou o Storybook.",
         )?;
     let matches = matched_stories(&repo, &url).await?;
     let (_, story) = &matches[0];

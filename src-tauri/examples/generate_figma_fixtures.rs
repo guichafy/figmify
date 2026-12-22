@@ -1,6 +1,6 @@
 //! Explicit maintenance command. Tests always read the committed bytes.
 use base64::{engine::general_purpose::STANDARD, Engine};
-use figforge_lib::figma::{
+use figmify_lib::figma::{
     kiwi::extract_figma_clipboard_bytes,
     parser::{parse_fig_bytes_with_archive, DocumentRole},
     roundtrip::export_nodes_to_figma_clipboard,
@@ -48,7 +48,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .split_once("(/figmeta)-->")
         .ok_or("Incomplete figmeta")?;
     let metadata =
-        STANDARD.encode(br#"{"fileKey":"vibe-web-fixture","pasteID":1,"dataType":"scene"}"#);
+        STANDARD.encode(br#"{"fileKey":"figmify-fixture","pasteID":1,"dataType":"scene"}"#);
     let html = format!("{prefix}<!--(figmeta){metadata}(/figmeta)-->{suffix}\n");
     fs::write(output.join("selection.clipboard.html"), html)?;
 

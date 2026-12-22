@@ -14,14 +14,14 @@ test.beforeAll(async () => {
     preview: { host: "127.0.0.1", port: 0, open: false },
   });
   const url = `http://127.0.0.1:${server.httpServer.address().port}`;
-  // Verify that Vibe Web discovers these exact stories in the running catalog.
+  // Verify that Figmify discovers these exact stories in the running catalog.
   const { stdout } = await promisify(execFile)("cargo", [
     "test", "--manifest-path", "src-tauri/Cargo.toml", "--locked", "--features", "integration-inputs",
     "--test", "storybook", "--", "--ignored", "--nocapture", "--exact", "fixture_storybook",
-  ], { env: { ...process.env, VIBE_WEB_TEST_STORYBOOK: url } }).catch(error => {
+  ], { env: { ...process.env, FIGMIFY_TEST_STORYBOOK: url } }).catch(error => {
     throw new Error(error.stdout + error.message, { cause: error });
   });
-  const output = stdout.match(/VIBE_WEB_PREVIEWS=(.+)/);
+  const output = stdout.match(/FIGMIFY_PREVIEWS=(.+)/);
   if (!output) throw new Error("O teste Rust não devolveu o catálogo de prévias.");
   previews = JSON.parse(output[1]);
 });

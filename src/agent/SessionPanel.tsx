@@ -63,7 +63,7 @@ function OptionDetails({ option }: { option: AcpSetting }) {
           />
         )}
         {!!option.choices.length && !filtered.length && <p>Nenhuma opção encontrada.</p>}
-        <ul className="ff-scroll max-h-52 overflow-auto">
+        <ul className="figmify-scroll max-h-52 overflow-auto">
           {filtered.map((choice) => (
             <li key={choice.value}>
               <span>{choice.group && choice.group + " · "}{choice.name}</span>
@@ -224,7 +224,7 @@ export function SessionPanel({ session, config, busy, connect, settings, project
         </>
       )}
       <section>
-        <h3>Vibe Web</h3>
+        <h3>Figmify</h3>
         <div className="session-line">MCP integrado <strong>
           {!mcp ? "Desativado" : !connected ? "Configurado" : session.mcpLive ? "Ponte ao vivo" : "Só leitura"}
         </strong></div>
@@ -242,7 +242,7 @@ export function SessionPanel({ session, config, busy, connect, settings, project
         {projectSkills ? (
           <details>
             <summary>Skills do projeto habilitadas <strong>{projectSkills.length}</strong></summary>
-            <small>O Vibe Web inclui as verificações relevantes ao anexar uma seleção.</small>
+            <small>O Figmify inclui as verificações relevantes ao anexar uma seleção.</small>
             <ul>{projectSkills.map((title) => <li key={title}>{title}</li>)}</ul>
           </details>
         ) : <small>Skills do projeto indisponíveis. Confira a aba Skills.</small>}
@@ -262,7 +262,7 @@ export function SessionPanel({ session, config, busy, connect, settings, project
           <div className="session-line">Modo anunciado <strong>{announcedMode(session) ?? "Não informado"}</strong></div>
         )}
         {launch.permission === "manual" && (
-          <small>O Vibe Web pede confirmação para gravações via ACP mesmo se o Devin anunciar Code.</small>
+          <small>O Figmify pede confirmação para gravações via ACP mesmo se o Devin anunciar Code.</small>
         )}
         {launch.sandbox && <div className="session-line">Sandbox <strong>Solicitado</strong></div>}
         {launch.fallback && <div className="session-line">Modelo alternativo <strong>{launch.fallback}</strong></div>}

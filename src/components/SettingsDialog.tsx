@@ -166,7 +166,7 @@ export function SettingsDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      className="ff-dialog"
+      className="figmify-dialog"
       {...({ closedby: "any" } as Record<string, string>)}
     >
       <div className="flex shrink-0 items-center justify-between border-b border-line px-5 py-4">
@@ -183,7 +183,7 @@ export function SettingsDialog({
         </button>
       </div>
 
-      <form id={formId} onSubmit={handleSubmit} className="ff-scroll space-y-4 overflow-y-auto p-5 text-xs">
+      <form id={formId} onSubmit={handleSubmit} className="figmify-scroll space-y-4 overflow-y-auto p-5 text-xs">
         {session.connected && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-selected px-3 py-2 text-accent">
             <strong>Sessão atual · {modelName(session) ?? "Modelo não informado"}</strong>
@@ -206,7 +206,7 @@ export function SettingsDialog({
             </span>
           </div>
           <p className="mt-1 text-[11px] text-muted">
-            O Vibe Web usa <code>devin acp</code> por padrão. Trocar de agente ou alterar os argumentos fecha o navegador local.
+            O Figmify usa <code>devin acp</code> por padrão. Trocar de agente ou alterar os argumentos fecha o navegador local.
           </p>
         </div>
 
@@ -322,12 +322,12 @@ export function SettingsDialog({
             ) : permissions.permissionMode ? (
               <>
                 {permissionArg && (
-                  <p>Modo definido em Argumentos. Ao salvar, o Vibe Web transfere <code>--permission-mode</code> para este seletor.</p>
+                  <p>Modo definido em Argumentos. Ao salvar, o Figmify transfere <code>--permission-mode</code> para este seletor.</p>
                 )}
                 <p className={permissions.permissionMode === "bypass" ? "text-warning" : "text-body"}>
                   {permissionModes[permissions.permissionMode].description}
                 </p>
-                <p>Vale em Canvas &amp; IR e Code até fechar o Vibe Web. A configuração global do Devin permanece igual.</p>
+                <p>Vale em Canvas &amp; IR e Code até fechar o Figmify. A configuração global do Devin permanece igual.</p>
                 {permissions.permissionMode === "bypass" && (
                   <p className="font-medium text-warning">Ao trocar de repositório, a permissão volta a Manual.</p>
                 )}
@@ -373,7 +373,7 @@ export function SettingsDialog({
           />
           <div>
             <div className="font-semibold text-ink">
-              Conectar o servidor MCP do Vibe Web
+              Conectar o servidor MCP do Figmify
             </div>
             <p className="mt-0.5 text-[11px] text-muted">
               Em Code, o agente consulta camadas, imagens, tokens, Code Connect e skills. Em Canvas & IR, o chat edita o documento pela ponte local. O executável externo mantém suas próprias permissões no computador.

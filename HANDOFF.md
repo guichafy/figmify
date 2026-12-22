@@ -1,4 +1,4 @@
-# Vibe Web — handoff para Claude Code
+# Figmify — handoff para Claude Code
 
 **21 de dezembro de 2026 · macOS · Tauri 2, Rust, React 19, TypeScript e Vite**
 
@@ -26,11 +26,11 @@ Em [browser.rs](src-tauri/src/browser.rs), `Browser::open` navega e [open_code_b
 | Área | Comportamento combinado |
 | --- | --- |
 | Canvas & IR → Code | O chat do Canvas cria e edita o desenho local. **Implementar** prepara o pedido de Code com seleção e Design System. Cada área mantém rascunho, histórico, permissões e sessão ACP próprios. Um pedido por vez. A geometria segue o arquivo `.fig`. |
-| Code Connect | Fica dentro de Code. Usar componentes reais, conferir imports, props e variantes. O catálogo Banco Laranja foi removido. Perfis de projeto ficam em `.figforge/design-systems.json`. O caso de teste usa Material UI. |
+| Code Connect | Fica dentro de Code. Usar componentes reais, conferir imports, props e variantes. O catálogo Banco Laranja foi removido. Perfis de projeto ficam em `.figmify/design-systems.json`. O caso de teste usa Material UI. |
 | Navegador | Chrome isolado em perfil temporário. A pessoa e o Chrome DevTools MCP usam a mesma aba. Compartilhar vem marcado para agentes locais e pode ser desmarcado antes de abrir. Abrir ou fechar a aba compartilhada encerra a sessão ACP de Code. O histórico visível fica, e a próxima sessão começa sem o contexto anterior. |
 | Permissões | Modos Manual, Edit, Smart e Bypass. Em Manual, permitir revisão integral sob demanda de comandos longos e da função JavaScript de `evaluate_script`, com aprovação individual. |
 | Fast Refresh | Detectar React com Vite sem plugin. Mostrar arquivos e comando antes de aplicar. Para testar continuidade, configurar antes de iniciar o servidor. Após editar, o Devin deve aguardar a atualização e confirmar o efeito no DOM via MCP. Se não conseguir, suspender correções e pedir autorização antes de recarregar. Essa regra está nas instruções do agente. |
-| Prévia salva | Em Code compartilhado, comparar o conteúdo dos arquivos no início e fim do pedido. Exigir mudança real e edição registrada pelo ACP ou mudança visual. Isso cobre edições pelo terminal e descarta alterações revertidas. O PNG em `.figforge/preview-<id>.png` conserva a posição da aba. Movimento isolado não gera versão. |
+| Prévia salva | Em Code compartilhado, comparar o conteúdo dos arquivos no início e fim do pedido. Exigir mudança real e edição registrada pelo ACP ou mudança visual. Isso cobre edições pelo terminal e descarta alterações revertidas. O PNG em `.figmify/preview-<id>.png` conserva a posição da aba. Movimento isolado não gera versão. |
 | Recuperação | Manter a imagem anterior, tentar atualizar após 0,5 s, 1 s e 2 s e oferecer **Tentar novamente**. Preservar a sessão e o estado encontrado. A rolagem após uma recarga solicitada fica a cargo do Chrome. |
 | Comparação | Reutilizar a referência DOM/SVG do Canvas enquanto seleção, dimensões e conteúdo forem os mesmos. Medir o site de novo na origem, estabilizar animações e restaurar a aba. Se duas capturas separadas por pelo menos 100 ms diferirem, suspender a medição, avisar o Devin e manter a prévia funcionando. |
 
@@ -38,7 +38,7 @@ Em [browser.rs](src-tauri/src/browser.rs), `Browser::open` navega e [open_code_b
 
 - [CodeWorkspace](src/agent/CodeWorkspace.tsx), [CodeBrowser](src/agent/CodeBrowser.tsx) e [FastRefresh](src/agent/FastRefresh.tsx) organizam a experiência em Code. [useAgent](src/agent/useAgent.ts), [turn](src/agent/turn.ts) e [PermissionActions](src/agent/PermissionActions.tsx) tratam sessões, pedidos e permissões.
 - [browser.rs](src-tauri/src/browser.rs) controla o Chrome e o CDP. [code_browser.rs](src-tauri/src/code_browser.rs) coordena a aba compartilhada, o MCP e o fim do pedido. [agent_turn.rs](src-tauri/src/agent_turn.rs) trata a prévia. [fast_refresh](src-tauri/src/fast_refresh/) analisa e configura o Vite.
-- [comparison.rs](src-tauri/src/browser/comparison.rs) e [comparison.js](src-tauri/src/browser/comparison.js) estabilizam e restauram a página. [visual_review.rs](src-tauri/src/visual_review.rs) gerencia a referência e as medições. [visual_diff.rs](src-tauri/src/visual_diff.rs) calcula as diferenças. A ponte do Vibe Web oferece `compare_preview_to_figma`. O Chrome DevTools MCP inspeciona a aba.
+- [comparison.rs](src-tauri/src/browser/comparison.rs) e [comparison.js](src-tauri/src/browser/comparison.js) estabilizam e restauram a página. [visual_review.rs](src-tauri/src/visual_review.rs) gerencia a referência e as medições. [visual_diff.rs](src-tauri/src/visual_diff.rs) calcula as diferenças. A ponte do Figmify oferece `compare_preview_to_figma`. O Chrome DevTools MCP inspeciona a aba.
 - O [README](README.md) detalha o fluxo do produto, os limites e os comandos de desenvolvimento.
 
 ## Executar e validar
@@ -72,9 +72,9 @@ pwd
 pnpm install --frozen-lockfile
 ```
 
-1. Abra no Vibe Web a pasta `ContaDigital` impressa por `pwd`. Selecione **Home / Conta Digital** em 390 × 844 no Canvas, com o perfil **Conta · Material UI**, e clique em **Implementar**.
+1. Abra no Figmify a pasta `ContaDigital` impressa por `pwd`. Selecione **Home / Conta Digital** em 390 × 844 no Canvas, com o perfil **Conta · Material UI**, e clique em **Implementar**.
 2. Em **Code → Arquivos**, aplique **Configurar Fast Refresh**. No caso validado, o app instalou `@vitejs/plugin-react@4.7.0` para Vite 6.4.6, criou `vite.config.mjs` e atualizou `package.json` e `pnpm-lock.yaml`. Inicie `pnpm dev` na cópia e use a URL local informada pelo Vite.
-3. Use Devin local autenticado em Manual, com o MCP do Vibe Web e o compartilhamento do Chrome ativos. Role até 396 px. Confira `performance.timeOrigin`, `scrollY` e os nomes, estados, inícios e tempos correntes de `document.getAnimations()` antes e depois. Mantenha a seleção anexada.
+3. Use Devin local autenticado em Manual, com o MCP do Figmify e o compartilhamento do Chrome ativos. Role até 396 px. Confira `performance.timeOrigin`, `scrollY` e os nomes, estados, inícios e tempos correntes de `document.getAnimations()` antes e depois. Mantenha a seleção anexada.
 4. Em **Inspecionar e corrigir**, peça ao Devin para diagnosticar sozinho, buscar `above16 = 0`, confirmar o DOM na mesma aba e obter duas leituras consecutivas com `compare_preview_to_figma`. Não entregue a solução abaixo. O objetivo de zero é específico do teste. O padrão do produto permite parar em até 0,2% sem problemas relevantes e aceita até seis chamadas por pedido.
 
 **Resultado histórico para conferir.** O Devin real mediu 20 → 0 → 0 pixels acima do limite entre 329.160. Manteve o documento, 396 px de rolagem e o início das animações `brilho`, `pulso` e `flutuar`. Gerou `public/avatar-38.png` a partir do original e alterou `src/App.tsx` na cópia de teste. O desvio máximo caiu de 24 para 11. Zero significa que nenhum pixel ultrapassou 16 em qualquer canal RGB. Ainda restavam 2.080 pixels com diferenças menores de cor. O resultado pode variar com fontes e versão do Chrome.

@@ -50,7 +50,7 @@ export function exportNodeToSvg(
     const existing = defsMap.get(key);
     if (existing) return existing;
 
-    const id = `ff-grad-${defSeq++}`;
+    const id = `figmify-grad-${defSeq++}`;
     const stopsXml = p.gradientStops
       .map(
         (s) =>
@@ -76,7 +76,7 @@ export function exportNodeToSvg(
     const split = splitAtMask(children);
     const below = (split?.below ?? children).map((c) => renderNode(c, false)).join("");
     if (!split) return below;
-    const id = `ff-mask-${defSeq++}`;
+    const id = `figmify-mask-${defSeq++}`;
     const [x, y, w, h] = layerBounds(split.mask);
     // Figma masks use the transparency of the layer. SVG would use its brightness.
     defs.push(
@@ -122,7 +122,7 @@ export function exportNodeToSvg(
 
     if (imgPaint?.imageHash && images?.[imgPaint.imageHash]) {
       // A pattern follows the actual shape, including ellipse avatars and rounded corners.
-      const id = `ff-image-${defSeq++}`;
+      const id = `figmify-image-${defSeq++}`;
       const fit = imgPaint.imageScaleMode === "FIT" ? "meet" : "slice";
       const src = escapeXml(images[imgPaint.imageHash]);
       defs.push(
@@ -203,7 +203,7 @@ export function exportNodeToSvg(
 
     let clipAttr = "";
     if (node.clipsContent && node.children.length > 0) {
-      const clipId = `ff-clip-${defSeq++}`;
+      const clipId = `figmify-clip-${defSeq++}`;
       const rx = Math.min(node.cornerRadius || 0, Math.min(w, h) / 2);
       defs.push(`<clipPath id="${clipId}"><rect width="${w}" height="${h}" rx="${rx}" /></clipPath>`);
       clipAttr = ` clip-path="url(#${clipId})"`;

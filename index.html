@@ -7,7 +7,7 @@
     <script>
       // Resolve the app appearance before loading styles or rendering the workspace.
       try {
-        if (localStorage.getItem("figforge.theme") === "dark") {
+        if (localStorage.getItem("figmify.theme") === "dark") {
           document.documentElement.dataset.theme = "dark";
           document.querySelector('meta[name="color-scheme"]').content = "dark";
         }
@@ -15,8 +15,8 @@
         // Storage may be disabled. Keep the light default.
       }
     </script>
-    <link rel="icon" type="image/svg+xml" href="/src/assets/vibe-web.svg" />
-    <title>Vibe Web — Do design ao código</title>
+    <link rel="icon" type="image/svg+xml" href="/src/assets/figmify.svg" />
+    <title>Figmify — Do design ao código</title>
   </head>
   <body>
     <div id="root"></div>

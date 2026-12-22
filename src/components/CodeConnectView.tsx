@@ -505,7 +505,7 @@ export function CodeConnectView({
           </div>
         </div>
 
-        <ul className="ff-scroll flex flex-1 flex-col gap-1 overflow-y-auto p-2">
+        <ul className="figmify-scroll flex flex-1 flex-col gap-1 overflow-y-auto p-2">
           {filteredCatalog.length === 0 && (
             <li className="p-4 text-center text-xs text-muted">Nenhum componente encontrado.</li>
           )}
@@ -579,7 +579,7 @@ export function CodeConnectView({
       </aside>
 
       {/* Main Comparison Studio & Quick Mapping Editor */}
-      <div className="ff-scroll flex flex-1 flex-col overflow-y-auto bg-workspace">
+      <div className="figmify-scroll flex flex-1 flex-col overflow-y-auto bg-workspace">
         {/* Top Action Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-panel px-5 py-2.5">
           <div className="flex items-center gap-2.5">
@@ -650,7 +650,7 @@ export function CodeConnectView({
 
             <button
               type="button"
-              title="Salvar vínculos já registrados em figforge.connect.json"
+              title="Salvar vínculos já registrados em figmify.connect.json"
               onClick={() => void runAction(onSaveToRepo)}
               className="flex min-h-8 items-center gap-1.5 rounded-lg bg-action px-3 py-1 text-xs font-semibold text-white hover:bg-action-hover"
             >
@@ -694,7 +694,7 @@ export function CodeConnectView({
                   </span>
                 </div>
 
-                <div className="ff-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
+                <div className="figmify-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
                   <FigmaMiniPreview
                     node={resolvedFigma?.node ?? null}
                     maxWidth={360}
@@ -774,7 +774,7 @@ export function CodeConnectView({
                   </div>
                 </div>
 
-                <div className="ff-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
+                <div className="figmify-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
                   <DesignSystemPreview
                     componentName={editing.componentName}
                     props={previewProps}
@@ -882,7 +882,7 @@ export function CodeConnectView({
                 </div>
               </div>
 
-              <div className="ff-canvas-grid relative flex min-h-60 items-center justify-center p-8">
+              <div className="figmify-canvas-grid relative flex min-h-60 items-center justify-center p-8">
                 <div className="relative flex items-center justify-center">
                   <FigmaMiniPreview
                     node={resolvedFigma?.node ?? null}

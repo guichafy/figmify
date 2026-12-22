@@ -13,7 +13,7 @@ const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Cod
 const prompt = (page) => page.getByRole("textbox", { name: "Pedido ao agente" });
 
 async function review(page, view) {
-  const dir = process.env.VIBE_WEB_STUDIO_SCREENSHOTS;
+  const dir = process.env.FIGMIFY_STUDIO_SCREENSHOTS;
   if (dir) {
     const name = `studio-${page.viewportSize().width}-${view}.png`;
     await page.screenshot({ path: join(dir, name), animations: "disabled" });
@@ -247,7 +247,7 @@ test("Preview keeps the saved Chrome image while Comparar overlays only the meas
   });
   await button(browser, "Inspecionar e corrigir").click();
   await button(page, "Enviar pedido").click();
-  await expect(page.getByRole("log")).toContainText(".figforge/preview-studio.png");
+  await expect(page.getByRole("log")).toContainText(".figmify/preview-studio.png");
   await button(tools(page), "Figma e prévias").click();
   const preview = page.getByRole("region", { name: "Área de preview" });
   const chrome = preview.getByRole("img", { name: "Captura do Chrome" });
@@ -732,7 +732,7 @@ test("navigates a local site without a frame and prepares a DevTools review", as
   await button(page, "Enviar pedido").click();
   await expect(browser).toContainText("DevTools MCP enviado à sessão");
   await expect(model).toBeVisible();
-  await expect(log).toContainText(".figforge/preview-studio.png");
+  await expect(log).toContainText(".figmify/preview-studio.png");
   await button(tools(page), "Figma e prévias").click();
   await expect(page.getByRole("img", { name: "Captura do Chrome" })).toBeVisible();
   await tools(page).getByRole("button", { name: /^Navegador/ }).click();

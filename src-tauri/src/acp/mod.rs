@@ -10,7 +10,7 @@ mod mock_preview;
 #[cfg(test)]
 mod tests;
 
-pub const BRIDGE_TOKEN_ENV: &str = "FIGFORGE_MCP_BRIDGE_TOKEN";
+pub const BRIDGE_TOKEN_ENV: &str = "FIGMIFY_MCP_BRIDGE_TOKEN";
 
-pub const DESIGN_PREFIX: &str = "Vibe Web mode: design\n";
+pub const DESIGN_PREFIX: &str = "Figmify mode: design\n";
 mod mock_design;

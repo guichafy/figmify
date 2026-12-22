@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import logo from "../assets/vibe-web.svg";
+import logo from "../assets/figmify.svg";
 import {
   BookOpen,
   CodeXml,
@@ -44,11 +44,11 @@ const NAV_ITEMS: { id: StudioTab; label: string; icon: LucideIcon }[] = [
   { id: "tokens", label: "Tokens", icon: SwatchBook },
 ];
 
-export function StudioBrand() {
+export function FigmifyBrand() {
   return (
-    <div className="flex shrink-0 items-center gap-2 text-[18px] font-semibold tracking-[-0.045em] text-ink">
-      <img src={logo} alt="" className="size-7" />
-      <span>Vibe Web</span>
+    <div className="flex shrink-0 items-center gap-2.5 text-[18px] font-semibold tracking-[-0.04em] text-ink">
+      <img src={logo} alt="" className="size-7 rounded-[7px]" />
+      <span>Figmify</span>
     </div>
   );
 }
@@ -86,8 +86,8 @@ export function TopBar({
       <div className="flex min-w-0 items-center gap-3 xl:gap-5">
         <button type="button" onClick={onProjects} disabled={agentBusy}
           className="flex shrink-0 items-center gap-2 rounded-lg py-1 pr-1.5 text-xs font-medium text-body hover:bg-hover hover:text-ink"
-          title={agentBusy ? "Aguarde o agente para trocar de projeto" : "Abrir ou criar um projeto"}>
-          <img src={logo} alt="" className="size-7" />
+          title={agentBusy ? "Aguarde o agente para trocar de projeto" : "Projetos do Figmify — abrir ou criar um projeto"}>
+          <img src={logo} alt="" className="size-7 rounded-[7px]" />
           Projetos
         </button>
         <span className="h-5 w-px shrink-0 bg-line" aria-hidden="true" />

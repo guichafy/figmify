@@ -11,7 +11,7 @@ const heading = (page, name) => player(page).getByRole("heading", { name, exact:
 const lastPatch = (page) => page.evaluate(() => window.editorRequests.at(-1).ops[0]);
 
 async function review(page, view) {
-  const dir = process.env.VIBE_WEB_STUDIO_SCREENSHOTS;
+  const dir = process.env.FIGMIFY_STUDIO_SCREENSHOTS;
   if (!dir) return;
   const theme = await page.evaluate(() => document.documentElement.dataset.theme ?? "");
   await page.screenshot({ path: join(dir, `prototype-${page.viewportSize().width}-${view}${theme}.png`), animations: "disabled" });

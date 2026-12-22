@@ -77,7 +77,7 @@ pub(super) fn prepare(prompt: &str, endpoint: Bridge<'_>) -> Result<Draft, Strin
     let target = prompt
         .lines()
         .find_map(|line| {
-            serde_json::from_str::<Value>(line.strip_prefix("Vibe Web target: ")?).ok()
+            serde_json::from_str::<Value>(line.strip_prefix("Figmify target: ")?).ok()
         })
         .unwrap_or_default();
     let docs = call(endpoint, "list_frames", &json!({}))?;

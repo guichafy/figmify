@@ -232,7 +232,7 @@ export function InspectorPanel({
       )}
 
       {/* Scrollable Tab Body */}
-      <div className="ff-scroll flex-1 overflow-y-auto">
+      <div className="figmify-scroll flex-1 overflow-y-auto">
         {!selectedNode ? (
           <div className="p-6 text-center text-xs text-muted">
             Clique em qualquer camada no canvas para inspecionar suas propriedades, tokens e código.
@@ -279,7 +279,7 @@ export function InspectorPanel({
                     <p className="mt-1 truncate font-mono text-[10px] text-body">
                       {matchedEntry.importPath}
                     </p>
-                    <div className="ff-canvas-grid mt-2.5 flex items-center justify-center rounded-lg border border-line p-3">
+                    <div className="figmify-canvas-grid mt-2.5 flex items-center justify-center rounded-lg border border-line p-3">
                       <DesignSystemPreview
                         componentName={matchedEntry.componentName}
                         props={matchedPreviewProps}
@@ -522,7 +522,7 @@ export function InspectorPanel({
                 </div>
               </div>
 
-              <pre className="ff-scroll max-h-44 overflow-auto rounded-lg border border-line bg-workspace p-2.5 font-mono text-[11px] leading-relaxed text-accent">
+              <pre className="figmify-scroll max-h-44 overflow-auto rounded-lg border border-line bg-workspace p-2.5 font-mono text-[11px] leading-relaxed text-accent">
                 {codeSnippet || "/* Sem estilos explícitos */"}
               </pre>
             </section>
@@ -693,7 +693,7 @@ export function InspectorPanel({
                     </div>
                   </div>
 
-                  <pre className="ff-scroll max-h-72 overflow-auto rounded-lg border border-line bg-workspace p-2.5 font-mono text-[10px] leading-relaxed text-body">
+                  <pre className="figmify-scroll max-h-72 overflow-auto rounded-lg border border-line bg-workspace p-2.5 font-mono text-[10px] leading-relaxed text-body">
                     {irView === "markdown"
                       ? frameIr.llmMarkdown
                       : JSON.stringify(frameIr.root, null, 2)}

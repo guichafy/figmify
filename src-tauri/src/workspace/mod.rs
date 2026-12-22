@@ -280,7 +280,7 @@ pub(crate) fn mcp_snapshot_path() -> PathBuf {
     SNAPSHOT
         .get_or_init(|| {
             std::env::temp_dir().join(format!(
-                "figforge-mcp-{}-{}.json",
+                "figmify-mcp-{}-{}.json",
                 std::process::id(),
                 uuid::Uuid::new_v4()
             ))

@@ -432,7 +432,7 @@ async fn check_shared_page(port: u16, url: &str) {
     for message in [
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "protocolVersion":"2025-06-18","capabilities":{},
-            "clientInfo":{"name":"vibe-web-test","version":"1"}
+            "clientInfo":{"name":"figmify-test","version":"1"}
         }}),
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
         tool(2, "list_pages", json!({})),
@@ -466,7 +466,7 @@ async fn check_shared_page(port: u16, url: &str) {
             let content = &response["result"]["content"];
             match id {
                 2 => assert!(content.to_string().contains(url)),
-                3 => assert!(content.to_string().contains("vibe-web-test")),
+                3 => assert!(content.to_string().contains("figmify-test")),
                 7 => assert!(content
                     .as_array()
                     .unwrap()
@@ -811,12 +811,12 @@ async fn chrome_preview_navigation_and_input() {
         chrome
             .action(Key {
                 event: event.into(),
-                key: "v".into(),
-                code: "KeyV".into(),
+                key: "f".into(),
+                code: "KeyF".into(),
                 modifiers: 0,
-                key_code: 86,
+                key_code: 70,
                 text: if event == "keyDown" {
-                    "v".into()
+                    "f".into()
                 } else {
                     String::new()
                 },
@@ -826,7 +826,7 @@ async fn chrome_preview_navigation_and_input() {
     }
     chrome
         .action(Insert {
-            text: "ibe-web-test".to_owned(),
+            text: "igmify-test".to_owned(),
         })
         .await
         .unwrap();
@@ -849,7 +849,7 @@ async fn chrome_preview_navigation_and_input() {
         preview.read().unwrap().as_deref(),
         Some(frame.image.as_str())
     );
-    let mut files = std::fs::read_dir(repo_dir.path().join(".figforge")).unwrap();
+    let mut files = std::fs::read_dir(repo_dir.path().join(".figmify")).unwrap();
     let file = files.next().unwrap().unwrap().path();
     assert!(files.next().is_none());
     assert!(file.is_file() && file.extension().is_some_and(|ext| ext == "png"));

@@ -222,7 +222,7 @@ export function installTauri() {
             activity: { completedTools: 0, failedTools: 0, filesWritten: [] }, screenshot: null,
             ...(current.devtoolsAttached && window.saveCapture ? {
               activity: { completedTools: 1, failedTools: 0, filesWritten: ["index.html"] },
-              screenshot: frame().image, screenshotPath: ".figforge/preview-studio.png",
+              screenshot: frame().image, screenshotPath: ".figmify/preview-studio.png",
               comparison: args.visualReference ? window.visualComparison : null,
             } : {}),
           };

@@ -110,7 +110,7 @@ export function ClipboardDialog({
     <dialog
       ref={dialogRef}
       aria-labelledby={titleId}
-      className="ff-dialog"
+      className="figmify-dialog"
       {...({ closedby: "any" } as Record<string, string>)}
     >
       <div className="flex items-center justify-between border-b border-line px-5 py-4">
@@ -174,7 +174,7 @@ export function ClipboardDialog({
               setPayload(e.target.value);
             }}
             placeholder={hasSelection ? "Seleção pronta. Cole novamente para substituir." : "Cole aqui com ⌘V ou Ctrl+V"}
-            className="ff-scroll mt-1 w-full rounded-lg border border-line bg-workspace p-2.5 font-mono text-[11px] text-body"
+            className="figmify-scroll mt-1 w-full rounded-lg border border-line bg-workspace p-2.5 font-mono text-[11px] text-body"
           />
         </div>
 

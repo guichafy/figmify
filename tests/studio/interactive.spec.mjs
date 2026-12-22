@@ -8,7 +8,7 @@ const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
 const button = (container, name) => container.getByRole("button", { name, exact: true });
 const player = (page) => page.getByRole("dialog", { name: "Reprodução do protótipo" });
 async function review(page, view) {
-  const dir = process.env.VIBE_WEB_STUDIO_SCREENSHOTS;
+  const dir = process.env.FIGMIFY_STUDIO_SCREENSHOTS;
   if (dir) await page.screenshot({ path: join(dir, `interactive-${page.viewportSize().width}-${view}.png`), animations: "disabled" });
 }
 

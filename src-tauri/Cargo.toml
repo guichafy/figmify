@@ -1,12 +1,12 @@
 [package]
-name = "vibe-web"
+name = "figmify"
 version = "0.1.0"
-description = "Vibe Web — Offline Figma (.fig / Kiwi) to Design System code converter via ACP & Devin CLI"
-authors = ["Vibe Web"]
+description = "Figmify — Offline Figma (.fig / Kiwi) to Design System code converter via ACP & Devin CLI"
+authors = ["Figmify"]
 edition = "2021"
 
 [lib]
-name = "figforge_lib"
+name = "figmify_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

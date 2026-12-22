@@ -73,7 +73,7 @@ export function unsavedDocuments(workspace: Pick<WorkspaceSnapshot, "history" | 
   return workspace.documents.filter(doc => !doc.filePath || workspace.history?.[doc.id]?.dirty);
 }
 
-const recentsKey = "vibe-web.recent-projects";
+const recentsKey = "figmify.recent-projects";
 
 export function recentProjects(): string[] {
   try {

@@ -417,7 +417,7 @@ export function AgentPanel({
         toggle={() => setTab(tab === "session" ? "chat" : "session")}
       />
       {tab !== "chat" ? (
-        <div className="ff-scroll flex-1 overflow-auto p-5">
+        <div className="figmify-scroll flex-1 overflow-auto p-5">
           <div className="mb-3 flex items-center justify-between">
             <h2>
               {tab === "skills" ? "Skills do projeto" : tab === "session" ? "Sessão ACP" : "Eventos ACP"}
@@ -493,7 +493,7 @@ export function AgentPanel({
         <>
           <div
             ref={stream}
-            className="agent-stream ff-scroll"
+            className="agent-stream figmify-scroll"
             role="log"
             onScroll={(e) => {
               const el = e.currentTarget;
@@ -573,7 +573,7 @@ export function AgentPanel({
             )}
           </div>
           {permissions.length > 0 && (
-            <div role="alert" className="agent-permissions ff-scroll space-y-4">
+            <div role="alert" className="agent-permissions figmify-scroll space-y-4">
               {permissions.map((p) => (
                 <section key={p.request_id}>
                   <strong className="flex items-center gap-2">
@@ -658,7 +658,7 @@ export function AgentPanel({
               </button>
             )}
             {context && attach && ir && ir.frameId === node?.id && (
-              <div className="agent-inspect ff-scroll">
+              <div className="agent-inspect figmify-scroll">
                 <strong>Contexto da seleção</strong>
                 <p>
                   {ds?.name} · {ds?.styling} · {ds?.primitives}
@@ -718,7 +718,7 @@ export function AgentPanel({
                   <WandSparkles />
                 </button>
                 <span
-                  title="Servidor de contexto do Vibe Web"
+                  title="Servidor de contexto do Figmify"
                   className={mcp ? "text-accent" : "text-muted"}
                 >
                   {design ? "MCP" : "Figma"}{" "}

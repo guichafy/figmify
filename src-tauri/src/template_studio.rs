@@ -128,7 +128,7 @@ async fn generate(
     drop(access);
     let result = result?;
     if result["stopReason"] != "end_turn"
-        || result["figforge"]["failedTools"].as_u64().unwrap_or(0) > 0
+        || result["figmify"]["failedTools"].as_u64().unwrap_or(0) > 0
     {
         return Err(invalid(
             "O agente não concluiu a geração. Revise o pedido e tente novamente.",

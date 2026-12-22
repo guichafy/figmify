@@ -158,7 +158,7 @@ Smart Animate não depende das etapas 2 e 3 e pode ser feito antes, se for a pri
 - **Rust:** salvar, duplicar e copiar várias ações, ramos aninhados e variáveis, mantendo o que o painel não mostra.
 - **Interface:** transferência aprovada e recusada conforme o saldo, reinício restaurando os valores e uma camada animada entre duas telas, com e sem movimento reduzido.
 - **Desempenho:** animação de 200 camadas correspondentes, com a meta de manter 60 quadros por segundo no computador de referência.
-- **Manual:** comparar com a reprodução do Figma e abrir nele um arquivo salvo pelo Vibe Web.
+- **Manual:** comparar com a reprodução do Figma e abrir nele um arquivo salvo pelo Figmify.
 
 ## Riscos
 

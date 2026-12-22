@@ -40,7 +40,7 @@ export function StoryPreview({ story, className }: { story: StorybookStoryEntry;
       <div className="flex h-full w-full flex-1 flex-col items-center justify-center gap-2 overflow-auto bg-panel p-4 text-center">
         <p className="max-w-sm text-sm font-medium text-ink">{story.title} / {story.name}</p>
         <p className="max-w-xs text-xs leading-relaxed text-muted">
-          Este Storybook bloqueia a prévia incorporada no Vibe Web.
+          Este Storybook bloqueia a prévia incorporada no Figmify.
         </p>
         <OpenStory key={story.iframeUrl} story={story} />
       </div>

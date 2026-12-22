@@ -8,7 +8,7 @@ fn main() {
 
     // Headless stdio mode 1: Built-in ACP v1 Simulator Agent (`--acp-mock-agent`)
     if args.iter().any(|a| a == "--acp-mock-agent") {
-        figforge_lib::acp::mock_agent::run_mock_acp_agent_stdio();
+        figmify_lib::acp::mock_agent::run_mock_acp_agent_stdio();
     }
 
     // Headless stdio mode 2: Embedded MCP Context & Canvas Write Server (`--mcp-server`)
@@ -24,14 +24,14 @@ fn main() {
             .windows(2)
             .find(|w| w[0] == "--bridge-addr")
             .map(|w| w[1].clone());
-        let bridge_token = std::env::var(figforge_lib::acp::BRIDGE_TOKEN_ENV)
+        let bridge_token = std::env::var(figmify_lib::acp::BRIDGE_TOKEN_ENV)
             .ok()
             .or_else(|| {
                 args.windows(2)
                     .find(|w| w[0] == "--bridge-token")
                     .map(|w| w[1].clone())
             });
-        figforge_lib::mcp_server::run_mcp_server_stdio(
+        figmify_lib::mcp_server::run_mcp_server_stdio(
             &snapshot_path,
             bridge_addr,
             bridge_token,
@@ -40,5 +40,5 @@ fn main() {
     }
 
     // Standard Desktop GUI mode
-    figforge_lib::run();
+    figmify_lib::run();
 }
