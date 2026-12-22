@@ -6,9 +6,10 @@ Instruções raiz para agentes de código que trabalham no repositório **Figmif
 
 **Figmify** é um aplicativo desktop (Tauri v2) que lê e grava arquivos `.fig` localmente (sem API do Figma), oferece edição visual em Canvas, associa camadas a componentes de Design System e gera código com um agente via ACP (por padrão, `devin acp`). Backend em Rust; frontend em React 19, TypeScript, Vite e Tailwind CSS v4.
 
-- [README.md](README.md) — comportamento do produto, limites operacionais e testes em detalhe. Consulte a área afetada antes de mudar seu comportamento e atualize-o na mesma mudança.
+- [README.md](README.md) — visão geral do produto e comandos essenciais.
+- [docs/guia-de-uso.md](docs/guia-de-uso.md), [docs/code-e-agente.md](docs/code-e-agente.md) e [docs/testes-e-qualidade.md](docs/testes-e-qualidade.md) — comportamento detalhado, limites operacionais e guias de teste. Consulte a área afetada antes de mudar seu comportamento e atualize a documentação correspondente na mesma mudança.
 - [docs/product-decisions.md](docs/product-decisions.md) — decisões permanentes de produto que devem ser preservadas.
-- [docs/README.md](docs/README.md) — índice de análises técnicas, especificações e arquivo histórico.
+- [docs/README.md](docs/README.md) — índice completo da documentação, análises técnicas, especificações e arquivo histórico.
 
 ## Preparar o ambiente
 

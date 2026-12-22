@@ -1,0 +1,147 @@
+# Guia de uso e design
+
+Referência detalhada dos fluxos de projetos, templates, Canvas & IR, protótipos navegáveis, integração offline com o Figma, Design Systems, Code Connect e Storybook.
+
+## Abrir ou criar um projeto
+
+O aplicativo desktop começa em **Projetos**. Use **Abrir projeto** e escolha uma pasta existente ou clique em um projeto recente. O Figmify carrega os arquivos `.fig` da raiz da pasta, identifica bibliotecas pelo sufixo `.ds.fig` e lê os perfis, vínculos e componentes do repositório. Se a pasta estiver vazia, crie um documento no Canvas ou use **Abrir .fig**.
+
+Para **Criar projeto**, escolha uma das três opções, dê um nome ao projeto e indique onde criar a nova pasta.
+
+- **Em branco** cria uma tela vazia para desktop, tablet ou celular.
+- **Usar template** permite selecionar um Design System e conferir a prévia de Login, Painel ou Checkout. Os templates usam a cor da marca e os componentes disponíveis no perfil. O perfil Acme Design System também oferece Acme Checkout. Use **Gerenciar** para configurar um perfil. Para criar um template com um perfil específico de outro projeto, abra esse projeto antes de voltar a **Projetos**.
+- **Importar do Figma** usa uma cópia local `.fig`. O arquivo original permanece intacto.
+
+Clique em **Criar projeto** para abrir o Canvas. A nova pasta contém `Telas.fig`, o perfil escolhido em `.figmify/design-systems.json` e, nos exemplos com biblioteca, `Biblioteca.ds.fig`. Use **Salvar .fig** para gravar as alterações do documento. A lista de recentes guarda somente os caminhos neste computador. Remover um item da lista mantém a pasta no disco.
+
+Na barra superior, **Projetos** permite trocar de projeto ou voltar ao editor. O botão com o ícone de repositório troca apenas a pasta de código e os perfis associados. **Abrir .fig** adiciona um arquivo ao espaço de trabalho atual e edita esse arquivo no próprio local.
+
+O Figmify pede confirmação antes de descartar alterações não salvas: ao trocar de projeto, remover um documento, reabrir um arquivo ou fechar o aplicativo com a janela ou ⌘Q. Encerrar pelo Dock ou desligar o macOS fecha o app sem perguntar. Salvar um `.fig`, exportar uma imagem ou um PDF e exportar o `figmify.connect.json` substituem o arquivo somente depois que o conteúdo novo está inteiro no disco.
+
+Para que um arquivo ou uma colagem pequena não esgote a memória, o Figmify recusa `.fig` cujo conteúdo passe de 1 GiB descompactado no ZIP, de 512 MiB no bloco de dados (16 MiB no de schema) ou de cerca de 2 GiB em memória depois de decodificado. Um `figmify.connect.json` que seja um link simbólico também é recusado.
+
+### Componentes entre arquivos abertos
+
+Editar um componente atualiza suas instâncias no mesmo arquivo e nos outros arquivos abertos, como as telas que usam uma biblioteca `.ds.fig`. Os valores que a instância já tinha alterado são mantidos. O arquivo cuja instância mudou fica marcado como não salvo: salve-o para gravar a mudança. **Desfazer** no arquivo do componente reverte também as instâncias; **Desfazer** em uma tela não reverte o que veio da biblioteca. Uma instância cujos valores já eram diferentes dos do componente, por exemplo porque a biblioteca mudou em outra sessão, é tratada como ajustada e não é sobrescrita.
+
+## Criar e usar seus templates
+
+Em **Projetos → Meus templates**, clique em **Criar template**. Você também pode começar em **Usar template → Criar template**. Dê um nome e escolha um Design System configurado. Cada perfil tem sua própria lista de templates. Perfis salvos com um template continuam disponíveis no criador mesmo depois de trocar de projeto.
+
+- **Agente de código** · Descreva a tela e clique em **Gerar prévia**. O agente configurado recebe o pedido e o contexto do Design System em uma sessão separada, com um Canvas temporário. Revise as permissões solicitadas. Para experimentar sem credenciais, ative **Usar simulador local** em **Configurar agente**. Mantenha o servidor MCP habilitado.
+- **Arquivo Figma** · Selecione uma cópia local `.fig`. A prévia mostra a primeira camada visível. O template inclui todas as páginas do arquivo e mantém o visual original. Vincular o perfil não converte automaticamente cores ou componentes.
+
+Revise a prévia e clique em **Salvar template**. O template fica selecionado para criar um projeto imediatamente. Você também pode voltar a **Projetos** e escolher o item em **Meus templates** mais tarde. Em **Usar template**, a lista mostra apenas as opções do Design System escolhido.
+
+O Figmify salva uma cópia do arquivo e a configuração do Design System neste computador. Alterações posteriores no perfil ou no arquivo original não afetam essa cópia. Cada projeto recebe uma cópia independente. A lixeira em **Meus templates** exclui somente o item da biblioteca local.
+
+## Aparência
+
+O Figmify abre em modo claro no primeiro uso. Use o sol ou a lua na barra superior para trocar de tema. A preferência fica salva neste computador. Os arquivos `.fig` mantêm suas próprias cores. Para alterar o tema de um frame, use **Mode** no Canvas.
+
+## Canvas, inspetor e tokens
+
+- **Parser offline `.fig` & clipboard Kiwi (`src-tauri/src/figma/`):** decodificador dinâmico em Rust puro para o schema binário **Kiwi** (varint, ZigZag, float32 rotacionado de Evan Wallace, structs, messages, enums) com descompressão automática **Zstd / raw DEFLATE / Zlib**. Suporta múltiplos `.fig` simultâneos no mesmo workspace (ex.: `DesignSystem.fig` + `Screens.fig`) com resolução cruzada local de instâncias por `componentKey` e nome canônico.
+- **Canvas infinito 2D (`src/editor/CanvasViewport.tsx`, `InspectorPanel.tsx`, `LayerTree.tsx`):** cursores dedicados (`V` Select, `H`/Espaço Hand Pan, `M`/Alt Redlines de distância em `#FF3366`, `Z` Zoom no cursor), réguas de pixels (`Shift+R`), alças de seleção nítidas, breadcrumb clicável e sincronia bidirecional de hover com a árvore de camadas.
+- **Sobreposição de mapeamentos:** o Canvas abre com os mapeamentos ocultos. Para exibir os vínculos do Code Connect sobre o design, clique na porcentagem de cobertura do DS, use o ícone de olho ou pressione `Shift+O`.
+- **Inspetor lateral:** reúne as abas **Chat**, **Design**, **Protótipo**, **Inspect** e **IR & Audit**, com Box Model visual do Auto Layout, swatches de cores/tokens e snippets adaptados à stack (`CSS`, `TSX` ou `Tailwind`).
+- **Design Tokens (W3C DTCG) & detector de drift (`src-tauri/src/figma/tokens.rs`):** exporta **W3C DTCG JSON**, **CSS Custom Properties** e **Tailwind v4 `@theme`**, sinalizando cores hardcoded sem vínculo com tokens.
+
+## Protótipos navegáveis
+
+A aba **Protótipo** liga as telas de uma mesma página do arquivo `.fig`, como no Figma, e simula a navegação sem gerar código.
+
+1. Crie as telas com **Nova tela** ou **Duplicar tela**, ou abra um arquivo que já tenha várias.
+2. Selecione uma camada, como um botão, e clique em **Adicionar ligação**. Escolha o gatilho, a ação (**Ir para uma tela**, **Voltar** ou **Trocar variante**), o destino e a transição: instantânea, dissolver, entrar, empurrar ou deslizar, com duração e ritmo.
+3. Selecione a tela inicial e clique em **Iniciar fluxo aqui**. Um arquivo pode ter vários fluxos, cada um com seu nome.
+4. Clique em **Reproduzir**. A reprodução começa no fluxo da tela selecionada, no primeiro fluxo do arquivo ou, sem fluxos, na tela selecionada. Clicar fora de uma ligação destaca as áreas clicáveis. **Tab** e **Enter** também funcionam, e **Esc** fecha.
+
+A reprodução não altera o documento. A opção de movimento reduzido do sistema desativa as transições.
+
+As ligações são lidas e gravadas no `.fig` nos campos de protótipo do Figma. Instâncias herdam as ligações do componente até receberem uma própria. Ao remover todas as ligações próprias, voltam a seguir o componente. Se uma tela de destino for excluída, a aba mostra um aviso para escolher outra.
+
+Ao duplicar uma tela, a cópia mantém as ligações, mas não o início de fluxo. **Copiar p/ Figma** mantém as ligações entre as telas copiadas juntas e remove as que apontam para telas fora da seleção. Use **Copiar** ao lado do nome da página para levar o fluxo inteiro.
+
+**Trocar variante** muda, durante a reprodução, a instância que contém a camada, sem alterar o documento. Textos, imagens, cores e tamanho próprios da instância continuam na nova variante, associados pelo nome das camadas do componente. A ação só aceita variantes do mesmo conjunto. As variantes continuam como estavam ao voltar a uma tela, e **Reiniciar** desfaz todas.
+
+| Gatilho | Comportamento na reprodução |
+| --- | --- |
+| Ao clicar | Também responde a **Tab** e **Enter** |
+| Ao arrastar | Começa após 8 px. Com mais de um destino, escolhe a variante em que a camada arrastada mais se move na direção do gesto |
+| Ao passar o mouse e Ao pressionar | Só trocam variantes, e a variante anterior volta quando o gesto termina |
+| Após um intervalo | Disponível em telas e variantes. O intervalo é cancelado ao trocar de variante, sair da tela, reiniciar ou fechar |
+
+Os gatilhos de entrar e sair com o mouse, apertar e soltar o botão, criados no Figma, também são reproduzidos. A troca de variante não recalcula o Auto Layout ao redor: se a nova variante for maior, ela cresce a partir do canto superior esquerdo, do centro ou do lado oposto, conforme a restrição da instância.
+
+Overlays, rolagem, variáveis, condições e gatilhos de teclado criados no Figma ficam preservados ao salvar e aparecem na aba, mas ainda não são reproduzidos. Smart Animate e as demais transições sem suporte são reproduzidas como dissolver. As próximas etapas estão nas especificações da [fase 2](superpowers/specs/2026-12-21-prototipo-fase-2-design.md) e da [fase 3](superpowers/specs/2026-12-21-prototipo-fase-3-design.md).
+
+## Copiar e colar entre o Figma e o Figmify no macOS
+
+No Figma, selecione um frame ou uma camada e pressione **⌘C**. No Figmify, clique no Canvas e pressione **⌘V** (usando o formato `<!--(figma)...(/figma)-->`), ou use **Colar do Figma** para escolher o nome da seleção. O Figmify cria um documento separado. Se estiver editando um texto, pressione **Esc** antes de copiar a camada.
+
+Para enviar de volta, selecione a camada no Canvas do Figmify e use **⌘C** ou **Copiar p/ Figma**. Cole com **⌘V** no canvas do Figma. Para conferir o resultado, expanda o frame em **Layers** e selecione um texto para editar.
+
+Para levar vários frames juntos, limpe o filtro de camadas e clique em **Copiar** ao lado do nome da página em **Layers**. O número indica quantos itens de nível superior serão copiados. Cole uma vez no Figma para manter a distância e o alinhamento entre os frames.
+
+### Colar usando apenas o arquivo de origem
+
+1. Salve uma cópia local do projeto no Figma. No Figmify, abra **Colar do Figma**, clique em **Usar somente um .fig** e escolha a cópia.
+2. Cole na janela de importação ou feche a janela e use **⌘V** no Canvas. A faixa superior mostra qual arquivo está ativo. Esse modo usa o conteúdo da seleção e procura as imagens ausentes exclusivamente no arquivo indicado, sem recorrer ao cache, a arquivos avulsos ou a outros documentos abertos.
+3. Se faltarem imagens no arquivo escolhido, a importação é interrompida antes de criar o documento. Troque a origem e repita a colagem. Salve o documento importado para incorporar as imagens ao novo `.fig`.
+
+A escolha vale para as próximas colagens nesta sessão até clicar em **Voltar ao automático**, trocar de projeto ou reiniciar o Figmify. A abertura normal de arquivos continua com a busca automática.
+
+### Busca automática
+
+A integração com o Figma usa os dados da seleção e os arquivos `.fig` locais. O Figmify não consulta a API do Figma, não requer token e não lê nem grava cache de imagens. Quando a origem exclusiva está desativada, a busca automática lê diretamente os arquivos `.fig` abertos e confere cada imagem pelo conteúdo. Uma seleção anterior, uma alteração em memória ou um PNG avulso na mesma pasta não servem de fonte.
+
+Se o aviso de imagens ausentes continuar, salve uma cópia local no Figma e clique em **Usar .fig de origem** no Figmify. Escolha o `.fig` que contém as imagens. O Figmify pode ler as imagens de variantes sem abrir outro documento nem alterar o original. Salve o documento recuperado para incorporar as imagens ao `.fig`. Uma referência sozinha não contém os pixels da imagem.
+
+### Imagens, máscaras, instâncias e fontes
+
+Para substituir um preenchimento, selecione a camada no painel **Design** e use **Usar imagem** ou **Trocar imagem**. Escolha **Preencher** para cobrir a área ou **Ajustar** para mostrar a imagem inteira. As alterações aceitam desfazer e refazer.
+
+Máscaras do Figma recortam as camadas acima delas no Canvas, na reprodução de protótipos e na exportação. O recorte usa a transparência da máscara. Máscaras de contorno ou de luminância podem aparecer diferentes do Figma.
+
+Ao copiar uma instância com seu componente disponível no Figmify, ele acompanha a seleção no canvas interno do Figma, com o conjunto de variantes, se houver. O mesmo vale para as instâncias que estão dentro dela e para os componentes que elas usam, com imagens, vetores, máscaras e restrições. Os componentes podem estar em outro arquivo aberto. Use os seletores de variante no painel **Design**. O conjunto também volta com a instância para o Figmify. Isso mantém as opções locais sem publicar uma biblioteca na conta do Figma. O Figma pode oferecer **Restore Component** para colocar o mestre no canvas. Quando o componente está ausente ou a estrutura dos filhos diverge do mestre, o Figmify conserva as camadas como frames editáveis com a referência de origem. Se você usar **Create component** no Figma, o novo componente mestre tem prioridade sobre a referência anterior.
+
+As camadas de uma instância lida do `.fig` seguem o componente. Aparência, textos e visibilidade podem mudar em cada instância e são gravados como alterações dela. Excluir uma dessas camadas a oculta. Para adicionar, agrupar, duplicar ou mover camadas para dentro ou para fora dela, use **Desvincular instância** no painel **Design**. A posição e a rotação de uma camada interna são preservadas no Figmify, mas o Figma pode recalculá-las a partir do componente.
+
+Camadas duplicadas ou desvinculadas ainda perdem o que o Figmify não representa, como traço pontilhado, alinhamento do traço, arcos de elipse e itálico em parte de um texto. As camadas originais mantêm esses detalhes ao salvar.
+
+O Figmify mantém os textos editáveis e reaproveita os glifos originais quando o texto e suas métricas são preservados. Quando precisa recalculá-los, usa a [Inter 3.19](https://github.com/rsms/inter/releases/tag/v3.19) incluída no aplicativo sob a [licença SIL Open Font License](../src-tauri/fonts/Inter-LICENSE.txt). Outras fontes e quebras automáticas de linha podem ter diferenças visuais.
+
+## Design Systems, Code Connect e Storybook
+
+### Multi-Design System em 3 camadas
+
+O gerenciador (`src-tauri/src/design_systems/`) separa:
+
+1. **Design System (Marca/Visual)**
+2. **Arquitetura/Spec:** `proprietary-ds`, `material-design`, `shadcn-registry`, `npm-package`, `local-custom`
+3. **Primitivos Headless:** `proprietary`, `material-ui`, `radix-ui`, `base-ui`, `react-aria`, `native`
+
+Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e shadcn/ui. O gerenciador permite criar ou clonar perfis, importar `registry.json` e detectar `components.json`.
+
+### Conectar uma biblioteca React ao projeto
+
+1. Abra o repositório da aplicação. Em **Design Systems → Gerenciar → Novo Design System**, escolha **Começar do zero**. Use **Pacote npm** para uma dependência instalada ou **Biblioteca local** para componentes do próprio projeto. Informe o prefixo usado nos imports, a estilização e os primitivos reais. Clique em **Criar e ativar**.
+2. O perfil começa sem componentes e sem vínculos. Para uma biblioteca instalada, cadastre o nome do componente, o caminho de importação exato e o tipo de exportação. Para `import { Button } from "@mui/material"`, use `Button`, `@mui/material` e **Exportação nomeada**. Para `import Button from "@mui/material/Button"`, use o subcaminho e **Exportação padrão**. As variantes são opcionais. Cadastrar o componente não instala nem executa a biblioteca.
+3. Em **Code → Code Connect**, escolha a instância do Figma e o export correspondente. Os componentes TSX detectados no repositório ficam disponíveis diretamente. O scanner reconhece entradas públicas de `package.json` que apontam diretamente ao arquivo TSX. Para reexportações ou caminhos definidos no build, confira o módulo manualmente. Configure propriedades, slots e instruções de uso e salve o vínculo.
+4. Em **Canvas & IR**, selecione o frame e confira a cobertura. A contagem indica quais instâncias têm vínculo. Valide o uso do pacote com o build TypeScript, os componentes renderizados e a inspeção da página no Chrome.
+
+Os perfis ficam em `.figmify/design-systems.json`. Esse arquivo tem prioridade sobre a exportação legada `figmify.connect.json`, que não identifica o perfil. Se um projeto usava o perfil de demonstração Banco Laranja, ele abre com Acme até você escolher outro perfil. Os perfis personalizados e arquivos `.fig` são preservados. No primeiro salvamento da configuração migrada, o app guarda o JSON anterior em `.figmify/design-systems-backup-<id>.json`.
+
+### Code Connect visual lado a lado
+
+Em **Code → Code Connect** (`src/design-system/CodeConnectView.tsx`), o aplicativo oferece comparação visual **Figma (`.fig`) vs. Design System (React / Storybook)** em modo **Lado a Lado** ou **Sobreposição (Onion-Skin)**, diagnóstico claro de pendências/ausências no repositório, auto-descoberta e atalho direto para criar componentes ausentes via Devin (ACP).
+
+### Conectar o projeto ao Storybook e Workbench
+
+O módulo híbrido (`src-tauri/src/storybook/`) conecta em Storybooks existentes (`index.json`/`stories.json` + iframe) e oferece um **Workbench** embutido que escaneia `.tsx` e interfaces `*Props` para repositórios sem Storybook.
+
+Selecione a pasta do projeto e inicie o Storybook. Na aba **Storybook**, cole a URL do servidor ou o link de uma story e clique em **Conectar**. Em **Componentes**, use **Ver story** para abrir a versão publicada de um componente identificado no repositório. O **Code Connect** usa o ID da story encontrada no catálogo.
+
+Se o Storybook restringir a exibição dentro do aplicativo, clique em **Abrir no navegador**. Para comparar lado a lado no app, use o **Workbench** ou conecte a publicação estática do Storybook servida por HTTP com permissão para incorporar a prévia.
+
+Ao trocar de repositório, o Figmify desconecta o Storybook anterior e carrega os perfis e vínculos do novo projeto. Arquivos de design abertos continuam no espaço de trabalho.
