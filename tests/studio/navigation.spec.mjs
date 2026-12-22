@@ -1,12 +1,9 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, origin, serveApp } from "./app.mjs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { installTauri } from "./tauri.mjs";
 
 // Run after pnpm build. Serve only the built app, without starting Tauri, a
 // development server or a real agent. No external requests leave Chromium.
-const origin = "http://localhost:1420";
-const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
 const button = (container, name) => container.getByRole("button", { name, exact: true });
 const areas = (page) => page.getByRole("navigation", { name: "Áreas do projeto" });
 const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Code" });
@@ -21,11 +18,7 @@ async function review(page, view) {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.route("**/*", (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    return route.fulfill({ path: join(dist, url.pathname === "/" ? "index.html" : url.pathname) });
-  });
+  await serveApp(page);
   await page.addInitScript(installTauri);
   await page.goto(origin);
   await button(page, "Abrir projeto").click();

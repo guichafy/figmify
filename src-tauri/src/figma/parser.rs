@@ -5,7 +5,7 @@ use crate::error::{AppError, AppResult};
 use crate::figma::compat::get_figmify_plugin_data;
 use crate::figma::prototype::{read_flow, read_instance_links, read_links, FlowStart, PrototypeLink};
 use crate::figma::kiwi::{
-    decode_binary_schema, decode_message, extract_figma_clipboard_bytes, KiwiSchema,
+    decode_binary_schema, decode_message_within, extract_figma_clipboard_bytes, KiwiSchema,
 };
 use crate::figma::vectors::{
     decode_blob_base64, decode_commands_blob, decode_vector_network_blob,
@@ -404,12 +404,43 @@ pub fn parse_fig_bytes(
     Ok(doc)
 }
 
+/// Ceilings for what a `.fig` may expand to. They are far above real files; they exist so that a
+/// small hostile file or clipboard cannot exhaust the memory.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// All entries of the ZIP, together.
+    archive: u64,
+    /// The schema chunk, decompressed. Figma's is far under 1 MB.
+    schema: u64,
+    /// The message chunk, decompressed.
+    chunk: u64,
+    /// Estimated memory of the decoded message, which is many times its size in bytes.
+    decoded: usize,
+}
+
+const LIMITS: Limits = Limits {
+    archive: 1 << 30,
+    schema: 16 << 20,
+    chunk: 512 << 20,
+    decoded: 2 << 30,
+};
+
 /// Parse raw `.fig` bytes and return both `ParsedFigDocument` and `RawFigArchive`.
 pub fn parse_fig_bytes_with_archive(
     bytes: &[u8],
     file_path: Option<String>,
     default_name: String,
     role: DocumentRole,
+) -> AppResult<(ParsedFigDocument, RawFigArchive)> {
+    parse_within(bytes, file_path, default_name, role, LIMITS)
+}
+
+fn parse_within(
+    bytes: &[u8],
+    file_path: Option<String>,
+    default_name: String,
+    role: DocumentRole,
+    limits: Limits,
 ) -> AppResult<(ParsedFigDocument, RawFigArchive)> {
     let mut images: HashMap<String, String> = HashMap::new();
     let mut thumbnail_data_uri: Option<String> = None;
@@ -420,18 +451,16 @@ pub fn parse_fig_bytes_with_archive(
         let cursor = Cursor::new(bytes);
         let mut archive = ZipArchive::new(cursor)?;
         let mut canvas_data: Option<Vec<u8>> = None;
+        let mut budget = limits.archive;
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
             let entry_name = file.name().to_string();
             if entry_name == "canvas.fig" || (canvas_data.is_none() && entry_name.ends_with(".fig"))
             {
-                let mut buf = Vec::new();
-                file.read_to_end(&mut buf)?;
-                canvas_data = Some(buf);
+                canvas_data = Some(read_entry(&mut file, &mut budget, limits.archive)??);
             } else if entry_name == "meta.json" {
-                let mut buf = Vec::new();
-                if file.read_to_end(&mut buf).is_ok() {
+                if let Ok(buf) = read_entry(&mut file, &mut budget, limits.archive)? {
                     if let Ok(text) = std::str::from_utf8(&buf) {
                         if let Ok(meta) = serde_json::from_str::<Value>(text) {
                             if let Some(n) = meta.get("file_name").and_then(|v| v.as_str()) {
@@ -444,24 +473,23 @@ pub fn parse_fig_bytes_with_archive(
                     extra_zip_files.push((entry_name, buf));
                 }
             } else if entry_name == "thumbnail.png" {
-                let mut buf = Vec::new();
-                if file.read_to_end(&mut buf).is_ok() {
+                if let Ok(buf) = read_entry(&mut file, &mut budget, limits.archive)? {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
                     thumbnail_data_uri = Some(format!("data:image/png;base64,{}", b64));
                     extra_zip_files.push((entry_name, buf));
                 }
             } else if entry_name.starts_with("images/") && !file.is_dir() {
                 let hash = entry_name.trim_start_matches("images/").to_string();
-                let mut buf = Vec::new();
-                if file.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
-                    let mime = detect_image_mime(&buf);
-                    let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
-                    images.insert(hash, format!("data:{};base64,{}", mime, b64));
-                    extra_zip_files.push((entry_name, buf));
+                if let Ok(buf) = read_entry(&mut file, &mut budget, limits.archive)? {
+                    if !buf.is_empty() {
+                        let mime = detect_image_mime(&buf);
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
+                        images.insert(hash, format!("data:{};base64,{}", mime, b64));
+                        extra_zip_files.push((entry_name, buf));
+                    }
                 }
             } else if !file.is_dir() {
-                let mut buf = Vec::new();
-                if file.read_to_end(&mut buf).is_ok() {
+                if let Ok(buf) = read_entry(&mut file, &mut budget, limits.archive)? {
                     extra_zip_files.push((entry_name, buf));
                 }
             }
@@ -482,7 +510,38 @@ pub fn parse_fig_bytes_with_archive(
         images,
         thumbnail_data_uri,
         extra_zip_files,
+        limits,
     )
+}
+
+fn too_large(limit: u64) -> AppError {
+    AppError::FigTooLarge(limit >> 20)
+}
+
+/// Read one ZIP entry out of what is left of the archive's budget. The outer error stops the load;
+/// the inner one is a damaged entry, which the caller may skip.
+fn read_entry(
+    entry: &mut impl Read,
+    budget: &mut u64,
+    limit: u64,
+) -> AppResult<std::io::Result<Vec<u8>>> {
+    let mut buf = Vec::new();
+    let read = entry.take(*budget + 1).read_to_end(&mut buf);
+    if buf.len() as u64 > *budget {
+        return Err(too_large(limit));
+    }
+    *budget -= buf.len() as u64;
+    Ok(read.map(|_| buf))
+}
+
+/// Read a compressed stream up to `limit`. `None` means the stream is damaged or empty.
+fn inflate(stream: impl Read, limit: u64) -> AppResult<Option<Vec<u8>>> {
+    let mut out = Vec::new();
+    let read = stream.take(limit + 1).read_to_end(&mut out);
+    if out.len() as u64 > limit {
+        return Err(too_large(limit));
+    }
+    Ok((read.is_ok() && !out.is_empty()).then_some(out))
 }
 
 pub(crate) fn detect_image_mime(bytes: &[u8]) -> &'static str {
@@ -501,35 +560,21 @@ pub(crate) fn detect_image_mime(bytes: &[u8]) -> &'static str {
     }
 }
 
-fn decompress_chunk(chunk: &[u8]) -> AppResult<Vec<u8>> {
-    // 1. Check Zstandard magic number: 0x28 0xB5 0x2F 0xFD
-    if chunk.len() >= 4 && chunk[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
-        return zstd::stream::decode_all(Cursor::new(chunk))
-            .map_err(|e| AppError::FigmaParse(format!("Zstd decompression failed: {}", e)));
+fn decompress_chunk(chunk: &[u8], limit: u64) -> AppResult<Vec<u8>> {
+    let damaged = || AppError::FigmaParse("Damaged or unsupported compressed chunk".into());
+    // Zstandard magic number.
+    if chunk.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
+        let stream = zstd::stream::read::Decoder::new(Cursor::new(chunk))?;
+        return inflate(stream, limit)?.ok_or_else(damaged);
     }
-
-    // 2. Try raw DEFLATE (Figma's most common chunk compression)
-    {
-        let mut decoder = DeflateDecoder::new(chunk);
-        let mut out = Vec::new();
-        if decoder.read_to_end(&mut out).is_ok() && !out.is_empty() {
-            return Ok(out);
-        }
+    // Raw DEFLATE is Figma's usual chunk compression; some writers add the zlib wrapper.
+    if let Some(out) = inflate(DeflateDecoder::new(chunk), limit)? {
+        return Ok(out);
     }
-
-    // 3. Try Zlib wrapper
-    {
-        let mut decoder = ZlibDecoder::new(chunk);
-        let mut out = Vec::new();
-        if decoder.read_to_end(&mut out).is_ok() && !out.is_empty() {
-            return Ok(out);
-        }
-    }
-
-    // 4. Fallback: assume uncompressed chunk
-    Ok(chunk.to_vec())
+    inflate(ZlibDecoder::new(chunk), limit)?.ok_or_else(damaged)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_canvas_kiwi(
     data: &[u8],
     doc_name: String,
@@ -538,6 +583,7 @@ fn parse_canvas_kiwi(
     images: HashMap<String, String>,
     thumbnail_data_uri: Option<String>,
     extra_zip_files: Vec<(String, Vec<u8>)>,
+    limits: Limits,
 ) -> AppResult<(ParsedFigDocument, RawFigArchive)> {
     if data.len() < 16 {
         return Err(AppError::FigmaParse(
@@ -573,7 +619,7 @@ fn parse_canvas_kiwi(
         if chunks.len() == 1 && raw_chunk.len() >= 4 && raw_chunk[0..4] == [0x28, 0xB5, 0x2F, 0xFD] {
             chunk1_is_zstd = true;
         }
-        chunks.push(decompress_chunk(raw_chunk)?);
+        chunks.push(decompress_chunk(raw_chunk, if chunks.is_empty() { limits.schema } else { limits.chunk })?);
         if chunks.len() >= 2 {
             break;
         }
@@ -597,7 +643,7 @@ fn parse_canvas_kiwi(
             .ok_or_else(|| AppError::FigmaParse("Empty Kiwi schema".into()))?
     };
 
-    let mut message = decode_message(&schema, &root_name, &chunks[1])?;
+    let mut message = decode_message_within(&schema, &root_name, &chunks[1], limits.decoded)?;
     let doc_id = Uuid::new_v4().to_string();
     let doc = build_document_from_message(
         doc_id,
@@ -2028,4 +2074,100 @@ fn find_node_recursive<'a>(node: &'a FigNode, node_id: &str) -> Option<&'a FigNo
         }
     }
     None
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+    use flate2::{write::DeflateEncoder, write::ZlibEncoder, Compression};
+    use std::io::Write;
+
+    fn compressed(data: &[u8]) -> [(&'static str, Vec<u8>); 3] {
+        let mut deflate = DeflateEncoder::new(Vec::new(), Compression::best());
+        deflate.write_all(data).unwrap();
+        let mut zlib = ZlibEncoder::new(Vec::new(), Compression::best());
+        zlib.write_all(data).unwrap();
+        [
+            ("zstd", zstd::bulk::compress(data, 3).unwrap()),
+            ("deflate", deflate.finish().unwrap()),
+            ("zlib", zlib.finish().unwrap()),
+        ]
+    }
+
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            zip.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn canvas() -> Vec<u8> {
+        let bytes = crate::figma::sample::generate_sample_screen_fig().unwrap();
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut canvas = Vec::new();
+        archive.by_name("canvas.fig").unwrap().read_to_end(&mut canvas).unwrap();
+        canvas
+    }
+
+    fn open(bytes: &[u8], limits: Limits) -> AppResult<ParsedFigDocument> {
+        parse_within(bytes, None, "App.fig".into(), DocumentRole::Screen, limits).map(|(doc, _)| doc)
+    }
+
+    #[test]
+    fn a_chunk_cannot_expand_past_its_limit() {
+        for (kind, chunk) in compressed(&[0u8; 100_000]) {
+            assert_eq!(decompress_chunk(&chunk, 100_000).unwrap().len(), 100_000, "{kind}");
+            let error = decompress_chunk(&chunk, 99_999).unwrap_err();
+            assert!(matches!(error, AppError::FigTooLarge(_)), "{kind}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_chunk_is_an_error_and_not_taken_as_uncompressed_data() {
+        let data: Vec<u8> = (0..20_000u32).flat_map(|i| i.to_le_bytes()).collect();
+        for (kind, chunk) in compressed(&data) {
+            assert!(decompress_chunk(&chunk[..chunk.len() / 2], 1 << 20).is_err(), "truncated {kind}");
+        }
+        assert!(decompress_chunk(b"\xff\xff\xff\xffnot compressed at all", 1 << 20).is_err());
+    }
+
+    #[test]
+    fn archive_entries_share_one_limit() {
+        let canvas = canvas();
+        let image = vec![0u8; 100_000];
+        let zip = zip_of(&[("canvas.fig", &canvas), ("images/abc", &image)]);
+        let both = (canvas.len() + image.len()) as u64;
+
+        assert_eq!(open(&zip, Limits { archive: both, ..LIMITS }).unwrap().images.len(), 1);
+        // Too large must stop the load: skipping the image would drop it on the next save.
+        assert!(matches!(open(&zip, Limits { archive: both - 1, ..LIMITS }), Err(AppError::FigTooLarge(_))));
+        assert!(matches!(
+            open(&zip, Limits { archive: canvas.len() as u64 - 1, ..LIMITS }),
+            Err(AppError::FigTooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn the_chunk_limit_applies_when_opening() {
+        let error = open(&canvas(), Limits { chunk: 64, ..LIMITS });
+        assert!(matches!(error, Err(AppError::FigTooLarge(_))));
+    }
+
+    #[test]
+    fn the_schema_and_the_decoded_message_have_their_own_limits() {
+        let canvas = canvas();
+        for limits in [Limits { schema: 64, ..LIMITS }, Limits { decoded: 64, ..LIMITS }] {
+            assert!(matches!(open(&canvas, limits), Err(AppError::FigTooLarge(_))));
+        }
+    }
+
+    #[test]
+    fn a_truncated_file_is_rejected() {
+        let canvas = canvas();
+        let zip = zip_of(&[("canvas.fig", &canvas)]);
+        assert!(open(&zip[..zip.len() / 2], LIMITS).is_err());
+        assert!(open(&canvas[..canvas.len() / 2], LIMITS).is_err());
+    }
 }

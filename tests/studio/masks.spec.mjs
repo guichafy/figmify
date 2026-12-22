@@ -1,10 +1,6 @@
-import { test, expect } from "@playwright/test";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { test, expect, origin, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
 
-const origin = "http://localhost:1420";
-const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
 const button = (container, name) => container.getByRole("button", { name, exact: true });
 
 // Runs in the page. The mask covers the left half of a red box and of a picture above a blue box.
@@ -52,11 +48,7 @@ const points = EXPECTED.map(([x, y]) => [x / 400, y / 300]);
 const colors = EXPECTED.map(([, , color]) => color);
 
 test.beforeEach(async ({ page }) => {
-  await page.route("**/*", (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    return route.fulfill({ path: join(dist, url.pathname === "/" ? "index.html" : url.pathname) });
-  });
+  await serveApp(page);
   await page.addInitScript(installTauri);
   await page.addInitScript(installMask);
   await page.goto(origin);

@@ -324,7 +324,17 @@ impl CodeConnectRegistry {
 
     /// Load `figmify.connect.json` from a repository directory if it exists.
     pub fn load_from_repo(repo_dir: &Path) -> AppResult<Option<Self>> {
-        let path = repo_dir.join("figmify.connect.json");
+        // A cloned repository must not make the app read through a link to a file outside it.
+        let path = crate::acp::files::scoped_entry(repo_dir, "figmify.connect.json").map_err(|error| {
+            let linked = std::fs::symlink_metadata(repo_dir.join("figmify.connect.json"))
+                .is_ok_and(|meta| meta.is_symlink());
+            AppError::InvalidInput(if linked {
+                "O arquivo figmify.connect.json do projeto precisa ser um arquivo comum, não um link."
+                    .into()
+            } else {
+                error
+            })
+        })?;
         if !path.exists() {
             return Ok(None);
         }
@@ -473,5 +483,28 @@ mod tests {
         assert!(reg
             .find_match(Some("unknown"), "PromoBanner/AnnualDiscount")
             .is_none());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_export_is_not_loaded() {
+        let repo = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        CodeConnectRegistry::sample_acme_registry().save_to_repo(other.path()).unwrap();
+        let link = repo.path().join("figmify.connect.json");
+        for target in ["figmify.connect.json", "missing.json"] {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(other.path().join(target), &link).unwrap();
+            let error = CodeConnectRegistry::load_from_repo(repo.path()).unwrap_err().to_string();
+            assert!(error.contains("figmify.connect.json"), "{error}");
+        }
+        std::fs::remove_file(&link).unwrap();
+        assert!(CodeConnectRegistry::load_from_repo(repo.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_missing_repository_is_not_reported_as_a_link() {
+        let repo = tempfile::tempdir().unwrap();
+        let error = CodeConnectRegistry::load_from_repo(&repo.path().join("gone")).unwrap_err().to_string();
+        assert!(!error.contains("link"), "{error}");
     }
 }

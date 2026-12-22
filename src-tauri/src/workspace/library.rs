@@ -2,7 +2,7 @@
 //! original file, an editor session, or a project's agent configuration.
 use super::project::invalid;
 use crate::design_systems::DesignSystemProfile;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::figma::parser::{parse_fig_bytes, DocumentRole, FigNode};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -58,10 +58,13 @@ pub(crate) struct Preview {
 
 pub(crate) fn preview(bytes: &[u8]) -> AppResult<Preview> {
     let doc =
-        parse_fig_bytes(bytes, None, "Telas.fig".into(), DocumentRole::Screen).map_err(|_| {
-            invalid(
-                "Não foi possível ler o arquivo. Escolha uma cópia local válida do Figma (.fig).",
-            )
+        parse_fig_bytes(bytes, None, "Telas.fig".into(), DocumentRole::Screen).map_err(|error| {
+            match error {
+                AppError::FigTooLarge(_) => error,
+                _ => invalid(
+                    "Não foi possível ler o arquivo. Escolha uma cópia local válida do Figma (.fig).",
+                ),
+            }
         })?;
     let page_count = doc.pages.len();
     let frame = doc

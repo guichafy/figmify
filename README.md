@@ -22,6 +22,8 @@ Na barra superior, **Projetos** permite trocar de projeto ou voltar ao editor. O
 
 O Figmify pede confirmação antes de descartar alterações não salvas: ao trocar de projeto, remover um documento, reabrir um arquivo ou fechar o aplicativo com a janela ou ⌘Q. Encerrar pelo Dock ou desligar o macOS fecha o app sem perguntar. Salvar um `.fig`, exportar uma imagem ou um PDF e exportar o `figmify.connect.json` substituem o arquivo somente depois que o conteúdo novo está inteiro no disco.
 
+Para que um arquivo ou uma colagem pequena não esgote a memória, o Figmify recusa `.fig` cujo conteúdo passe de 1 GiB descompactado no ZIP, de 512 MiB no bloco de dados (16 MiB no de schema) ou de cerca de 2 GiB em memória depois de decodificado. Um `figmify.connect.json` que seja um link simbólico também é recusado.
+
 ### Componentes entre arquivos abertos
 
 Editar um componente atualiza suas instâncias no mesmo arquivo e nos outros arquivos abertos, como as telas que usam uma biblioteca `.ds.fig`. Os valores que a instância já tinha alterado são mantidos. O arquivo cuja instância mudou fica marcado como não salvo: salve-o para gravar a mudança. **Desfazer** no arquivo do componente reverte também as instâncias; **Desfazer** em uma tela não reverte o que veio da biblioteca. Uma instância cujos valores já eram diferentes dos do componente, por exemplo porque a biblioteca mudou em outra sessão, é tratada como ajustada e não é sobrescrita.

@@ -1,10 +1,7 @@
-import { test, expect } from "@playwright/test";
+import { test, expect, origin, serveApp } from "./app.mjs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { installTauri } from "./tauri.mjs";
 
-const origin = "http://localhost:1420";
-const dist = fileURLToPath(new URL("../../dist/", import.meta.url));
 const button = (container, name) => container.getByRole("button", { name, exact: true });
 const player = (page) => page.getByRole("dialog", { name: "Reprodução do protótipo" });
 async function review(page, view) {
@@ -71,11 +68,7 @@ function installComponents() {
 }
 
 async function open(page, interval) {
-  await page.route("**/*", (route) => {
-    const url = new URL(route.request().url());
-    if (url.origin !== origin) return route.abort();
-    return route.fulfill({ path: join(dist, url.pathname === "/" ? "index.html" : url.pathname) });
-  });
+  await serveApp(page);
   await page.addInitScript((value) => { window.interval = value; }, interval);
   await page.addInitScript(installTauri);
   await page.addInitScript(installComponents);

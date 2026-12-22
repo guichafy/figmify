@@ -36,7 +36,7 @@ Esforço: P (até meio dia), M (1 a 3 dias), G (mais que isso).
 - 1: o histórico guarda e restaura os nós alterados e excluídos (`editor/history.rs`).
 - 2: um único mecanismo, que preserva ajustes, vale para todos os arquivos abertos (`editor/library.rs`). Desfazer no arquivo do componente reverte as instâncias. `reconcile_instances_for_mutated_symbols` foi removido.
 - 3: confirmação ao remover, reabrir e fechar, com item de menu próprio para ⌘Q. Sair pelo Dock ou encerrar a sessão do macOS continua sem aviso. No app aberto conferi apenas a saída pelo menu sem pendências; os diálogos foram testados com o IPC simulado.
-- 4: `fs_atomic::write_atomic` para `.fig` e exportações; `write_scoped_file` para o Code Connect, o que também resolve a escrita do item 5 (a leitura continua pendente).
+- 4: `fs_atomic::write_atomic` para `.fig` e exportações; `write_scoped_file` para o Code Connect, o que também resolveu a escrita do item 5.
 
 Segue em aberto: os comandos **Modo**, **Trocar variante** e a importação de imagem, quando agem dentro de um componente, não atualizam as instâncias na hora, nem no mesmo arquivo nem nos outros. No caso dos outros arquivos, desfazer e refazer em seguida pode levar a mudança a eles.
 
@@ -78,6 +78,12 @@ Segue em aberto: os comandos **Modo**, **Trocar variante** e a importação de i
 - **Esforço:** P. **Risco:** baixo.
 
 ### P1: segurança e robustez
+
+**Corrigidos em 22 de dezembro de 2026** (itens 5 a 7). As descrições abaixo registram o estado anterior.
+
+- 5: a leitura também passa por `scoped_entry`; um `figmify.connect.json` que seja link impede abrir o projeto, com mensagem.
+- 6: até 1 GiB para as entradas do ZIP, somadas, 512 MiB para o bloco de dados Kiwi, 16 MiB para o de schema e cerca de 2 GiB estimados para o conteúdo decodificado (nos arquivos reais medidos, até 15 MB). Bloco corrompido vira erro em vez de ser lido como dado sem compressão. O decodificador Kiwi também recusa valor que não consome bytes, pois um arquivo mínimo podia pedir bilhões de itens. Dois `.fig` reais de 2 e 4 MB continuam abrindo.
+- 7: CSP em `tauri.conf.json`. A suíte de interface serve o app com ela (`tests/studio/app.mjs`). No bundle de debug conferi abertura de projeto, Canvas em `skia-webgl`, IPC, prévia isolada, imagens `data:` e `blob:`, um iframe local e o bloqueio de script injetado.
 
 #### 5. Code Connect ignora as proteções de arquivos do repositório
 - **Onde:** `code_connect/mod.rs:326-343`, chamado por `lib.rs:824` e pela carga do repositório.
@@ -142,9 +148,9 @@ Segue em aberto: os comandos **Modo**, **Trocar variante** e a importação de i
 | --- | --- | --- | --- |
 | Undo/redo com gravação | undo e redo na memória | salvar depois de desfazer ou refazer (itens 1 e 2) | P0 |
 | Abrir e salvar pela interface | 37 de 63 comandos sem simulação em `tests/studio/tauri.mjs` | abrir, salvar, desfazer, refazer, remover documento | P0 |
-| Arquivo inválido | recusa de bytes que não são `.fig` | ZIP ou Kiwi truncado, expansão excessiva | P1 |
-| Code Connect em disco | exportação e carga normais | links simbólicos e falha de escrita | P1 |
-| Pedido ao agente | mock ACP e ponte MCP | cancelamento e falha em cada fase de `acp_send_prompt` | P1 |
+| Arquivo inválido | recusa de bytes que não são `.fig` | coberto: ZIP e Kiwi truncados, expansão excessiva | feito |
+| Code Connect em disco | exportação e carga normais | coberto: links simbólicos e falha de escrita | feito |
+| Pedido ao agente | mock ACP e ponte MCP | coberto: erro do agente, cancelamento antes e durante o envio, segundo pedido. Faltam as fases que dependem do Chrome (captura e comparação) | parcial |
 | `figmaGeometry.ts` | 31% das linhas | hit-test, snapping, redimensionamento | P2, antes do item 12 |
 
 As proteções de `acp/files.rs`, a validação de URL local e o MCP somente leitura em Code já têm testes diretos.

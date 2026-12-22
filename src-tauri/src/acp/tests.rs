@@ -37,6 +37,31 @@ fn stdio_fixture() {
             lines.next();
             return;
         }
+        if let Ok(script @ ("refuse-prompt" | "wait-for-cancel")) =
+            std::env::var("FIGMIFY_TEST_STDIO").as_deref()
+        {
+            let mut lines = std::io::stdin().lines();
+            let mut next = || lines.next().map(|line| line.unwrap());
+            next().unwrap();
+            println!("{}", json!({"id":1,"result":{"protocolVersion":1}}));
+            next().unwrap();
+            println!("{}", json!({"id":2,"result":{"sessionId":"session"}}));
+            // Every prompt gets the next id; keep serving until the client hangs up.
+            let mut id = 3;
+            while let Some(line) = next() {
+                if !line.contains("session/prompt") {
+                    continue;
+                }
+                if script == "refuse-prompt" {
+                    println!("{}", json!({"id":id,"error":{"code":-32000,"message":"scripted failure"}}));
+                } else {
+                    while !next().unwrap().contains("session/cancel") {}
+                    println!("{}", json!({"id":id,"result":{"stopReason":"cancelled"}}));
+                }
+                id += 1;
+            }
+            return;
+        }
         if std::env::var("FIGMIFY_TEST_STDIO").as_deref() == Ok("force-write") {
             // A non-compliant external agent attempts to edit code in a Design turn.
             let mut lines = std::io::stdin().lines();
@@ -110,7 +135,7 @@ fn stdio_fixture() {
     }
 }
 
-fn config() -> AcpHarnessConfig {
+pub(crate) fn config() -> AcpHarnessConfig {
     AcpHarnessConfig {
         binary: std::env::current_exe()
             .unwrap()

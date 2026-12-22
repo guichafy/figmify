@@ -15,6 +15,9 @@ pub enum AppError {
     #[error("Figma parse error: {0}")]
     FigmaParse(String),
 
+    #[error("O arquivo é grande demais para abrir: o conteúdo passa do limite de {0} MB.")]
+    FigTooLarge(u64),
+
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),
 

@@ -49,11 +49,22 @@ impl KiwiSchema {
 pub struct ByteReader<'a> {
     data: &'a [u8],
     offset: usize,
+    /// Memory that the values decoded from `data` may still take, and the ceiling it started at.
+    allowance: usize,
+    budget: usize,
 }
 
 impl<'a> ByteReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        Self { data, offset: 0 }
+        Self { data, offset: 0, allowance: usize::MAX, budget: usize::MAX }
+    }
+
+    fn charge(&mut self, bytes: usize) -> AppResult<()> {
+        self.allowance = self
+            .allowance
+            .checked_sub(bytes)
+            .ok_or(AppError::FigTooLarge(self.budget as u64 >> 20))?;
+        Ok(())
     }
 
     pub fn remaining(&self) -> usize {
@@ -304,12 +315,25 @@ pub fn encode_binary_schema(schema: &KiwiSchema) -> Vec<u8> {
     writer.buf
 }
 
-/// Dynamically decode a Kiwi root message/struct into `serde_json::Value`.
-pub fn decode_message(schema: &KiwiSchema, root_name: &str, bytes: &[u8]) -> AppResult<Value> {
+#[cfg(test)]
+fn decode_message(schema: &KiwiSchema, root_name: &str, bytes: &[u8]) -> AppResult<Value> {
+    decode_message_within(schema, root_name, bytes, usize::MAX)
+}
+
+/// Dynamically decode a Kiwi root message/struct into `serde_json::Value`, refusing one whose values
+/// would take more than `budget` bytes of memory.
+pub(crate) fn decode_message_within(
+    schema: &KiwiSchema,
+    root_name: &str,
+    bytes: &[u8],
+    budget: usize,
+) -> AppResult<Value> {
     let root_idx = schema
         .find_definition_index(root_name)
         .ok_or_else(|| AppError::Kiwi(format!("Root definition '{}' not found in schema", root_name)))?;
     let mut reader = ByteReader::new(bytes);
+    reader.allowance = budget;
+    reader.budget = budget;
     decode_definition(schema, root_idx, &mut reader, 0)
 }
 
@@ -327,6 +351,22 @@ fn decode_definition(
         .get(def_idx)
         .ok_or_else(|| AppError::Kiwi(format!("Definition index {} out of bounds", def_idx)))?;
 
+    let before = reader.remaining();
+    let value = decode_body(schema, def, reader, depth)?;
+    // The schema comes from the file. A value that takes no bytes could be repeated billions of
+    // times by a tiny file.
+    if reader.remaining() == before {
+        return Err(AppError::Kiwi(format!("Kiwi value '{}' consumes no data", def.name)));
+    }
+    Ok(value)
+}
+
+fn decode_body(
+    schema: &KiwiSchema,
+    def: &KiwiDefinition,
+    reader: &mut ByteReader<'_>,
+    depth: usize,
+) -> AppResult<Value> {
     match def.kind {
         DefKind::Enum => {
             let v = reader.read_var_uint()?;
@@ -340,7 +380,7 @@ fn decode_definition(
             let mut map = Map::with_capacity(def.fields.len());
             for field in &def.fields {
                 let val = decode_field_value(schema, field, reader, depth + 1)?;
-                map.insert(field.name.clone(), val);
+                insert(&mut map, &field.name, val, reader)?;
             }
             Ok(Value::Object(map))
         }
@@ -361,11 +401,23 @@ fn decode_definition(
                     ))
                 })?;
                 let val = decode_field_value(schema, field, reader, depth + 1)?;
-                map.insert(field.name.clone(), val);
+                insert(&mut map, &field.name, val, reader)?;
             }
             Ok(Value::Object(map))
         }
     }
+}
+
+/// A key costs its text, its `String` and a share of the map's index.
+fn insert(
+    map: &mut Map<String, Value>,
+    key: &str,
+    value: Value,
+    reader: &mut ByteReader<'_>,
+) -> AppResult<()> {
+    reader.charge(key.len() + std::mem::size_of::<String>() + 16)?;
+    map.insert(key.to_string(), value);
+    Ok(())
 }
 
 fn decode_field_value(
@@ -379,6 +431,7 @@ fn decode_field_value(
         // Fast path for byte arrays (blobs/hashes): store as base64 string to keep JSON compact
         if field.type_id == -2 {
             let raw = reader.read_bytes(len)?;
+            reader.charge(std::mem::size_of::<Value>() + len.div_ceil(3) * 4)?;
             let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
             return Ok(Value::String(encoded));
         }
@@ -398,6 +451,8 @@ fn decode_single_type(
     reader: &mut ByteReader<'_>,
     depth: usize,
 ) -> AppResult<Value> {
+    // However few bytes it takes in the file, every value takes this much once decoded.
+    reader.charge(std::mem::size_of::<Value>())?;
     match type_id {
         -1 => Ok(Value::Bool(reader.read_bool()?)),
         -2 => Ok(Value::Number(Number::from(reader.read_byte()?))),
@@ -413,7 +468,11 @@ fn decode_single_type(
                 Ok(Value::Number(Number::from(0)))
             }
         }
-        -6 => Ok(Value::String(reader.read_string()?)),
+        -6 => {
+            let text = reader.read_string()?;
+            reader.charge(text.len())?;
+            Ok(Value::String(text))
+        }
         -7 => Ok(Value::Number(Number::from(reader.read_var_int64()?))),
         -8 => Ok(Value::Number(Number::from(reader.read_var_uint64()?))),
         id if id >= 0 => decode_definition(schema, id as usize, reader, depth),
@@ -641,5 +700,47 @@ mod tests {
         assert_eq!(decoded_msg["type"], "FRAME");
         assert_eq!(decoded_msg["size"]["x"], 360.0);
         assert_eq!(decoded_msg["visible"], true);
+    }
+
+    #[test]
+    fn a_value_that_consumes_no_data_is_rejected() {
+        let field = |name: &str, type_id, is_array, value| KiwiField { name: name.into(), type_id, is_array, value };
+        let definition = |name: &str, kind, fields| KiwiDefinition { name: name.into(), kind, fields };
+        let schema = KiwiSchema {
+            definitions: vec![
+                definition("Empty", DefKind::Struct, vec![]),
+                definition("Node", DefKind::Message, vec![]),
+                definition("Message", DefKind::Message, vec![field("empties", 0, true, 1), field("nodes", 1, true, 2)]),
+            ],
+        };
+        // Tag, then an array length of 100 000 that no data backs, so a tiny file could ask for billions.
+        for tag in [1u8, 2] {
+            let error = decode_message(&schema, "Message", &[tag, 0xA0, 0x8D, 0x06]).unwrap_err();
+            assert!(error.to_string().contains("no data"), "{error}");
+        }
+    }
+
+
+    #[test]
+    fn small_values_cannot_add_up_past_the_budget() {
+        let field = |name: &str, type_id, is_array| KiwiField { name: name.into(), type_id, is_array, value: 1 };
+        let message = |name: &str, fields| KiwiDefinition { name: name.into(), kind: DefKind::Message, fields };
+        // An array of 1 000 entries: tag, length, entries, terminator.
+        let payload = |entry: &[u8]| [&[1u8, 0xE8, 0x07][..], &entry.repeat(1000), &[0]].concat();
+        // One byte per boolean and three per message, which compress to almost nothing.
+        for (type_id, entry) in [(-1, &[0u8][..]), (0, &[1, 0, 0][..])] {
+            let schema = KiwiSchema {
+                definitions: vec![
+                    message("Item", vec![field("flag", -1, false)]),
+                    message("Message", vec![field("items", type_id, true)]),
+                ],
+            };
+            let bytes = payload(entry);
+            let value = decode_message_within(&schema, "Message", &bytes, 1 << 20).unwrap();
+            assert_eq!(value["items"].as_array().unwrap().len(), 1000);
+            // Far more than the bytes of the file, far less than what the values take.
+            let error = decode_message_within(&schema, "Message", &bytes, bytes.len() * 2).unwrap_err();
+            assert!(matches!(error, AppError::FigTooLarge(_)), "{error}");
+        }
     }
 }

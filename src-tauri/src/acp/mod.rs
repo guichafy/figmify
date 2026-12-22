@@ -8,7 +8,7 @@ pub(crate) mod files;
 mod mock_preview;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const BRIDGE_TOKEN_ENV: &str = "FIGMIFY_MCP_BRIDGE_TOKEN";
 

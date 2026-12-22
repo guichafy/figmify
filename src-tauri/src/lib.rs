@@ -10,6 +10,8 @@ pub mod error;
 pub mod figma;
 mod fs_atomic;
 pub mod mcp_server;
+#[cfg(test)]
+mod prompt_tests;
 mod visual_diff;
 mod visual_review;
 mod repository_files;
@@ -1028,6 +1030,31 @@ async fn acp_send_prompt(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<Value> {
+    let emitter: EventEmitter = Arc::new(move |evt: AcpUiEvent| {
+        let _ = app.emit(event_channel(mode), evt);
+    });
+    send_prompt(
+        &state,
+        mode,
+        prompt,
+        attach_frame_doc_id,
+        attach_frame_node_id,
+        visual_reference,
+        emitter,
+    )
+    .await
+}
+
+/// The whole request, apart from the window, so that tests can drive it with a scripted agent.
+async fn send_prompt(
+    state: &ManagedAppState,
+    mode: agent_turn::Mode,
+    prompt: String,
+    attach_frame_doc_id: Option<String>,
+    attach_frame_node_id: Option<String>,
+    visual_reference: Option<visual_review::Reference>,
+    emitter: EventEmitter,
+) -> AppResult<Value> {
     let _turn = state
         .turn
         .try_lock()
@@ -1179,9 +1206,6 @@ async fn acp_send_prompt(
             }
         }
     }
-    let emitter: EventEmitter = Arc::new(move |evt: AcpUiEvent| {
-        let _ = app.emit(event_channel(mode), evt);
-    });
     state.canvas_write.store(design, Ordering::Release);
     let access = CanvasAccess(&state.canvas_write);
     let visual_access = review
@@ -1239,6 +1263,10 @@ async fn acp_send_prompt(
 
 #[tauri::command]
 async fn acp_cancel_turn(mode: Mode, state: State<'_, ManagedAppState>) -> AppResult<()> {
+    cancel_turn(&state, mode).await
+}
+
+async fn cancel_turn(state: &ManagedAppState, mode: Mode) -> AppResult<()> {
     if mode == Mode::Design {
         state.canvas_write.store(false, Ordering::Release);
     } else {
