@@ -1,0 +1,24 @@
+# src/projects — Tela Inicial de Projetos e Templates Pessoais
+
+Interface inicial do aplicativo para abrir projetos existentes, criar projetos novos (em branco, por template ou importando `.fig`) e gerenciar templates pessoais reutilizáveis.
+
+## Mapa do módulo
+
+- [ProjectHome.tsx](ProjectHome.tsx) e [ProjectHome.css](ProjectHome.css) — tela **Projetos**, recentes locais, seleção de origem e confirmação de documentos não salvos antes de trocar de projeto.
+- [ProjectArt.tsx](ProjectArt.tsx) e [ProjectFields.tsx](ProjectFields.tsx) — miniaturas visuais, seletores de Design System e prévia em Canvas (`DomSvgRenderer`).
+- [TemplateBuilder.tsx](TemplateBuilder.tsx) — criador de templates pessoais via agente em sessão isolada ou arquivo `.fig` local.
+
+## Invariantes críticos
+
+- **Lógica pura testada no Node:** ordenação de recentes, filtragem de templates por perfil de Design System e detecção de documentos não salvos (`unsavedDocuments`) vivem em [../lib/projects.ts](../lib/projects.ts) e são testadas em `tests/projects.test.mjs`.
+- **Proteção antes de trocar projeto:** nunca descarte alterações não salvas ao sair do editor para outro projeto sem confirmação explícita.
+- **Isolamento de templates pessoais (`TemplateBuilder.tsx`):** a geração de prévia usa sessão ACP, permissões (`PermissionActions`) e workspace próprios no backend (`workspace::template_studio`); cancelar ou fechar sem clicar em **Salvar template** deve descartar o rascunho sem alterar o projeto aberto.
+- **Recentes e exclusão não destrutivos:** remover um projeto da lista de recentes ou excluir um template em **Meus templates** nunca apaga pastas do projeto no disco.
+
+## Validação
+
+```bash
+pnpm test
+pnpm build
+pnpm test:studio
+```

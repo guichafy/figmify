@@ -226,14 +226,14 @@ A ponte ao vivo só permite edição durante uma execução de design. Os callba
 - **Parser Offline `.fig` & Clipboard Kiwi (`src-tauri/src/figma/`)**
   - Decodificador dinâmico em Rust puro para o schema binário **Kiwi** (varint, ZigZag, float32 rotacionado de Evan Wallace, structs, messages, enums) + descompressão automática **Zstd / raw DEFLATE / Zlib**.
   - Suporta múltiplos `.fig` simultâneos no mesmo workspace (ex.: `DesignSystem.fig` + `Screens.fig`) com resolução cruzada local de instâncias por `componentKey` e nome canônico, além de colar direto da Figma (`Cmd+V` com `<!--(figma)...(/figma)-->`).
-- **Canvas & IR estilo Figma Dev Mode (`src/components/CanvasViewport.tsx`, `InspectorPanel.tsx`, `LayerTree.tsx`)**
+- **Canvas & IR estilo Figma Dev Mode (`src/editor/CanvasViewport.tsx`, `InspectorPanel.tsx`, `LayerTree.tsx`)**
   - Canvas infinito 2D com cursores dedicados (`V` Select, `H`/Espaço Hand Pan, `M`/Alt Redlines de distância em `#FF3366`, `Z` Zoom no cursor), réguas de pixels (`Shift+R`), alças de seleção nítidas, breadcrumb clicável e sincronia bidirecional de hover com a árvore de camadas.
   - O Canvas abre com os mapeamentos ocultos. Para exibir os vínculos do Code Connect sobre o design, clique na porcentagem de cobertura do DS, use o ícone de olho ou pressione `Shift+O`.
   - Inspetor lateral com abas **`Inspect`**, **`Design`**, **`Protótipo`** e **`IR & Audit`**, Box Model visual do Auto Layout, swatches de cores/tokens e snippets adaptados à stack (`CSS`, `TSX` ou `Tailwind`).
 - **Multi-Design System em 3 Camadas (`src-tauri/src/design_systems/`)**
   - Separa **1. Design System (Marca/Visual)**, **2. Arquitetura/Spec** (`proprietary-ds`, `material-design`, `shadcn-registry`, `npm-package`, `local-custom`) e **3. Primitivos Headless** (`proprietary`, `material-ui`, `radix-ui`, `base-ui`, `react-aria`, `native`).
   - Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e shadcn/ui. O gerenciador permite criar ou clonar perfis, importar `registry.json` e detectar `components.json`.
-- **Code Connect Visual Lado a Lado (`src/components/CodeConnectView.tsx`)**
+- **Code Connect Visual Lado a Lado (`src/design-system/CodeConnectView.tsx`)**
   - Comparação visual **Figma (`.fig`) vs. Design System (React / Storybook)** em modo **Lado a Lado** ou **Sobreposição (Onion-Skin)**, diagnóstico claro de pendências/ausências no repositório, auto-descoberta e atalho direto para criar componentes ausentes via Devin (ACP).
 - **Storybook Híbrido & Workbench (`src-tauri/src/storybook/`)**
   - Conecta em Storybooks existentes (`index.json`/`stories.json` + iframe) e oferece Workbench embutido escaneando `.tsx` + interfaces `*Props` para repositórios sem Storybook.
@@ -294,6 +294,7 @@ A suíte roda sem Figma Desktop, arquivos privados, credenciais do Devin ou um S
 
 | Comando | Cobertura |
 | --- | --- |
+| `pnpm check:harness` | Integridade dos `AGENTS.md`, frontmatter das skills em `.agents/skills/` e paridade de comandos IPC entre Rust e frontend |
 | `pnpm test` | Testes Node.js do frontend |
 | `pnpm test:rust` | Rust e integrações com os arquivos de referência |
 | `pnpm test:figma` | Apenas o ciclo de salvar e reabrir, a recuperação de imagens e a importação do HTML da seleção |
@@ -326,7 +327,7 @@ pnpm test:storybook
 
 O workflow [semgrep.yml](.github/workflows/semgrep.yml) roda em pull requests, na `main` e uma vez por semana. Ele tem duas partes:
 
-- **Regras do projeto**, em [.semgrep/project.yml](.semgrep/project.yml). `invoke` ou `listen` fora de `src/lib/tauri.ts` derruba o CI. `fs::write` e comandos Tauri sem `async` aparecem apenas como aviso, porque já existem no código.
+- **Regras do projeto**, em [.semgrep/project.yml](.semgrep/project.yml). `invoke`, `listen` ou `@tauri-apps/api/window` fora de `src/lib/tauri.ts`, chamadas `reqwest`/`api.figma.com` em `src-tauri/src/figma/` e execução de processos/shell em `src-tauri/src/fast_refresh/` derrubam o CI. `fs::write` e comandos Tauri sem `async` aparecem apenas como aviso, porque já existem no código.
 - **Políticas da organização** no Semgrep AppSec Platform, com `semgrep ci`. Essa parte envia os achados e os dados do repositório para o semgrep.dev e exige o secret `SEMGREP_APP_TOKEN` no GitHub. Sem ele, como em pull requests de forks, o passo é pulado com um aviso.
 
 Para rodar na sua máquina, com [uv](https://docs.astral.sh/uv/) instalado:

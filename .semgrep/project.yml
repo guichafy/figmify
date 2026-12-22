@@ -16,6 +16,68 @@ rules:
       - pattern: import("@tauri-apps/api/core")
       - pattern: import("@tauri-apps/api/event")
 
+  - id: no-tauri-window-outside-lib
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      Use @tauri-apps/api/window somente em src/lib/tauri.ts para não contornar
+      a confirmação de alterações não salvas ao fechar a janela.
+    paths:
+      include: ["src"]
+      exclude: ["src/lib/tauri.ts"]
+    pattern-either:
+      - pattern: import { ... } from "@tauri-apps/api/window"
+      - pattern: import * as $X from "@tauri-apps/api/window"
+      - pattern: import("@tauri-apps/api/window")
+
+  - id: no-figma-remote-api
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      O módulo figma é 100% offline. Não use reqwest nem acesse api.figma.com
+      dentro de src-tauri/src/figma/.
+    paths:
+      include: ["src-tauri/src/figma"]
+    pattern-either:
+      - pattern: reqwest::$METHOD(...)
+      - pattern: reqwest::Client::new()
+      - patterns:
+          - pattern: '"$URL"'
+          - metavariable-regex:
+              metavariable: $URL
+              regex: ".*api\\.figma\\.com.*"
+
+  - id: no-command-in-fast-refresh-config
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      fast_refresh/config.rs analisa apenas sintaxe (AST). Nunca execute
+      processos externos nem código do repositório alvo aqui.
+    paths:
+      include: ["src-tauri/src/fast_refresh/config.rs"]
+    pattern-either:
+      - pattern: Command::new(...)
+      - pattern: std::process::Command::new(...)
+      - pattern: tokio::process::Command::new(...)
+
+  - id: no-shell-in-fast-refresh
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Execute npm ou pnpm diretamente em fast_refresh/, nunca através de um
+      shell (sh, bash, zsh, cmd ou powershell).
+    paths:
+      include: ["src-tauri/src/fast_refresh"]
+      exclude: ["tests.rs"]
+    patterns:
+      - pattern-either:
+          - pattern: Command::new("$BIN")
+          - pattern: std::process::Command::new("$BIN")
+          - pattern: tokio::process::Command::new("$BIN")
+      - metavariable-regex:
+          metavariable: $BIN
+          regex: "^(?:.*/)?(sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)$"
+
   - id: non-atomic-file-write
     languages: [rust]
     severity: WARNING

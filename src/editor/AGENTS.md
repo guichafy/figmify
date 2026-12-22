@@ -1,0 +1,30 @@
+# src/editor — Viewport do Canvas, Inspetor e Árvore de Camadas
+
+Interface interativa da área **Canvas & IR**: manipulação direta no Canvas infinito, árvore de camadas, propriedades de design, inspetor Dev Mode e seleção de imagens.
+
+## Mapa do módulo
+
+- [CanvasViewport.tsx](CanvasViewport.tsx) — viewport 2D infinito, cursores (`V`, `H`/Espaço, `M`/Alt redlines, `Z`), réguas (`Shift+R`), overlay de cobertura DS (`Shift+O`), gestos de arraste/redimensionamento e despacho de `EditorOp`.
+- [DesignEditorPanel.tsx](DesignEditorPanel.tsx) — aba **Design** (geometria, preenchimentos, imagens, variantes, Variable Modes, Auto Layout e desvincular instância).
+- [InspectorPanel.tsx](InspectorPanel.tsx) — abas **Inspect** (box model, tokens, snippets `CSS`/`TSX`/`Tailwind`) e **IR & Audit**.
+- [LayerTree.tsx](LayerTree.tsx) — documentos abertos, páginas, busca/filtro, cópia de página inteira para o Figma e remoção segura de documentos.
+- [ImagePicker.tsx](ImagePicker.tsx) — leitura e validação de arquivos de imagem importados para preenchimentos.
+- [FigmaMiniPreview.tsx](FigmaMiniPreview.tsx) — busca e prévia reduzida de camadas Figma (compartilhada com `CodeConnectView`).
+
+## Invariantes críticos
+
+- **Edições sempre via `EditorOp`:** o frontend nunca muta `ParsedFigDocument` localmente como fonte de verdade; toda edição despacha `EditorOp` via [../lib/tauri.ts](../lib/tauri.ts) e aplica o `WorkspaceSnapshot` retornado pelo Rust.
+- **Mapeamentos ocultos por padrão:** o Canvas abre com o overlay de cobertura do Code Connect oculto até o usuário clicar na cobertura, no ícone de olho ou pressionar `Shift+O`.
+- **Proteção contra perda de dados (`LayerTree.tsx`):** remover um documento ou reabrir o mesmo caminho deve sempre confirmar quando houver alterações não salvas (`unsavedDocuments`).
+- **Instâncias vs camadas soltas:** respeite a semântica do Figma ao editar camadas dentro de `INSTANCE` (excluir oculta; reorganizar filhos exige **Desvincular instância**).
+- **Cuidados de manutenção em `CanvasViewport.tsx`:** o componente tem alta densidade de estados e atalhos; ao adicionar gestos ou cálculos geométricos, extraia lógica pura para `src/lib/` com testes em `tests/` em vez de inflar handlers inline.
+
+## Validação e skill
+
+Ao alterar operações de edição ponta a ponta, consulte [`editor-op-change`](../../.agents/skills/editor-op-change/SKILL.md).
+
+```bash
+pnpm build
+pnpm test
+pnpm test:studio
+```

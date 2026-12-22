@@ -1,0 +1,28 @@
+# src-tauri/src/mcp_server — Servidor MCP Embutido e Ponte Loopback
+
+Expõe o estado do Figmify ao agente ACP via MCP stdio e ponte HTTP loopback autenticada.
+
+## Mapa do módulo
+
+- [mod.rs](mod.rs) — servidor JSON-RPC 2.0 MCP, despacho de ferramentas, ponte loopback autenticada (`start_guarded_mcp_bridge`, `start_code_mcp_bridge`) e snapshot somente leitura de contingência.
+- [context.rs](context.rs) — `get_implementation_context` paginado com medidas exatas em unidades de origem (apenas camadas visíveis).
+- [compose.rs](compose.rs) — implementação da ferramenta `compose_frame` convertendo especificações em `EditorOp` via `crate::editor::compose`.
+- [tests.rs](tests.rs) — testes de contrato MCP e ponte loopback (incluindo testes `--ignored` que abrem socket loopback).
+
+## Invariantes críticos
+
+- **Separação rígida de privilégios:**
+  - Ponte de **Canvas & IR** anuncia ferramentas de leitura e escrita (24 ferramentas), mas mutações só são aceitas enquanto `canvas_write` estiver ativo durante um turno de design (`CanvasAccess` guard).
+  - Ponte de **Code** usa token e endpoint separados, é estritamente **somente leitura** (11 ferramentas) e só pode acionar `compare_preview_to_figma` no escopo do gate visual ativo.
+  - Snapshot de contingência em disco é sempre somente leitura (`mcp_read_only: true`).
+- **Mesmo pipeline de edição:** toda ferramenta de escrita (`compose_frame`, edições de camada) deve passar por `crate::editor` (`EditorOp` + `HistoryStack` + `library.rs`) e respeitar o limite de 128 camadas por transação.
+- **Consistência IR ↔ MCP:** `get_implementation_context` e a IR resolvem instâncias Code Connect com a mesma prioridade: valor fixo > override > variante > valor padrão.
+- **Limites de comparação visual:** `compare_preview_to_figma` aceita `{}` e respeita o teto de 6 consultas por pedido controlado por `browser::visual_review::Gate`.
+- **Segurança da ponte:** credenciais/tokens de loopback passam apenas via `FIGMIFY_MCP_BRIDGE_TOKEN` no ambiente do servidor filho e nunca devem aparecer em logs, erros ou `acp/details.rs`.
+
+## Validação
+
+```bash
+pnpm test:rust
+cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- --ignored
+```

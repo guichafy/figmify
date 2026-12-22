@@ -44,3 +44,25 @@ async fn connect(url: String) -> AppResult<()> {
 fn helper() -> u32 {
     1
 }
+
+async fn fetch_remote() {
+    // ruleid: no-figma-remote-api
+    let _ = reqwest::get("https://example.com").await;
+    // ruleid: no-figma-remote-api
+    let _client = reqwest::Client::new();
+    // ruleid: no-figma-remote-api
+    let _endpoint = "https://api.figma.com/v1/files/abc";
+    // ok: no-figma-remote-api
+    let _local = "canvas.fig";
+}
+
+fn run_tools(binary: &str) {
+    // ruleid: no-command-in-fast-refresh-config
+    let _ = Command::new(binary);
+    // ruleid: no-command-in-fast-refresh-config, no-shell-in-fast-refresh
+    let _ = Command::new("sh");
+    // ruleid: no-command-in-fast-refresh-config, no-shell-in-fast-refresh
+    let _ = std::process::Command::new("/bin/bash");
+    // ruleid: no-command-in-fast-refresh-config, no-shell-in-fast-refresh
+    let _ = tokio::process::Command::new("cmd.exe");
+}

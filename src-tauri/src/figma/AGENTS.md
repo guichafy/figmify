@@ -1,0 +1,37 @@
+# src-tauri/src/figma — Parser `.fig`, Kiwi, Round-Trip e IR
+
+Domínio responsável por decodificar, inspecionar, exportar e gravar arquivos `.fig` e payload de clipboard do Figma 100% offline.
+
+## Mapa do módulo
+
+- [kiwi.rs](kiwi.rs) — codec binário dinâmico Kiwi (varint, ZigZag, float32 rotacionado, descompressão Zstd/DEFLATE/Zlib) e extração `fig-kiwi`.
+- [parser.rs](parser.rs) — leitura de `.fig` (ZIP + `canvas.fig`) e clipboard, preservação de `RawFigArchive` e resolução cruzada entre documentos.
+- [roundtrip/mod.rs](roundtrip/mod.rs) e [roundtrip/variants/mod.rs](roundtrip/variants/mod.rs) — gravação lossless de `.fig` e exportação para clipboard do Figma, incluindo instâncias aninhadas e caminhos de override.
+- [compat.rs](compat.rs) — SHA-1 de imagens, codificador PNG puro, `meta.json` e normalização de `NodeChange` para importação real no Figma Desktop/Web.
+- [prototype/mod.rs](prototype/mod.rs) — leitura e gravação de `prototypeInteractions` e `flowStartingPoints`.
+- [text_layout.rs](text_layout.rs) — reconstrução de `derivedTextData` e glifos usando a fonte embutida Inter 3.19.
+- [vectors.rs](vectors.rs) — decodificação binária de `commandsBlob` e `vectorNetworkBlob`.
+- [image_recovery.rs](image_recovery.rs) — recuperação de imagens ausentes a partir de arquivos `.fig` locais.
+- [ir.rs](ir.rs), [tokens.rs](tokens.rs), [exporter.rs](exporter.rs) — IR semântica + auditoria de cobertura DS, tokens W3C DTCG/CSS/Tailwind e exportação PNG/SVG/PDF.
+- [sample.rs](sample.rs), [showcase.rs](showcase.rs) — geradores sintéticos de demonstração e testes.
+
+## Invariantes críticos
+
+- **100% offline (enforced via Semgrep):** nunca use `reqwest`, chamadas HTTP ou `api.figma.com` neste módulo.
+- **Limites de carga e descompressão (`parser.rs`, `kiwi.rs`):** preserve os tetos contra expansão excessiva (1 GiB descompactado no ZIP, 512 MiB no bloco de dados, 16 MiB no schema e ~2 GiB em memória após decodificação). Nunca trate blocos corrompidos como dados sem compressão nem aceite valores Kiwi que não consomem bytes.
+- **Round-trip lossless:** ao salvar um `.fig` importado, preserve `KiwiSchema`, campos de topo do `Message`, `NodeChange` intactos, `images/*` e `thumbnail.png`; patcheie apenas nós realmente mutados, criados ou excluídos.
+- **Instâncias no formato do Figma (`roundtrip/variants/mod.rs`):** na serialização Kiwi, um `INSTANCE` não carrega filhos diretos; seus descendentes vivem no mestre em um canvas interno e overrides são endereçados por caminhos de `overrideKey`.
+- **Protótipos (`prototype/mod.rs`):** toda ligação preserva o payload Kiwi original em `source`. Apenas campos em `EDITABLE` são modificados para não destruir overlays, condições e springs criados no Figma. Ligações herdadas de um componente nunca devem virar override automático.
+- **Texto editável (`text_layout.rs`):** o Figma Desktop renderiza `TEXT` colado a partir de `derivedTextData`; reaproveite glifos originais quando texto e métricas não mudaram e recalcule com Inter 3.19 quando mudarem.
+- **Recuperação de imagens (`image_recovery.rs`):** leia pixels apenas de arquivos `.fig` locais abertos ou do `.fig` de origem escolhido; nunca crie cache em disco nem reutilize uma colagem anterior.
+- **Gravação atômica:** [roundtrip/mod.rs](roundtrip/mod.rs) e [exporter.rs](exporter.rs) devem gravar via `crate::fs_atomic::write_atomic`.
+- **Fixtures protegidas:** nunca regenere `src-tauri/tests/fixtures/figma/*` para fazer um teste passar.
+
+## Validação e skill
+
+Use a skill [`figma-roundtrip-change`](../../../.agents/skills/figma-roundtrip-change/SKILL.md) ao alterar este módulo.
+
+```bash
+pnpm test:figma
+pnpm test:rust
+```
