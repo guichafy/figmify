@@ -51,6 +51,8 @@ export function installTauri() {
   window.fastRefreshRequests = [];
   window.frameFailures = 0;
   window.unexpectedCommands = [];
+  window.editorRequests = [];
+  window.exportedAssets = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener: (name) => listeners.delete(name),
   };
@@ -65,6 +67,10 @@ export function installTauri() {
         case "plugin:app|set_app_theme":
         case "plugin:event|unlisten": return;
         case "plugin:dialog|open": return path;
+        case "plugin:dialog|save": return `${path}/saida`;
+        case "export_asset_file":
+          window.exportedAssets.push(args);
+          return { path: args.path, format: args.format, bytesWritten: args.payload.length };
         case "get_workspace_state": return { ...workspace, targetRepoPath: null };
         case "start_project": return { ...workspace, targetRepoPath: args.request.path };
         case "create_design_system": {
@@ -90,7 +96,37 @@ export function installTauri() {
           workspace.storybook = { ...workspace.storybook, localComponents: catalogComponents };
           return { ...workspace, targetRepoPath: path };
         }
+        case "dispatch_editor_ops": {
+          const doc = window.prototypeDocument;
+          if (!doc) break;
+          window.editorRequests.push(args.req);
+          const find = (nodes, id) => nodes.reduce((hit, node) => hit ?? (node.id === id ? node : find(node.children, id)), null);
+          const createdNodeIds = [];
+          for (const op of args.req.ops) {
+            if (op.op === "update_node") {
+              const { clearFlowStart, ...patch } = op.patch;
+              const node = find(doc.pages, op.nodeId);
+              Object.assign(node, patch, clearFlowStart ? { flowStart: null } : {});
+              node.interactions = node.interactions?.map((link, index) => ({ ...link, id: link.id || `${node.id}-${index}` }));
+            } else if (op.op === "duplicate_nodes" || op.op === "create_node") {
+              const source = op.op === "create_node"
+                ? { ...doc.pages[0].children[0], ...op.spec, flowStart: null, interactions: [], children: [] }
+                : { ...find(doc.pages, op.nodeIds[0]), flowStart: null };
+              const copy = { ...structuredClone(source), id: `new:${doc.pages[0].children.length}`, x: source.x + (op.offsetX ?? 0) };
+              if (op.op === "duplicate_nodes") copy.name += " Copy";
+              doc.pages[0].children.push(copy);
+              createdNodeIds.push(copy.id);
+            } else throw new Error("Operação não simulada: " + op.op);
+          }
+          return {
+            workspace: { ...workspace, targetRepoPath: path, documents: [structuredClone(doc)] },
+            transaction: { outcome: { createdNodeIds, mutatedNodeIds: [], deletedNodeIds: [], primarySelectedId: createdNodeIds[0] ?? args.req.ops[0].nodeId } },
+          };
+        }
         case "create_new_document": {
+          if (window.prototypeDocument) {
+            return { ...workspace, targetRepoPath: path, documents: [structuredClone(window.prototypeDocument)] };
+          }
           const frame = {
             docId: "design", id: "1:1", nodeType: "FRAME", name: "Checkout",
             width: 1040, height: 720, x: 0, y: 0, rotation: 0, opacity: 1, visible: true,

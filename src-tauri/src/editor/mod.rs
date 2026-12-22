@@ -55,7 +55,15 @@ pub fn execute_transaction(
     }
 
     let before_pages = doc.pages.clone();
-    let outcome = apply_ops_to_document(doc, &req.ops)?;
+    let outcome = match apply_ops_to_document(doc, &req.ops) {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            // An operation may have changed the document before another one failed.
+            doc.pages = before_pages;
+            return Err(error);
+        }
+    };
+    components::follow_edited_components(&before_pages, doc, &outcome);
     let after_pages = doc.pages.clone();
 
     let edit_state = history_store.get_or_create(&doc.id);
@@ -166,6 +174,8 @@ pub fn create_blank_document(
         vector_network: None,
         active_mode_id: None,
         variant_properties: HashMap::new(),
+        interactions: vec![],
+        flow_start: None,
         children: vec![],
     };
 
@@ -203,6 +213,8 @@ pub fn create_blank_document(
         vector_network: None,
         active_mode_id: None,
         variant_properties: HashMap::new(),
+        interactions: vec![],
+        flow_start: None,
         children: vec![starter_frame],
     };
 

@@ -8,7 +8,7 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VectorPathData {
     pub data: String,
@@ -55,6 +55,9 @@ pub struct VectorNetwork {
     pub vertices: Vec<VectorVertex>,
     pub segments: Vec<VectorSegment>,
     pub regions: Vec<VectorRegion>,
+    /// Size of the layer when it was drawn. The points stay in it after the layer is scaled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn_size: Option<[f64; 2]>,
 }
 
 /// Decode a base64 blob string (from Kiwi `Message.blobs[i].bytes`) into raw bytes.
@@ -141,6 +144,26 @@ pub fn decode_commands_blob(bytes: &[u8]) -> Option<String> {
     } else {
         Some(parts.join(" "))
     }
+}
+
+/// Read back the absolute commands written by this module, the only ones kept in `VectorPathData`.
+pub fn parse_path_data(data: &str) -> Vec<PathCmd> {
+    let mut tokens = data.split(|c: char| c.is_whitespace() || c == ',').filter(|token| !token.is_empty());
+    let mut out = Vec::new();
+    while let Some(command) = tokens.next() {
+        let mut number = || tokens.next().and_then(|token| token.parse::<f32>().ok());
+        let parsed = (|| Some(match command {
+            "Z" => PathCmd::Close,
+            "M" => PathCmd::MoveTo(number()?, number()?),
+            "L" => PathCmd::LineTo(number()?, number()?),
+            "Q" => PathCmd::QuadTo(number()?, number()?, number()?, number()?),
+            "C" => PathCmd::CubicTo(number()?, number()?, number()?, number()?, number()?, number()?),
+            _ => return None,
+        }))();
+        let Some(parsed) = parsed else { return Vec::new() };
+        out.push(parsed);
+    }
+    out
 }
 
 /// Encode simple path commands into a Figma `commandsBlob` byte vector (used for tests & samples).
@@ -373,6 +396,7 @@ pub fn commands_to_vector_network(
     };
 
     VectorNetwork {
+        drawn_size: None,
         vertices,
         segments,
         regions,
@@ -481,6 +505,7 @@ pub fn decode_vector_network_blob(bytes: &[u8]) -> Option<VectorNetwork> {
     }
 
     Some(VectorNetwork {
+        drawn_size: None,
         vertices,
         segments,
         regions,

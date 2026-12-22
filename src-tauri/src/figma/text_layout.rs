@@ -1,6 +1,6 @@
 //! Figma Desktop paints pasted TEXT from derivedTextData. Without glyphs
 //! even a valid, editable text layer can stay invisible until the first edit.
-use super::parser::infer_font_weight;
+use super::parser::{infer_font_weight, line_height_px};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rustybuzz::ttf_parser::{GlyphId, OutlineBuilder, Tag};
 use rustybuzz::{Face, UnicodeBuffer, Variation};
@@ -93,12 +93,7 @@ impl Fonts {
         }
         let size = node["fontSize"].as_f64()?.max(1.);
         let width = node["size"]["x"].as_f64()?;
-        let line_height = match node["lineHeight"]["units"].as_str() {
-            Some("PIXELS") => node["lineHeight"]["value"].as_f64()?,
-            Some("PERCENT") => size * node["lineHeight"]["value"].as_f64()? / 100.,
-            _ => size * 1.21,
-        }
-        .max(1.);
+        let line_height = line_height_px(&node["lineHeight"], size).unwrap_or(size * 1.21).max(1.);
         let letter = node["letterSpacing"]["value"].as_f64().unwrap_or(0.);
         let spacing = if node["letterSpacing"]["units"] == "PERCENT" {
             size * letter / 100.

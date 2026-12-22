@@ -37,11 +37,39 @@ O Vibe Web abre em modo claro no primeiro uso. Use o sol ou a lua na barra super
 
 ## Do pedido à tela
 
-O projeto abre em **Canvas & IR**. O painel da direita reúne **Chat**, **Design**, **Inspect** e **IR & Audit**. Para experimentar sem credenciais, ative **Usar simulador local** nas configurações e crie um projeto com **Usar template → Acme Design System → Acme Checkout**.
+O projeto abre em **Canvas & IR**. O painel da direita reúne **Chat**, **Design**, **Protótipo**, **Inspect** e **IR & Audit**. Para experimentar sem credenciais, ative **Usar simulador local** nas configurações e crie um projeto com **Usar template → Acme Design System → Acme Checkout**.
 
 1. Em **Chat**, peça “Crie uma tela de login” ou selecione uma camada e descreva o ajuste. O agente edita o Canvas local pela ponte MCP. A criação com `compose_frame` insere até 128 camadas em uma transação. Confira o resultado e use desfazer ou refazer no Canvas. **Copiar p/ Figma** copia a seleção e **Salvar .fig** grava o documento local. A integração não publica no Figma online.
 2. Clique em **Implementar** para preparar um pedido em **Code** com a seleção atual. Revise antes de enviar. Também é possível iniciar pelo inspetor, Code Connect, Storybook ou Tokens. Clique na linha de camadas e tokens para inspecionar o contexto. Desmarcar **Anexar** omite a seleção do pedido. O MCP do Vibe Web continua disponível se habilitado.
 3. Cada área tem rascunho, histórico, permissões e sessão ACP próprios. A seleção e o Design System são comuns às duas áreas. Um pedido pode ser executado por vez. Quando houver uma permissão pendente, clique na área sinalizada no menu. **Enter** envia o pedido e **Shift+Enter** quebra a linha.
+
+### Protótipos navegáveis
+
+A aba **Protótipo** liga as telas de uma mesma página do arquivo `.fig`, como no Figma, e simula a navegação sem gerar código.
+
+1. Crie as telas com **Nova tela** ou **Duplicar tela**, ou abra um arquivo que já tenha várias.
+2. Selecione uma camada, como um botão, e clique em **Adicionar ligação**. Escolha o gatilho, a ação (**Ir para uma tela**, **Voltar** ou **Trocar variante**), o destino e a transição: instantânea, dissolver, entrar, empurrar ou deslizar, com duração e ritmo.
+3. Selecione a tela inicial e clique em **Iniciar fluxo aqui**. Um arquivo pode ter vários fluxos, cada um com seu nome.
+4. Clique em **Reproduzir**. A reprodução começa no fluxo da tela selecionada, no primeiro fluxo do arquivo ou, sem fluxos, na tela selecionada. Clicar fora de uma ligação destaca as áreas clicáveis. **Tab** e **Enter** também funcionam, e **Esc** fecha.
+
+A reprodução não altera o documento. A opção de movimento reduzido do sistema desativa as transições.
+
+As ligações são lidas e gravadas no `.fig` nos campos de protótipo do Figma. Instâncias herdam as ligações do componente até receberem uma própria. Ao remover todas as ligações próprias, voltam a seguir o componente. Se uma tela de destino for excluída, a aba mostra um aviso para escolher outra.
+
+Ao duplicar uma tela, a cópia mantém as ligações, mas não o início de fluxo. **Copiar p/ Figma** mantém as ligações entre as telas copiadas juntas e remove as que apontam para telas fora da seleção. Use **Copiar** ao lado do nome da página para levar o fluxo inteiro.
+
+**Trocar variante** muda, durante a reprodução, a instância que contém a camada, sem alterar o documento. Textos, imagens, cores e tamanho próprios da instância continuam na nova variante, associados pelo nome das camadas do componente. A ação só aceita variantes do mesmo conjunto. As variantes continuam como estavam ao voltar a uma tela, e **Reiniciar** desfaz todas.
+
+| Gatilho | Comportamento na reprodução |
+| --- | --- |
+| Ao clicar | Também responde a **Tab** e **Enter** |
+| Ao arrastar | Começa após 8 px. Com mais de um destino, escolhe a variante em que a camada arrastada mais se move na direção do gesto |
+| Ao passar o mouse e Ao pressionar | Só trocam variantes, e a variante anterior volta quando o gesto termina |
+| Após um intervalo | Disponível em telas e variantes. O intervalo é cancelado ao trocar de variante, sair da tela, reiniciar ou fechar |
+
+Os gatilhos de entrar e sair com o mouse, apertar e soltar o botão, criados no Figma, também são reproduzidos. A troca de variante não recalcula o Auto Layout ao redor: se a nova variante for maior, ela cresce a partir do canto superior esquerdo, do centro ou do lado oposto, conforme a restrição da instância.
+
+Overlays, rolagem, variáveis, condições e gatilhos de teclado criados no Figma ficam preservados ao salvar e aparecem na aba, mas ainda não são reproduzidos. Smart Animate e as demais transições sem suporte são reproduzidas como dissolver. As próximas etapas estão nas especificações da [fase 2](docs/superpowers/specs/2026-12-21-prototipo-fase-2-design.md) e da [fase 3](docs/superpowers/specs/2026-12-21-prototipo-fase-3-design.md).
 
 ### Conectar uma biblioteca React ao projeto
 
@@ -130,7 +158,13 @@ Se o aviso de imagens ausentes continuar, salve uma cópia local no Figma e cliq
 
 Para substituir um preenchimento, selecione a camada no painel **Design** e use **Usar imagem** ou **Trocar imagem**. Escolha **Preencher** para cobrir a área ou **Ajustar** para mostrar a imagem inteira. As alterações aceitam desfazer e refazer.
 
-Ao copiar uma instância com seu conjunto de variantes disponível no Vibe Web, o conjunto acompanha a seleção no canvas interno do Figma. Use os seletores de variante no painel **Design**. O conjunto também volta com a instância para o Vibe Web. Isso mantém as opções locais sem publicar uma biblioteca na conta do Figma. O Figma pode oferecer **Restore Component** para colocar o mestre no canvas. Quando o conjunto está ausente ou a estrutura dos filhos diverge do mestre, o Vibe Web conserva as camadas como frames editáveis com a referência de origem. Se você usar **Create component** no Figma, o novo componente mestre tem prioridade sobre a referência anterior.
+Máscaras do Figma recortam as camadas acima delas no Canvas, na reprodução de protótipos e na exportação. O recorte usa a transparência da máscara. Máscaras de contorno ou de luminância podem aparecer diferentes do Figma.
+
+Ao copiar uma instância com seu componente disponível no Vibe Web, ele acompanha a seleção no canvas interno do Figma, com o conjunto de variantes, se houver. O mesmo vale para as instâncias que estão dentro dela e para os componentes que elas usam, com imagens, vetores, máscaras e restrições. Os componentes podem estar em outro arquivo aberto. Use os seletores de variante no painel **Design**. O conjunto também volta com a instância para o Vibe Web. Isso mantém as opções locais sem publicar uma biblioteca na conta do Figma. O Figma pode oferecer **Restore Component** para colocar o mestre no canvas. Quando o componente está ausente ou a estrutura dos filhos diverge do mestre, o Vibe Web conserva as camadas como frames editáveis com a referência de origem. Se você usar **Create component** no Figma, o novo componente mestre tem prioridade sobre a referência anterior.
+
+As camadas de uma instância lida do `.fig` seguem o componente. Aparência, textos e visibilidade podem mudar em cada instância e são gravados como alterações dela. Excluir uma dessas camadas a oculta. Para adicionar, agrupar, duplicar ou mover camadas para dentro ou para fora dela, use **Desvincular instância** no painel **Design**. A posição e a rotação de uma camada interna são preservadas no Vibe Web, mas o Figma pode recalculá-las a partir do componente.
+
+Camadas duplicadas ou desvinculadas ainda perdem o que o Vibe Web não representa, como traço pontilhado, alinhamento do traço, arcos de elipse e itálico em parte de um texto. As camadas originais mantêm esses detalhes ao salvar.
 
 O Vibe Web mantém os textos editáveis e reaproveita os glifos originais quando o texto e suas métricas são preservados. Quando precisa recalculá-los, usa a [Inter 3.19](https://github.com/rsms/inter/releases/tag/v3.19) incluída no aplicativo sob a [licença SIL Open Font License](src-tauri/fonts/Inter-LICENSE.txt). Outras fontes e quebras automáticas de linha podem ter diferenças visuais.
 
@@ -187,7 +221,7 @@ A ponte ao vivo só permite edição durante uma execução de design. Os callba
 - **Canvas & IR estilo Figma Dev Mode (`src/components/CanvasViewport.tsx`, `InspectorPanel.tsx`, `LayerTree.tsx`)**
   - Canvas infinito 2D com cursores dedicados (`V` Select, `H`/Espaço Hand Pan, `M`/Alt Redlines de distância em `#FF3366`, `Z` Zoom no cursor), réguas de pixels (`Shift+R`), alças de seleção nítidas, breadcrumb clicável e sincronia bidirecional de hover com a árvore de camadas.
   - O Canvas abre com os mapeamentos ocultos. Para exibir os vínculos do Code Connect sobre o design, clique na porcentagem de cobertura do DS, use o ícone de olho ou pressione `Shift+O`.
-  - Inspetor lateral com abas **`Inspect`**, **`Design`** e **`IR & Audit`**, Box Model visual do Auto Layout, swatches de cores/tokens e snippets adaptados à stack (`CSS`, `TSX` ou `Tailwind`).
+  - Inspetor lateral com abas **`Inspect`**, **`Design`**, **`Protótipo`** e **`IR & Audit`**, Box Model visual do Auto Layout, swatches de cores/tokens e snippets adaptados à stack (`CSS`, `TSX` ou `Tailwind`).
 - **Multi-Design System em 3 Camadas (`src-tauri/src/design_systems/`)**
   - Separa **1. Design System (Marca/Visual)**, **2. Arquitetura/Spec** (`proprietary-ds`, `material-design`, `shadcn-registry`, `npm-package`, `local-custom`) e **3. Primitivos Headless** (`proprietary`, `material-ui`, `radix-ui`, `base-ui`, `react-aria`, `native`).
   - Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e shadcn/ui. O gerenciador permite criar ou clonar perfis, importar `registry.json` e detectar `components.json`.
@@ -256,7 +290,7 @@ A suíte roda sem Figma Desktop, arquivos privados, credenciais do Devin ou um S
 | `pnpm test:rust` | Rust e integrações com os arquivos de referência |
 | `pnpm test:figma` | Apenas o ciclo de salvar e reabrir, a recuperação de imagens e a importação do HTML da seleção |
 | `pnpm test:storybook` | Compilação do Storybook, associação de componentes no Rust e comparação visual no Chromium |
-| `pnpm test:studio` | Build do frontend e navegação no Chromium em 1100 × 700 e 1440 × 900, com IPC do Tauri simulado |
+| `pnpm test:studio` | Build do frontend, navegação e protótipos no Chromium em 1100 × 700 e 1440 × 900, com IPC do Tauri simulado |
 | `pnpm test:fast-refresh` | Teste opcional com npm, pnpm, registro de pacotes e Chromium. Configura projetos temporários com Vite 8 e 6, edita um componente React e verifica o DOM, a rolagem, a animação e o estado do componente |
 | `pnpm test:ci` | Todos os itens acima e testes locais da ponte MCP |
 | `pnpm test:browser` | Testes opcionais com Chrome, servidor local temporário e DevTools MCP reais. Verificam navegação, comparação na origem com animações estabilizadas, restauração da página ao cancelar, suspensão de medições instáveis, prévias após edição pelo terminal, limpeza do perfil, recarga lenta e isolamento da referência 1× |

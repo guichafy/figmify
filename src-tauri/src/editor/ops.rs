@@ -8,8 +8,9 @@
 use crate::editor::layout::recompute_document_layouts;
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{
-    AutoLayout, Effect, FigNode, InstanceRef, Paint, ParsedFigDocument, RgbaColor, TextStyle,
+    is_instance_layer, AutoLayout, Effect, FigNode, InstanceRef, Paint, ParsedFigDocument, RgbaColor, TextStyle,
 };
+use crate::figma::prototype::{self, FlowStart, PrototypeLink};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -101,6 +102,11 @@ pub struct NodePatch {
     pub clear_auto_layout: bool,
     pub text: Option<TextPatch>,
     pub bound_variables: Option<HashMap<String, String>>,
+    /// Replaces the prototype links of the layer.
+    pub interactions: Option<Vec<PrototypeLink>>,
+    pub flow_start: Option<FlowStart>,
+    #[serde(default)]
+    pub clear_flow_start: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,10 +244,13 @@ pub struct ApplyOpsOutcome {
 pub fn allocate_next_guid(doc: &ParsedFigDocument) -> String {
     let mut max_local: u64 = 100;
     fn walk(n: &FigNode, max_local: &mut u64) {
-        if let Some((_, local_s)) = n.id.split_once(':') {
-            if let Ok(local) = local_s.parse::<u64>() {
-                if local > *max_local {
-                    *max_local = local;
+        // Links draw their IDs from the same sequence as layers.
+        for id in std::iter::once(&n.id).chain(n.interactions.iter().map(|link| &link.id)) {
+            if let Some((_, local_s)) = id.split_once(':') {
+                if let Ok(local) = local_s.parse::<u64>() {
+                    if local > *max_local {
+                        *max_local = local;
+                    }
                 }
             }
         }
@@ -274,6 +283,38 @@ pub fn parse_hex_color(hex: &str) -> Option<RgbaColor> {
     }
 }
 
+/// An instance of the file follows its component, so only the look of its layers can change.
+/// Saving has nowhere to put a layer added, removed or moved there, and it would be lost.
+fn check_instance_structure(doc: &ParsedFigDocument, op: &EditorOp) -> AppResult<()> {
+    let follows = |id: &String| is_instance_layer(id) || find_node_ref(doc, id)
+        .is_some_and(|node| node.node_type == "INSTANCE" && node.children.iter().any(|child| is_instance_layer(&child.id)));
+    let inside = |id: &String| is_instance_layer(id);
+    let blocked = match op {
+        EditorOp::CreateNode { parent_id, .. } | EditorOp::InsertDsComponent { parent_id, .. } => follows(parent_id),
+        EditorOp::ReparentNode { node_id, new_parent_id, .. } => inside(node_id) || follows(new_parent_id),
+        EditorOp::DuplicateNodes { node_ids, .. } | EditorOp::GroupNodes { node_ids, .. } => node_ids.iter().any(inside),
+        EditorOp::UngroupNode { node_id } => follows(node_id),
+        EditorOp::CreateComponent { node_id, .. } | EditorOp::CreateComponentSet { node_id, .. }
+        | EditorOp::DetachInstance { node_id } => inside(node_id),
+        _ => false,
+    };
+    if blocked {
+        return Err(AppError::InvalidInput(
+            "As camadas de uma instância seguem o componente. Desvincule a instância para mudar a estrutura dela.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The layers of an instance become ordinary ones when it stops following the component.
+pub(crate) fn own_instance_layers(doc: &mut ParsedFigDocument, node_id: &str) {
+    let mut next = next_local_counter(doc);
+    let Some(node) = find_node_mut(doc, node_id) else { return };
+    for child in node.children.iter_mut().filter(|child| is_instance_layer(&child.id)) {
+        reassign_guids_recursive(child, &mut next);
+    }
+}
+
 /// Apply a list of `EditorOp`s to `doc`, recompute `taffy` Auto Layouts, and refresh `node_count`.
 pub fn apply_ops_to_document(
     doc: &mut ParsedFigDocument,
@@ -282,6 +323,7 @@ pub fn apply_ops_to_document(
     let mut outcome = ApplyOpsOutcome::default();
 
     for op in ops {
+        check_instance_structure(doc, op)?;
         match op {
             EditorOp::CreateNode {
                 parent_id,
@@ -297,6 +339,9 @@ pub fn apply_ops_to_document(
             }
 
             EditorOp::UpdateNode { node_id, patch } => {
+                if patch.interactions.is_some() || patch.flow_start.is_some() {
+                    prototype::update(doc, node_id, patch.interactions.as_deref(), patch.flow_start.as_ref())?;
+                }
                 let parent_has_al = parent_has_auto_layout(doc, node_id);
                 let target = find_node_mut(doc, node_id).ok_or_else(|| {
                     AppError::NotFound(format!("Node '{}' not found", node_id))
@@ -357,7 +402,17 @@ pub fn apply_ops_to_document(
             }
 
             EditorOp::DeleteNodes { node_ids } => {
-                let to_delete: HashSet<&str> = node_ids.iter().map(|s| s.as_str()).collect();
+                // As in Figma, a layer of an instance is hidden, because the component still has it.
+                let (hidden, to_delete): (Vec<&str>, HashSet<&str>) = (
+                    node_ids.iter().map(String::as_str).filter(|id| is_instance_layer(id)).collect(),
+                    node_ids.iter().map(String::as_str).filter(|id| !is_instance_layer(id)).collect(),
+                );
+                for id in hidden {
+                    if let Some(layer) = find_node_mut(doc, id) {
+                        layer.visible = false;
+                        outcome.mutated_node_ids.push(id.to_owned());
+                    }
+                }
                 for page in &mut doc.pages {
                     remove_nodes_recursive(&mut page.children, &to_delete, &mut outcome.deleted_node_ids);
                 }
@@ -371,11 +426,15 @@ pub fn apply_ops_to_document(
                 let dx = offset_x.unwrap_or(24.0);
                 let dy = offset_y.unwrap_or(24.0);
                 let mut next_local = next_local_counter(doc);
+                let mut ids = HashMap::new();
+                let first_copy = outcome.created_node_ids.len();
 
                 for id in node_ids {
                     if let Some((parent_id, idx, cloned)) = find_and_clone_with_parent(doc, id) {
                         let mut dup = cloned;
-                        reassign_guids_recursive(&mut dup, &mut next_local);
+                        renumber(&mut dup, &mut next_local, &mut ids);
+                        // Two flows with the same name would be ambiguous.
+                        dup.flow_start = None;
                         dup.name = format!("{} Copy", dup.name);
                         dup.x = round2(dup.x + dx);
                         dup.y = round2(dup.y + dy);
@@ -384,6 +443,12 @@ pub fn apply_ops_to_document(
                         outcome.created_node_ids.push(dup_id.clone());
                         outcome.mutated_node_ids.push(dup_id.clone());
                         outcome.primary_selected_id = Some(dup_id);
+                    }
+                }
+                // Screens copied together link to each other, so wait for every new ID.
+                for id in &outcome.created_node_ids[first_copy..] {
+                    if let Some(copy) = find_node_mut(doc, id) {
+                        prototype::remap(copy, &ids, &mut next_local);
                     }
                 }
             }
@@ -479,6 +544,8 @@ pub fn apply_ops_to_document(
                     vector_network: None,
                     active_mode_id: None,
                     variant_properties: HashMap::new(),
+                    interactions: vec![],
+                    flow_start: None,
                     children: members,
                 };
                 insert_child_node(doc, &parent_id, Some(first_idx), group_node)?;
@@ -690,6 +757,8 @@ pub fn apply_ops_to_document(
                     vector_network: None,
                     active_mode_id: None,
                     variant_properties: HashMap::new(),
+                    interactions: vec![],
+                    flow_start: None,
                     children: vec![],
                 };
                 doc.pages.push(page);
@@ -707,6 +776,7 @@ pub fn apply_ops_to_document(
             }
 
             EditorOp::CreateComponent { node_id, name } => {
+                own_instance_layers(doc, node_id);
                 let cid = crate::editor::components::convert_node_to_component(
                     doc,
                     node_id,
@@ -717,6 +787,7 @@ pub fn apply_ops_to_document(
             }
 
             EditorOp::CreateComponentSet { node_id, name } => {
+                own_instance_layers(doc, node_id);
                 let set_id = crate::editor::components::create_component_set_from_node(
                     doc,
                     node_id,
@@ -724,6 +795,8 @@ pub fn apply_ops_to_document(
                 )?;
                 outcome.created_node_ids.push(set_id.clone());
                 outcome.mutated_node_ids.push(set_id.clone());
+                // The layer became the first variant.
+                outcome.mutated_node_ids.push(node_id.clone());
                 outcome.primary_selected_id = Some(set_id);
             }
 
@@ -744,6 +817,7 @@ pub fn apply_ops_to_document(
 
             EditorOp::DetachInstance { node_id } => {
                 crate::editor::components::detach_instance(doc, node_id)?;
+                own_instance_layers(doc, node_id);
                 outcome.mutated_node_ids.push(node_id.clone());
                 outcome.primary_selected_id = Some(node_id.clone());
             }
@@ -921,7 +995,9 @@ fn build_ds_component_instance(
             font_weight,
             font_size,
             line_height: Some((font_size * 1.4).ceil()),
+            line_height_ratio: None,
             letter_spacing: Some(0.0),
+            letter_spacing_ratio: None,
             text_align: if is_input || is_card {
                 "LEFT".into()
             } else {
@@ -937,6 +1013,8 @@ fn build_ds_component_instance(
         vector_network: None,
         active_mode_id: None,
         variant_properties: HashMap::new(),
+        interactions: vec![],
+        flow_start: None,
         children: vec![],
     };
 
@@ -1025,6 +1103,8 @@ fn build_ds_component_instance(
         vector_network: None,
         active_mode_id: None,
         variant_properties: HashMap::new(),
+        interactions: vec![],
+        flow_start: None,
         children: vec![child_text],
     }
 }
@@ -1129,7 +1209,9 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
             font_weight: 400,
             font_size: 16.0,
             line_height: Some(22.0),
+            line_height_ratio: None,
             letter_spacing: Some(0.0),
+            letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
         }))
@@ -1188,6 +1270,8 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
         vector_network: None,
         active_mode_id: None,
         variant_properties: HashMap::new(),
+        interactions: vec![],
+        flow_start: None,
         children: vec![],
     }
 }
@@ -1241,6 +1325,8 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
     }
     if let Some(r) = patch.corner_radius {
         node.corner_radius = r.max(0.0);
+        // One radius for all corners replaces the ones set separately.
+        node.corner_radii = None;
     }
     if let Some(radii) = patch.corner_radii {
         node.corner_radii = Some(radii);
@@ -1270,11 +1356,17 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
             font_weight: 400,
             font_size: 14.0,
             line_height: Some(20.0),
+            line_height_ratio: None,
             letter_spacing: Some(0.0),
+            letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
         });
         if let Some(ref c) = tp.characters {
+            // The ranges of the styles describe the old text, and saving drops them too.
+            if ts.characters != *c {
+                ts.styled_segments.clear();
+            }
             ts.characters = c.clone();
         }
         if let Some(ref ff) = tp.font_family {
@@ -1288,12 +1380,20 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
         }
         if let Some(size) = tp.font_size {
             ts.font_size = size.max(6.0);
+            if let Some(ratio) = ts.line_height_ratio {
+                ts.line_height = Some(crate::figma::parser::scaled_line_height(ratio, ts.font_size));
+            }
+            if let Some(ratio) = ts.letter_spacing_ratio {
+                ts.letter_spacing = Some(crate::figma::parser::scaled_line_height(ratio, ts.font_size));
+            }
         }
         if let Some(lh) = tp.line_height {
             ts.line_height = Some(lh.max(6.0));
+            ts.line_height_ratio = None;
         }
         if let Some(ls) = tp.letter_spacing {
             ts.letter_spacing = Some(ls);
+            ts.letter_spacing_ratio = None;
         }
         if let Some(ref ta) = tp.text_align {
             ts.text_align = ta.clone();
@@ -1301,6 +1401,9 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
     }
     if let Some(ref bv) = patch.bound_variables {
         node.bound_variables = bv.clone();
+    }
+    if patch.clear_flow_start {
+        node.flow_start = None;
     }
 }
 
@@ -1459,10 +1562,13 @@ pub fn reassign_guids_recursive_pub(node: &mut FigNode, next_local: &mut u64) {
 fn next_local_counter(doc: &ParsedFigDocument) -> u64 {
     let mut max_local = 100u64;
     fn walk(n: &FigNode, max_local: &mut u64) {
-        if let Some((_, local_s)) = n.id.split_once(':') {
-            if let Ok(local) = local_s.parse::<u64>() {
-                if local > *max_local {
-                    *max_local = local;
+        // Links draw their IDs from the same sequence as layers.
+        for id in std::iter::once(&n.id).chain(n.interactions.iter().map(|link| &link.id)) {
+            if let Some((_, local_s)) = id.split_once(':') {
+                if let Ok(local) = local_s.parse::<u64>() {
+                    if local > *max_local {
+                        *max_local = local;
+                    }
                 }
             }
         }
@@ -1477,10 +1583,17 @@ fn next_local_counter(doc: &ParsedFigDocument) -> u64 {
 }
 
 fn reassign_guids_recursive(node: &mut FigNode, next_local: &mut u64) {
-    node.id = format!("1:{}", *next_local);
+    let mut ids = HashMap::new();
+    renumber(node, next_local, &mut ids);
+    prototype::remap(node, &ids, next_local);
+}
+
+fn renumber(node: &mut FigNode, next_local: &mut u64, ids: &mut HashMap<String, String>) {
+    let id = format!("1:{}", *next_local);
+    ids.insert(std::mem::replace(&mut node.id, id.clone()), id);
     *next_local += 1;
     for child in &mut node.children {
-        reassign_guids_recursive(child, next_local);
+        renumber(child, next_local, ids);
     }
 }
 

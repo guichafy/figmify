@@ -558,7 +558,7 @@ export function DesignEditorPanel({
                 }
                 className="flex w-full items-center justify-center gap-1 rounded border border-line bg-workspace px-2 py-1 text-[10px] text-muted hover:border-warning/40 hover:text-warning"
               >
-                <Unlink className="h-3 w-3" /> Detach Instance
+                <Unlink className="h-3 w-3" /> Desvincular instância
               </button>
             </div>
           );

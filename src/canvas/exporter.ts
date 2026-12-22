@@ -1,6 +1,6 @@
 import type { FigNode, RgbaColor } from "../types";
-import { drawImageFill2D, drawShape2D, drawText2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
-import { figmaBlendMode, linearGradientLine, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { drawImageFill2D, drawShape2D, drawText2D, paintChildren2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
+import { figmaBlendMode, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 
 function rgbaToCss(c: RgbaColor, opacity = 1): string {
   const r = Math.round(c.r * 255);
@@ -16,6 +16,16 @@ function escapeXml(str: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+/** Box around a layer in the coordinates of its parent, including its rotation around the top left corner. */
+export function layerBounds(node: FigNode): [x: number, y: number, width: number, height: number] {
+  const angle = ((node.rotation ?? 0) * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+  const xs = [0, node.width * cos, -node.height * sin, node.width * cos - node.height * sin];
+  const ys = [0, node.width * sin, node.height * cos, node.width * sin + node.height * cos];
+  const [left, top] = [Math.floor(node.x + Math.min(...xs)), Math.floor(node.y + Math.min(...ys))];
+  return [left, top, Math.ceil(node.x + Math.max(...xs)) - left, Math.ceil(node.y + Math.max(...ys)) - top];
 }
 
 /**
@@ -60,6 +70,19 @@ export function exportNodeToSvg(
     }
     defsMap.set(key, id);
     return id;
+  };
+
+  const renderChildren = (children: FigNode[]): string => {
+    const split = splitAtMask(children);
+    const below = (split?.below ?? children).map((c) => renderNode(c, false)).join("");
+    if (!split) return below;
+    const id = `ff-mask-${defSeq++}`;
+    const [x, y, w, h] = layerBounds(split.mask);
+    // Figma masks use the transparency of the layer. SVG would use its brightness.
+    defs.push(
+      `<mask id="${id}" style="mask-type:alpha" maskUnits="userSpaceOnUse" x="${x}" y="${y}" width="${w}" height="${h}">${renderNode(split.mask, false)}</mask>`
+    );
+    return `${below}<g mask="url(#${id})">${renderChildren(split.above)}</g>`;
   };
 
   const renderNode = (node: FigNode, isRoot: boolean): string => {
@@ -186,7 +209,7 @@ export function exportNodeToSvg(
       clipAttr = ` clip-path="url(#${clipId})"`;
     }
 
-    const childrenXml = node.children.map((c) => renderNode(c, false)).join("");
+    const childrenXml = renderChildren(node.children);
     const wrappedChildren = childrenXml
       ? clipAttr
         ? `<g${clipAttr}>${childrenXml}</g>`
@@ -264,7 +287,7 @@ export async function renderNodeToDataUrl(
     ctx.scale(scale, scale);
   }
 
-  const paintExportRecursive = (node: FigNode, isRoot: boolean) => {
+  const paintExportRecursive = (ctx: CanvasRenderingContext2D, node: FigNode, isRoot: boolean) => {
     if (!node.visible) return;
     const x = isRoot ? 0 : node.x;
     const y = isRoot ? 0 : node.y;
@@ -303,11 +326,11 @@ export async function renderNodeToDataUrl(
       traceRoundedPath2D(ctx, w, h, node);
       ctx.clip();
     }
-    for (const c of node.children) paintExportRecursive(c, false);
+    paintChildren2D(ctx, node.children, (target, child) => paintExportRecursive(target, child, false));
     ctx.restore();
   };
 
-  paintExportRecursive(root, true);
+  paintExportRecursive(ctx, root, true);
 
   const dataUrl = canvas.toDataURL(format, 0.94);
   const base64 = dataUrl.split(",")[1] ?? "";

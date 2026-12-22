@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
-import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, linearGradientLine, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
 import { SpatialRTree } from "./spatialIndex";
@@ -503,11 +503,35 @@ function paintNodeSkia(
     }
   }
 
-  for (const child of node.children) {
-    paintNodeSkia(ck, canvas, child, false, visibleSet, optimisticRect);
-  }
+  const paintChildren = (children: FigNode[]) => {
+    const split = splitAtMask(children);
+    for (const child of split?.below ?? children) {
+      paintNodeSkia(ck, canvas, child, false, visibleSet, optimisticRect);
+    }
+    if (!split) return;
+    const keepInsideMask = new ck.Paint();
+    keepInsideMask.setBlendMode(ck.BlendMode.DstIn);
+    canvas.saveLayer();
+    paintChildren(split.above);
+    canvas.saveLayer(keepInsideMask);
+    paintNodeSkia(ck, canvas, opaqueImages(split.mask), false, visibleSet, optimisticRect);
+    canvas.restore();
+    canvas.restore();
+    keepInsideMask.delete();
+  };
+  paintChildren(node.children);
 
   canvas.restore();
+}
+
+/** Skia leaves the pictures to the 2D layer, so a mask made of one needs its shape here. */
+function opaqueImages(node: FigNode): FigNode {
+  const color = { r: 0, g: 0, b: 0, a: 1 };
+  return {
+    ...node,
+    fills: node.fills.map((paint) => (paint.paintType === "IMAGE" ? { ...paint, paintType: "SOLID", color } : paint)),
+    children: node.children.map(opaqueImages),
+  };
 }
 
 function paintNodeOverlay2D(
@@ -579,19 +603,50 @@ function paintNodeOverlay2D(
     ctx.clip();
   }
 
-  for (const child of node.children) {
+  paintChildren2D(ctx, node.children, (target, child, inMask) =>
     paintNodeOverlay2D(
-      ctx,
+      target,
       child,
       false,
       visibleSet,
       optimisticRect,
       editingTextNodeId,
       imageCache,
-      drawFallbackShapes
-    );
-  }
+      drawFallbackShapes || inMask
+    )
+  );
 
+  ctx.restore();
+}
+
+/** Draws the children in order. The layers above a mask go to a separate canvas, cut before it is copied back. */
+export function paintChildren2D(
+  ctx: CanvasRenderingContext2D,
+  children: FigNode[],
+  paint: (ctx: CanvasRenderingContext2D, child: FigNode, inMask: boolean) => void,
+  inMask = false
+) {
+  const split = splitAtMask(children);
+  for (const child of split?.below ?? children) paint(ctx, child, inMask);
+  if (!split) return;
+  const separate = () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = ctx.canvas.width;
+    canvas.height = ctx.canvas.height;
+    const target = canvas.getContext("2d")!;
+    target.setTransform(ctx.getTransform());
+    return target;
+  };
+  const content = separate();
+  paintChildren2D(content, split.above, paint, inMask);
+  const mask = separate();
+  paint(mask, split.mask, true);
+  content.setTransform(1, 0, 0, 1, 0, 0);
+  content.globalCompositeOperation = "destination-in";
+  content.drawImage(mask.canvas, 0, 0);
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(content.canvas, 0, 0);
   ctx.restore();
 }
 

@@ -639,6 +639,11 @@ export function CanvasViewport({
   const hitTestContainerAt = useCallback(
     (canvasX: number, canvasY: number): NodeBounds | null => {
       let best: NodeBounds | null = null;
+      // An instance follows its component, so a new layer goes to whatever is around it.
+      const followsComponent = (b: NodeBounds): boolean => {
+        const parent = b.parentId ? geometry.boundsById.get(b.parentId) : undefined;
+        return b.node.nodeType === "INSTANCE" || (!!parent && followsComponent(parent));
+      };
       for (const b of geometry.orderedNodes) {
         if (
           isContainerNode(b.node) &&
@@ -647,7 +652,7 @@ export function CanvasViewport({
           canvasY >= b.y &&
           canvasY <= b.bottom
         ) {
-          if (!best || b.depth >= best.depth) {
+          if ((!best || b.depth >= best.depth) && !followsComponent(b)) {
             best = b;
           }
         }

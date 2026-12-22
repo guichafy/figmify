@@ -114,7 +114,9 @@ impl Layer {
                 font_weight,
                 font_size,
                 line_height: Some((font_size * 1.4).ceil()),
+                line_height_ratio: None,
                 letter_spacing: Some(0.),
+                letter_spacing_ratio: None,
                 text_align: "LEFT".into(),
                 styled_segments: vec![],
             }

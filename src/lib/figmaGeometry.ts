@@ -40,6 +40,12 @@ export function figmaBlendMode(mode?: string) {
   return blendModes[mode as keyof typeof blendModes];
 }
 
+/** A Figma mask cuts the later layers of its parent and is not drawn itself. */
+export function splitAtMask(children: FigNode[]): { below: FigNode[]; mask: FigNode; above: FigNode[] } | null {
+  const at = children.findIndex((child) => child.isMask && child.visible);
+  return at < 0 ? null : { below: children.slice(0, at), mask: children[at], above: children.slice(at + 1) };
+}
+
 /** Keep the same alphabetic baseline as the editable Kiwi glyphs in text_layout.rs. */
 export function textBaseline(text: TextStyle, row: number) {
   const lineHeight = Math.max(1, text.lineHeight ?? text.fontSize * 1.21);

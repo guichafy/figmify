@@ -12,12 +12,15 @@ import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import { InspectorPanel, type InspectorTab } from "./components/InspectorPanel";
 import { LayerTree } from "./components/LayerTree";
 import { ProjectHome } from "./components/ProjectHome";
+import { PrototypePanel } from "./components/PrototypePanel";
+import { PrototypePlayer } from "./components/PrototypePlayer";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { StorybookView } from "./components/StorybookView";
 import { TokensView } from "./components/TokensView";
 import { ThemeSwitch } from "./components/ThemeSwitch";
 import { StudioBrand, TopBar } from "./components/TopBar";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
+import { nextScreenX, screenOf, screenParent, startingScreen } from "./lib/prototype";
 import {
   api,
   isTauriRuntime,
@@ -108,6 +111,7 @@ export default function App() {
   const [designSystemsOpen, setDesignSystemsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
+  const [playFrom, setPlayFrom] = useState<string | null>(null);
   const [clipboardSourcePath, setClipboardSourcePath] = useState<string | null>(null);
   const [readingSource, setReadingSource] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -461,6 +465,25 @@ export default function App() {
     },
     [selectedDocId, notify]
   );
+
+  const handleAddScreen = async (duplicate: boolean) => {
+    const screen = selectedDoc && selectedNode && screenOf(selectedDoc, selectedNode.id);
+    const parent = screen && screenParent(selectedDoc, screen.id);
+    if (!screen || !parent) return;
+    const x = nextScreenX(selectedDoc, screen.id);
+    const white = { paintType: "SOLID", visible: true, opacity: 1, color: { r: 1, g: 1, b: 1, a: 1 }, imageHash: null, boundVariable: null };
+    const id = await handleDispatchOps(duplicate ? "Duplicar tela" : "Criar tela", [duplicate
+      ? { op: "duplicate_nodes", nodeIds: [screen.id], offsetX: x - screen.x, offsetY: 0 }
+      : { op: "create_node", parentId: parent.id, spec: {
+          nodeType: "FRAME", name: `Tela ${parent.children.length + 1}`, x, y: screen.y,
+          width: screen.width, height: screen.height, clipsContent: true,
+          fills: screen.fills.every((fill) => fill.paintType === "SOLID") ? screen.fills : [white],
+        } }]);
+    if (id) {
+      setSelectedFrameId(id);
+      setSelectedNodeId(id);
+    }
+  };
 
   const handleUndo = useCallback(async () => {
     if (!selectedDocId) return;
@@ -916,6 +939,11 @@ export default function App() {
             chat={<AgentPanel key={scope} {...chat} agent={canvas} busyElsewhere={code.busy}
               visible={activeTab === "canvas" && inspector === "chat"}
               onImplement={handleGenerateFromInspector} />}
+            prototype={selectedDoc && selectedNode && (
+              <PrototypePanel doc={selectedDoc} node={selectedNode} onDispatchOps={handleDispatchOps}
+                onSelectNode={setSelectedNodeId} onAddScreen={(duplicate) => void handleAddScreen(duplicate)}
+                onPlay={() => setPlayFrom(startingScreen(selectedDoc, selectedNode.id))} />
+            )}
             onImportImages={handleImageFiles}
             notify={notify}
             activeDesignSystem={activeDesignSystem}
@@ -1089,6 +1117,10 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
           onSave={handleSaveAcpConfig}
         />
+      )}
+
+      {playFrom && selectedDoc && (
+        <PrototypePlayer doc={selectedDoc} startId={playFrom} selectedId={selectedNodeId} onClose={() => setPlayFrom(null)} />
       )}
 
       <ClipboardDialog

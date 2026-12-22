@@ -3,6 +3,7 @@
 
 use crate::error::{AppError, AppResult};
 use crate::figma::compat::get_figforge_plugin_data;
+use crate::figma::prototype::{read_flow, read_instance_links, read_links, FlowStart, PrototypeLink};
 use crate::figma::kiwi::{
     decode_binary_schema, decode_message, extract_figma_clipboard_bytes, KiwiSchema,
 };
@@ -28,7 +29,7 @@ pub enum DocumentRole {
     Clipboard,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RgbaColor {
     pub r: f64,
@@ -65,14 +66,14 @@ impl RgbaColor {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GradientStop {
     pub position: f64,
     pub color: RgbaColor,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Paint {
     pub paint_type: String,
@@ -91,7 +92,7 @@ pub struct Paint {
     pub image_scale_mode: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Effect {
     pub effect_type: String,
@@ -103,7 +104,7 @@ pub struct Effect {
     pub color: Option<RgbaColor>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoLayout {
     /// NONE | HORIZONTAL | VERTICAL
@@ -120,7 +121,7 @@ pub struct AutoLayout {
     pub wrap: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StyledTextSegment {
     pub start: usize,
@@ -131,7 +132,7 @@ pub struct StyledTextSegment {
     pub color: Option<RgbaColor>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextStyle {
     pub characters: String,
@@ -140,13 +141,19 @@ pub struct TextStyle {
     pub font_weight: u32,
     pub font_size: f64,
     pub line_height: Option<f64>,
+    /// Multiple of the font size, when Figma saved the line height that way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height_ratio: Option<f64>,
     pub letter_spacing: Option<f64>,
+    /// Multiple of the font size, when Figma saved the letter spacing as a percentage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing_ratio: Option<f64>,
     pub text_align: String,
     #[serde(default)]
     pub styled_segments: Vec<StyledTextSegment>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeConstraints {
     /// MIN | MAX | CENTER | STRETCH | SCALE
@@ -226,6 +233,10 @@ pub struct FigNode {
     pub active_mode_id: Option<String>,
     #[serde(default)]
     pub variant_properties: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interactions: Vec<PrototypeLink>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow_start: Option<FlowStart>,
     pub children: Vec<FigNode>,
 }
 
@@ -292,7 +303,7 @@ pub struct ParsedFigDocument {
     pub magic: String,
     pub node_count: usize,
     pub pages: Vec<FigNode>,
-    /// Native variant definitions carried on the internal Figma canvas.
+    /// Native components and variant sets carried on the internal Figma canvas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) internal_sets: Vec<FigNode>,
     pub components: Vec<ComponentCatalogEntry>,
@@ -630,7 +641,7 @@ fn parse_color(v: &Value) -> Option<RgbaColor> {
     })
 }
 
-fn parse_paints(v: Option<&Value>) -> Vec<Paint> {
+pub(super) fn parse_paints(v: Option<&Value>) -> Vec<Paint> {
     let Some(arr) = v.and_then(|x| x.as_array()) else {
         return Vec::new();
     };
@@ -732,7 +743,7 @@ fn parse_paints(v: Option<&Value>) -> Vec<Paint> {
         .collect()
 }
 
-fn parse_effects(v: Option<&Value>) -> Vec<Effect> {
+pub(super) fn parse_effects(v: Option<&Value>) -> Vec<Effect> {
     let Some(arr) = v.and_then(|x| x.as_array()) else {
         return Vec::new();
     };
@@ -833,46 +844,12 @@ fn build_document_from_message(
         })?;
     let mut images = images;
     // Clipboard messages embed image bytes in Message.blobs instead of a
-    // separate images/ directory. Resolve only the paints used by the nodes.
+    // separate images/ directory. Resolve only the paints used by the nodes
+    // and by the changes that instances make to the layers of a component.
     for nc in node_changes.iter_mut() {
-        for key in ["fillPaints", "strokePaints"] {
-            let Some(paints) = nc.get_mut(key).and_then(Value::as_array_mut) else {
-                continue;
-            };
-            for paint in paints {
-                let Some(image) = paint.get_mut("image") else {
-                    continue;
-                };
-                let Some(bytes) = image["dataBlob"]
-                    .as_u64()
-                    .and_then(|i| blobs.get(i as usize))
-                else {
-                    continue;
-                };
-                let mime = detect_image_mime(bytes);
-                if mime == "application/octet-stream" {
-                    continue;
-                }
-                let digest = image["hash"]
-                    .as_str()
-                    .and_then(decode_blob_base64)
-                    .filter(|raw| raw.len() == 20)
-                    .unwrap_or_else(|| {
-                        // An inline blob may be the only reference. Assign its
-                        // ID to the paint too, so the next copy can find it.
-                        let hash = crate::figma::compat::sha1_bytes(bytes);
-                        image["hash"] =
-                            Value::String(base64::engine::general_purpose::STANDARD.encode(hash));
-                        hash.to_vec()
-                    });
-                let hash = crate::figma::compat::bytes_to_hex(&digest);
-                images.entry(hash).or_insert_with(|| {
-                    format!(
-                        "data:{mime};base64,{}",
-                        base64::engine::general_purpose::STANDARD.encode(bytes)
-                    )
-                });
-            }
+        embed_images(nc, &blobs, &mut images);
+        for edit in nc.pointer_mut("/symbolData/symbolOverrides").and_then(Value::as_array_mut).into_iter().flatten() {
+            embed_images(edit, &blobs, &mut images);
         }
     }
     let mut raw_nodes: HashMap<String, &Value> = HashMap::new();
@@ -1128,6 +1105,8 @@ fn build_document_from_message(
             vector_network: None,
             active_mode_id: None,
             variant_properties: HashMap::new(),
+            interactions: vec![],
+            flow_start: None,
             children: virtual_children,
         };
         return Ok(ParsedFigDocument {
@@ -1169,7 +1148,7 @@ fn build_document_from_message(
     // Internal masters are dependencies, not additional pasted layers.
     let mut internal_sets = Vec::new();
     for (id, change) in &raw_nodes {
-        if change["isStateGroup"] != true { continue; }
+        if change["isStateGroup"] != true && change["type"] != "SYMBOL" { continue; }
         let internal = guid_to_string(&change["parentIndex"]["guid"])
             .and_then(|key| raw_nodes.get(&key)).is_some_and(|parent| parent["internalOnly"] == true);
         if internal {
@@ -1179,7 +1158,12 @@ fn build_document_from_message(
             }
         }
     }
-    super::roundtrip::variants::expand_instances(&mut pages, &internal_sets, &raw_nodes);
+    super::roundtrip::variants::expand_instances(
+        pages.iter_mut().chain(&mut internal_sets),
+        &raw_nodes,
+        &children_by_parent,
+        &|id, change| read_layer(id, change, &doc_id, &raw_nodes, &symbol_names, &var_name_by_id, &blobs),
+    );
     Ok(ParsedFigDocument {
         id: doc_id,
         name: doc_name,
@@ -1196,6 +1180,48 @@ fn build_document_from_message(
         images,
         thumbnail_data_uri,
     })
+}
+
+fn embed_images(change: &mut Value, blobs: &[Vec<u8>], images: &mut HashMap<String, String>) {
+    for key in ["fillPaints", "strokePaints"] {
+        let Some(paints) = change.get_mut(key).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for paint in paints {
+            let Some(image) = paint.get_mut("image") else {
+                continue;
+            };
+            let Some(bytes) = image["dataBlob"]
+                .as_u64()
+                .and_then(|i| blobs.get(i as usize))
+            else {
+                continue;
+            };
+            let mime = detect_image_mime(bytes);
+            if mime == "application/octet-stream" {
+                continue;
+            }
+            let digest = image["hash"]
+                .as_str()
+                .and_then(decode_blob_base64)
+                .filter(|raw| raw.len() == 20)
+                .unwrap_or_else(|| {
+                    // An inline blob may be the only reference. Assign its
+                    // ID to the paint too, so the next copy can find it.
+                    let hash = crate::figma::compat::sha1_bytes(bytes);
+                    image["hash"] =
+                        Value::String(base64::engine::general_purpose::STANDARD.encode(hash));
+                    hash.to_vec()
+                });
+            let hash = crate::figma::compat::bytes_to_hex(&digest);
+            images.entry(hash).or_insert_with(|| {
+                format!(
+                    "data:{mime};base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                )
+            });
+        }
+    }
 }
 
 fn extract_variable_value(val_obj: &Value) -> Value {
@@ -1243,6 +1269,74 @@ fn reconstruct_node(
         return None;
     }
     let nc = raw_nodes.get(id)?;
+    let mut node = read_layer(id, nc, doc_id, raw_nodes, symbol_names, var_name_by_id, blobs)?;
+    for (_, cid) in children_by_parent.get(id).into_iter().flatten() {
+        node.children.extend(reconstruct_node(
+            cid,
+            doc_id,
+            doc_name,
+            raw_nodes,
+            children_by_parent,
+            symbol_names,
+            var_name_by_id,
+            blobs,
+            components,
+            depth + 1,
+        ));
+    }
+    sync_visible_texts(&mut node, nc);
+
+    if node.node_type == "SYMBOL" || node.is_component_set {
+        let variant_properties = node
+            .name
+            .split(',')
+            .filter_map(|part| part.split_once('=').map(|(k, _)| k.trim().to_string()))
+            .collect();
+        components.push(ComponentCatalogEntry {
+            doc_id: doc_id.to_string(),
+            doc_name: doc_name.to_string(),
+            node_id: id.to_string(),
+            name: node.name.clone(),
+            component_key: node.component_key.clone(),
+            is_component_set: node.is_component_set,
+            width: node.width,
+            height: node.height,
+            description: nc
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            variant_properties,
+        });
+    }
+    Some(node)
+}
+
+/// Figma edits the visible TEXT layer without updating Vibe Web plugin data.
+/// Keep the component property in sync when the field comes back.
+pub(super) fn sync_visible_texts(node: &mut FigNode, nc: &Value) {
+    if nc["type"] != "FRAME" || !has_instance_metadata(nc) {
+        return;
+    }
+    let Some(instance) = &mut node.instance_ref else { return };
+    for child in &node.children {
+        if let Some(text) = &child.text {
+            if child.name == "placeholder" || instance.overrides.contains_key(&child.name) {
+                instance.overrides.insert(child.name.clone(), Value::String(text.characters.clone()));
+            }
+        }
+    }
+}
+
+/// One layer without its children, which come from the file or from a component.
+fn read_layer(
+    id: &str,
+    nc: &Value,
+    doc_id: &str,
+    raw_nodes: &HashMap<String, &Value>,
+    symbol_names: &HashMap<String, (String, Option<String>)>,
+    var_name_by_id: &HashMap<String, String>,
+    blobs: &[Vec<u8>],
+) -> Option<FigNode> {
     let raw_node_type = nc
         .get("type")
         .and_then(|v| v.as_str())
@@ -1432,14 +1526,8 @@ fn reconstruct_node(
             .unwrap_or("Regular")
             .to_string();
         let font_size = nc.get("fontSize").and_then(|v| v.as_f64()).unwrap_or(14.0);
-        let line_height = nc
-            .get("lineHeight")
-            .and_then(|lh| lh.get("value"))
-            .and_then(|v| v.as_f64());
-        let letter_spacing = nc
-            .get("letterSpacing")
-            .and_then(|ls| ls.get("value"))
-            .and_then(|v| v.as_f64());
+        let line_height = line_height_px(&nc["lineHeight"], font_size);
+        let letter_spacing = letter_spacing_px(&nc["letterSpacing"], font_size);
         let text_align = nc
             .get("textAlignHorizontal")
             .and_then(|v| v.as_str())
@@ -1454,7 +1542,9 @@ fn reconstruct_node(
             font_style,
             font_size,
             line_height,
+            line_height_ratio: line_height_ratio(&nc["lineHeight"]),
             letter_spacing,
+            letter_spacing_ratio: letter_spacing_ratio(&nc["letterSpacing"]),
             text_align,
             styled_segments,
         })
@@ -1493,7 +1583,7 @@ fn reconstruct_node(
         }
     }
 
-    let mut instance_ref = if node_type == "INSTANCE" {
+    let instance_ref = if node_type == "INSTANCE" {
         let sym_id = nc
             .get("symbolData")
             .and_then(|sd| sd.get("symbolID"))
@@ -1601,7 +1691,7 @@ fn reconstruct_node(
         }
     }
 
-    let vector_network = nc
+    let mut vector_network = nc
         .get("vectorData")
         .and_then(|vd| vd.get("vectorNetworkBlob"))
         .and_then(|b| {
@@ -1614,6 +1704,10 @@ fn reconstruct_node(
                         .and_then(|raw| decode_vector_network_blob(&raw))
                 })
         });
+    if let Some(net) = &mut vector_network {
+        let drawn = &nc["vectorData"]["normalizedSize"];
+        net.drawn_size = drawn["x"].as_f64().zip(drawn["y"].as_f64()).map(|(x, y)| [x, y]);
+    }
     if let Some(ref net) = vector_network {
         // A saved strokeGeometry describes the *outline*. Stroking it a
         // second time doubles the line. Prefer the same unscaled centerline
@@ -1646,61 +1740,12 @@ fn reconstruct_node(
         }
     }
 
-    let mut children = Vec::new();
-    if let Some(child_ids) = children_by_parent.get(id) {
-        for (_, cid) in child_ids {
-            if let Some(child_node) = reconstruct_node(
-                cid,
-                doc_id,
-                doc_name,
-                raw_nodes,
-                children_by_parent,
-                symbol_names,
-                var_name_by_id,
-                blobs,
-                components,
-                depth + 1,
-            ) {
-                children.push(child_node);
-            }
-        }
-    }
-
-    // Figma edits the visible TEXT layer without updating Vibe Web plugin data.
-    // Keep the component property in sync when the field comes back.
-    if is_ff_instance {
-        if let Some(instance) = &mut instance_ref {
-            for child in &children {
-                if let Some(text) = &child.text {
-                    if child.name == "placeholder" || instance.overrides.contains_key(&child.name) {
-                        instance.overrides.insert(child.name.clone(), Value::String(text.characters.clone()));
-                    }
-                }
-            }
-        }
-    }
-
-    if node_type == "SYMBOL" || is_component_set {
-        let variant_properties = name
-            .split(',')
-            .filter_map(|part| part.split_once('=').map(|(k, _)| k.trim().to_string()))
-            .collect();
-        components.push(ComponentCatalogEntry {
-            doc_id: doc_id.to_string(),
-            doc_name: doc_name.to_string(),
-            node_id: id.to_string(),
-            name: name.clone(),
-            component_key: component_key.clone(),
-            is_component_set,
-            width,
-            height,
-            description: nc
-                .get("description")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string()),
-            variant_properties,
-        });
-    }
+    // Instances saved as frames keep a reference to the component, but their links are their own.
+    let component = instance_ref.as_ref().and_then(|link| raw_nodes.get(link.symbol_id.as_ref()?));
+    let interactions = match component {
+        Some(component) if nc["type"] == "INSTANCE" => read_instance_links(nc, component),
+        _ => read_links(nc),
+    };
 
     Some(FigNode {
         id: id.to_string(),
@@ -1736,8 +1781,59 @@ fn reconstruct_node(
         vector_network,
         active_mode_id: None,
         variant_properties,
-        children,
+        interactions,
+        flow_start: read_flow(nc),
+        children: Vec::new(),
     })
+}
+
+/// Line height in pixels, or `None` when the font decides. Figma saves "Auto" as 100 `PERCENT`
+/// and a percentage typed by a person as a `RAW` multiplier of the font size.
+pub(crate) fn line_height_px(saved: &Value, font_size: f64) -> Option<f64> {
+    match line_height_ratio(saved) {
+        Some(ratio) => Some(scaled_line_height(ratio, font_size)),
+        None if saved["units"] == "PERCENT" => None,
+        None => saved["value"].as_f64().map(|pixels| scaled_line_height(pixels, 1.0)),
+    }
+}
+
+/// Letter spacing in pixels. Figma saves what a person typed as a percentage of the font size.
+pub(crate) fn letter_spacing_px(saved: &Value, font_size: f64) -> Option<f64> {
+    match letter_spacing_ratio(saved) {
+        Some(ratio) => Some(scaled_line_height(ratio, font_size)),
+        None => saved["value"].as_f64().map(|value| if value == 0.0 { 0.0 } else { value }),
+    }
+}
+
+/// Zero is the same in any unit, so it is not a proportion.
+fn letter_spacing_ratio(saved: &Value) -> Option<f64> {
+    saved["value"].as_f64().filter(|value| saved["units"] == "PERCENT" && *value != 0.0).map(|value| value / 100.0)
+}
+
+fn line_height_ratio(saved: &Value) -> Option<f64> {
+    let value = saved["value"].as_f64()?;
+    match saved["units"].as_str() {
+        Some("RAW") => Some(value),
+        Some("PERCENT") if (value - 100.0).abs() >= 0.01 => Some(1.21 * value / 100.0),
+        _ => None,
+    }
+}
+
+/// Kiwi stores f32, whose noise would show up in the panel and in the generated code.
+pub(crate) fn scaled_line_height(ratio: f64, font_size: f64) -> f64 {
+    (ratio * font_size * 100.0).round() / 100.0
+}
+
+/// Session of the layers shown inside an instance of the file. They only exist in the editor:
+/// saving turns their changes into overrides, so they cannot be added, removed or moved around.
+const INSTANCE_LAYERS: &str = "20000000:";
+
+pub(super) fn instance_layer_id(serial: usize) -> String {
+    format!("{INSTANCE_LAYERS}{serial}")
+}
+
+pub(crate) fn is_instance_layer(id: &str) -> bool {
+    id.starts_with(INSTANCE_LAYERS)
 }
 
 fn has_instance_metadata(nc: &Value) -> bool {

@@ -64,7 +64,11 @@ export interface TextStyle {
   fontWeight: number;
   fontSize: number;
   lineHeight: number | null;
+  /** Multiple of the font size, when Figma saved the line height that way. */
+  lineHeightRatio?: number;
   letterSpacing: number | null;
+  /** Multiple of the font size, when Figma saved the letter spacing as a percentage. */
+  letterSpacingRatio?: number;
   textAlign: string;
   styledSegments?: StyledTextSegment[];
 }
@@ -108,6 +112,8 @@ export interface VectorNetwork {
   vertices: VectorVertex[];
   segments: VectorSegment[];
   regions: VectorRegion[];
+  /** Size of the layer when it was drawn. The points stay in it after the layer is scaled. */
+  drawnSize?: [number, number];
 }
 
 export interface InstanceRef {
@@ -153,7 +159,32 @@ export interface FigNode {
   vectorNetwork?: VectorNetwork | null;
   activeModeId?: string | null;
   variantProperties?: Record<string, string>;
+  interactions?: PrototypeLink[];
+  flowStart?: FlowStart | null;
   children: FigNode[];
+}
+
+/** Mirrors `figma/prototype.rs`. */
+export interface PrototypeLink {
+  /** Empty for a new link. Rust assigns the ID. */
+  id: string;
+  trigger: string;
+  action: "NAVIGATE" | "BACK" | string;
+  destinationId: string | null;
+  transition: string;
+  durationMs: number;
+  easing: string;
+  /** Wait of an `AFTER_TIMEOUT` link. */
+  timeoutMs?: number | null;
+  inherited?: boolean;
+  /** Original Figma interaction. Send it back untouched so no field is lost. */
+  source?: unknown;
+}
+
+export interface FlowStart {
+  name: string;
+  description?: string;
+  position?: string;
 }
 
 export interface VariableMode {
@@ -602,6 +633,9 @@ export interface NodePatch {
   clearAutoLayout?: boolean;
   text?: TextPatch;
   boundVariables?: Record<string, string>;
+  interactions?: PrototypeLink[];
+  flowStart?: FlowStart;
+  clearFlowStart?: boolean;
 }
 
 export type EditorOp =

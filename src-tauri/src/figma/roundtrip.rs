@@ -15,7 +15,10 @@ use crate::figma::compat::{
     sort_node_changes_by_guid,
 };
 use crate::figma::kiwi::{encode_binary_schema, encode_message, KiwiSchema};
-use crate::figma::parser::{find_node, FigNode, Paint, ParsedFigDocument, RawFigArchive};
+use crate::figma::parser::{
+    find_node, letter_spacing_px, line_height_px, parse_effects, AutoLayout, Effect, FigNode, Paint, ParsedFigDocument, RawFigArchive,
+};
+use crate::figma::prototype;
 use crate::figma::sample::{
     build_figma_compatible_schema, FIGMA_SCHEMA_V101_DEFLATED, FIGMA_VERSION_V101,
 };
@@ -174,6 +177,7 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                         let should_patch_full =
                             mutated_ids.contains(gid) || has_geometry_changed(&nc, fig_node);
                         if should_patch_full {
+                            change_type(&mut nc, fig_node, &raw.schema);
                             patch_node_change(&mut nc, fig_node, &raw.schema);
                         }
                     }
@@ -195,7 +199,16 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                 }
             }
 
-            variants::update_saved_instances(doc, &mut out_changes, mutated_ids);
+            let mut blobs = msg["blobs"].as_array_mut().map(std::mem::take).unwrap_or_default();
+            place_blobs(&mut out_changes, &mut blobs);
+            if !blobs.is_empty() {
+                msg["blobs"] = Value::Array(blobs);
+            }
+            // Copies are new to the archive, so their instances need their overrides as well.
+            variants::update_saved_instances(doc, &mut out_changes, mutated_ids, &seen_guids, &raw.schema);
+            prototype::sync_root_overrides(&mut out_changes, |id| {
+                mutated_ids.contains(id) || !seen_guids.contains(id)
+            });
             if schema_message_has_field(&raw.schema, "NodeChange", "derivedTextData") {
                 let mut blobs = msg["blobs"].as_array_mut().map(std::mem::take).unwrap_or_default();
                 super::text_layout::add_text_layout(out_changes.iter_mut().filter(|n| {
@@ -277,7 +290,10 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                     &local_symbols,
                 ));
             }
-            let normalized = normalize_node_changes_for_real_figma(&out_changes);
+            let mut blobs = Vec::new();
+            place_blobs(&mut out_changes, &mut blobs);
+            let mut normalized = normalize_node_changes_for_real_figma(&out_changes);
+            prototype::sync_root_overrides(&mut normalized, |_| true);
             (
                 schema,
                 Some(FIGMA_SCHEMA_V101_DEFLATED.to_vec()),
@@ -294,7 +310,8 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                     "sessionID": 0,
                     "ackID": 0,
                     "nodeChangeOrder": "GUID",
-                    "nodeChanges": normalized
+                    "nodeChanges": normalized,
+                    "blobs": blobs
                 }),
                 vec![],
             )
@@ -477,51 +494,7 @@ pub fn export_workspace_clipboard(
             &empty_symbols,
         );
         if let Some(original) = originals.get(&fig_node.id) {
-            if change["type"] == "SYMBOL" {
-                if let Some(flag) = original.get("isSymbolPublishable") {
-                    change["isSymbolPublishable"] = flag.clone();
-                }
-            }
-            for key in ["fillPaints", "strokePaints"] {
-                preserve_image_settings(&mut change[key], &original[key]);
-            }
-            // Rebuild editable properties from the current document, keeping
-            // geometry and rich text that are not represented in the editor.
-            for key in [
-                "vectorData",
-                "fillGeometry",
-                "strokeGeometry",
-                "strokeCap",
-                "strokeJoin",
-                "strokeAlign",
-                "strokeMiterLimit",
-                "dashPattern",
-                "arcData",
-                "effects",
-            ] {
-                if let Some(value) = original.get(key) {
-                    change[key] = value.clone();
-                }
-            }
-            if fig_node.text.is_some()
-                && change["textData"]["characters"] == original["textData"]["characters"]
-            {
-                for key in ["styleOverrideTable", "characterStyleIDs"] {
-                    if let Some(value) = original["textData"].get(key) {
-                        change["textData"][key] = value.clone();
-                    }
-                }
-                // Preserve Figma's original shaping for untouched text, including
-                // fonts unavailable on this computer. Edited runs are laid out below.
-                let same_metrics = ["fontName", "fontSize", "size", "lineHeight", "textAlignHorizontal"]
-                    .iter().all(|key| change[*key] == original[*key]);
-                if same_metrics && original["derivedTextData"]["glyphs"].is_array() {
-                    change["derivedTextData"] = original["derivedTextData"].clone();
-                    if let Some(v) = original.get("textBidiVersion") {
-                        change["textBidiVersion"] = v.clone();
-                    }
-                }
-            }
+            keep_source_details(&mut change, original);
         }
         node_changes.push(change);
     }
@@ -530,12 +503,14 @@ pub fn export_workspace_clipboard(
     let node_count = normalized.iter()
         .filter(|n| n["type"] != "DOCUMENT" && n["type"] != "CANVAS")
         .count();
-    let mut blobs = clipboard_blobs(&mut normalized, archive, doc);
+    let mut assets = ClipboardAssets::new(doc, documents, archive);
+    normalized.iter_mut().for_each(|change| assets.take(change));
     if schema_message_has_field(&schema, "NodeChange", "derivedTextData") {
-        super::text_layout::add_text_layout(&mut normalized, &mut blobs);
+        super::text_layout::add_text_layout(&mut normalized, &mut assets.blobs);
     }
-    variants::attach_sets(doc, documents, &flat, &schema, &mut normalized, &mut blobs);
-    let mut message = json!({ "nodeChanges": normalized, "blobs": blobs });
+    variants::attach_components(doc, documents, &flat, &originals, &schema, &mut normalized, &mut assets);
+    prototype::keep_copied_destinations(&mut normalized);
+    let mut message = json!({ "nodeChanges": normalized, "blobs": assets.blobs });
     if let Some(obj) = message.as_object_mut() {
         if schema_message_has_field(&schema, &root_name, "type")
             && schema_enum_supports(&schema, "MessageType", "NODE_CHANGES")
@@ -588,34 +563,93 @@ pub fn export_workspace_clipboard(
     })
 }
 
-/// Copy only assets referenced by the selection and rebase their indices.
-/// A .fig stores images in the zip, but Figma's pasteboard expects dataBlob.
-fn clipboard_blobs(
-    changes: &mut [Value],
-    archive: Option<&RawFigArchive>,
-    doc: &ParsedFigDocument,
-) -> Vec<Value> {
-    let source = archive.and_then(|raw| raw.raw_message["blobs"].as_array());
-    let mut blobs = Vec::new();
-    let mut remapped = HashMap::new();
-    let mut images = HashMap::new();
-    for change in changes {
-        let mut rebase = |index: &mut Value| {
-            let Some(old) = index.as_u64() else { return };
-            let Some(blob) = source.and_then(|arr| arr.get(old as usize)) else {
-                return;
-            };
-            let new = remapped.entry(old).or_insert_with(|| {
-                blobs.push(blob.clone());
-                blobs.len() - 1
-            });
-            *index = json!(*new);
+/// Complete a rebuilt layer with what its original change has and the editor does not represent.
+fn keep_source_details(change: &mut Value, original: &Value) {
+    if change["type"] == "SYMBOL" {
+        if let Some(flag) = original.get("isSymbolPublishable") {
+            change["isSymbolPublishable"] = flag.clone();
+        }
+    }
+    for key in ["fillPaints", "strokePaints"] {
+        preserve_image_settings(&mut change[key], &original[key]);
+    }
+    // Rebuild editable properties from the current document, keeping
+    // geometry and rich text that are not represented in the editor.
+    for key in [
+        "vectorData",
+        "fillGeometry",
+        "strokeGeometry",
+        "strokeCap",
+        "strokeJoin",
+        "strokeAlign",
+        "strokeMiterLimit",
+        "dashPattern",
+        "arcData",
+        "maskType",
+    ] {
+        if let Some(value) = original.get(key) {
+            change[key] = value.clone();
+        }
+    }
+    if parse_effects(change.get("effects")) == parse_effects(original.get("effects")) {
+        if let Some(value) = original.get("effects") {
+            change["effects"] = value.clone();
+        }
+    }
+    if change["textData"]["characters"].is_string()
+        && change["textData"]["characters"] == original["textData"]["characters"]
+    {
+        for key in ["styleOverrideTable", "characterStyleIDs"] {
+            if let Some(value) = original["textData"].get(key) {
+                change["textData"][key] = value.clone();
+            }
+        }
+        // Preserve Figma's original shaping for untouched text, including
+        // fonts unavailable on this computer. Edited runs are laid out below.
+        let spacing = |text: &Value| {
+            letter_spacing_px(&text["letterSpacing"], text["fontSize"].as_f64().unwrap_or(14.0)).unwrap_or(0.0)
         };
+        let same_metrics = ["fontName", "fontSize", "size", "lineHeight", "textAlignHorizontal"]
+            .iter().all(|key| change[*key] == original[*key])
+            && spacing(change) == spacing(original);
+        if same_metrics && original["derivedTextData"]["glyphs"].is_array() {
+            change["derivedTextData"] = original["derivedTextData"].clone();
+            if let Some(v) = original.get("textBidiVersion") {
+                change["textBidiVersion"] = v.clone();
+            }
+        }
+    }
+}
+
+/// Copies only the assets in use and rebases their indices.
+/// A .fig stores images in the zip, but Figma's pasteboard expects dataBlob.
+struct ClipboardAssets<'a> {
+    source: Option<&'a Vec<Value>>,
+    /// Images of the copied document first, then of the ones that provide components.
+    images: Vec<&'a HashMap<String, String>>,
+    blobs: Vec<Value>,
+    remapped: HashMap<u64, usize>,
+    placed: HashMap<String, usize>,
+}
+
+impl<'a> ClipboardAssets<'a> {
+    fn new(doc: &'a ParsedFigDocument, documents: &'a [ParsedFigDocument], archive: Option<&'a RawFigArchive>) -> Self {
+        Self {
+            source: archive.and_then(|raw| raw.raw_message["blobs"].as_array()),
+            images: std::iter::once(&doc.images).chain(documents.iter().map(|d| &d.images)).collect(),
+            blobs: Vec::new(),
+            remapped: HashMap::new(),
+            placed: HashMap::new(),
+        }
+    }
+
+    /// Call it once for each change, because it replaces indices of the file with the ones of the copy.
+    fn take(&mut self, change: &mut Value) {
         if let Some(glyphs) = change.get_mut("derivedTextData")
             .and_then(|data| data["glyphs"].as_array_mut()) {
             for glyph in glyphs {
                 if let Some(index) = glyph.get_mut("commandsBlob") {
-                    rebase(index);
+                    self.rebase(index);
                 }
             }
         }
@@ -625,7 +659,7 @@ fn clipboard_blobs(
             };
             for path in paths {
                 if let Some(index) = path.get_mut("commandsBlob") {
-                    rebase(index);
+                    self.rebase(index);
                 }
             }
         }
@@ -633,9 +667,28 @@ fn clipboard_blobs(
             .get_mut("vectorData")
             .and_then(|v| v.get_mut("vectorNetworkBlob"))
         {
-            rebase(index);
+            self.rebase(index);
         }
+        self.take_images(change);
+    }
 
+    fn rebase(&mut self, index: &mut Value) {
+        if index.is_string() {
+            return place_blob(index, &mut self.blobs);
+        }
+        let Some(old) = index.as_u64() else { return };
+        let Some(blob) = self.source.and_then(|arr| arr.get(old as usize)) else {
+            return;
+        };
+        let blobs = &mut self.blobs;
+        let new = self.remapped.entry(old).or_insert_with(|| {
+            blobs.push(blob.clone());
+            blobs.len() - 1
+        });
+        *index = json!(*new);
+    }
+
+    fn take_images(&mut self, change: &mut Value) {
         for key in ["fillPaints", "strokePaints"] {
             let Some(paints) = change.get_mut(key).and_then(Value::as_array_mut) else {
                 continue;
@@ -651,14 +704,14 @@ fn clipboard_blobs(
                 else {
                     continue;
                 };
-                let Some((_, data)) = doc
-                    .images
-                    .get(&hash)
+                let Some((_, data)) = self.images.iter()
+                    .find_map(|images| images.get(&hash))
                     .and_then(|uri| uri.split_once(";base64,"))
                 else {
                     continue;
                 };
-                let index = images.entry(hash).or_insert_with(|| {
+                let blobs = &mut self.blobs;
+                let index = self.placed.entry(hash).or_insert_with(|| {
                     blobs.push(json!({ "bytes": data }));
                     blobs.len() - 1
                 });
@@ -666,7 +719,6 @@ fn clipboard_blobs(
             }
         }
     }
-    blobs
 }
 
 fn encode_kiwi_canvas_payload(
@@ -877,6 +929,221 @@ fn maybe_set_phase(nc: &mut Value, schema: &KiwiSchema) {
     }
 }
 
+/// Kiwi fields of an Auto Layout, or the one that turns it off.
+fn stack_fields(layout: Option<&AutoLayout>, schema: &KiwiSchema) -> Map<String, Value> {
+    let mut obj = Map::new();
+    if let Some(al) = layout {
+        if schema_enum_supports(schema, "StackMode", &al.mode) {
+            obj.insert("stackMode".into(), Value::String(al.mode.clone()));
+        }
+        obj.insert("stackSpacing".into(), json!(al.spacing));
+        obj.insert("stackHorizontalPadding".into(), json!(al.padding_left));
+        obj.insert("stackVerticalPadding".into(), json!(al.padding_top));
+        obj.insert("stackPaddingRight".into(), json!(al.padding_right));
+        obj.insert("stackPaddingBottom".into(), json!(al.padding_bottom));
+        if schema_enum_supports(schema, "StackAlign", &al.primary_align)
+            || schema_enum_supports(schema, "StackJustify", &al.primary_align)
+        {
+            obj.insert("stackPrimaryAlignItems".into(), Value::String(al.primary_align.clone()));
+        }
+        if schema_enum_supports(schema, "StackAlign", &al.counter_align) {
+            obj.insert("stackCounterAlignItems".into(), Value::String(al.counter_align.clone()));
+        }
+        let map_sizing = |sz: &str| -> Option<String> {
+            if schema_enum_supports(schema, "StackSize", sz)
+                || schema_enum_supports(schema, "StackSizing", sz)
+            {
+                Some(sz.to_string())
+            } else if matches!(sz, "AUTO" | "HUG" | "FILL")
+                && schema_enum_supports(schema, "StackSize", "RESIZE_TO_FIT")
+            {
+                Some("RESIZE_TO_FIT".to_string())
+            } else if schema_enum_supports(schema, "StackSize", "FIXED") {
+                Some("FIXED".to_string())
+            } else {
+                None
+            }
+        };
+        if let Some(ps) = map_sizing(&al.primary_sizing) {
+            obj.insert("stackPrimarySizing".into(), Value::String(ps));
+        }
+        if let Some(cs) = map_sizing(&al.counter_sizing) {
+            obj.insert("stackCounterSizing".into(), Value::String(cs));
+        }
+        let wrap = if al.wrap { "WRAP" } else { "NO_WRAP" };
+        if schema_enum_supports(schema, "StackWrap", wrap) {
+            obj.insert("stackWrap".into(), json!(wrap));
+        }
+    } else if schema_enum_supports(schema, "StackMode", "NONE") {
+        obj.insert("stackMode".into(), Value::String("NONE".into()));
+    }
+    obj
+}
+
+fn effects_to_kiwi(effects: &[Effect]) -> Value {
+    effects.iter().map(|effect| {
+        let kind = if effect.effect_type == "LAYER_BLUR" { "FOREGROUND_BLUR" } else { &effect.effect_type };
+        let mut out = json!({ "type": kind, "visible": effect.visible, "radius": effect.radius, "blendMode": "NORMAL" });
+        if let Some(c) = &effect.color {
+            out["color"] = json!({ "r": c.r, "g": c.g, "b": c.b, "a": c.a });
+            out["offset"] = json!({ "x": effect.offset_x, "y": effect.offset_y });
+            out["spread"] = json!(effect.spread);
+        }
+        out
+    }).collect()
+}
+
+/// Corners set one by one. A single radius also has to turn off the ones saved before.
+fn corner_fields(node: &FigNode) -> Map<String, Value> {
+    let [top_left, top_right, bottom_right, bottom_left] = node.corner_radii.unwrap_or([node.corner_radius; 4]);
+    let fields = json!({
+        "rectangleCornerRadiiIndependent": node.corner_radii.is_some(),
+        "rectangleTopLeftCornerRadius": top_left, "rectangleTopRightCornerRadius": top_right,
+        "rectangleBottomRightCornerRadius": bottom_right, "rectangleBottomLeftCornerRadius": bottom_left,
+    });
+    fields.as_object().cloned().unwrap_or_default()
+}
+
+/// What the editor shows of a new layer and has no original change to come from: a copy, a layer
+/// of a detached instance or one that belongs to another file. The drawings go inline until
+/// `place_blob` moves them to the list of the message.
+fn write_new_details(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
+    use super::vectors::{encode_commands_blob_from_svg_commands, encode_vector_network_blob, parse_path_data, vector_network_to_svg_paths};
+    let encode = |bytes: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let supports = |field: &str| schema_message_has_field(schema, "NodeChange", field);
+    // Figma derives the outline of the other layers from their size and corners.
+    let drawn = matches!(node.node_type.as_str(), "VECTOR" | "BOOLEAN_OPERATION" | "STAR" | "REGULAR_POLYGON");
+    if drawn && !node.vector_paths.is_empty() && supports("vectorData") {
+        // Paths read from the network are read from it again. Saved as an outline, an open line
+        // would be filled, and a scaled drawing would keep its old size.
+        let mut from_network = false;
+        if let Some(network) = &node.vector_network {
+            let size = [node.width, node.height];
+            let drawn_size = network.drawn_size.unwrap_or(size);
+            let same = |a: &[super::vectors::VectorPathData], b: &[super::vectors::VectorPathData]| {
+                a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.data == b.data && a.is_stroke == b.is_stroke)
+            };
+            from_network = same(&node.vector_paths, &vector_network_to_svg_paths(network))
+                && (network.regions.is_empty() || drawn_size != size);
+            nc["vectorData"] = json!({ "vectorNetworkBlob": encode(encode_vector_network_blob(network)),
+                "normalizedSize": { "x": drawn_size[0], "y": drawn_size[1] } });
+        }
+        for (field, stroke) in [("fillGeometry", false), ("strokeGeometry", true)] {
+            if from_network {
+                continue;
+            }
+            let paths: Vec<_> = node.vector_paths.iter().filter(|path| path.is_stroke == stroke).map(|path| json!({
+                "windingRule": if path.winding_rule == "evenodd" { "ODD" } else { "NONZERO" },
+                "commandsBlob": encode(encode_commands_blob_from_svg_commands(&parse_path_data(&path.data))),
+            })).collect();
+            if !paths.is_empty() {
+                nc[field] = json!(paths);
+            }
+        }
+        for (field, value) in [
+            ("strokeCap", node.vector_paths.iter().find_map(|path| path.stroke_cap.as_ref())),
+            ("strokeJoin", node.vector_paths.iter().find_map(|path| path.stroke_join.as_ref())),
+        ] {
+            if let Some(value) = value {
+                nc[field] = json!(value);
+            }
+        }
+    }
+    if let Some(text) = node.text.as_ref().filter(|text| !text.styled_segments.is_empty()) {
+        let mut ids = vec![0; text.characters.chars().count()];
+        let mut table = Vec::new();
+        for (i, part) in text.styled_segments.iter().enumerate() {
+            let mut style = json!({ "styleID": i + 1 });
+            if part.font_family.is_some() || part.font_weight.is_some() {
+                let family = part.font_family.as_ref().unwrap_or(&text.font_family);
+                let name = part.font_weight.filter(|weight| *weight != text.font_weight).map_or(text.font_style.as_str(), |weight| font_style_of(weight));
+                style["fontName"] = json!({ "family": family, "style": name, "postscript": postscript_for_font(family, name) });
+            }
+            if let Some(size) = part.font_size {
+                style["fontSize"] = json!(size);
+            }
+            if let Some(c) = &part.color {
+                style["fillPaints"] = json!([{ "type": "SOLID", "visible": true, "opacity": 1.0, "blendMode": "NORMAL",
+                    "color": { "r": c.r, "g": c.g, "b": c.b, "a": c.a } }]);
+            }
+            ids.iter_mut().take(part.end).skip(part.start).for_each(|id| *id = i + 1);
+            table.push(style);
+        }
+        nc["textData"]["characterStyleIDs"] = json!(ids);
+        nc["textData"]["styleOverrideTable"] = json!(table);
+    }
+}
+
+fn font_style_of(weight: u32) -> &'static str {
+    match weight {
+        0..=100 => "Thin",
+        101..=200 => "Extra Light",
+        201..=300 => "Light",
+        301..=400 => "Regular",
+        401..=500 => "Medium",
+        501..=600 => "Semi Bold",
+        601..=700 => "Bold",
+        701..=800 => "Extra Bold",
+        _ => "Black",
+    }
+}
+
+/// Move a drawing written inline to the blobs of the message.
+fn place_blob(index: &mut Value, blobs: &mut Vec<Value>) {
+    if let Some(bytes) = index.as_str() {
+        blobs.push(json!({ "bytes": bytes }));
+        *index = json!(blobs.len() - 1);
+    }
+}
+
+fn place_blobs(changes: &mut [Value], blobs: &mut Vec<Value>) {
+    for change in changes {
+        for field in ["fillGeometry", "strokeGeometry"] {
+            for path in change.get_mut(field).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(index) = path.get_mut("commandsBlob") {
+                    place_blob(index, blobs);
+                }
+            }
+        }
+        if let Some(index) = change.pointer_mut("/vectorData/vectorNetworkBlob") {
+            place_blob(index, blobs);
+        }
+    }
+}
+
+/// Components keep the key of Figma. The ones created here keep theirs apart, which Figma ignores.
+fn write_component_key(obj: &mut Map<String, Value>, node: &FigNode, kind: &str, schema: &KiwiSchema) {
+    let Some(key) = &node.component_key else { return };
+    let is_figma_sha1 = key.len() == 40 && key.chars().all(|c| c.is_ascii_hexdigit());
+    if !(is_figma_sha1 && (kind == "SYMBOL" || node.is_component_set)) && schema_message_has_field(schema, "NodeChange", "pluginData") {
+        set_figforge_plugin_data(obj, "componentKey", key);
+    } else {
+        obj.insert("componentKey".into(), json!(key));
+    }
+}
+
+/// A layer of the file that became a component or stopped being an instance.
+fn change_type(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
+    let was = nc["type"].as_str().unwrap_or_default().to_owned();
+    let Some(obj) = nc.as_object_mut() else { return };
+    let from_box = matches!(was.as_str(), "FRAME" | "INSTANCE" | "RECTANGLE" | "ROUNDED_RECTANGLE");
+    if !from_box || !matches!(node.node_type.as_str(), "FRAME" | "SYMBOL") {
+        return;
+    }
+    // Instances that the file keeps as frames are recognized by these entries.
+    if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
+        entries.retain(|e| e["pluginID"] != "figforge"
+            || !matches!(e["key"].as_str(), Some("role" | "symbolId" | "componentKey" | "textOverrides")));
+    }
+    if was != node.node_type {
+        for field in ["symbolData", "derivedSymbolData", "derivedSymbolDataLayoutVersion"] {
+            obj.remove(field);
+        }
+        obj.insert("type".into(), json!(node.node_type));
+    }
+    write_component_key(obj, node, &node.node_type, schema);
+}
+
 fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     let Some(obj) = nc.as_object_mut() else {
         return;
@@ -900,6 +1167,8 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         && schema_message_has_field(schema, "NodeChange", "stackPositioning")
     {
         obj.insert("stackPositioning".into(), Value::String("ABSOLUTE".into()));
+    } else if obj.contains_key("stackPositioning") {
+        obj.insert("stackPositioning".into(), Value::String("AUTO".into()));
     }
     obj.insert("opacity".into(), json!(node.opacity));
     if schema_message_has_field(schema, "NodeChange", "blendMode")
@@ -929,6 +1198,15 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     } else {
         obj.remove("cornerRadius");
     }
+    let independent = obj.get("rectangleCornerRadiiIndependent") == Some(&json!(true));
+    if (independent || node.corner_radii.is_some()) && schema_message_has_field(schema, "NodeChange", "rectangleCornerRadiiIndependent") {
+        obj.extend(corner_fields(node));
+    }
+    // An instance without this field shows the effects of its component.
+    let inherits = node.node_type == "INSTANCE" && !obj.contains_key("effects");
+    if (inherits || parse_effects(obj.get("effects")) != node.effects) && schema_message_has_field(schema, "NodeChange", "effects") {
+        obj.insert("effects".into(), effects_to_kiwi(&node.effects));
+    }
     if curr_type == "ELLIPSE" && schema_message_has_field(schema, "NodeChange", "arcData") {
         obj.entry("arcData").or_insert_with(|| {
             json!({
@@ -951,6 +1229,8 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     {
         obj.insert("strokeJoin".into(), Value::String("MITER".into()));
     }
+
+    prototype::write(obj, node, schema);
 
     // Reconcile bindings on saved frames as well as on newly copied instances.
     if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
@@ -993,47 +1273,7 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         obj.insert(key.into(), value);
     }
 
-    if let Some(ref al) = node.auto_layout {
-        if schema_enum_supports(schema, "StackMode", &al.mode) {
-            obj.insert("stackMode".into(), Value::String(al.mode.clone()));
-        }
-        obj.insert("stackSpacing".into(), json!(al.spacing));
-        obj.insert("stackHorizontalPadding".into(), json!(al.padding_left));
-        obj.insert("stackVerticalPadding".into(), json!(al.padding_top));
-        obj.insert("stackPaddingRight".into(), json!(al.padding_right));
-        obj.insert("stackPaddingBottom".into(), json!(al.padding_bottom));
-        if schema_enum_supports(schema, "StackAlign", &al.primary_align)
-            || schema_enum_supports(schema, "StackJustify", &al.primary_align)
-        {
-            obj.insert("stackPrimaryAlignItems".into(), Value::String(al.primary_align.clone()));
-        }
-        if schema_enum_supports(schema, "StackAlign", &al.counter_align) {
-            obj.insert("stackCounterAlignItems".into(), Value::String(al.counter_align.clone()));
-        }
-        let map_sizing = |sz: &str| -> Option<String> {
-            if schema_enum_supports(schema, "StackSize", sz)
-                || schema_enum_supports(schema, "StackSizing", sz)
-            {
-                Some(sz.to_string())
-            } else if matches!(sz, "AUTO" | "HUG" | "FILL")
-                && schema_enum_supports(schema, "StackSize", "RESIZE_TO_FIT")
-            {
-                Some("RESIZE_TO_FIT".to_string())
-            } else if schema_enum_supports(schema, "StackSize", "FIXED") {
-                Some("FIXED".to_string())
-            } else {
-                None
-            }
-        };
-        if let Some(ps) = map_sizing(&al.primary_sizing) {
-            obj.insert("stackPrimarySizing".into(), Value::String(ps));
-        }
-        if let Some(cs) = map_sizing(&al.counter_sizing) {
-            obj.insert("stackCounterSizing".into(), Value::String(cs));
-        }
-    } else if schema_enum_supports(schema, "StackMode", "NONE") {
-        obj.insert("stackMode".into(), Value::String("NONE".into()));
-    }
+    obj.extend(stack_fields(node.auto_layout.as_ref(), schema));
 
     if let Some(ref ts) = node.text {
         let mut td = obj
@@ -1068,8 +1308,11 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         td.insert("lines".into(), Value::Array(lines));
         obj.insert("textData".into(), Value::Object(td));
         if schema_message_has_field(schema, "NodeChange", "letterSpacing") {
-            obj.entry("letterSpacing")
+            let saved = obj.entry("letterSpacing")
                 .or_insert_with(|| json!({ "value": 0.0, "units": "PERCENT" }));
+            if let Some(pixels) = ts.letter_spacing.filter(|px| letter_spacing_px(saved, ts.font_size) != Some(*px)) {
+                *saved = json!({ "value": pixels, "units": "PIXELS" });
+            }
         }
         if schema_enum_supports(schema, "TextCase", "ORIGINAL") {
             obj.entry("textCase")
@@ -1088,16 +1331,15 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
             }),
         );
         obj.insert("fontSize".into(), json!(ts.font_size));
-        if let Some(lh) = ts.line_height {
+        let saved = obj.get("lineHeight").and_then(|v| line_height_px(v, ts.font_size));
+        if let Some(lh) = ts.line_height.filter(|lh| saved != Some(*lh)) {
             let mut lh_obj = obj
                 .get("lineHeight")
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
             lh_obj.insert("value".into(), json!(lh));
-            lh_obj
-                .entry("units")
-                .or_insert_with(|| Value::String("PIXELS".into()));
+            lh_obj.insert("units".into(), Value::String("PIXELS".into()));
             obj.insert("lineHeight".into(), Value::Object(lh_obj));
         }
         if schema_enum_supports(schema, "TextAlign", &ts.text_align)
@@ -1175,17 +1417,8 @@ fn fig_node_to_new_node_change(
         }
     }
 
-    if let Some(ref ckey) = node.component_key {
-        if let Some(obj) = nc.as_object_mut() {
-            let is_figma_sha1 = ckey.len() == 40 && ckey.chars().all(|c| c.is_ascii_hexdigit());
-            if is_figma_sha1 && (safe_type == "SYMBOL" || node.is_component_set) {
-                obj.insert("componentKey".into(), Value::String(ckey.clone()));
-            } else if schema_message_has_field(schema, "NodeChange", "pluginData") {
-                set_figforge_plugin_data(obj, "componentKey", ckey);
-            } else {
-                obj.insert("componentKey".into(), Value::String(ckey.clone()));
-            }
-        }
+    if let Some(obj) = nc.as_object_mut() {
+        write_component_key(obj, node, safe_type, schema);
     }
     if node.is_component_set {
         if let Some(obj) = nc.as_object_mut() {
@@ -1204,7 +1437,26 @@ fn fig_node_to_new_node_change(
         }
     }
 
+    // A new layer has no saved line height, and pixels would stop following the font size.
+    if let Some(ratio) = node.text.as_ref().and_then(|text| text.line_height_ratio) {
+        nc["lineHeight"] = json!({ "value": ratio, "units": "RAW" });
+    }
+    if let Some(ratio) = node.text.as_ref().and_then(|text| text.letter_spacing_ratio) {
+        nc["letterSpacing"] = json!({ "value": ratio * 100.0, "units": "PERCENT" });
+    }
+    if node.is_mask && schema_message_has_field(schema, "NodeChange", "mask") {
+        nc["mask"] = json!(true);
+    }
+    if let Some(constraints) = &node.constraints {
+        for (key, value) in [("horizontalConstraint", &constraints.horizontal), ("verticalConstraint", &constraints.vertical)] {
+            if schema_message_has_field(schema, "NodeChange", key) && schema_enum_supports(schema, "ConstraintType", value) {
+                nc[key] = json!(value);
+            }
+        }
+    }
+
     patch_node_change(&mut nc, node, schema);
+    write_new_details(&mut nc, node, schema);
     nc
 }
 

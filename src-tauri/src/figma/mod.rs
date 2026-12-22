@@ -4,6 +4,7 @@ pub mod ir;
 pub mod image_recovery;
 pub mod kiwi;
 pub mod parser;
+pub mod prototype;
 pub mod roundtrip;
 pub mod sample;
 pub mod showcase;

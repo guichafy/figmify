@@ -43,6 +43,7 @@ import type {
 
 interface InspectorPanelProps {
   chat: React.ReactNode;
+  prototype: React.ReactNode;
   tab: InspectorTab;
   setTab: (tab: InspectorTab) => void;
   needsPermission: boolean;
@@ -72,11 +73,12 @@ interface InspectorPanelProps {
   onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
 
-export type InspectorTab = "chat" | "inspect" | "design" | "ir";
+export type InspectorTab = "chat" | "inspect" | "design" | "prototype" | "ir";
 type CodeFormat = "tailwind" | "css" | "tsx";
 
 export function InspectorPanel({
   chat,
+  prototype,
   tab,
   setTab,
   needsPermission,
@@ -163,6 +165,7 @@ export function InspectorPanel({
             [
               ["chat", "Chat"],
               ["design", "Design"],
+              ["prototype", "Protótipo"],
               ["inspect", "Inspect"],
               ["ir", "IR & Audit"],
             ] as const
@@ -234,7 +237,7 @@ export function InspectorPanel({
           <div className="p-6 text-center text-xs text-muted">
             Clique em qualquer camada no canvas para inspecionar suas propriedades, tokens e código.
           </div>
-        ) : tab === "inspect" ? (
+        ) : tab === "prototype" ? prototype : tab === "inspect" ? (
           <div className="divide-y divide-line">
             {/* 1. Code Connect (Figma Dev Mode Top Card) */}
             {(selectedNode.instanceRef || compLike) && (

@@ -8,10 +8,11 @@
 //! - Reconcile Master `SYMBOL` edits live across all linked `INSTANCE`s (including cross-file DS -> Screen!)
 
 use crate::editor::ops::{
-    allocate_next_guid, find_node_mut, next_local_counter_pub, parse_hex_color,
+    allocate_next_guid, find_node_mut, next_local_counter_pub, parse_hex_color, ApplyOpsOutcome,
     reassign_guids_recursive_pub,
 };
 use crate::error::{AppError, AppResult};
+use crate::figma::prototype;
 use crate::figma::parser::{
     AutoLayout, ComponentCatalogEntry, FigNode, InstanceRef, Paint, ParsedFigDocument, RgbaColor,
 };
@@ -192,6 +193,8 @@ pub fn create_component_set_from_node(
         vector_network: None,
         active_mode_id: None,
         variant_properties: HashMap::new(),
+        interactions: vec![],
+        flow_start: None,
         children: vec![base_node.clone(), variant2.clone()],
     };
 
@@ -278,6 +281,7 @@ pub fn instantiate_symbol_in_doc(
     };
 
     let mut inst = actual_sym.clone();
+    prototype::set_inherited(&mut inst, true);
     reassign_guids_recursive_pub(&mut inst, &mut next_local);
     inst.doc_id = doc.id.clone();
     inst.node_type = "INSTANCE".into();
@@ -362,6 +366,7 @@ pub fn switch_instance_variant(
     let mut next_local = next_local_counter_pub(doc);
 
     let mut swapped = variant_sym.clone();
+    prototype::set_inherited(&mut swapped, true);
     reassign_guids_recursive_pub(&mut swapped, &mut next_local);
     swapped.id = node_id.to_string();
     assign_document(&mut swapped, &doc.id);
@@ -407,6 +412,9 @@ pub fn switch_instance_variant(
                 }
             }
         }
+        if target.interactions.iter().any(|link| !link.inherited) {
+            swapped.interactions.clone_from(&target.interactions);
+        }
         if previous_radius.is_some_and(|r| r != target.corner_radius) {
             swapped.corner_radius = target.corner_radius;
         }
@@ -427,9 +435,99 @@ pub fn detach_instance(doc: &mut ParsedFigDocument, node_id: &str) -> AppResult<
     let target = find_node_mut(doc, node_id)
         .ok_or_else(|| AppError::NotFound(format!("Node '{}' not found", node_id)))?;
     target.node_type = "FRAME".into();
+    prototype::set_inherited(target, false);
     target.instance_ref = None;
     target.component_key = None;
     Ok(())
+}
+
+/// Repeat the edits of a component in the layers its instances show. A value the instance had
+/// changed stays, and none of this counts as an edit of the instance: Figma keeps only the
+/// component and the changes, so a stale copy would be saved as a change nobody made.
+pub(crate) fn follow_edited_components(before: &[FigNode], doc: &mut ParsedFigDocument, outcome: &ApplyOpsOutcome) {
+    let edited: HashSet<&str> = [&outcome.mutated_node_ids, &outcome.created_node_ids, &outcome.deleted_node_ids]
+        .into_iter().flatten().map(String::as_str).collect();
+    fn has(node: &FigNode, edited: &HashSet<&str>) -> bool {
+        edited.contains(node.id.as_str()) || node.children.iter().any(|c| has(c, edited))
+    }
+    fn symbols<'a>(node: &'a FigNode, out: &mut HashMap<&'a str, &'a FigNode>) {
+        if node.node_type == "SYMBOL" {
+            out.insert(&node.id, node);
+        }
+        node.children.iter().for_each(|c| symbols(c, out));
+    }
+    let (mut old, mut new) = (HashMap::new(), HashMap::new());
+    before.iter().for_each(|page| symbols(page, &mut old));
+    doc.pages.iter().for_each(|page| symbols(page, &mut new));
+    let changed: HashMap<String, (FigNode, FigNode)> = old.into_iter()
+        .filter_map(|(id, old)| Some((id, old, *new.get(id)?)))
+        .filter(|(_, old, new)| has(old, &edited) || has(new, &edited))
+        .map(|(id, old, new)| (id.to_owned(), (old.clone(), new.clone())))
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let mut next = next_local_counter_pub(doc);
+    fn visit(node: &mut FigNode, changed: &HashMap<String, (FigNode, FigNode)>, next: &mut u64) {
+        if let Some((old, new)) = symbol_of(node).and_then(|id| changed.get(id)) {
+            follow_layers(old, new, node, next);
+        }
+        node.children.iter_mut().for_each(|c| visit(c, changed, next));
+    }
+    doc.pages.iter_mut().for_each(|page| visit(page, &changed, &mut next));
+}
+
+fn symbol_of(node: &FigNode) -> Option<&str> {
+    node.instance_ref.as_ref().filter(|_| node.node_type == "INSTANCE")?.symbol_id.as_deref()
+}
+
+fn follow_layers(old: &FigNode, new: &FigNode, node: &mut FigNode, next: &mut u64) {
+    if old.children.len() != node.children.len() {
+        return;
+    }
+    let mut current: Vec<_> = std::mem::take(&mut node.children).into_iter().map(Some).collect();
+    node.children = new.children.iter().map(|layer| {
+        let place = old.children.iter().position(|c| c.id == layer.id);
+        let swapped = |at: usize| symbol_of(&old.children[at]) != symbol_of(layer);
+        match place.filter(|at| !swapped(*at)).and_then(|at| Some((at, current[at].take()?))) {
+            Some((at, mut child)) => {
+                follow_layer(&old.children[at], layer, &mut child);
+                follow_layers(&old.children[at], layer, &mut child, next);
+                child
+            }
+            None => {
+                let mut child = layer.clone();
+                prototype::set_inherited(&mut child, true);
+                reassign_guids_recursive_pub(&mut child, next);
+                child
+            }
+        }
+    }).collect();
+}
+
+fn follow_layer(old: &FigNode, new: &FigNode, node: &mut FigNode) {
+    macro_rules! follow {
+        ($($field:ident),*) => { $(if node.$field == old.$field { node.$field.clone_from(&new.$field); })* };
+    }
+    follow!(name, visible, clips_content, layout_positioning, opacity, rotation, blend_mode, is_mask, constraints,
+        x, y, width, height, corner_radius, corner_radii, fills, strokes, stroke_weight, effects, auto_layout, vector_paths);
+    if let (Some(was), Some(is), Some(text)) = (&old.text, &new.text, &mut node.text) {
+        // Own words keep following the style.
+        let own = (text.characters != was.characters).then(|| text.characters.clone());
+        if *text == *was {
+            text.clone_from(is);
+        } else if let Some(characters) = own {
+            let plain = |t: &crate::figma::parser::TextStyle| crate::figma::parser::TextStyle {
+                characters: String::new(), styled_segments: vec![], ..t.clone()
+            };
+            if plain(text) == plain(was) {
+                *text = crate::figma::parser::TextStyle { characters, ..plain(is) };
+            }
+        }
+    }
+    if node.interactions.iter().all(|link| link.inherited) && (!node.interactions.is_empty() || old.interactions.is_empty()) {
+        node.interactions = prototype::inherit(&new.interactions);
+    }
 }
 
 /// Propagate edits made to Master `SYMBOL` nodes to all linked `INSTANCE` nodes across all documents,
@@ -484,6 +582,9 @@ pub fn reconcile_instances_for_mutated_symbols(
                 node.effects = master.effects.clone();
                 node.auto_layout = master.auto_layout.clone();
                 node.variant_properties = master.variant_properties.clone();
+                if node.interactions.iter().all(|link| link.inherited) {
+                    node.interactions = prototype::inherit(&master.interactions);
+                }
             }
         }
         for child in &mut node.children {

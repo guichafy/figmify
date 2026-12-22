@@ -145,6 +145,21 @@ dialog.ff-dialog::backdrop {
   overscroll-behavior: contain;
 }
 
+/* Prototype playback. The outline sits over the document, so it ignores the theme. */
+[data-hotspot] {
+  cursor: pointer;
+}
+
+/* A masked group lets the pointer through, but its layers still receive it. */
+.ff-play [data-fig-mask] [data-fig-layer] {
+  pointer-events: auto;
+}
+
+[data-reveal] [data-hotspot] {
+  outline: 2px solid #0d99ff;
+  outline-offset: 1px;
+}
+
 /* Visually hidden utility keeping content available to screen readers */
 .visually-hidden:where(:not(:focus-within, :active)) {
   position: absolute !important;

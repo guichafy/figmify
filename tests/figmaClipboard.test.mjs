@@ -190,6 +190,21 @@ test("a pasted frame renders consistently in the canvas and SVG export", async (
       const css = paintToCssBackground(card("c", [2, 0, -0.5, 0, 1, 0]).fills, 200, 60);
       assert.match(css.backgroundImage, /90deg.*25\.000%.*75\.000%/);
     });
+    await t.test("a mask cuts the layers above it, is not drawn and leaves the ones below alone", async () => {
+      const layer = (id, fields) => ({ ...card(id), effects: [], ...fields });
+      const group = layer("group", { nodeType: "FRAME", fills: [], children: [
+        layer("below"), layer("mask", { isMask: true, x: 30, y: 10 }), layer("above"),
+      ] });
+      const svg = exportNodeToSvg(group);
+      const [, id, mask] = /<mask id="([^"]+)"[^>]*>(.*?)<\/mask>/.exec(svg);
+      assert.match(mask, /data-id="mask"/);
+      const body = svg.slice(svg.indexOf("</defs>"));
+      assert.doesNotMatch(body, /data-id="mask"/);
+      assert.ok(body.indexOf('data-id="below"') < body.indexOf(`mask="url(#${id})"`));
+      assert.ok(body.indexOf(`mask="url(#${id})"`) < body.indexOf('data-id="above"'));
+      const hidden = exportNodeToSvg({ ...group, children: group.children.map((item) => ({ ...item, visible: item.id !== "mask" })) });
+      assert.doesNotMatch(hidden, /<mask/);
+    });
   } finally {
     await vite.close();
   }

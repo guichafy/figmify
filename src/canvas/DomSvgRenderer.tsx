@@ -1,7 +1,11 @@
-import type { CSSProperties } from "react";
-import { figmaBlendMode, linearGradientLine, strokeCap, strokeJoin } from "../lib/figmaGeometry";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { figmaBlendMode, linearGradientLine, splitAtMask, strokeCap, strokeJoin } from "../lib/figmaGeometry";
 import type { FigNode, Paint, RgbaColor } from "../types";
+import { exportNodeToSvg, layerBounds } from "./exporter";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
+
+/** Layer ID -> accessible label. Only the prototype player passes it, making layers receive clicks. */
+type Hotspots = ReadonlyMap<string, { label: string }>;
 
 export function rgbaToCss(c: RgbaColor, opacity = 1): string {
   const r = Math.round(c.r * 255);
@@ -74,7 +78,8 @@ export function DomSvgRenderer({
   zoom,
   optimisticRect,
   editingTextNodeId,
-}: CanvasRendererProps) {
+  hotspots,
+}: CanvasRendererProps & { hotspots?: Hotspots }) {
   const rootW =
     optimisticRect && optimisticRect.nodeId === rootFrame.id
       ? optimisticRect.width
@@ -92,7 +97,7 @@ export function DomSvgRenderer({
         width: rootW,
         height: rootH,
       }}
-      className="pointer-events-none absolute top-0 left-0 will-change-transform"
+      className={`${hotspots ? "ff-play " : "pointer-events-none "}absolute top-0 left-0 will-change-transform`}
     >
       <NodeSurface
         node={rootFrame}
@@ -100,6 +105,7 @@ export function DomSvgRenderer({
         images={images}
         optimisticRect={optimisticRect}
         editingTextNodeId={editingTextNodeId}
+        hotspots={hotspots}
       />
     </div>
   );
@@ -111,14 +117,22 @@ function NodeSurface({
   images,
   optimisticRect,
   editingTextNodeId,
+  hotspots,
 }: {
   node: FigNode;
   isRoot?: boolean;
   images?: Record<string, string>;
   optimisticRect: OptimisticRect | null;
   editingTextNodeId: string | null;
+  hotspots?: Hotspots;
 }) {
   if (!node.visible) return null;
+
+  const hotspot = hotspots?.get(node.id);
+  const layerProps = {
+    "data-fig-layer": node.id,
+    ...(hotspot && { "data-hotspot": "", role: "button", tabIndex: 0, "aria-label": hotspot.label }),
+  };
 
   const isOpt = optimisticRect?.nodeId === node.id;
   const x = isRoot ? 0 : isOpt ? optimisticRect.localX : node.x;
@@ -170,7 +184,7 @@ function NodeSurface({
     const sw = Math.max(node.strokeWeight, 2);
     return (
       <svg
-        data-fig-layer={node.id}
+        {...layerProps}
         style={{
           position: isRoot ? "relative" : "absolute",
           left: x,
@@ -206,7 +220,7 @@ function NodeSurface({
     const [x1, y1, x2, y2] = linearGradientLine(width, height, gradPaint?.gradientTransform);
     return (
       <svg
-        data-fig-layer={node.id}
+        {...layerProps}
         viewBox={`0 0 ${Math.max(width, 1)} ${Math.max(height, 1)}`}
         style={{
           position: isRoot ? "relative" : "absolute",
@@ -286,8 +300,27 @@ function NodeSurface({
 
   const isEditingThisText = editingTextNodeId === node.id;
 
+  const renderChildren = (children: FigNode[]): ReactNode => {
+    const split = splitAtMask(children);
+    return (
+      <>
+        {(split?.below ?? children).map((child) => (
+          <NodeSurface
+            key={child.id}
+            node={child}
+            images={images}
+            optimisticRect={optimisticRect}
+            editingTextNodeId={editingTextNodeId}
+            hotspots={hotspots}
+          />
+        ))}
+        {split && <MaskedLayers mask={split.mask} images={images}>{renderChildren(split.above)}</MaskedLayers>}
+      </>
+    );
+  };
+
   return (
-    <div data-fig-layer={node.id} style={style}>
+    <div {...layerProps} style={style}>
       {imgPaint && node.nodeType !== "TEXT" && (
         <div
           aria-hidden="true"
@@ -364,15 +397,29 @@ function NodeSurface({
         </div>
       )}
 
-      {node.children.map((child) => (
-        <NodeSurface
-          key={child.id}
-          node={child}
-          images={images}
-          optimisticRect={optimisticRect}
-          editingTextNodeId={editingTextNodeId}
-        />
-      ))}
+      {renderChildren(node.children)}
+    </div>
+  );
+}
+
+/** Cuts the layers above a Figma mask with a picture of the mask. */
+function MaskedLayers({ mask, images, children }: { mask: FigNode; images?: Record<string, string>; children: ReactNode }) {
+  const [x, y, width, height] = layerBounds(mask);
+  const picture = useMemo(() => {
+    const svg = exportNodeToSvg({
+      ...mask, id: "mask", nodeType: "FRAME", x: 0, y: 0, width, height, rotation: 0, opacity: 1, clipsContent: false,
+      fills: [], strokes: [], effects: [], blendMode: undefined, children: [{ ...mask, isMask: false, x: mask.x - x, y: mask.y - y }],
+    }, images);
+    return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+  }, [mask, images, x, y, width, height]);
+  return (
+    // The group covers other layers, so only the layers inside it may receive the pointer.
+    <div data-fig-mask={mask.id} style={{
+      position: "absolute", left: x, top: y, width, height, pointerEvents: "none",
+      maskImage: picture, WebkitMaskImage: picture, maskSize: "100% 100%", WebkitMaskSize: "100% 100%",
+      maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat",
+    }}>
+      <div style={{ position: "absolute", left: -x, top: -y }}>{children}</div>
     </div>
   );
 }
