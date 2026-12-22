@@ -50,11 +50,11 @@ pub struct TurnCapture {
 
 pub async fn finish_preview(
     slot: &PreviewSlot,
-    preview: crate::agent_turn::Preview,
+    preview: crate::acp::turn::Preview,
     before: Option<String>,
     changed_files: bool,
-    review: Option<std::sync::Arc<crate::visual_review::Review>>,
-    initial: Option<&crate::visual_diff::Report>,
+    review: Option<std::sync::Arc<super::visual_review::Review>>,
+    initial: Option<&super::visual_diff::Report>,
 ) -> TurnCapture {
     let mut capture = TurnCapture::default();
     let image = match capture_shared(slot).await {
@@ -111,7 +111,7 @@ pub async fn finish_preview(
 #[tauri::command]
 pub async fn compare_code_browser(
     id: String,
-    reference: crate::visual_review::Reference,
+    reference: super::visual_review::Reference,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<Value> {
     let _turn = state.reserve_turn()?;
@@ -124,8 +124,8 @@ pub async fn compare_code_browser(
 async fn compare_page(
     slot: &PreviewSlot,
     id: &str,
-    reference: crate::visual_review::Reference,
-    cache: &crate::visual_review::ReferenceCache,
+    reference: super::visual_review::Reference,
+    cache: &super::visual_review::ReferenceCache,
 ) -> AppResult<Value> {
     // Always capture the current page, even when the Canvas raster is cached.
     let frame = {
@@ -272,7 +272,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "Requer Google Chrome local e sockets loopback"]
     async fn chrome_ignores_motion_but_saves_unreported_visual_edits() {
-        use crate::agent_turn::Preview;
+        use crate::acp::turn::Preview;
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
             net::TcpListener,
@@ -324,9 +324,9 @@ mod tests {
         };
         let finish =
             |preview, image| finish_preview(&slot, preview, Some(image), false, None, None);
-        let cache = crate::visual_review::ReferenceCache::default();
+        let cache = crate::browser::visual_review::ReferenceCache::default();
         let reference = |color: &str| {
-            serde_json::from_value::<crate::visual_review::Reference>(json!({
+            serde_json::from_value::<crate::browser::visual_review::Reference>(json!({
                 "docId":"test","nodeId":"1:1","width":90,"height":64,
                 "html":format!("<style>body{{background:{color}}}</style>"),"layers":[]
             }))
@@ -337,7 +337,7 @@ mod tests {
             .unwrap();
         assert_eq!(manual["comparison"]["final"]["above16"], 0);
         let review = reference("red").render(&cache).await.unwrap();
-        let gate = crate::visual_review::Gate::default();
+        let gate = crate::browser::visual_review::Gate::default();
         let _active = gate.start(review.clone());
         let compare = gate.callback(slot.clone());
         let initial = review
@@ -364,7 +364,7 @@ mod tests {
                 .await
                 .unwrap();
             let after = capture_shared(&slot).await.unwrap();
-            assert!(crate::visual_diff::pixels_changed(&before, &after).unwrap());
+            assert!(crate::browser::visual_diff::pixels_changed(&before, &after).unwrap());
             // The MCP and both automatic measurements must use the same view.
             let checked: Value = serde_json::from_str(&compare().await.unwrap()).unwrap();
             assert_eq!(checked["above16"], 0, "{key}: {checked}");

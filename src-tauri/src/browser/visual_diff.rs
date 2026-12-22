@@ -305,7 +305,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let file = repo.path().join("tema.css");
         std::fs::write(&file, "body{background:red}").unwrap();
-        let mut preview = crate::agent_turn::Preview::new(repo.path());
+        let mut preview = crate::acp::turn::Preview::new(repo.path());
         preview.track_implementation().await.unwrap();
         let before = png_url(1, 1, png::ColorType::Rgb, &[255, 0, 0]);
         let after = png_url(1, 1, png::ColorType::Rgb, &[0, 0, 255]);
@@ -327,7 +327,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let file = repo.path().join("App.tsx");
         std::fs::write(&file, "export default () => <div/>").unwrap();
-        let mut preview = crate::agent_turn::Preview::new(repo.path());
+        let mut preview = crate::acp::turn::Preview::new(repo.path());
         preview.track_implementation().await.unwrap();
         let before = png_url(1, 1, png::ColorType::Rgb, &[255, 0, 0]);
         let after = png_url(1, 1, png::ColorType::Rgb, &[0, 0, 255]);
@@ -344,7 +344,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let file = repo.path().join("tema.css");
         std::fs::write(&file, "body{color:#010000}").unwrap();
-        let mut preview = crate::agent_turn::Preview::new(repo.path());
+        let mut preview = crate::acp::turn::Preview::new(repo.path());
         preview.track_implementation().await.unwrap();
         std::fs::write(file, "body{color:#000001}").unwrap();
         let before = png_url(2, 1, png::ColorType::Rgb, &[1, 0, 0, 0, 0, 0]);
@@ -358,7 +358,7 @@ mod tests {
     #[tokio::test]
     async fn preview_ignores_encoding_changes_and_missing_baselines_unless_acp_reports_an_edit() {
         let repo = tempfile::tempdir().unwrap();
-        let mut preview = crate::agent_turn::Preview::new(repo.path());
+        let mut preview = crate::acp::turn::Preview::new(repo.path());
         preview.track_implementation().await.unwrap();
         std::fs::write(repo.path().join("main.ts"), "// added").unwrap();
         let rgb = png_url(1, 1, png::ColorType::Rgb, &[18, 55, 99]);
@@ -381,7 +381,7 @@ mod tests {
         let repo = tempfile::tempdir().unwrap();
         let file = repo.path().join("removed.tsx");
         std::fs::write(&file, "export default () => null").unwrap();
-        let mut preview = crate::agent_turn::Preview::new(repo.path());
+        let mut preview = crate::acp::turn::Preview::new(repo.path());
         preview.track_implementation().await.unwrap();
         std::fs::remove_file(file).unwrap();
         let before = png_url(1, 2, png::ColorType::Rgb, &[0; 6]);

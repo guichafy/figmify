@@ -24,7 +24,7 @@ import { DesignSystemPreview } from "./DesignSystemPreview";
 import {
   FigmaMiniPreview,
   findFigmaNodeForPreview,
-} from "./FigmaMiniPreview";
+} from "../editor/FigmaMiniPreview";
 import type {
   CodeConnectEntry,
   CodeConnectRegistry,

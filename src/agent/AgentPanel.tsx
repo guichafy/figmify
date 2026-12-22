@@ -27,15 +27,15 @@ import {
   WandSparkles,
   X,
 } from "lucide-react";
-import { PermissionActions } from "../agent/PermissionActions";
-import { permissionModes, permissionSettings } from "../agent/session";
-import { SessionBar, SessionPanel } from "../agent/SessionPanel";
-import { responseText, type Turn } from "../agent/turn";
-import type { AgentController } from "../agent/useAgent";
+import { PermissionActions } from "./PermissionActions";
+import { permissionModes, permissionSettings } from "./session";
+import { SessionBar, SessionPanel } from "./SessionPanel";
+import { responseText, type Turn } from "./turn";
+import type { AgentController } from "./useAgent";
 import { api } from "../lib/tauri";
 import type { DesignIRDocument, FigNode, ProjectSkill, WorkspaceSnapshot } from "../types";
-import "../agent/agent.css";
-import { makeReference, selectionSize, visualChange } from "../agent/visualReview";
+import "./agent.css";
+import { makeReference, selectionSize, visualChange } from "./visualReview";
 
 interface Props {
   workspace: WorkspaceSnapshot;

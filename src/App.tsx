@@ -1,26 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AgentPanel } from "./components/AgentPanel";
-import { useAgent } from "./agent/useAgent";
-import { CanvasViewport } from "./components/CanvasViewport";
-import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, missingImageCount } from "./lib/figmaClipboard";
-import { readImageFile, type ImportImages } from "./components/ImagePicker";
-import { ClipboardDialog } from "./components/ClipboardDialog";
-import { CodeConnectView } from "./components/CodeConnectView";
-import { DesignSystemsDialog } from "./components/DesignSystemsDialog";
-import { findFigmaNodeForPreview } from "./components/FigmaMiniPreview";
+import { AgentPanel } from "./agent/AgentPanel";
 import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
-import { InspectorPanel, type InspectorTab } from "./components/InspectorPanel";
-import { LayerTree } from "./components/LayerTree";
-import { ProjectHome } from "./components/ProjectHome";
-import { PrototypePanel } from "./components/PrototypePanel";
-import { PrototypePlayer } from "./components/PrototypePlayer";
-import { SettingsDialog } from "./components/SettingsDialog";
-import { StorybookView } from "./components/StorybookView";
-import { TokensView } from "./components/TokensView";
-import { ThemeSwitch } from "./components/ThemeSwitch";
-import { FigmifyBrand, TopBar } from "./components/TopBar";
+import { useAgent } from "./agent/useAgent";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
+import { CodeConnectView } from "./design-system/CodeConnectView";
+import { DesignSystemsDialog } from "./design-system/DesignSystemsDialog";
+import { StorybookView } from "./design-system/StorybookView";
+import { TokensView } from "./design-system/TokensView";
+import { CanvasViewport } from "./editor/CanvasViewport";
+import { findFigmaNodeForPreview } from "./editor/FigmaMiniPreview";
+import { readImageFile, type ImportImages } from "./editor/ImagePicker";
+import { InspectorPanel, type InspectorTab } from "./editor/InspectorPanel";
+import { LayerTree } from "./editor/LayerTree";
+import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, missingImageCount } from "./lib/figmaClipboard";
+import { unsavedDocuments } from "./lib/projects";
 import { nextScreenX, screenOf, screenParent, startingScreen } from "./lib/prototype";
+import { ProjectHome } from "./projects/ProjectHome";
+import { PrototypePanel } from "./prototype/PrototypePanel";
+import { PrototypePlayer } from "./prototype/PrototypePlayer";
+import { ClipboardDialog } from "./shell/ClipboardDialog";
+import { SettingsDialog } from "./shell/SettingsDialog";
+import { ThemeSwitch } from "./shell/ThemeSwitch";
+import { FigmifyBrand, TopBar } from "./shell/TopBar";
 import {
   api,
   isTauriRuntime,
@@ -29,7 +30,6 @@ import {
   pickFigFileDialog,
   pickSaveFigDialog,
 } from "./lib/tauri";
-import { unsavedDocuments } from "./lib/projects";
 import type {
   AcpHarnessConfig,
   CodeConnectEntry,

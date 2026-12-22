@@ -1,6 +1,6 @@
 //! Cache the last Canvas raster, but keep measurements local to one review.
 //! Only the offline renderer sees the markup. The shared page never receives it.
-use crate::visual_diff::{self, Region, Report};
+use super::visual_diff::{self, Region, Report};
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -229,7 +229,7 @@ impl Drop for Active {
 impl Gate {
     pub fn callback(
         self,
-        slot: crate::code_browser::PreviewSlot,
+        slot: super::code_browser::PreviewSlot,
     ) -> crate::mcp_server::CompareCallback {
         Arc::new(move || {
             let gate = self.clone();
@@ -248,7 +248,7 @@ impl Gate {
                             .into(),
                     );
                 }
-                let image = crate::code_browser::comparison_shared(&slot)
+                let image = super::code_browser::comparison_shared(&slot)
                     .await
                     .map_err(|e| e.to_string())?;
                 let report = run.measure(image).await?;

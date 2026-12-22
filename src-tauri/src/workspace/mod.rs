@@ -4,6 +4,8 @@
 
 pub(crate) mod library;
 pub(crate) mod project;
+pub(crate) mod repository_files;
+pub(crate) mod template_studio;
 
 use crate::acp::protocol::AcpHarnessConfig;
 use crate::code_connect::CodeConnectRegistry;

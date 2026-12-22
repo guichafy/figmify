@@ -401,7 +401,7 @@ fn history_hides_initial_blank_and_nonlocal_entries() {
 async fn check_shared_page(port: u16, url: &str) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules");
-    let server = crate::code_browser::devtools_server(&root, port).unwrap();
+    let server = super::code_browser::devtools_server(&root, port).unwrap();
     let mut process = tokio::process::Command::new(server["command"].as_str().unwrap());
     for var in server["env"].as_array().unwrap() {
         process.env(
@@ -719,7 +719,7 @@ async fn chrome_comparison_restores_nested_scroll_and_web_animations() {
             .unwrap();
         assert_eq!(after["result"]["value"], expected);
         assert_eq!(
-            crate::visual_diff::compare(&green, &shot.image, 120, 80, &[])
+            super::visual_diff::compare(&green, &shot.image, 120, 80, &[])
                 .unwrap()
                 .above16,
             0
@@ -840,7 +840,7 @@ async fn chrome_preview_navigation_and_input() {
     // The app owns the PNG and its destination. Capture the page after MCP
     // navigated it, without passing a repository path to the MCP server.
     let repo_dir = tempfile::tempdir().unwrap();
-    let preview = crate::agent_turn::Preview::new(repo_dir.path());
+    let preview = crate::acp::turn::Preview::new(repo_dir.path());
     let frame = chrome.action(Capture).await.unwrap();
     assert_eq!(frame.url, format!("{}/via-mcp", next.url));
     assert_eq!((frame.width, frame.height), (resized.width, resized.height));

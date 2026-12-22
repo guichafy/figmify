@@ -1,28 +1,23 @@
 pub mod acp;
-mod agent_turn;
 mod browser;
-mod code_browser;
-mod fast_refresh;
 pub mod code_connect;
 pub mod design_systems;
 pub mod editor;
 pub mod error;
+mod fast_refresh;
 pub mod figma;
 mod fs_atomic;
 pub mod mcp_server;
 #[cfg(test)]
 mod prompt_tests;
-mod visual_diff;
-mod visual_review;
-mod repository_files;
-pub mod skills;
 pub mod storybook;
-mod template_studio;
 pub mod workspace;
 
 use crate::acp::client::{AcpClientManager, EventEmitter, SessionServers};
 use crate::acp::protocol::{AcpHarnessConfig, AcpSessionInfo, AcpUiEvent};
-use crate::agent_turn::Mode;
+use crate::acp::skills;
+use crate::acp::turn::{self as agent_turn, Mode};
+use crate::browser::{code_browser, visual_review};
 use crate::code_connect::CodeConnectEntry;
 use crate::design_systems::registry::load_shadcn_registry_source;
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput};
@@ -1393,18 +1388,18 @@ pub fn run() {
             Ok(())
         })
         .manage(managed)
-        .manage(template_studio::Studio::default())
+        .manage(workspace::template_studio::Studio::default())
         .invoke_handler(tauri::generate_handler![
             get_workspace_state,
             start_project,
             preview_template,
-            template_studio::list_templates,
-            template_studio::prepare_template,
-            template_studio::respond_template_permission,
-            template_studio::cancel_template_generation,
-            template_studio::discard_template,
-            template_studio::save_template,
-            template_studio::remove_template,
+            workspace::template_studio::list_templates,
+            workspace::template_studio::prepare_template,
+            workspace::template_studio::respond_template_permission,
+            workspace::template_studio::cancel_template_generation,
+            workspace::template_studio::discard_template,
+            workspace::template_studio::save_template,
+            workspace::template_studio::remove_template,
             open_fig_file,
             import_figma_clipboard,
             import_image_files,
@@ -1433,8 +1428,8 @@ pub fn run() {
             set_target_repository,
             fast_refresh::inspect_fast_refresh,
             fast_refresh::configure_fast_refresh,
-            repository_files::list_repository_directory,
-            repository_files::read_repository_file,
+            workspace::repository_files::list_repository_directory,
+            workspace::repository_files::read_repository_file,
             upsert_code_connect,
             delete_code_connect,
             save_code_connect_to_repo,
@@ -1446,10 +1441,10 @@ pub fn run() {
             set_skill_enabled,
             remove_skill,
             report_visual_issue,
-            code_browser::open_code_browser,
-            code_browser::compare_code_browser,
-            code_browser::code_browser_action,
-            code_browser::close_code_browser,
+            browser::code_browser::open_code_browser,
+            browser::code_browser::compare_code_browser,
+            browser::code_browser::code_browser_action,
+            browser::code_browser::close_code_browser,
             acp_status,
             acp_inventory,
             acp_connect,

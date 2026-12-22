@@ -1,6 +1,6 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Files, Globe, Layers2, Link2 } from "lucide-react";
-import { AgentPanel } from "../components/AgentPanel";
+import { AgentPanel } from "./AgentPanel";
 import { api } from "../lib/tauri";
 import type { VisualIssue } from "../types";
 import { AgentPreview } from "./AgentPreview";

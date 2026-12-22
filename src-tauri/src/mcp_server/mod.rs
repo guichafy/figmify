@@ -1030,7 +1030,7 @@ fn dispatch(
             }
         }
         "get_project_skills" => {
-            let active: Vec<_> = crate::skills::list(ws)
+            let active: Vec<_> = crate::acp::skills::list(ws)
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .filter(|s| s.enabled)

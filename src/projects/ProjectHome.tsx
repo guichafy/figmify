@@ -10,8 +10,8 @@ import {
   type PersonalTemplate, type ProfileOption, type ProjectRequest, type ProjectSource, type ProjectTemplate, type TemplatePreview,
 } from "../lib/projects";
 import type { WorkspaceSnapshot } from "../types";
-import { FigmifyBrand } from "./TopBar";
-import { ThemeSwitch } from "./ThemeSwitch";
+import { FigmifyBrand } from "../shell/TopBar";
+import { ThemeSwitch } from "../shell/ThemeSwitch";
 import { choice, DesignSystemSelect, label, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
 import { TemplateBuilder } from "./TemplateBuilder";
 import { ProjectArt } from "./ProjectArt";

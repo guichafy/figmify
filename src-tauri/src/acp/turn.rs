@@ -49,7 +49,7 @@ impl Preview {
     pub async fn track_implementation(&mut self) -> Result<(), String> {
         let root = self.root.clone();
         let digest = tokio::task::spawn_blocking(move || {
-            crate::repository_files::implementation_digest(&root)
+            crate::workspace::repository_files::implementation_digest(&root)
         })
         .await
         .map_err(|_| "Falha na verificação local da implementação.")??;
@@ -76,11 +76,13 @@ impl Preview {
         let root = self.root.clone();
         let after = (!acp_edit).then(|| image.to_owned());
         tokio::task::spawn_blocking(move || {
-            if crate::repository_files::implementation_digest(&root)? == baseline {
+            if crate::workspace::repository_files::implementation_digest(&root)? == baseline {
                 return Ok(false);
             }
             match (before, after) {
-                (Some(before), Some(after)) => crate::visual_diff::pixels_changed(&before, &after),
+                (Some(before), Some(after)) => {
+                    crate::browser::visual_diff::pixels_changed(&before, &after)
+                }
                 _ => Ok(acp_edit),
             }
         })

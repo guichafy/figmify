@@ -27,7 +27,7 @@ import {
 import { componentImport, mappedProps } from "../lib/componentSnippet";
 import { DesignEditorPanel } from "./DesignEditorPanel";
 import type { ImportImages } from "./ImagePicker";
-import { DesignSystemPreview } from "./DesignSystemPreview";
+import { DesignSystemPreview } from "../design-system/DesignSystemPreview";
 import type {
   AutoLayout,
   CodeConnectRegistry,

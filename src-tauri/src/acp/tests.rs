@@ -517,7 +517,7 @@ async fn session_details_survive_handshake_updates_and_reset_on_disconnect() {
 #[ignore = "requires permission to bind a loopback socket"]
 async fn template_agent_creates_an_editable_archive_only_after_consent() {
     timeout(Duration::from_secs(12), async {
-        let studio = crate::template_studio::Studio::default();
+        let studio = crate::workspace::template_studio::Studio::default();
         let workspace = WorkspaceState::empty();
         let mut ds = workspace.active_ds().clone();
         ds.name = "Equipe Azul".into();

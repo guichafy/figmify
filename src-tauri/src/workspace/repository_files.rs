@@ -298,7 +298,7 @@ mod tests {
     #[tokio::test]
     async fn no_automatic_preview_when_the_project_cannot_be_checked() {
         let dir = tempfile::tempdir().unwrap();
-        let mut preview = crate::agent_turn::Preview::new(dir.path());
+        let mut preview = crate::acp::turn::Preview::new(dir.path());
         fs::File::create(dir.path().join("video.mp4"))
             .unwrap()
             .set_len(257 * 1024 * 1024)
