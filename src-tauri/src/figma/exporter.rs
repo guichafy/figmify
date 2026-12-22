@@ -59,7 +59,7 @@ pub fn save_exported_asset(
         }
     };
 
-    std::fs::write(path, &bytes)?;
+    crate::fs_atomic::write_atomic(path, &bytes)?;
     Ok(ExportAssetResult {
         path: path.to_string_lossy().into_owned(),
         format: format.to_lowercase(),

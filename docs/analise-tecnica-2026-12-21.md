@@ -31,6 +31,15 @@ Esforço: P (até meio dia), M (1 a 3 dias), G (mais que isso).
 
 ### P0: perda ou corrupção de dados
 
+**Corrigidos em 22 de dezembro de 2026** (itens 1 a 4). As descrições abaixo registram o estado anterior.
+
+- 1: o histórico guarda e restaura os nós alterados e excluídos (`editor/history.rs`).
+- 2: um único mecanismo, que preserva ajustes, vale para todos os arquivos abertos (`editor/library.rs`). Desfazer no arquivo do componente reverte as instâncias. `reconcile_instances_for_mutated_symbols` foi removido.
+- 3: confirmação ao remover, reabrir e fechar, com item de menu próprio para ⌘Q. Sair pelo Dock ou encerrar a sessão do macOS continua sem aviso. No app aberto conferi apenas a saída pelo menu sem pendências; os diálogos foram testados com o IPC simulado.
+- 4: `fs_atomic::write_atomic` para `.fig` e exportações; `write_scoped_file` para o Code Connect, o que também resolve a escrita do item 5 (a leitura continua pendente).
+
+Segue em aberto: os comandos **Modo**, **Trocar variante** e a importação de imagem, quando agem dentro de um componente, não atualizam as instâncias na hora, nem no mesmo arquivo nem nos outros. No caso dos outros arquivos, desfazer e refazer em seguida pode levar a mudança a eles.
+
 #### 1. Desfazer e salvar apaga campos do `.fig` — reproduzido
 - **Onde:** `editor/mod.rs:87`, `editor/history.rs:99`, `figma/roundtrip.rs:118`.
 - **Causa:** `undo` restaura as páginas, mas mantém `deleted_node_ids` e `mutated_node_ids`. Ao salvar, o nó restaurado é descartado do arquivo original e recriado a partir da IR, com perda do que a IR não modela.

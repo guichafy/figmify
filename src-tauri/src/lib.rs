@@ -8,6 +8,7 @@ pub mod design_systems;
 pub mod editor;
 pub mod error;
 pub mod figma;
+mod fs_atomic;
 pub mod mcp_server;
 mod visual_diff;
 mod visual_review;
@@ -24,11 +25,12 @@ use crate::code_connect::CodeConnectEntry;
 use crate::design_systems::registry::load_shadcn_registry_source;
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput};
 use crate::editor::components::{
-    instantiate_symbol_in_doc, reconcile_instances_for_mutated_symbols, switch_instance_variant,
+    instantiate_symbol_in_doc, switch_instance_variant,
 };
+use crate::editor::library::{execute_in_workspace, redo_in_workspace, undo_in_workspace};
 use crate::editor::modes::{apply_variable_mode_to_node, refresh_active_modes_for_design_system};
 use crate::editor::{
-    create_blank_document, execute_transaction, redo_document, undo_document, TransactionRequest,
+    create_blank_document, TransactionRequest,
     TransactionResponse,
 };
 use crate::error::{AppError, AppResult};
@@ -325,17 +327,10 @@ fn dispatch_editor_ops(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<EditorDispatchResult> {
     let mut ws = state.workspace.lock();
-    let doc_idx = ws
-        .documents
-        .iter()
-        .position(|d| d.id == req.doc_id)
-        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", req.doc_id)))?;
     let WorkspaceState {
         documents, history, ..
     } = &mut *ws;
-    let tx = execute_transaction(&mut documents[doc_idx], history, &req)?;
-    reconcile_instances_for_mutated_symbols(&mut ws.documents, &tx.outcome.mutated_node_ids);
-    resolve_cross_file_references(&mut ws.documents);
+    let tx = execute_in_workspace(documents, history, &req)?;
     let snapshot = ws.to_snapshot();
     Ok(EditorDispatchResult {
         workspace: snapshot,
@@ -484,16 +479,10 @@ fn undo_document_edit(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
-    let doc_idx = ws
-        .documents
-        .iter()
-        .position(|d| d.id == doc_id)
-        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
     let WorkspaceState {
         documents, history, ..
     } = &mut *ws;
-    undo_document(&mut documents[doc_idx], history)?;
-    resolve_cross_file_references(&mut ws.documents);
+    undo_in_workspace(documents, history, &doc_id)?;
     Ok(ws.to_snapshot())
 }
 
@@ -503,16 +492,10 @@ fn redo_document_edit(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let mut ws = state.workspace.lock();
-    let doc_idx = ws
-        .documents
-        .iter()
-        .position(|d| d.id == doc_id)
-        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
     let WorkspaceState {
         documents, history, ..
     } = &mut *ws;
-    redo_document(&mut documents[doc_idx], history)?;
-    resolve_cross_file_references(&mut ws.documents);
+    redo_in_workspace(documents, history, &doc_id)?;
     Ok(ws.to_snapshot())
 }
 
@@ -1293,6 +1276,33 @@ fn write_generated_file(
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// The default Quit item ends the process at once. This one closes the window instead, so the
+/// interface can ask about unsaved files. Quitting from the Dock or logging out still ends it at once.
+#[cfg(target_os = "macos")]
+fn install_quit_through_window(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    const QUIT: &str = "quit";
+
+    let menu = Menu::default(app)?;
+    // The application submenu comes first and ends with Quit.
+    if let Some(MenuItemKind::Submenu(application)) = menu.items()?.into_iter().next() {
+        application.remove_at(application.items()?.len() - 1)?;
+        application.append(&MenuItem::with_id(app, QUIT, "Sair do Figmify", true, Some("Cmd+Q"))?)?;
+    }
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| {
+        if event.id() == QUIT {
+            match app.get_webview_window("main") {
+                Some(window) => {
+                    let _ = window.close();
+                }
+                None => app.exit(0),
+            }
+        }
+    });
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let workspace = Arc::new(Mutex::new(WorkspaceState::empty()));
@@ -1319,6 +1329,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            install_quit_through_window(app.handle())?;
             let handle = app.handle().clone();
             let ws_clone = workspace.clone();
             let bridge_slot = mcp_bridge.clone();

@@ -29,6 +29,7 @@ import {
   pickFigFileDialog,
   pickSaveFigDialog,
 } from "./lib/tauri";
+import { unsavedDocuments } from "./lib/projects";
 import type {
   AcpHarnessConfig,
   CodeConnectEntry,
@@ -189,6 +190,32 @@ export default function App() {
       void subscription.then(unlisten => unlisten());
     };
   }, [refreshTokens]);
+
+  // Read when the window closes, so changes made meanwhile (by the agent, too) count.
+  const latestWorkspace = useRef(workspace);
+  latestWorkspace.current = workspace;
+  useEffect(() => {
+    let asking = false;
+    const subscription = api.listenCloseRequested(async () => {
+      if (asking) return false;
+      const unsaved = latestWorkspace.current ? unsavedDocuments(latestWorkspace.current) : [];
+      if (!unsaved.length) return true;
+      asking = true;
+      try {
+        return await api.confirmDiscard(unsaved.map((d) => d.name), "Fechar o Figmify?", "Descartar e fechar");
+      } finally {
+        asking = false;
+      }
+    });
+    return () => { void subscription.then(unlisten => unlisten()); };
+  }, []);
+
+  /** `false` when the person keeps the unsaved changes of a document `matches` picks. */
+  const mayDiscard = async (matches: (doc: ParsedFigDocument) => boolean, title: string, okLabel: string) => {
+    const current = latestWorkspace.current;
+    const unsaved = current ? unsavedDocuments(current).filter(matches) : [];
+    return !unsaved.length || api.confirmDiscard(unsaved.map((d) => d.name), title, okLabel);
+  };
 
   // Refresh Semantic Design IR whenever selected frame or Code Connect registry changes
   useEffect(() => {
@@ -364,6 +391,7 @@ export default function App() {
     );
     if (!path) return;
     try {
+      if (!await mayDiscard((d) => d.filePath === path, "Reabrir arquivo?", "Descartar e reabrir")) return;
       const snap = await api.openFigFile(path, role);
       setWorkspace(snap);
       const added = snap.documents.find((d) => d.filePath === path);
@@ -382,6 +410,7 @@ export default function App() {
 
   const handleRemoveDoc = async (docId: string) => {
     try {
+      if (!await mayDiscard((d) => d.id === docId, "Remover documento?", "Descartar e remover")) return;
       const snap = await api.removeFigDocument(docId);
       setWorkspace(snap);
       if (selectedDocId === docId) {

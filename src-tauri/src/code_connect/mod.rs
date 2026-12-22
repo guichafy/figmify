@@ -3,7 +3,7 @@
 //! Maps Figma `componentKey`s and canonical names to React/TypeScript Design System components,
 //! props, slots, and Storybook IDs, with automatic repository component discovery.
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::figma::parser::{ComponentCatalogEntry, FigNode};
 use crate::storybook::ScannedComponent;
 use serde::{Deserialize, Serialize};
@@ -335,9 +335,9 @@ impl CodeConnectRegistry {
 
     /// Save `figmify.connect.json` to a repository directory.
     pub fn save_to_repo(&self, repo_dir: &Path) -> AppResult<String> {
-        let path = repo_dir.join("figmify.connect.json");
         let pretty = serde_json::to_string_pretty(self)?;
-        std::fs::write(&path, pretty)?;
+        let path = crate::acp::files::write_scoped_file(repo_dir, "figmify.connect.json", &pretty)
+            .map_err(AppError::InvalidInput)?;
         Ok(path.to_string_lossy().into_owned())
     }
 
@@ -443,6 +443,20 @@ mod tests {
         assert_eq!(registry.entries.len(), 1);
         assert_eq!(registry.entries[0].id, saved.id);
         assert_eq!(registry.entries[0].component_name, "NewButton");
+    }
+
+    #[test]
+    fn exporting_replaces_the_file_instead_of_truncating_it() {
+        let repo = tempfile::tempdir().unwrap();
+        let path = repo.path().join("figmify.connect.json");
+        let peer = repo.path().join("peer.json");
+        std::fs::write(&peer, "original").unwrap();
+        std::fs::hard_link(&peer, &path).unwrap();
+
+        CodeConnectRegistry::sample_acme_registry().save_to_repo(repo.path()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&peer).unwrap(), "original");
+        assert!(CodeConnectRegistry::load_from_repo(repo.path()).unwrap().is_some());
     }
 
     #[test]

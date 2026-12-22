@@ -20,6 +20,12 @@ Clique em **Criar projeto** para abrir o Canvas. A nova pasta contém `Telas.fig
 
 Na barra superior, **Projetos** permite trocar de projeto ou voltar ao editor. O botão com o ícone de repositório troca apenas a pasta de código e os perfis associados. **Abrir .fig** adiciona um arquivo ao espaço de trabalho atual e edita esse arquivo no próprio local.
 
+O Figmify pede confirmação antes de descartar alterações não salvas: ao trocar de projeto, remover um documento, reabrir um arquivo ou fechar o aplicativo com a janela ou ⌘Q. Encerrar pelo Dock ou desligar o macOS fecha o app sem perguntar. Salvar um `.fig`, exportar uma imagem ou um PDF e exportar o `figmify.connect.json` substituem o arquivo somente depois que o conteúdo novo está inteiro no disco.
+
+### Componentes entre arquivos abertos
+
+Editar um componente atualiza suas instâncias no mesmo arquivo e nos outros arquivos abertos, como as telas que usam uma biblioteca `.ds.fig`. Os valores que a instância já tinha alterado são mantidos. O arquivo cuja instância mudou fica marcado como não salvo: salve-o para gravar a mudança. **Desfazer** no arquivo do componente reverte também as instâncias; **Desfazer** em uma tela não reverte o que veio da biblioteca. Uma instância cujos valores já eram diferentes dos do componente, por exemplo porque a biblioteca mudou em outra sessão, é tratada como ajustada e não é sobrescrita.
+
 ## Criar e usar seus templates
 
 Em **Projetos → Meus templates**, clique em **Criar template**. Você também pode começar em **Usar template → Criar template**. Dê um nome e escolha um Design System configurado. Cada perfil tem sua própria lista de templates. Perfis salvos com um template continuam disponíveis no criador mesmo depois de trocar de projeto.

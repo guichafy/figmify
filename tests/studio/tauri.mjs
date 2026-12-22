@@ -52,11 +52,21 @@ export function installTauri() {
   window.frameFailures = 0;
   window.unexpectedCommands = [];
   window.editorRequests = [];
+  window.confirmRequests = [];
+  window.confirmAnswer = false;
+  window.removedDocuments = [];
+  window.openedFiles = [];
+  window.windowDestroyed = false;
+  /** What the native side does when the person closes the window. */
+  window.requestClose = () => listeners.has("tauri://close-requested")
+    ? listeners.get("tauri://close-requested")({ event: "tauri://close-requested", id: 0, payload: null })
+    : (window.windowDestroyed = true);
   window.exportedAssets = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener: (name) => listeners.delete(name),
   };
   window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
     transformCallback: (callback) => callback,
     async invoke(command, args) {
       const { mode, relativePath } = args;
@@ -66,13 +76,29 @@ export function installTauri() {
           return listeners.size;
         case "plugin:app|set_app_theme":
         case "plugin:event|unlisten": return;
-        case "plugin:dialog|open": return path;
+        case "plugin:dialog|open": return window.dialogPath ?? path;
         case "plugin:dialog|save": return `${path}/saida`;
         case "export_asset_file":
           window.exportedAssets.push(args);
           return { path: args.path, format: args.format, bytesWritten: args.payload.length };
         case "get_workspace_state": return { ...workspace, targetRepoPath: null };
-        case "start_project": return { ...workspace, targetRepoPath: args.request.path };
+        case "start_project":
+          Object.assign(workspace, window.projectDocuments);
+          return { ...workspace, targetRepoPath: args.request.path };
+        case "plugin:dialog|message": {
+          window.confirmRequests.push({ title: args.title, message: args.message });
+          return args.buttons.OkCancelCustom[window.confirmAnswer ? 0 : 1];
+        }
+        case "plugin:window|destroy":
+          window.windowDestroyed = true;
+          return;
+        case "remove_fig_document":
+          window.removedDocuments.push(args.docId);
+          workspace.documents = workspace.documents.filter((doc) => doc.id !== args.docId);
+          return { ...workspace, targetRepoPath: path };
+        case "open_fig_file":
+          window.openedFiles.push(args.path);
+          return { ...workspace, targetRepoPath: path };
         case "create_design_system": {
           window.designSystemRequests.push({ command, input: args.input });
           const profile = {

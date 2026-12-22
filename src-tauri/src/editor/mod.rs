@@ -6,6 +6,7 @@ pub(crate) mod templates;
 pub mod history;
 pub mod images;
 pub mod layout;
+pub mod library;
 pub mod modes;
 pub mod ops;
 
@@ -63,7 +64,8 @@ pub fn execute_transaction(
             return Err(error);
         }
     };
-    components::follow_edited_components(&before_pages, doc, &outcome);
+    let mut changed_ids = outcome.mutated_node_ids.clone();
+    changed_ids.extend(components::follow_edited_components(&before_pages, doc, &outcome));
     let after_pages = doc.pages.clone();
 
     let edit_state = history_store.get_or_create(&doc.id);
@@ -73,7 +75,7 @@ pub fn execute_transaction(
         req.coalesce_key.clone(),
         before_pages,
         after_pages,
-        &outcome.mutated_node_ids,
+        &changed_ids,
         &outcome.deleted_node_ids,
     );
 
@@ -89,10 +91,9 @@ pub fn undo_document(
     history_store: &mut EditorHistoryStore,
 ) -> AppResult<HistoryStatus> {
     let edit_state = history_store.get_or_create(&doc.id);
-    let restored = edit_state
-        .undo()
-        .ok_or_else(|| AppError::InvalidInput("Nothing to undo".into()))?;
-    doc.pages = restored;
+    if !edit_state.undo(doc) {
+        return Err(AppError::InvalidInput("Nothing to undo".into()));
+    }
     doc.node_count = count_all_nodes(doc);
     Ok(edit_state.status())
 }
@@ -103,10 +104,9 @@ pub fn redo_document(
     history_store: &mut EditorHistoryStore,
 ) -> AppResult<HistoryStatus> {
     let edit_state = history_store.get_or_create(&doc.id);
-    let restored = edit_state
-        .redo()
-        .ok_or_else(|| AppError::InvalidInput("Nothing to redo".into()))?;
-    doc.pages = restored;
+    if !edit_state.redo(doc) {
+        return Err(AppError::InvalidInput("Nothing to redo".into()));
+    }
     doc.node_count = count_all_nodes(doc);
     Ok(edit_state.status())
 }
@@ -479,8 +479,7 @@ mod tests {
     #[test]
     fn test_component_set_variants_overrides_reconciliation_and_modes() {
         use crate::editor::components::{
-            instantiate_symbol_in_doc, list_component_sets, reconcile_instances_for_mutated_symbols,
-            switch_instance_variant,
+            instantiate_symbol_in_doc, list_component_sets, switch_instance_variant,
         };
         use crate::editor::modes::apply_variable_mode_to_node;
 
@@ -582,7 +581,7 @@ mod tests {
             "Pagar Pix"
         );
 
-        // 4. Edit Master Secondary cornerRadius -> reconcile propagates live to instance!
+        // 4. Edit Master Secondary cornerRadius -> the instance follows in the same transaction
         let sec_sym_id = sets[0].variants[1].symbol_id.clone();
         execute_transaction(
             &mut docs[0],
@@ -593,7 +592,7 @@ mod tests {
                 source: "user".into(),
                 coalesce_key: None,
                 ops: vec![EditorOp::UpdateNode {
-                    node_id: sec_sym_id.clone(),
+                    node_id: sec_sym_id,
                     patch: NodePatch {
                         corner_radius: Some(24.0),
                         ..Default::default()
@@ -602,7 +601,6 @@ mod tests {
             },
         )
         .unwrap();
-        reconcile_instances_for_mutated_symbols(&mut docs, &[sec_sym_id]);
         assert!((find_node(&docs[0], &inst_id).unwrap().corner_radius - 24.0).abs() < 0.01);
 
         // A project-defined brand survives light and dark mode switches.

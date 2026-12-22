@@ -161,7 +161,7 @@ pub struct NodeConstraints {
     pub vertical: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceRef {
     pub symbol_id: Option<String>,
@@ -186,7 +186,7 @@ impl InstanceRef {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FigNode {
     pub id: String,

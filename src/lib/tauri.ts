@@ -3,7 +3,8 @@ import type { VisualCapture, VisualReference } from "../agent/visualReview";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PersonalTemplate, ProfileOption, ProjectRequest, ProjectTemplate, TemplateDraft, TemplateInput, TemplatePreview } from "./projects";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AcpHarnessConfig,
   AgentMode,
@@ -252,6 +253,20 @@ export const api = {
       return () => {};
     }
     return listen<AcpUiEvent>(`acp:${mode}`, (event) => cb(event.payload));
+  },
+  /** Ask before throwing away the unsaved changes of these files. */
+  confirmDiscard: (names: string[], title: string, okLabel: string) => confirm(
+    `Há arquivos sem salvar. Se continuar, as alterações serão perdidas.\n\n${names.join("\n")}`,
+    { title, kind: "warning", okLabel, cancelLabel: "Cancelar" },
+  ),
+  /** The window only closes when `canClose` resolves to true. */
+  listenCloseRequested: async (canClose: () => Promise<boolean>): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return getCurrentWindow().onCloseRequested(async (event) => {
+      if (!await canClose()) event.preventDefault();
+    });
   },
   listenWorkspaceUpdates: async (
     cb: (snap: WorkspaceSnapshot) => void

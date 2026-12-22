@@ -14,11 +14,12 @@ mod tests;
 
 use crate::code_connect::CodeConnectRegistry;
 use crate::design_systems::DesignSystemProfile;
-use crate::editor::components::{reconcile_instances_for_mutated_symbols, switch_instance_variant};
+use crate::editor::components::switch_instance_variant;
+use crate::editor::library::{execute_in_workspace, undo_in_workspace};
 use crate::editor::modes::apply_variable_mode_to_node;
 use crate::editor::ops::{parse_hex_color, EditorOp, NodePatch, TextPatch};
 use crate::editor::{
-    create_blank_document, execute_transaction, undo_document, TransactionRequest,
+    create_blank_document, TransactionRequest,
     TransactionResponse,
 };
 use crate::figma::exporter::render_node_to_svg_rust;
@@ -1250,13 +1251,13 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
 
         "undo_last_batch" => {
             let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
-            let Some(idx) = ws.documents.iter().position(|d| d.id == doc_id) else {
+            if !ws.documents.iter().any(|d| d.id == doc_id) {
                 return (format!("Document '{}' not found.", doc_id), false);
-            };
+            }
             let WorkspaceState {
                 documents, history, ..
             } = ws;
-            match undo_document(&mut documents[idx], history) {
+            match undo_in_workspace(documents, history, doc_id) {
                 Ok(status) => (
                     json!({ "undone": true, "history": status }).to_string(),
                     true,
@@ -1430,11 +1431,9 @@ fn commit_ai_ops(
     label: String,
     ops: Vec<EditorOp>,
 ) -> Result<TransactionResponse, String> {
-    let idx = ws
-        .documents
-        .iter()
-        .position(|d| d.id == doc_id)
-        .ok_or_else(|| format!("Document '{doc_id}' not found."))?;
+    if !ws.documents.iter().any(|d| d.id == doc_id) {
+        return Err(format!("Document '{doc_id}' not found."));
+    }
     let req = TransactionRequest {
         doc_id: doc_id.to_string(),
         label,
@@ -1445,10 +1444,7 @@ fn commit_ai_ops(
     let WorkspaceState {
         documents, history, ..
     } = ws;
-    let res = execute_transaction(&mut documents[idx], history, &req)
-        .map_err(|e| format!("Editor op failed: {e}"))?;
-    reconcile_instances_for_mutated_symbols(&mut ws.documents, &res.outcome.mutated_node_ids);
-    Ok(res)
+    execute_in_workspace(documents, history, &req).map_err(|e| format!("Editor op failed: {e}"))
 }
 
 fn write_mcp(stdout: &mut io::Stdout, val: &Value) {

@@ -382,7 +382,7 @@ pub fn save_document_to_fig_file_with_thumbnail(
             std::fs::create_dir_all(parent)?;
         }
     }
-    std::fs::write(path, &bytes)?;
+    crate::fs_atomic::write_atomic(path, &bytes)?;
     Ok(SaveFigResult {
         path: path.to_string_lossy().into_owned(),
         bytes_written: bytes.len(),
@@ -2285,6 +2285,68 @@ mod tests {
         let pasted_doc = parse_figma_clipboard(&clip.html, Some("Pasted".into())).unwrap();
         assert_eq!(pasted_doc.pages[0].children.len(), 1);
         assert_eq!(pasted_doc.pages[0].children[0].name, "Button/LaranjaPrimary");
+    }
+
+    #[test]
+    fn undone_edits_save_the_file_as_if_they_never_happened() {
+        use crate::editor::history::EditorHistoryStore;
+        use crate::editor::{execute_transaction, redo_document, undo_document, TransactionRequest};
+        use crate::figma::showcase::generate_showcase_app_fig;
+        use serde_json::json;
+
+        let bytes = generate_showcase_app_fig().unwrap();
+        let (original, mut archive) =
+            parse_fig_bytes_with_archive(&bytes, None, "App.fig".into(), DocumentRole::Screen).unwrap();
+        // Fields of the Figma schema that FigNode does not model.
+        for change in archive.raw_message["nodeChanges"].as_array_mut().unwrap() {
+            change["miterLimit"] = json!(7.0);
+            change["exportContentsOnly"] = json!(true);
+        }
+        let frame = &original.pages[0].children[0];
+        let (frame_id, layer_id) = (frame.id.clone(), frame.children[0].id.clone());
+
+        let saved = |doc: &ParsedFigDocument, history: &mut EditorHistoryStore| {
+            let state = history.get_or_create(&doc.id);
+            let bytes = serialize_document_to_fig_bytes(
+                doc, Some(&archive), &state.mutated_node_ids, &state.deleted_node_ids,
+            )
+            .unwrap();
+            let (_, saved) = parse_fig_bytes_with_archive(&bytes, None, "App.fig".into(), DocumentRole::Screen).unwrap();
+            saved.raw_message["nodeChanges"].clone()
+        };
+        let run = |doc: &mut ParsedFigDocument, history: &mut EditorHistoryStore, key: Option<&str>, op: serde_json::Value| {
+            let request = TransactionRequest {
+                doc_id: doc.id.clone(),
+                label: "edit".into(),
+                source: "user".into(),
+                coalesce_key: key.map(str::to_owned),
+                ops: vec![serde_json::from_value(op).unwrap()],
+            };
+            execute_transaction(doc, history, &request).unwrap();
+        };
+        let untouched = saved(&original, &mut EditorHistoryStore::default());
+
+        let rename = |name: &str| json!({ "op": "update_node", "nodeId": layer_id, "patch": { "name": name } });
+        let cases = [
+            ("delete", vec![json!({ "op": "delete_nodes", "nodeIds": [frame_id] })], None),
+            ("edit", vec![rename("Renamed")], None),
+            ("duplicate", vec![json!({ "op": "duplicate_nodes", "nodeIds": [layer_id] })], None),
+            ("coalesced edit", vec![rename("R"), rename("Re")], Some("name")),
+        ];
+        for (case, ops, key) in cases {
+            let (mut doc, mut history) = (original.clone(), EditorHistoryStore::default());
+            for op in ops {
+                run(&mut doc, &mut history, key, op);
+            }
+            let edited = saved(&doc, &mut history);
+            assert!(edited != untouched, "{case}: the edit must reach the file");
+
+            undo_document(&mut doc, &mut history).unwrap();
+            assert!(saved(&doc, &mut history) == untouched, "{case}: undo left traces in the file");
+
+            redo_document(&mut doc, &mut history).unwrap();
+            assert!(saved(&doc, &mut history) == edited, "{case}: redo lost the edit");
+        }
     }
 
     #[test]

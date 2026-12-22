@@ -441,10 +441,11 @@ pub fn detach_instance(doc: &mut ParsedFigDocument, node_id: &str) -> AppResult<
     Ok(())
 }
 
-/// Repeat the edits of a component in the layers its instances show. A value the instance had
-/// changed stays, and none of this counts as an edit of the instance: Figma keeps only the
-/// component and the changes, so a stale copy would be saved as a change nobody made.
-pub(crate) fn follow_edited_components(before: &[FigNode], doc: &mut ParsedFigDocument, outcome: &ApplyOpsOutcome) {
+/// Repeat the edits of a component in the instances of the same document. A value the instance had
+/// changed stays. Its layers do not count as edited: Figma keeps only the component and the changes,
+/// so a stale copy would be saved as a change nobody made.
+/// Returns the instances whose own values changed, which the `.fig` stores in their own node.
+pub(crate) fn follow_edited_components(before: &[FigNode], doc: &mut ParsedFigDocument, outcome: &ApplyOpsOutcome) -> Vec<String> {
     let edited: HashSet<&str> = [&outcome.mutated_node_ids, &outcome.created_node_ids, &outcome.deleted_node_ids]
         .into_iter().flatten().map(String::as_str).collect();
     fn has(node: &FigNode, edited: &HashSet<&str>) -> bool {
@@ -464,17 +465,162 @@ pub(crate) fn follow_edited_components(before: &[FigNode], doc: &mut ParsedFigDo
         .filter(|(_, old, new)| has(old, &edited) || has(new, &edited))
         .map(|(id, old, new)| (id.to_owned(), (old.clone(), new.clone())))
         .collect();
+    let mut followed = Vec::new();
     if changed.is_empty() {
-        return;
+        return followed;
     }
     let mut next = next_local_counter_pub(doc);
-    fn visit(node: &mut FigNode, changed: &HashMap<String, (FigNode, FigNode)>, next: &mut u64) {
-        if let Some((old, new)) = symbol_of(node).and_then(|id| changed.get(id)) {
-            follow_layers(old, new, node, next);
+    fn visit(node: &mut FigNode, doc_id: &str, changed: &HashMap<String, (FigNode, FigNode)>, next: &mut u64, followed: &mut Vec<String>) {
+        // A library instance can name a GUID that this file also uses.
+        let foreign = node.instance_ref.as_ref().is_some_and(|link| {
+            link.resolution == "cross_file_ds" && link.source_doc_id.as_deref() != Some(doc_id)
+        });
+        if let Some((old, new)) = symbol_of(node).filter(|_| !foreign).and_then(|id| changed.get(id)) {
+            if follow_component(old, new, node, next) {
+                followed.push(node.id.clone());
+            }
         }
-        node.children.iter_mut().for_each(|c| visit(c, changed, next));
+        node.children.iter_mut().for_each(|c| visit(c, doc_id, changed, next, followed));
     }
-    doc.pages.iter_mut().for_each(|page| visit(page, &changed, &mut next));
+    let doc_id = doc.id.clone();
+    doc.pages.iter_mut().for_each(|page| visit(page, &doc_id, &changed, &mut next, &mut followed));
+    followed
+}
+
+/// The components of a document as they are now, to tell later what changed in them.
+pub(crate) fn components_of(pages: &[FigNode]) -> HashMap<String, FigNode> {
+    fn visit(node: &FigNode, out: &mut HashMap<String, FigNode>) {
+        if node.node_type == "SYMBOL" {
+            out.insert(node.id.clone(), node.clone());
+        }
+        node.children.iter().for_each(|c| visit(c, out));
+    }
+    let mut out = HashMap::new();
+    pages.iter().for_each(|page| visit(page, &mut out));
+    out
+}
+
+/// What a change to one document did to its components, to be repeated in other documents.
+#[derive(Debug, Clone)]
+pub(crate) struct ComponentChange {
+    library: String,
+    /// Documents open at the time: a link that names a closed one is stale.
+    open: Vec<String>,
+    /// By component node ID: how it was and how it became.
+    components: HashMap<String, (FigNode, FigNode)>,
+}
+
+impl ComponentChange {
+    pub(crate) fn between(mut before: HashMap<String, FigNode>, library: &ParsedFigDocument, open: Vec<String>) -> Option<Self> {
+        let components: HashMap<_, _> = components_of(&library.pages)
+            .into_iter()
+            .filter_map(|(id, new)| {
+                let old = before.remove(&id)?;
+                (old != new).then_some((id, (old, new)))
+            })
+            .collect();
+        (!components.is_empty()).then(|| Self { library: library.id.clone(), open, components })
+    }
+
+    /// Add a later change of the same library, as if both had happened at once.
+    pub(crate) fn absorb(&mut self, later: &Self) {
+        self.open.clone_from(&later.open);
+        for (id, (old, new)) in &later.components {
+            self.components
+                .entry(id.clone())
+                .and_modify(|pair| pair.1.clone_from(new))
+                .or_insert_with(|| (old.clone(), new.clone()));
+        }
+    }
+
+    pub(crate) fn same_library(&self, other: &Self) -> bool {
+        self.library == other.library
+    }
+
+    /// The component of this change that an instance in another document follows. GUIDs repeat
+    /// between files, so a bare node ID only counts when the link names this library.
+    fn followed_by(&self, node: &FigNode, on_pages: &HashSet<String>) -> Option<&(FigNode, FigNode)> {
+        let link = node.instance_ref.as_ref().filter(|_| node.node_type == "INSTANCE")?;
+        let local = link.resolution == "local";
+        // A component on the pages of its own file is not a library one. A real Figma file also
+        // calls local the instances of a library component it only carries a copy of.
+        if local && link.symbol_id.as_ref().is_some_and(|id| on_pages.contains(id)) {
+            return None;
+        }
+        let source = link.source_doc_id.as_ref().filter(|id| !local && self.open.contains(id));
+        if source.is_some_and(|id| *id != self.library) {
+            return None;
+        }
+        let key = node.component_key.as_deref().or(link.component_key.as_deref());
+        let by_id = source
+            .and(link.symbol_id.as_deref())
+            .and_then(|id| self.components.get(id))
+            .filter(|(old, _)| key.is_none() || old.component_key.is_none() || old.component_key.as_deref() == key);
+        by_id.or_else(|| {
+            key.and_then(|key| self.components.values().find(|(old, _)| old.component_key.as_deref() == Some(key)))
+        })
+    }
+
+    /// Repeat the change in the instances `doc` has of these components.
+    /// Returns the layers that changed and those that are gone.
+    pub(crate) fn apply(&self, doc: &mut ParsedFigDocument) -> (Vec<String>, Vec<String>) {
+        fn visit(node: &mut FigNode, change: &ComponentChange, on_pages: &HashSet<String>, next: &mut u64, edits: &mut (Vec<String>, Vec<String>)) {
+            if let Some((old, new)) = change.followed_by(node, on_pages) {
+                let was = node.clone();
+                follow_component(old, new, node, next);
+                if *node != was {
+                    note_edits(was, node, edits);
+                }
+            }
+            node.children.iter_mut().for_each(|c| visit(c, change, on_pages, next, edits));
+        }
+        let mut next = next_local_counter_pub(doc);
+        let mut edits = (Vec::new(), Vec::new());
+        let on_pages: HashSet<String> = components_of(&doc.pages).into_keys().collect();
+        doc.pages.iter_mut().for_each(|page| visit(page, self, &on_pages, &mut next, &mut edits));
+        edits
+    }
+}
+
+/// Collect the layers of an instance that differ from `was`, and those it no longer has.
+fn note_edits(mut was: FigNode, now: &mut FigNode, edits: &mut (Vec<String>, Vec<String>)) {
+    fn ids(node: &FigNode, out: &mut Vec<String>) {
+        out.push(node.id.clone());
+        node.children.iter().for_each(|c| ids(c, out));
+    }
+    // Layers copied from the component still name its document.
+    now.doc_id.clone_from(&was.doc_id);
+    let mut before = std::mem::take(&mut was.children);
+    let mut after = std::mem::take(&mut now.children);
+    if *now != was {
+        edits.0.push(now.id.clone());
+    }
+    for child in &mut after {
+        match before.iter().position(|c| c.id == child.id) {
+            Some(at) => note_edits(before.remove(at), child, edits),
+            None => {
+                fn adopt(node: &mut FigNode, doc_id: &str) {
+                    node.doc_id = doc_id.into();
+                    node.children.iter_mut().for_each(|c| adopt(c, doc_id));
+                }
+                adopt(child, &now.doc_id);
+                ids(child, &mut edits.0);
+            }
+        }
+    }
+    before.iter().for_each(|c| ids(c, &mut edits.1));
+    now.children = after;
+}
+
+/// Bring an instance up to date with its component, keeping what the instance had changed.
+/// Position, size and name of the instance itself are its own.
+/// `true` when the instance's own values changed, apart from its layers.
+fn follow_component(old: &FigNode, new: &FigNode, node: &mut FigNode, next: &mut u64) -> bool {
+    let was = node.clone();
+    follow_appearance(old, new, node);
+    let changed = *node != was;
+    follow_layers(old, new, node, next);
+    changed
 }
 
 fn symbol_of(node: &FigNode) -> Option<&str> {
@@ -505,12 +651,25 @@ fn follow_layers(old: &FigNode, new: &FigNode, node: &mut FigNode, next: &mut u6
     }).collect();
 }
 
-fn follow_layer(old: &FigNode, new: &FigNode, node: &mut FigNode) {
-    macro_rules! follow {
-        ($($field:ident),*) => { $(if node.$field == old.$field { node.$field.clone_from(&new.$field); })* };
+macro_rules! follow {
+    ($old:ident, $new:ident, $node:ident: $($field:ident),*) => {
+        $(if $node.$field == $old.$field { $node.$field.clone_from(&$new.$field); })*
+    };
+}
+
+/// What an instance and each of its layers take from the component alike.
+fn follow_appearance(old: &FigNode, new: &FigNode, node: &mut FigNode) {
+    follow!(old, new, node: corner_radius, corner_radii, fills, strokes, stroke_weight, effects, auto_layout,
+        variant_properties);
+    if node.interactions.iter().all(|link| link.inherited) && (!node.interactions.is_empty() || old.interactions.is_empty()) {
+        node.interactions = prototype::inherit(&new.interactions);
     }
-    follow!(name, visible, clips_content, layout_positioning, opacity, rotation, blend_mode, is_mask, constraints,
-        x, y, width, height, corner_radius, corner_radii, fills, strokes, stroke_weight, effects, auto_layout, vector_paths);
+}
+
+fn follow_layer(old: &FigNode, new: &FigNode, node: &mut FigNode) {
+    follow_appearance(old, new, node);
+    follow!(old, new, node: name, visible, clips_content, layout_positioning, opacity, rotation, blend_mode,
+        is_mask, constraints, x, y, width, height, vector_paths);
     if let (Some(was), Some(is), Some(text)) = (&old.text, &new.text, &mut node.text) {
         // Own words keep following the style.
         let own = (text.characters != was.characters).then(|| text.characters.clone());
@@ -523,78 +682,6 @@ fn follow_layer(old: &FigNode, new: &FigNode, node: &mut FigNode) {
             if plain(text) == plain(was) {
                 *text = crate::figma::parser::TextStyle { characters, ..plain(is) };
             }
-        }
-    }
-    if node.interactions.iter().all(|link| link.inherited) && (!node.interactions.is_empty() || old.interactions.is_empty()) {
-        node.interactions = prototype::inherit(&new.interactions);
-    }
-}
-
-/// Propagate edits made to Master `SYMBOL` nodes to all linked `INSTANCE` nodes across all documents,
-/// preserving each instance's coordinates, `layout_positioning`, and text overrides!
-pub fn reconcile_instances_for_mutated_symbols(
-    documents: &mut [ParsedFigDocument],
-    mutated_ids: &[String],
-) {
-    let mut updated_symbols: Vec<(String, FigNode)> = Vec::new();
-    let mutated_set: HashSet<&str> = mutated_ids.iter().map(|s| s.as_str()).collect();
-
-    fn collect_symbols(node: &FigNode, doc_id: &str, mutated: &HashSet<&str>, out: &mut Vec<(String, FigNode)>) {
-        if node.node_type == "SYMBOL" {
-            let touched = mutated.contains(node.id.as_str())
-                || node.children.iter().any(|c| mutated.contains(c.id.as_str()));
-            if touched {
-                out.push((doc_id.to_string(), node.clone()));
-            }
-        }
-        for c in &node.children {
-            collect_symbols(c, doc_id, mutated, out);
-        }
-    }
-
-    for doc in documents.iter() {
-        for page in &doc.pages {
-            collect_symbols(page, &doc.id, &mutated_set, &mut updated_symbols);
-        }
-    }
-    if updated_symbols.is_empty() {
-        return;
-    }
-
-    fn sync_instances(node: &mut FigNode, symbols: &[(String, FigNode)]) {
-        if node.node_type == "INSTANCE" {
-            let sym_id = node.instance_ref.as_ref().and_then(|r| r.symbol_id.as_deref());
-            let ckey = node
-                .component_key
-                .as_deref()
-                .or_else(|| node.instance_ref.as_ref().and_then(|r| r.component_key.as_deref()));
-
-            if let Some((_, master)) = symbols.iter().find(|(_, s)| {
-                (sym_id.is_some() && sym_id == Some(s.id.as_str()))
-                    || (ckey.is_some() && ckey == s.component_key.as_deref())
-            }) {
-                // Propagate visual master styling while preserving instance position & text overrides
-                node.fills = master.fills.clone();
-                node.strokes = master.strokes.clone();
-                node.stroke_weight = master.stroke_weight;
-                node.corner_radius = master.corner_radius;
-                node.corner_radii = master.corner_radii;
-                node.effects = master.effects.clone();
-                node.auto_layout = master.auto_layout.clone();
-                node.variant_properties = master.variant_properties.clone();
-                if node.interactions.iter().all(|link| link.inherited) {
-                    node.interactions = prototype::inherit(&master.interactions);
-                }
-            }
-        }
-        for child in &mut node.children {
-            sync_instances(child, symbols);
-        }
-    }
-
-    for doc in documents.iter_mut() {
-        for page in &mut doc.pages {
-            sync_instances(page, &updated_symbols);
         }
     }
 }

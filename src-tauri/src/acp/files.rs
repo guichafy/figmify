@@ -2,7 +2,6 @@
 
 use serde_json::Value;
 use std::fs;
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 /// Reject traversal, links (including dangling ones) and non-regular files. Checking only
@@ -80,14 +79,7 @@ pub(crate) fn write_scoped_bytes(
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
 
     // Replace instead of truncating: a hard-linked destination must not mutate its peers.
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    if let Ok(meta) = fs::metadata(&path) {
-        temp.as_file()
-            .set_permissions(meta.permissions())
-            .map_err(|e| e.to_string())?;
-    }
-    temp.write_all(content).map_err(|e| e.to_string())?;
-    temp.persist(&path).map_err(|e| e.to_string())?;
+    crate::fs_atomic::replace_file(&path, content).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -111,6 +103,17 @@ pub(super) fn read_scoped_file(cwd: &Path, params: &Value) -> Result<String, Str
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(unix)]
+    #[test]
+    fn a_new_scoped_file_gets_the_usual_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("usual"), "x").unwrap();
+        let written = write_scoped_file(root.path(), "figmify.connect.json", "{}").unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&written), mode(&root.path().join("usual")));
+    }
+
     #[test]
     fn scoped_files_support_nested_paths_and_one_based_lines() {
         let root = tempfile::tempdir().unwrap();

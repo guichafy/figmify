@@ -1,12 +1,20 @@
 //! Per-document Undo/Redo `HistoryStack` with gesture coalescing and AI batch labeling.
 
-use crate::figma::parser::FigNode;
+use crate::editor::components::ComponentChange;
+use crate::figma::parser::{FigNode, ParsedFigDocument};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 const MAX_HISTORY_ENTRIES: usize = 100;
 const COALESCE_WINDOW_MS: i64 = 650;
+
+/// Which nodes differ from the loaded file, as the `.fig` writer needs to know.
+#[derive(Debug, Clone, Default)]
+pub struct ChangedIds {
+    mutated: HashSet<String>,
+    deleted: HashSet<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct HistoryEntry {
@@ -16,6 +24,10 @@ pub struct HistoryEntry {
     pub timestamp_ms: i64,
     pub before_pages: Vec<FigNode>,
     pub after_pages: Vec<FigNode>,
+    pub before_ids: ChangedIds,
+    pub after_ids: ChangedIds,
+    /// How many library changes the snapshots already include.
+    seen_library_changes: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -42,6 +54,8 @@ pub struct DocumentEditState {
     pub deleted_node_ids: HashSet<String>,
     /// Node IDs highlighted in the Canvas as created/updated by the latest AI MCP batch.
     pub last_ai_node_ids: Vec<String>,
+    /// Component changes received from other documents. Undo here does not revert them.
+    library_changes: Vec<ComponentChange>,
 }
 
 impl DocumentEditState {
@@ -56,26 +70,23 @@ impl DocumentEditState {
         deleted: &[String],
     ) {
         let now = Utc::now().timestamp_millis();
+        let before_ids = self.changed_ids();
         self.redo_stack.clear();
-        self.dirty = true;
-        for id in mutated {
-            self.mutated_node_ids.insert(id.clone());
-            self.deleted_node_ids.remove(id);
-        }
-        for id in deleted {
-            self.deleted_node_ids.insert(id.clone());
-            self.mutated_node_ids.remove(id);
-        }
+        self.mark_changed(mutated, deleted);
         if source == "ai_mcp" {
             self.last_ai_node_ids = mutated.to_vec();
         }
 
+        let after_ids = self.changed_ids();
+
         // Coalesce rapid updates (e.g., inspector number scrubbing or color dragging)
         if let (Some(key), Some(last)) = (coalesce_key.as_ref(), self.undo_stack.last_mut()) {
             if last.coalesce_key.as_deref() == Some(key.as_str())
+                && last.seen_library_changes == self.library_changes.len()
                 && now - last.timestamp_ms <= COALESCE_WINDOW_MS
             {
                 last.after_pages = after_pages;
+                last.after_ids = after_ids;
                 last.timestamp_ms = now;
                 last.label = label;
                 return;
@@ -89,6 +100,9 @@ impl DocumentEditState {
             timestamp_ms: now,
             before_pages,
             after_pages,
+            before_ids,
+            after_ids,
+            seen_library_changes: self.library_changes.len(),
         });
 
         if self.undo_stack.len() > MAX_HISTORY_ENTRIES {
@@ -96,20 +110,72 @@ impl DocumentEditState {
         }
     }
 
-    pub fn undo(&mut self) -> Option<Vec<FigNode>> {
-        let entry = self.undo_stack.pop()?;
-        let restored = entry.before_pages.clone();
+    /// Restore `doc` to before the latest entry. `false` when there is none.
+    pub fn undo(&mut self, doc: &mut ParsedFigDocument) -> bool {
+        let Some(entry) = self.undo_stack.pop() else { return false };
+        doc.pages = entry.before_pages.clone();
+        self.restore_ids(entry.before_ids.clone());
+        let seen = entry.seen_library_changes;
         self.redo_stack.push(entry);
-        self.dirty = true;
-        Some(restored)
+        self.replay_library_changes(doc, seen);
+        true
     }
 
-    pub fn redo(&mut self) -> Option<Vec<FigNode>> {
-        let entry = self.redo_stack.pop()?;
-        let restored = entry.after_pages.clone();
+    pub fn redo(&mut self, doc: &mut ParsedFigDocument) -> bool {
+        let Some(entry) = self.redo_stack.pop() else { return false };
+        doc.pages = entry.after_pages.clone();
+        self.restore_ids(entry.after_ids.clone());
+        let seen = entry.seen_library_changes;
         self.undo_stack.push(entry);
+        self.replay_library_changes(doc, seen);
+        true
+    }
+
+    fn replay_library_changes(&mut self, doc: &mut ParsedFigDocument, seen: usize) {
+        for at in seen..self.library_changes.len() {
+            let (mutated, deleted) = self.library_changes[at].apply(doc);
+            self.mark_changed(&mutated, &deleted);
+        }
         self.dirty = true;
-        Some(restored)
+    }
+
+    fn mark_changed(&mut self, mutated: &[String], deleted: &[String]) {
+        self.dirty = true;
+        for id in mutated {
+            self.mutated_node_ids.insert(id.clone());
+            self.deleted_node_ids.remove(id);
+        }
+        for id in deleted {
+            self.deleted_node_ids.insert(id.clone());
+            self.mutated_node_ids.remove(id);
+        }
+    }
+
+    /// Keep a library change to repeat it over snapshots taken before it arrived.
+    fn keep_library_change(&mut self, change: &ComponentChange) {
+        let len = self.library_changes.len();
+        let mut entries = self.undo_stack.iter().chain(&self.redo_stack).peekable();
+        if entries.peek().is_none() {
+            return;
+        }
+        // With no entry since the previous one, a drag in the library adds up to a single change.
+        let nothing_between = entries.all(|entry| entry.seen_library_changes < len);
+        match self.library_changes.last_mut() {
+            Some(last) if nothing_between && last.same_library(change) => last.absorb(change),
+            _ => self.library_changes.push(change.clone()),
+        }
+    }
+
+    fn changed_ids(&self) -> ChangedIds {
+        ChangedIds {
+            mutated: self.mutated_node_ids.clone(),
+            deleted: self.deleted_node_ids.clone(),
+        }
+    }
+
+    fn restore_ids(&mut self, ids: ChangedIds) {
+        self.mutated_node_ids = ids.mutated;
+        self.deleted_node_ids = ids.deleted;
     }
 
     pub fn mark_saved(&mut self) {
@@ -136,6 +202,18 @@ pub struct EditorHistoryStore {
 }
 
 impl EditorHistoryStore {
+    /// Apply another document's component change to `doc`, which becomes unsaved if it uses them.
+    pub(crate) fn follow_library(&mut self, change: &ComponentChange, doc: &mut ParsedFigDocument) {
+        let (mutated, deleted) = change.apply(doc);
+        if !mutated.is_empty() || !deleted.is_empty() {
+            self.get_or_create(&doc.id).mark_changed(&mutated, &deleted);
+        }
+        // Even with nothing to change now, undo may bring back an instance that predates it.
+        if let Some(state) = self.by_doc.get_mut(&doc.id) {
+            state.keep_library_change(change);
+        }
+    }
+
     pub fn get_or_create(&mut self, doc_id: &str) -> &mut DocumentEditState {
         self.by_doc.entry(doc_id.to_string()).or_default()
     }

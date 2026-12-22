@@ -19,7 +19,7 @@ pub struct VectorPathData {
     pub stroke_join: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct VectorVertex {
     pub x: f64,
@@ -29,7 +29,7 @@ pub struct VectorVertex {
     pub corner_radius: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct VectorSegment {
     pub start: usize,
@@ -40,7 +40,7 @@ pub struct VectorSegment {
     pub tangent_end_y: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct VectorRegion {
     /// "nonzero" | "evenodd"
@@ -49,7 +49,7 @@ pub struct VectorRegion {
     pub loops: Vec<Vec<usize>>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct VectorNetwork {
     pub vertices: Vec<VectorVertex>,
