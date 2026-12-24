@@ -99,8 +99,7 @@ impl DesignSystemTokenConfig {
                 format: "mui-theme".into(),
                 target_files: Vec::new(),
                 css_prefix: Some("--md-sys-".into()),
-                // The apps have one color scheme, so there is no theme.colorSchemes to switch.
-                mode_strategy: "none".into(),
+                mode_strategy: "mui-color-schemes".into(),
                 mappings: Vec::new(),
                 notes: None,
             },

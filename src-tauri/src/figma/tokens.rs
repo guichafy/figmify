@@ -624,8 +624,16 @@ fn append_mode_blocks(
     per_mode: &BTreeMap<String, Vec<(String, String)>>,
     mode_strategy: &str,
 ) {
-    if mode_strategy == "none" || per_mode.is_empty() {
+    if per_mode.is_empty() {
         return;
+    }
+    if mode_strategy == "none" {
+        // Leaving the values out would lose them without notice.
+        lines.push(String::new());
+        lines.push(
+            "/* The project is set to a single mode. These values only apply where data-theme is set. */"
+                .to_string(),
+        );
     }
     for (mode_name, entries) in per_mode {
         if entries.is_empty() {
@@ -1008,5 +1016,36 @@ mod tests {
         assert!(bundle.css_variables.contains(".dark {\n  --primary: #818CF8;"));
         assert!(bundle.observed_tokens.iter().any(|o| o.kind == "color"));
         assert!(bundle.observed_tokens.iter().any(|o| o.kind == "radius" && o.value == "8px"));
+    }
+
+    #[test]
+    fn exports_keep_every_mode_of_the_file() {
+        let mut token = DesignToken::profile_token("bg", "bg", "--bg", "Base", "color", "#FFFFFF", "DS.fig");
+        token.mode_values = BTreeMap::from([
+            ("Light".into(), "#FFFFFF".into()),
+            ("Dark".into(), "#09090B".into()),
+        ]);
+        let mut config = DesignSystemTokenConfig::default();
+        for (strategy, selector) in [
+            ("none", "[data-theme=\"dark\"]"),
+            ("data-theme", "[data-theme=\"dark\"]"),
+            ("mui-color-schemes", "[data-theme=\"dark\"]"),
+            ("class-dark", ".dark"),
+            ("media", "@media (prefers-color-scheme: dark)"),
+        ] {
+            config.mode_strategy = strategy.into();
+            for (css, name) in [
+                (build_css_variables(&[token.clone()], Some(&config)), "--bg"),
+                (build_tailwind_v4_theme(&[token.clone()], Some(&config)), "--color-bg"),
+            ] {
+                assert!(css.contains(&format!("{name}: #FFFFFF;")), "{strategy}: {css}");
+                let modes = css.split_once(selector).unwrap_or_else(|| panic!("{strategy}: {css}")).1;
+                assert!(modes.contains(&format!("{name}: #09090B;")), "{strategy}: {css}");
+                assert_eq!(css.contains("single mode"), strategy == "none", "{css}");
+            }
+        }
+        token.mode_values.clear();
+        config.mode_strategy = "none".into();
+        assert!(!build_css_variables(&[token], Some(&config)).contains("single mode"));
     }
 }

@@ -489,10 +489,6 @@ fn dark_stacks_only_add_the_dark_class_to_the_page() {
             "{ds}"
         );
     }
-    assert_eq!(
-        builtin("material-design-3").token_config.mode_strategy,
-        "none"
-    );
 }
 
 // The shadcn CLI would replace the Cupertino button with an incompatible one.

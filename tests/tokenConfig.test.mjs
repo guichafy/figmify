@@ -5,6 +5,7 @@ import {
   extractTokenProposal,
   isSafeRelativeRepoPath,
   mergeProposalIntoTokenConfig,
+  parseTokenProposalJson,
 } from "../src/lib/tokenConfig.ts";
 
 test("extractTokenProposal parses valid fenced blocks and drops unsafe repository paths", () => {
@@ -110,4 +111,24 @@ test("mergeProposalIntoTokenConfig preserves existing manual mappings and resolv
   assert.equal(merged.mappings.length, 2);
   assert.equal(defaultTokenExportPath(merged, "tailwind"), "src/styles/theme.css");
   assert.equal(defaultTokenExportPath(merged, "dtcg"), "tokens/design-tokens.dtcg.json");
+});
+
+test("a proposal without a valid mode strategy keeps the saved one", () => {
+  const current = {
+    format: "mui-theme",
+    targetFiles: [],
+    cssPrefix: null,
+    modeStrategy: "mui-color-schemes",
+    notes: null,
+    mappings: [],
+  };
+  for (const [modeStrategy, expected] of [
+    [undefined, "mui-color-schemes"],
+    ["automatic", "mui-color-schemes"],
+    ["none", "none"],
+    ["media", "media"],
+  ]) {
+    const proposal = parseTokenProposalJson({ targetFiles: ["src/theme.ts"], modeStrategy });
+    assert.equal(mergeProposalIntoTokenConfig(current, proposal).modeStrategy, expected);
+  }
 });

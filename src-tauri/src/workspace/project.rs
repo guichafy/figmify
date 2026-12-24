@@ -180,6 +180,10 @@ fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<Workspace
     } = files;
     let app = web_app::render(name, &ds)?;
     ds.token_config.target_files = vec![web_app::THEME_FILE.into()];
+    if web_app::stack_for(&ds) == web_app::Stack::Mui {
+        // The theme of the generated app has only one mode.
+        ds.token_config.mode_strategy = "none".into();
+    }
     let mut profiles = DesignSystemStore::with_builtin_presets();
     profiles.profiles.retain(|p| p.id != ds.id);
     profiles.active_id = ds.id.clone();
@@ -541,6 +545,24 @@ mod tests {
             let targets = &ws.active_ds().token_config.target_files;
             assert_eq!(targets, &[crate::workspace::web_app::THEME_FILE]);
             assert!(root.join(&targets[0]).is_file());
+        }
+    }
+
+    #[test]
+    fn created_material_apps_have_a_single_mode() {
+        let parent = tempfile::tempdir().unwrap();
+        for (profile, modes) in [("material-design-3", "none"), ("shadcn-ui", "class-dark")] {
+            let request: ProjectRequest = serde_json::from_value(json!({
+                "kind":"create", "parent":parent.path(), "name":profile, "profileId":profile,
+                "source":{"mode":"blank", "preset":"desktop"}
+            }))
+            .unwrap();
+            let ws = request.load(&DesignSystemStore::default()).unwrap();
+            let root = ws.target_repo_path.as_deref().unwrap();
+            let ds = ws.active_ds();
+            assert_eq!(ds.token_config.mode_strategy, modes, "{profile}");
+            let scan = crate::design_systems::tokens_scanner::scan_repository_tokens(root, ds, &[], &[]).unwrap();
+            assert_eq!(scan.detected_mode_strategy, modes, "{profile}");
         }
     }
 

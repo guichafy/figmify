@@ -100,10 +100,9 @@ export function parseTokenProposalJson(raw: unknown): TokenProposal | null {
   const rawFormat = asString(obj.format, 40) ?? "css-vars";
   const format = ALLOWED_FORMATS.has(rawFormat) ? rawFormat : "custom";
 
-  const rawModeStrategy = asString(obj.modeStrategy, 40) ?? "none";
-  const modeStrategy = ALLOWED_MODE_STRATEGIES.has(rawModeStrategy)
-    ? rawModeStrategy
-    : "none";
+  // Empty when the agent gave no valid answer. "none" would discard the saved strategy.
+  const rawModeStrategy = asString(obj.modeStrategy, 40) ?? "";
+  const modeStrategy = ALLOWED_MODE_STRATEGIES.has(rawModeStrategy) ? rawModeStrategy : "";
 
   const targetFiles = Array.isArray(obj.targetFiles)
     ? [...new Set(obj.targetFiles.map((f) => asString(f, 260)).filter((f): f is string => !!f && isSafeRelativeRepoPath(f)))]
