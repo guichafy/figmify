@@ -103,8 +103,8 @@ let ports = [];
 try {
   const before = await manifests();
   assert.deepEqual(missingOptional(JSON.parse(before[1])), []);
-  await run(300, "install", "--no-audit", "--no-fund", "--ignore-scripts");
-  assert.deepEqual(await manifests(), before, "npm install alterou package.json ou package-lock.json.");
+  await run(300, "ci", "--no-audit", "--no-fund", "--ignore-scripts");
+  assert.deepEqual(await manifests(), before, "npm ci alterou package.json ou package-lock.json.");
   await run(120, "run", "build");
 
   ports = await Promise.all(["127.0.0.1", "::1"].map(occupy));

@@ -1,6 +1,6 @@
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
-export interface ButtonProps {
+export interface ButtonProps extends ComponentProps<"button"> {
   variant?: "primary" | "secondary" | "ghost";
   size?: "sm" | "md" | "lg";
   disabled?: boolean;
@@ -19,12 +19,19 @@ const sizes = {
   lg: "h-12 px-6 text-base",
 };
 
-export function Button({ variant = "primary", size = "md", disabled, children }: ButtonProps) {
+export function Button({
+  variant = "primary",
+  size = "md",
+  type = "button",
+  className = "",
+  children,
+  ...props
+}: ButtonProps) {
   return (
     <button
-      type="button"
-      disabled={disabled}
-      className={`inline-flex items-center justify-center gap-2 rounded-lg font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:pointer-events-none disabled:opacity-50 ${variants[variant]} ${sizes[size]}`}
+      {...props}
+      type={type}
+      className={`inline-flex items-center justify-center gap-2 rounded-lg font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-900 disabled:pointer-events-none disabled:opacity-50 ${variants[variant]} ${sizes[size]} ${className}`}
     >
       {children}
     </button>

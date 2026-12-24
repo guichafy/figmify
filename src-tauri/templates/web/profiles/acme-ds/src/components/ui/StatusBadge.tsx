@@ -1,4 +1,6 @@
-export interface StatusBadgeProps {
+import type { ComponentProps } from "react";
+
+export interface StatusBadgeProps extends ComponentProps<"span"> {
   tone?: "success" | "warning" | "neutral" | "danger";
   children: string;
 }
@@ -10,9 +12,17 @@ const tones = {
   danger: "bg-rose-100 text-rose-800",
 };
 
-export function StatusBadge({ tone = "success", children }: StatusBadgeProps) {
+export function StatusBadge({
+  tone = "success",
+  className = "",
+  children,
+  ...props
+}: StatusBadgeProps) {
   return (
-    <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tones[tone]}`}>
+    <span
+      {...props}
+      className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${tones[tone]} ${className}`}
+    >
       {children}
     </span>
   );

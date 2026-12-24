@@ -2,7 +2,9 @@ use super::theme::{package_name, readable_on, theme_css};
 use super::*;
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore};
 use crate::figma::tokens::DesignToken;
+use crate::storybook::{scan_repository_components, ComponentCatalog, ScannedComponent};
 use serde_json::Value;
+use std::path::Path;
 
 fn builtin(id: &str) -> DesignSystemProfile {
     DesignSystemStore::with_builtin_presets()
@@ -46,8 +48,7 @@ fn text(files: &[WebFile], path: &str) -> String {
     .unwrap()
 }
 
-#[cfg(feature = "integration-inputs")]
-fn write_all(root: &std::path::Path, files: &[WebFile]) {
+fn write_all(root: &Path, files: &[WebFile]) {
     for file in files {
         let path = root.join(&file.path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -206,6 +207,30 @@ fn only_the_acme_profile_ships_acme_components() {
     assert!(!text(&plain, "src/components/Examples.tsx").contains("import"));
 }
 
+// The components also accept native attributes, which must not reach the catalog.
+#[test]
+fn acme_components_are_scanned_with_the_catalog_props() {
+    let dir = tempfile::tempdir().unwrap();
+    write_all(dir.path(), &render("Loja", &builtin("acme-ds")).unwrap());
+    let scanned = scan_repository_components(dir.path()).unwrap();
+    let summary = |component: &ScannedComponent| {
+        let props = component.props.iter();
+        let props: Vec<_> = props
+            .map(|prop| (prop.name.clone(), prop.required, prop.options.clone()))
+            .collect();
+        (
+            component.import_path.clone(),
+            component.export_type.clone(),
+            props,
+        )
+    };
+    for expected in ComponentCatalog::sample_workbench_catalog().local_components {
+        let found = scanned.iter().find(|c| c.name == expected.name);
+        let found = found.unwrap_or_else(|| panic!("missing {}", expected.name));
+        assert_eq!(summary(found), summary(&expected), "{}", expected.name);
+    }
+}
+
 #[test]
 fn each_file_is_written_once_with_its_final_name() {
     let files = render("Loja", &builtin("acme-ds")).unwrap();
@@ -265,6 +290,28 @@ fn templates_never_ship_build_output() {
     check(&TEMPLATES);
 }
 
+// Type-checked by the build of the generated app.
+#[cfg(feature = "integration-inputs")]
+const NATIVE_ATTRIBUTES: &str = r#"
+import { Button } from "@/components/ui/Button";
+import { MetricCard } from "@/components/ui/MetricCard";
+import { StatusBadge } from "@/components/ui/StatusBadge";
+import { TextField } from "@/components/ui/TextField";
+
+export const usage = (
+  <form>
+    <TextField label="E-mail" name="email" type="email" value="" onChange={(e) => e.target.value} required />
+    <Button type="submit" className="w-full" onClick={(e) => e.preventDefault()} aria-label="Enviar">Enviar</Button>
+    <StatusBadge title="Plano" className="ml-2">Ativo</StatusBadge>
+    <MetricCard label="Pedidos" value="10" id="orders" onClick={() => {}} />
+  </form>
+);
+// @ts-expect-error the catalog only allows text
+export const badge = <StatusBadge><b>Ativo</b></StatusBadge>;
+// @ts-expect-error the catalog defines the variants
+export const button = <Button variant="link">Abrir</Button>;
+"#;
+
 // Opt-in only. Installs, builds and opens each app like a person would, in a
 // folder whose name has spaces and accents and with Vite's default port taken.
 #[cfg(feature = "integration-inputs")]
@@ -285,6 +332,9 @@ fn generated_apps_install_build_and_run() {
             let name = format!("Portal da Ação {}", ds.id);
             let root = temp.path().join(&name);
             write_all(&root, &render(&name, &ds).unwrap());
+            if ds.id == "acme-ds" {
+                std::fs::write(root.join("src/native.check.tsx"), NATIVE_ATTRIBUTES).unwrap();
+            }
             let script = script.clone();
             std::thread::spawn(move || {
                 let output = std::process::Command::new("node")
