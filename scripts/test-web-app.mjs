@@ -237,6 +237,7 @@ async function checkCatalog(url) {
   await page.getByRole("listitem").nth(2).waitFor();
   await page.evaluate(async () => (await import("/src/catalog.check.tsx")).mount());
   await page.locator("#catalog").waitFor({ state: "attached" });
+  await page.waitForTimeout(500); // Effects run after the first paint and can also report errors.
   assert.deepEqual(page.errors, []);
   await page.close();
 }

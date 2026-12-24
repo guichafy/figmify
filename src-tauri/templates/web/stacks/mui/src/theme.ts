@@ -2,8 +2,8 @@ import { createTheme } from "@mui/material/styles";
 import { project } from "@/project";
 
 const text = "var(--md-sys-color-on-surface, #E3E3E3)";
-// A dark brand color alone would be hard to read on the surface.
-const brandText = `color-mix(in oklab, ${project.brand} 60%, ${text})`;
+// Text with only a hint of the brand color, because a dark brand would be hard to read on the surface.
+const brandText = `color-mix(in oklab, ${project.brand} 30%, ${text})`;
 
 /** The brand color comes from `project.ts`. The rest uses the tokens in `styles/theme.css`, or the value after the comma. */
 export const theme = createTheme({
@@ -17,6 +17,8 @@ export const theme = createTheme({
       dark: project.brand,
       contrastText: project.brandForeground,
     },
+    // Material's error colors for dark surfaces.
+    error: { main: "#F2B8B5", dark: "#F2B8B5", contrastText: "#601410" },
     background: {
       default: "var(--md-sys-color-surface, #131314)",
       paper: "var(--md-sys-color-surface-container, #1E1F20)",
@@ -42,6 +44,12 @@ export const theme = createTheme({
           ],
         },
       },
+    },
+    MuiFormLabel: {
+      styleOverrides: { root: { "&.Mui-focused:not(.Mui-error)": { color: brandText } } },
+    },
+    MuiInputBase: {
+      styleOverrides: { input: { "&::placeholder": { opacity: 0.7 } } },
     },
   },
 });
