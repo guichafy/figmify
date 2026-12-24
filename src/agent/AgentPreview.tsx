@@ -8,36 +8,31 @@ import {
   Eye,
   Frame,
   ImagePlus,
-  Layers2,
   Maximize2,
   Minus,
   Plus,
   X,
 } from "lucide-react";
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
-import type { FigNode, VisualIssue } from "../types";
+import type { FigNode } from "../types";
 import { api } from "../lib/tauri";
 import { outputsFor, type Target, type Turn } from "./turn";
-import { ComparisonDetails, type VisualCapture } from "./visualReview";
+import { ComparisonDetails } from "./visualReview";
 
-type View = "design" | "preview" | "compare" | "code";
+type View = "design" | "preview" | "code";
 const views = [
   ["design", "Figma", Frame],
   ["preview", "Preview", Eye],
-  ["compare", "Comparar", Layers2],
   ["code", "Código", Braces],
 ] as const;
 
 interface Props {
-  capture: VisualCapture | null;
   node: FigNode | null;
   images?: Record<string, string>;
   target: Target | null;
   turns: Turn[];
-  busy: boolean;
   onOpenFig: () => void;
   onCanvas: () => void;
-  onIssue: (issue: VisualIssue) => void;
   notify: (message: string) => void;
 }
 
@@ -126,13 +121,10 @@ function Code({
 }
 
 export function AgentPreview({
-  capture,
   node,
   target,
   images,
   turns,
-  busy,
-  onIssue,
   onOpenFig,
   onCanvas,
   notify,
@@ -140,8 +132,6 @@ export function AgentPreview({
   const [view, setView] = useState<View>("design");
   const [version, setVersion] = useState("");
   const [upload, setUpload] = useState("");
-  const [opacity, setOpacity] = useState(50);
-  const [diff, setDiff] = useState(false);
   const [zoom, setZoom] = useState<number | null>(null);
   const [space, setSpace] = useState({ w: 0, h: 0 });
   const [warning, setWarning] = useState("");
@@ -150,10 +140,8 @@ export function AgentPreview({
   const outputs = useMemo(() => outputsFor(turns, target), [turns, target]);
   const latest = outputs.at(-1);
   const output = outputs.find((o) => o.turn.id === version) ?? latest;
-  const comparison = upload
-    ? upload === capture?.image ? capture.comparison : null
-    : output?.turn.result?.comparison;
-  const png = (view === "compare" && comparison?.comparisonImage) || upload || output?.png;
+  const comparison = upload ? null : output?.turn.result?.comparison;
+  const png = upload || output?.png;
   const html = useMemo(() => (output?.html ? staticPreview(output.html) : ""), [output?.html]);
   const visual = Boolean(png || html);
   const code = output?.code ?? [];
@@ -167,13 +155,6 @@ export function AgentPreview({
     } else if (latest) setView("code");
     else setView("design");
   }, [latest?.turn.id, latestVisual]);
-
-  useEffect(() => {
-    if (capture) {
-      setUpload(capture.image);
-      setView("compare");
-    }
-  }, [capture]);
 
   useLayoutEffect(() => {
     const board = stage.current;
@@ -200,7 +181,7 @@ export function AgentPreview({
   const fit = Math.max(0.01, Math.min(1, (space.w - 72) / w, (space.h - 80) / h));
   const scale = zoom ?? fit;
   const label =
-    (upload && upload === capture?.image) || (!upload && (comparison || output?.turn.result?.screenshotPath))
+    !upload && (comparison || output?.turn.result?.screenshotPath)
       ? "Captura do Chrome"
       : upload
         ? "Captura importada"
@@ -209,7 +190,7 @@ export function AgentPreview({
           : output?.turn.mock
             ? "Simulação HTML"
             : "Prévia HTML estática";
-  const noOutput = view === "code" ? !code.length : !visual;
+  const noOutput = view === "code" ? !code.length : view === "preview" && !visual;
   const current = noOutput ? "design" : view;
 
   return (
@@ -217,12 +198,7 @@ export function AgentPreview({
       <div className="agent-bar">
         <div className="agent-tabs">
           {views.map(([id, title, Icon]) => {
-            const disabled =
-              id === "code"
-                ? !code.length
-                : id === "compare"
-                  ? !node || !visual
-                  : id === "preview" && !visual;
+            const disabled = id === "code" ? !code.length : id === "preview" && !visual;
             return (
               <button
                 key={id}
@@ -276,7 +252,7 @@ export function AgentPreview({
                 return;
               }
               setUpload(URL.createObjectURL(file));
-              setView("compare");
+              setView("preview");
             }}
           />
           <button
@@ -300,18 +276,7 @@ export function AgentPreview({
           )}
         </div>
       </div>
-      {comparison && (current === "compare" || current === "preview") && (
-        current === "preview" && comparison.comparisonImage ? (
-          <p className="shrink-0 border-b border-line bg-panel px-4 py-2.5 text-xs text-muted">
-            Esta é a captura salva. Abra <strong>Comparar</strong> para ver a imagem usada na medição.
-          </p>
-        ) : (
-          <ComparisonDetails comparison={comparison} />
-        )
-      )}
-      {upload && upload === capture?.image && capture.warning && (
-        <p className="px-4 py-2 text-xs text-warning" role="alert">{capture.warning}</p>
-      )}
+      {comparison && current === "preview" && <ComparisonDetails comparison={comparison} />}
       {current === "code" ? (
         <Code key={output?.turn.id} blocks={code} name={target?.name ?? "Screen"} notify={notify} />
       ) : !node && current === "preview" && png ? (
@@ -344,20 +309,13 @@ export function AgentPreview({
             >
               <div className="agent-caption">
                 <Frame size={13} aria-hidden="true" />
-                {current === "design" ? "Figma" : current === "compare" ? "Figma + " + label : label}
+                {current === "design" ? "Figma" : label}
                 <span>
                   {Math.round(w)} × {Math.round(h)}
                 </span>
               </div>
               <div className="absolute inset-0 isolate overflow-hidden">
-                {current === "compare" && comparison?.reference ? (
-                  <img
-                    alt="Referência medida do Canvas"
-                    src={comparison.reference}
-                    className="absolute left-0 top-0 origin-top-left"
-                    style={{ width: w, height: h, maxWidth: "none", transform: `scale(${scale})` }}
-                  />
-                ) : current !== "preview" && (
+                {current === "design" ? (
                   <DomSvgRenderer
                     rootFrame={node}
                     images={images}
@@ -366,16 +324,13 @@ export function AgentPreview({
                     optimisticRect={null}
                     editingTextNodeId={null}
                   />
-                )}
-                {current !== "design" && (
+                ) : (
                   <div
                     className="pointer-events-none absolute left-0 top-0 origin-top-left bg-white"
                     style={{
                       width: w,
                       height: h,
                       transform: `scale(${scale})`,
-                      opacity: current === "compare" && !diff ? opacity / 100 : 1,
-                      mixBlendMode: current === "compare" && diff ? "difference" : "normal",
                     }}
                   >
                     {png ? (
@@ -409,55 +364,8 @@ export function AgentPreview({
               {warning}
             </p>
           )}
-          {current === "compare" && (
-            <div className="agent-bar flex-wrap">
-              <span>Guardar ajuste nas skills</span>
-              {(
-                [
-                  ["layout", "Layout"],
-                  ["typography", "Tipografia"],
-                  ["color", "Cor"],
-                ] as const
-              ).map(([id, text]) => (
-                <button
-                  key={id}
-                  disabled={busy}
-                  onClick={() => onIssue(id)}
-                  title="Registrar esta revisão nas skills do projeto e preparar uma correção no chat"
-                >
-                  <Plus />
-                  {text}
-                </button>
-              ))}
-            </div>
-          )}
           <div className="agent-bar">
-            {current === "compare" ? (
-              <>
-                <button
-                  aria-pressed={diff}
-                  onClick={() => setDiff(!diff)}
-                  title="Diferença visual. Áreas idênticas ficam pretas."
-                >
-                  Diferença
-                </button>
-                {!diff && (
-                  <label className="flex items-center gap-2">
-                    Figma
-                    <input
-                      type="range"
-                      aria-label="Opacidade do preview"
-                      value={opacity}
-                      onChange={(e) => setOpacity(+e.target.value)}
-                    />
-                    Preview {opacity}%
-                  </label>
-                )}
-                {diff && <span>Preto indica pixels iguais</span>}
-              </>
-            ) : (
-              <span className="min-w-0 truncate">{node.name}</span>
-            )}
+            <span className="min-w-0 truncate">{node.name}</span>
             <div className="ml-auto flex shrink-0 items-center">
               <button aria-label="Diminuir zoom" onClick={() => setZoom(Math.max(0.01, scale / 1.25))}>
                 <Minus />

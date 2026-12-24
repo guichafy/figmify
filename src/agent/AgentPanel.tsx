@@ -442,7 +442,7 @@ export function AgentPanel({
               </p>
               <p>
                 Execuções reais com ferramentas ou arquivos e sem falhas reforçam verificações da
-                auditoria. Revisões feitas em Comparar ficam salvas de imediato.
+                auditoria. Revisões feitas no modo comparação do Navegador ficam salvas de imediato.
               </p>
               <p className="mt-3 text-muted">
                 Só contagens e preferências ficam no computador. Desative para impedir o uso. Uma skill

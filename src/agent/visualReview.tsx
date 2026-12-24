@@ -1,7 +1,19 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import {
+  Frame,
+  Layers2,
+  LoaderCircle,
+  Maximize2,
+  Minus,
+  Plus,
+  RefreshCw,
+  ScanEye,
+  X,
+} from "lucide-react";
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
-import type { FigNode, VisualComparison } from "../types";
+import type { FigNode, VisualComparison, VisualIssue } from "../types";
 
 export type VisualCapture = {
   image: string;
@@ -124,5 +136,280 @@ export function ComparisonDetails({ comparison }: { comparison: VisualComparison
         {report.regionsTruncated && <p>Mostrando as principais diferenças. A medição total inclui todo o frame.</p>}
       </div>
     </details>
+  );
+}
+
+interface BrowserComparisonProps {
+  active: boolean;
+  capture: VisualCapture;
+  node: FigNode;
+  images?: Record<string, string>;
+  busy: boolean;
+  pending: boolean;
+  canInspect: boolean;
+  matches: boolean;
+  selection: number[] | null;
+  onRefresh: () => void;
+  onExit: () => void;
+  onResize: () => void;
+  onIssue: (issue: VisualIssue) => void;
+  onInspect: () => void;
+}
+
+export function BrowserComparison({
+  active,
+  capture,
+  node,
+  images,
+  busy,
+  pending,
+  canInspect,
+  matches,
+  selection,
+  onRefresh,
+  onExit,
+  onResize,
+  onIssue,
+  onInspect,
+}: BrowserComparisonProps) {
+  const [opacity, setOpacity] = useState(50);
+  const [diff, setDiff] = useState(false);
+  const [zoom, setZoom] = useState<number | null>(null);
+  const [space, setSpace] = useState({ w: 0, h: 0 });
+  const [imageWarning, setImageWarning] = useState("");
+  const stage = useRef<HTMLDivElement>(null);
+  const png = capture.comparison?.comparisonImage || capture.image;
+
+  useLayoutEffect(() => {
+    const board = stage.current;
+    if (!board || !active) return;
+    const measure = () => {
+      const { width: bw, height: bh } = board.getBoundingClientRect();
+      if (bw > 0 && bh > 0) {
+        setSpace((prev) => (prev.w === bw && prev.h === bh ? prev : { w: bw, h: bh }));
+      }
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(board);
+    return () => resize.disconnect();
+  }, [active]);
+
+  useEffect(() => {
+    setImageWarning("");
+  }, [png, node.id]);
+
+  const w = Math.max(1, node.width);
+  const h = Math.max(1, node.height);
+  const fit =
+    space.w > 0 && space.h > 0
+      ? Math.max(0.01, Math.min(1, (space.w - 72) / w, (space.h - 80) / h))
+      : 1;
+  const scale = zoom ?? fit;
+
+  return (
+    <>
+      <div className="agent-bar agent-compare-bar" aria-label="Modo comparação ativo">
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-selected px-2 py-0.5 font-semibold text-accent">
+          <Layers2 size={14} aria-hidden="true" />
+          Modo comparação
+        </span>
+        <span className="min-w-0 truncate text-body" title={node.name}>
+          Figma ({node.name}) + Captura do Chrome
+        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={pending || busy}
+            onClick={onRefresh}
+            title="Capturar novamente a página e atualizar a comparação"
+          >
+            {pending ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+            Atualizar
+          </button>
+          <button
+            type="button"
+            disabled={pending}
+            onClick={onExit}
+            title="Voltar para a navegação interativa da página"
+          >
+            <X />
+            Sair da comparação
+          </button>
+        </div>
+      </div>
+      {capture.comparison && <ComparisonDetails comparison={capture.comparison} />}
+      {capture.warning && (
+        <p className="shrink-0 border-b border-line bg-panel px-4 py-2 text-xs text-warning" role="alert">
+          {capture.warning}
+        </p>
+      )}
+      <div className="agent-board figmify-canvas-grid figmify-scroll" ref={stage}>
+        <div
+          className="agent-paper"
+          style={{
+            width: w * scale,
+            height: h * scale,
+            borderRadius: 0,
+          }}
+        >
+          <div className="agent-caption">
+            <Frame size={13} aria-hidden="true" />
+            Figma + Captura do Chrome
+            <span>
+              {Math.round(w)} × {Math.round(h)}
+            </span>
+          </div>
+          <div className="absolute inset-0 isolate overflow-hidden">
+            {capture.comparison?.reference ? (
+              <img
+                alt="Referência medida do Canvas"
+                src={capture.comparison.reference}
+                className="absolute left-0 top-0 origin-top-left"
+                style={{ width: w, height: h, maxWidth: "none", transform: `scale(${scale})` }}
+              />
+            ) : (
+              <DomSvgRenderer
+                rootFrame={node}
+                images={images}
+                pan={{ x: 0, y: 0 }}
+                zoom={scale}
+                optimisticRect={null}
+                editingTextNodeId={null}
+              />
+            )}
+            <div
+              className="pointer-events-none absolute left-0 top-0 origin-top-left bg-white"
+              style={{
+                width: w,
+                height: h,
+                transform: `scale(${scale})`,
+                opacity: !diff ? opacity / 100 : 1,
+                mixBlendMode: diff ? "difference" : "normal",
+              }}
+            >
+              <img
+                alt="Captura do Chrome"
+                src={png}
+                className="h-full w-full"
+                onError={() => setImageWarning("Não foi possível abrir a captura.")}
+                onLoad={(e) => {
+                  const { naturalWidth: x, naturalHeight: y } = e.currentTarget;
+                  if (x !== Math.round(w) || y !== Math.round(h))
+                    setImageWarning(`Captura de ${x} × ${y} px redimensionada para o frame.`);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+      {imageWarning && (
+        <p role="alert" className="shrink-0 border-t border-line bg-panel px-4 py-2 text-xs text-warning">
+          {imageWarning}
+        </p>
+      )}
+      {!matches && (
+        <div className="agent-bar">
+          {selection ? (
+            <>
+              A medição 1:1 requer o tamanho da seleção.
+              <button type="button" disabled={pending || busy} className="ml-auto" onClick={onResize}>
+                Usar {selection.join(" × ")}
+              </button>
+            </>
+          ) : (
+            "Para medir em 1:1, selecione uma camada visível de até 3840 × 2160 px."
+          )}
+        </div>
+      )}
+      <div className="agent-bar flex-wrap">
+        <span>Guardar ajuste nas skills</span>
+        {(
+          [
+            ["layout", "Layout"],
+            ["typography", "Tipografia"],
+            ["color", "Cor"],
+          ] as const
+        ).map(([id, text]) => (
+          <button
+            key={id}
+            type="button"
+            disabled={busy}
+            onClick={() => onIssue(id)}
+            title="Registrar esta revisão nas skills do projeto e preparar uma correção no chat"
+          >
+            <Plus />
+            {text}
+          </button>
+        ))}
+        {canInspect && (
+          <button
+            type="button"
+            className="primary ml-auto"
+            disabled={busy || pending || !matches}
+            onClick={onInspect}
+          >
+            <ScanEye />
+            Inspecionar e corrigir
+          </button>
+        )}
+      </div>
+      <div className="agent-bar">
+        <button
+          type="button"
+          aria-pressed={diff}
+          onClick={() => setDiff(!diff)}
+          title="Diferença visual. Áreas idênticas ficam pretas."
+        >
+          Diferença
+        </button>
+        {!diff ? (
+          <label className="flex items-center gap-2">
+            Figma
+            <input
+              type="range"
+              aria-label="Opacidade do preview"
+              value={opacity}
+              onChange={(e) => setOpacity(+e.target.value)}
+            />
+            Preview {opacity}%
+          </label>
+        ) : (
+          <span>Preto indica pixels iguais</span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center">
+          <button
+            type="button"
+            aria-label="Diminuir zoom"
+            onClick={() => setZoom(Math.max(0.01, scale / 1.25))}
+          >
+            <Minus />
+          </button>
+          <button
+            type="button"
+            className="tabular-nums"
+            title="Tamanho original"
+            onClick={() => setZoom(1)}
+          >
+            {Math.round(100 * scale)}%
+          </button>
+          <button
+            type="button"
+            aria-label="Aumentar zoom"
+            onClick={() => setZoom(Math.min(8, scale * 1.25))}
+          >
+            <Plus />
+          </button>
+          <button
+            type="button"
+            title="Ajustar à área visível"
+            aria-label="Ajustar zoom"
+            onClick={() => setZoom(null)}
+          >
+            <Maximize2 />
+          </button>
+        </div>
+      </div>
+    </>
   );
 }

@@ -216,7 +216,7 @@ test("Code measures an attached selection at 1x and keeps the comparison out of 
   expect(await page.evaluate(() => window.prompts.at(-1).visualReference)).toBeFalsy();
 });
 
-test("Preview keeps the saved Chrome image while Comparar overlays only the measured image", async ({ page }) => {
+test("Preview keeps the saved Chrome image and Figma e prévias omits the Comparar sub-tab", async ({ page }) => {
   await button(page, "Criar tela em branco").click();
   await button(page, "Implementar").click();
   await button(tools(page), "Navegador").click();
@@ -224,7 +224,7 @@ test("Preview keeps the saved Chrome image while Comparar overlays only the meas
   await browser.getByLabel("URL do servidor local").fill("http://localhost:5173/");
   await button(browser, "Abrir").click();
   const saved = await browser.getByRole("img").getAttribute("src");
-  const measured = await page.evaluate(() => {
+  await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = 1040;
     canvas.height = 720;
@@ -236,7 +236,6 @@ test("Preview keeps the saved Chrome image while Comparar overlays only the meas
       reference, comparisonImage: canvas.toDataURL(), checks: 0, measurements: [],
       final: { width: 1040, height: 720, total: 748800, above16: 748800, pctAbove16: 100, maeRgb: 255, regions: [] },
     };
-    return window.visualComparison.comparisonImage;
   });
   await button(browser, "Inspecionar e corrigir").click();
   await button(page, "Enviar pedido").click();
@@ -245,18 +244,13 @@ test("Preview keeps the saved Chrome image while Comparar overlays only the meas
   const preview = page.getByRole("region", { name: "Área de preview" });
   const chrome = preview.getByRole("img", { name: "Captura do Chrome" });
   const report = preview.getByLabel("Comparação visual com o Figma");
+  await expect(button(preview, "Comparar")).toHaveCount(0);
   await expect(chrome).toHaveAttribute("src", saved);
-  await button(preview, "Comparar").click();
-  await expect(chrome).toHaveAttribute("src", measured);
   await expect(report).toBeVisible();
-  await button(preview, "Diferença").click();
-  await expect(chrome).toHaveAttribute("src", measured);
-  await button(preview, "Preview").click();
-  await expect(chrome).toHaveAttribute("src", saved);
-  await expect(report).toBeHidden();
+  await expect(report).toContainText("100%");
 });
 
-test("manual comparison uses the measured raster and never stretches a mismatch into a score", async ({page}) => {
+test("manual comparison stays in Navegador with comparison mode controls and never stretches a mismatch into a score", async ({ page }) => {
   await button(page, "Criar tela em branco").click();
   await button(page, "Implementar").click();
   await button(tools(page), "Navegador").click();
@@ -264,15 +258,36 @@ test("manual comparison uses the measured raster and never stretches a mismatch 
   await browser.getByLabel("Tamanho da página").selectOption("mobile");
   await browser.getByLabel("URL do servidor local").fill("http://localhost:5173/");
   await button(browser, "Abrir").click();
-  await expect(button(browser,"Inspecionar e corrigir")).toBeDisabled();
-  await button(browser,"Usar 1040 × 720").click();
-  await expect(button(browser,"Inspecionar e corrigir")).toBeEnabled();
-  await button(browser,"Comparar com Figma").click();
-  const preview=page.getByRole("region",{name:"Área de preview"});
-  await expect(preview.getByLabel("Comparação visual com o Figma")).toContainText("0%");
-  await expect(preview.getByRole("img",{name:"Referência medida do Canvas"})).toBeVisible();
-  await button(preview,"Remover captura").click();
-  await expect(preview.getByLabel("Comparação visual com o Figma")).toHaveCount(0);
+  await expect(button(browser, "Inspecionar e corrigir")).toBeDisabled();
+  await button(browser, "Comparar com Figma").click();
+  await expect(tools(page).getByRole("button", { name: /^Navegador/ })).toHaveAttribute("aria-current", "page");
+  await expect(browser.getByText("Modo comparação", { exact: true })).toBeVisible();
+  await expect(browser.getByLabel("Comparação visual com o Figma")).toHaveCount(0);
+  await expect(browser.getByRole("alert")).toContainText("redimensionada para o frame");
+  await button(browser, "Usar 1040 × 720").click();
+  await expect(browser.getByText("Modo comparação", { exact: true })).toHaveCount(0);
+  await expect(button(browser, "Inspecionar e corrigir")).toBeEnabled();
+  await button(browser, "Comparar com Figma").click();
+  await expect(tools(page).getByRole("button", { name: /^Navegador/ })).toHaveAttribute("aria-current", "page");
+  await expect(browser.getByText("Modo comparação", { exact: true })).toBeVisible();
+  await review(page, "browser-compare");
+  await expect(browser.getByLabel("Comparação visual com o Figma")).toContainText("0%");
+  await expect(browser.getByRole("img", { name: "Referência medida do Canvas" })).toBeVisible();
+  await expect(browser.getByRole("img", { name: "Captura do Chrome" })).toBeVisible();
+  const diff = button(browser, "Diferença");
+  await expect(diff).toHaveAttribute("aria-pressed", "false");
+  await diff.click();
+  await expect(diff).toHaveAttribute("aria-pressed", "true");
+  await expect(browser.getByText("Preto indica pixels iguais")).toBeVisible();
+  await diff.click();
+  await expect(browser.getByLabel("Opacidade do preview")).toBeVisible();
+  await button(browser, "Layout").click();
+  expect(await page.evaluate(() => window.reportedVisualIssues)).toEqual(["layout"]);
+  await expect(prompt(page)).toHaveValue(/Revise alinhamento/);
+  await button(browser, "Sair da comparação").click();
+  await expect(browser.getByText("Modo comparação", { exact: true })).toHaveCount(0);
+  await expect(browser.getByLabel("Comparação visual com o Figma")).toHaveCount(0);
+  await expect(browser.getByRole("img", { name: /Página interativa/ })).toBeVisible();
   expect(await page.evaluate(() => window.prompts)).toEqual([]);
 });
 
@@ -295,7 +310,8 @@ test("manual and agent comparisons share the Figma reference across themes until
   await browser.getByLabel("URL do servidor local").fill("http://localhost:5173/");
   await button(browser, "Abrir").click();
   await button(browser, "Comparar com Figma").click();
-  await expect(page.getByLabel("Comparação visual com o Figma")).toBeVisible();
+  await expect(tools(page).getByRole("button", { name: /^Navegador/ })).toHaveAttribute("aria-current", "page");
+  await expect(browser.getByLabel("Comparação visual com o Figma")).toBeVisible();
   const manual = await page.evaluate(() => window.manualReference);
   const selection = { docId: "design", nodeId: "1:1", width: 1040, height: 720 };
   expect(manual).toMatchObject(selection);
@@ -331,6 +347,7 @@ test("a suspended comparison keeps the live page updating and lets the user retr
   await page.evaluate(() => { window.comparisonError = "Medição suspensa por conteúdo em movimento."; });
   await compare.click();
   await expect(browser.getByRole("alert")).toContainText("Medição suspensa");
+  await expect(browser.getByText("Modo comparação", { exact: true })).toHaveCount(0);
   const updated = await page.evaluate(() => {
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 1;
@@ -340,9 +357,10 @@ test("a suspended comparison keeps the live page updating and lets the user retr
   await expect(browser.getByRole("img")).toHaveAttribute("src", updated);
   await page.evaluate(() => { window.comparisonError = ""; });
   await compare.click();
-  await expect(page.getByLabel("Comparação visual com o Figma")).toBeVisible();
-  await tools(page).getByRole("button", { name: /^Navegador/ }).click();
-  await expect(browser.getByRole("alert")).toBeHidden();
+  await expect(tools(page).getByRole("button", { name: /^Navegador/ })).toHaveAttribute("aria-current", "page");
+  await expect(browser.getByText("Modo comparação", { exact: true })).toBeVisible();
+  await expect(browser.getByLabel("Comparação visual com o Figma")).toBeVisible();
+  await expect(browser.getByText(/Medição suspensa/)).toBeHidden();
   expect(await page.evaluate(() => window.browserRequests.length)).toBe(1);
 });
 

@@ -76,6 +76,7 @@ export function installTauri() {
   window.designSystemRequests = [];
   window.browserRequests = [];
   window.browserActions = [];
+  window.reportedVisualIssues = [];
   window.fastRefreshRequests = [];
   window.devServerRequests = [];
   window.workbenchPreviewRequests = [];
@@ -227,6 +228,9 @@ export function installTauri() {
         };
         case "list_templates":
         case "list_skills": return [];
+        case "report_visual_issue":
+          window.reportedVisualIssues.push(args.issue);
+          return [];
         case "get_design_tokens":
           return { tokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "" };
         case "acp_status": return sessions.get(mode) ?? session(mode);

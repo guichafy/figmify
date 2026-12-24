@@ -14,7 +14,7 @@ import { FastRefresh } from "./FastRefresh";
 import { RepositoryFiles, type RequestedRepositoryFile } from "./RepositoryFiles";
 import { artifacts } from "./turn";
 import { useDevServer } from "./useDevServer";
-import { selectionSize, type VisualCapture } from "./visualReview";
+import { selectionSize } from "./visualReview";
 
 const pages = [
   ["files", "Arquivos", Files],
@@ -54,7 +54,6 @@ export function CodeWorkspace({
   const { turns, busy, session } = agent;
   const [attached, setAttached] = useState(true);
   const [shared, setShared] = useState(false);
-  const [captured, setCaptured] = useState<(VisualCapture & { key: string }) | null>(null);
   const images = workspace.documents.find((d) => d.id === docId)?.images;
   const [filesVisited, setFilesVisited] = useState(false);
   const [configRevision, setConfigRevision] = useState(0);
@@ -201,10 +200,7 @@ export function CodeWorkspace({
               images={images}
               onShared={setShared}
               onInspect={inspectSite}
-              onCompare={(capture) => {
-                setCaptured({ key, ...capture });
-                onPage("preview");
-              }}
+              onIssue={report}
             />
             <div className={page === "preview" ? "agent-root min-w-0 flex-1" : "hidden"}>
               <AgentPreview
@@ -212,10 +208,7 @@ export function CodeWorkspace({
                 node={selection}
                 target={target}
                 turns={turns}
-                capture={captured?.key === key ? captured : null}
-                busy={locked}
                 images={images}
-                onIssue={report}
                 onOpenFig={onOpenFig}
                 onCanvas={onCanvas}
                 notify={notify}

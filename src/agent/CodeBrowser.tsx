@@ -13,11 +13,11 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/tauri";
-import type { AcpHarnessConfig, AcpSessionInfo, FigNode } from "../types";
+import type { AcpHarnessConfig, AcpSessionInfo, FigNode, VisualIssue } from "../types";
 import { formatServerActionLabel, shouldAutoFillAddress } from "./devServer";
 import type { DevServerController } from "./useDevServer";
 import { localPreviewUrl } from "./turn";
-import { makeReference, selectionSize, type VisualCapture } from "./visualReview";
+import { BrowserComparison, makeReference, selectionSize, type VisualCapture } from "./visualReview";
 import { pagePoint, queueAction, type BrowserAction, type OpenBrowser } from "./browser";
 
 const FRAME_RETRY_DELAYS = [500, 1000, 2000];
@@ -33,7 +33,7 @@ interface Props {
   devServer?: DevServerController;
   onShared: (shared: boolean) => void;
   onInspect: () => void;
-  onCompare: (capture: VisualCapture) => void;
+  onIssue: (issue: VisualIssue) => void;
 }
 
 export function CodeBrowser({
@@ -47,7 +47,7 @@ export function CodeBrowser({
   devServer,
   onShared,
   onInspect,
-  onCompare,
+  onIssue,
 }: Props) {
   const [address, setAddress] = useState("");
   const [browser, setBrowser] = useState<OpenBrowser | null>(null);
@@ -58,12 +58,14 @@ export function CodeBrowser({
   const [frameFailure, setFrameFailure] = useState<{ count: number; message: string } | null>(null);
   const [retrying, setRetrying] = useState(false);
   const [comparisonWarning, setComparisonWarning] = useState("");
+  const [comparisonCapture, setComparisonCapture] = useState<VisualCapture | null>(null);
   const queue = useRef<BrowserAction[]>([]);
   const running = useRef(false);
   const current = useRef("");
   const field = useRef<HTMLInputElement>(null);
   const lastAutoUrl = useRef<string | null>(null);
   const frame = browser?.frame;
+  const comparing = Boolean(browser && frame && node && comparisonCapture);
   const frameDelay = frameFailure ? FRAME_RETRY_DELAYS.at(frameFailure.count - 1) : 220;
   const framePaused = frameDelay === undefined;
   const localAgent = !config.useMockAgent && !config.args.includes("--cloud");
@@ -93,7 +95,7 @@ export function CodeBrowser({
         try {
           const result = await api.codeBrowserAction(id, next);
           if (current.current !== id) break;
-          if (next.kind === "capture") onCompare({ image: result.image });
+          if (next.kind === "capture") setComparisonCapture({ image: result.image });
           else {
             setBrowser((prev) => prev && { ...prev, frame: result });
             setFrameFailure(null);
@@ -149,13 +151,22 @@ export function CodeBrowser({
   }, [frame?.url, frame?.width, frame?.height, docId, node?.id]);
 
   useEffect(() => {
+    setComparisonCapture(null);
+  }, [docId, node?.id, browser?.id]);
+
+  useEffect(() => {
     // After the last retry, wait for an explicit request without navigating the tab.
-    if (!active || !browser || frameDelay === undefined || pending) return;
+    if (!active || !browser || comparing || frameDelay === undefined || pending) return;
     const timer = setInterval(() => {
       if (!document.hidden && !document.querySelector("dialog[open]")) void send({ kind: "frame" });
     }, frameDelay);
     return () => clearInterval(timer);
-  }, [active, browser?.id, frameDelay, pending]);
+  }, [active, browser?.id, comparing, frameDelay, pending]);
+
+  function exitComparison() {
+    setComparisonCapture(null);
+    setComparisonWarning("");
+  }
 
   async function open(explicitUrl?: string) {
     const raw = explicitUrl ?? address;
@@ -167,6 +178,7 @@ export function CodeBrowser({
     if (explicitUrl) setAddress(url);
     setError("");
     if (browser) {
+      exitComparison();
       await send({ kind: "navigate", url });
       return;
     }
@@ -191,7 +203,7 @@ export function CodeBrowser({
     setPending(true);
     try {
       const capture = await api.compareCodeBrowser(browser.id, makeReference(docId, node, images));
-      if (current.current === browser.id) onCompare(capture);
+      if (current.current === browser.id) setComparisonCapture(capture);
     } catch (err) {
       if (current.current === browser.id) setComparisonWarning(String(err));
     } finally {
@@ -207,6 +219,7 @@ export function CodeBrowser({
       current.current = "";
       queue.current = [];
       setBrowser(null);
+      setComparisonCapture(null);
       setFrameFailure(null);
       onShared(false);
       setError("");
@@ -274,7 +287,10 @@ export function CodeBrowser({
           disabled={!frame?.canBack}
           title="Voltar"
           type="button"
-          onClick={() => send({ kind: "back" })}
+          onClick={() => {
+            exitComparison();
+            void send({ kind: "back" });
+          }}
         >
           <ArrowLeft />
         </button>
@@ -282,7 +298,10 @@ export function CodeBrowser({
           disabled={!frame?.canForward}
           title="Avançar"
           type="button"
-          onClick={() => send({ kind: "forward" })}
+          onClick={() => {
+            exitComparison();
+            void send({ kind: "forward" });
+          }}
         >
           <ArrowRight />
         </button>
@@ -290,7 +309,10 @@ export function CodeBrowser({
           disabled={!browser}
           title="Recarregar"
           type="button"
-          onClick={() => send({ kind: "reload" })}
+          onClick={() => {
+            exitComparison();
+            void send({ kind: "reload" });
+          }}
         >
           <RefreshCw />
         </button>
@@ -317,6 +339,7 @@ export function CodeBrowser({
           value={customSize ? "current" : (selectedSize?.id ?? "auto")}
           onChange={(e) => {
             const size = sizes.find((s) => s.id === e.target.value)!;
+            exitComparison();
             setViewport(size.id);
             if (browser) void send({ kind: "resize", width: size.pixels[0], height: size.pixels[1] });
           }}
@@ -350,94 +373,118 @@ export function CodeBrowser({
         </p>
       )}
       {browser && frame ? (
-        <>
-          {frameFailure && (
-            <div className="agent-bar" role={framePaused ? "alert" : "status"}>
-              {framePaused ? (
-                <>
-                  <span className="min-w-0 wrap-anywhere text-warning">
-                    Prévia pausada após {FRAME_RETRY_DELAYS.length} tentativas. {frameFailure.message}
-                  </span>
-                  <button className="primary ml-auto shrink-0" disabled={pending || retrying} onClick={retryFrame}>
-                    {retrying ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-                    Tentar novamente
-                  </button>
-                </>
-              ) : (
-                <>
-                  <LoaderCircle className="animate-spin" />
-                  Recuperando a prévia · tentativa {frameFailure.count} de {FRAME_RETRY_DELAYS.length}
-                </>
+        comparing && node && comparisonCapture ? (
+          <BrowserComparison
+            active={active}
+            capture={comparisonCapture}
+            node={node}
+            images={images}
+            busy={busy}
+            pending={pending}
+            canInspect={browser.devtools}
+            matches={Boolean(matches)}
+            selection={selection}
+            onRefresh={() => void compare()}
+            onExit={exitComparison}
+            onResize={() => {
+              if (!selection) return;
+              exitComparison();
+              setViewport("frame");
+              void send({ kind: "resize", width: selection[0], height: selection[1] });
+            }}
+            onIssue={onIssue}
+            onInspect={onInspect}
+          />
+        ) : (
+          <>
+            {frameFailure && (
+              <div className="agent-bar" role={framePaused ? "alert" : "status"}>
+                {framePaused ? (
+                  <>
+                    <span className="min-w-0 wrap-anywhere text-warning">
+                      Prévia pausada após {FRAME_RETRY_DELAYS.length} tentativas. {frameFailure.message}
+                    </span>
+                    <button className="primary ml-auto shrink-0" disabled={pending || retrying} onClick={retryFrame}>
+                      {retrying ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+                      Tentar novamente
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <LoaderCircle className="animate-spin" />
+                    Recuperando a prévia · tentativa {frameFailure.count} de {FRAME_RETRY_DELAYS.length}
+                  </>
+                )}
+              </div>
+            )}
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas">
+              <img
+                tabIndex={0}
+                className="max-h-full max-w-full select-none focus-visible:outline-offset-[-2px]"
+                draggable={false}
+                src={frame.image}
+                alt="Página interativa do Chrome. Escape volta ao endereço."
+                onPointerDown={(e) => pointer(e, "mousePressed")}
+                onPointerUp={(e) => pointer(e, "mouseReleased")}
+                onPointerMove={(e) => pointer(e, "mouseMoved")}
+                onWheel={(e) => {
+                  const point = pagePoint(
+                    e.currentTarget.getBoundingClientRect(),
+                    frame,
+                    e.clientX,
+                    e.clientY,
+                  );
+                  void send({
+                    kind: "mouse",
+                    event: "mouseWheel",
+                    ...point,
+                    deltaX: e.deltaX,
+                    deltaY: e.deltaY,
+                  });
+                }}
+                onKeyDown={keyboard}
+                onKeyUp={keyboard}
+                onPaste={(e) => {
+                  e.preventDefault();
+                  void send({ kind: "insert", text: e.clipboardData.getData("text/plain") });
+                }}
+              />
+            </div>
+            {node && !matches && (
+              <div className="agent-bar border-t border-line">
+                {selection ? (
+                  <>
+                    A medição 1:1 requer o tamanho da seleção.
+                    <button disabled={pending || busy} className="ml-auto" onClick={() => {
+                      setViewport("frame");
+                      void send({ kind: "resize", width: selection[0], height: selection[1] });
+                    }}>Usar {selection.join(" × ")}</button>
+                  </>
+                ) : "Para medir em 1:1, selecione uma camada visível de até 3840 × 2160 px."}
+              </div>
+            )}
+            <div className="agent-bar border-t border-line">
+              <span className="truncate">
+                {frame.width} × {frame.height} ·{" "}
+                {browser.devtools
+                  ? session.devtoolsAttached
+                    ? "DevTools MCP enviado à sessão"
+                    : "DevTools MCP configurado"
+                  : "Chrome isolado"}
+              </span>
+              <button disabled={!node || pending || busy} className="ml-auto" onClick={compare}>
+                {pending ? <LoaderCircle className="animate-spin" /> : <Layers2 />}
+                Comparar com Figma
+              </button>
+              {browser.devtools && (
+                <button className="primary" disabled={busy || pending || (!!node && !matches)} onClick={onInspect}>
+                  <ScanEye />
+                  Inspecionar e corrigir
+                </button>
               )}
             </div>
-          )}
-          <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas">
-            <img
-              tabIndex={0}
-              className="max-h-full max-w-full select-none focus-visible:outline-offset-[-2px]"
-              draggable={false}
-              src={frame.image}
-              alt="Página interativa do Chrome. Escape volta ao endereço."
-              onPointerDown={(e) => pointer(e, "mousePressed")}
-              onPointerUp={(e) => pointer(e, "mouseReleased")}
-              onPointerMove={(e) => pointer(e, "mouseMoved")}
-              onWheel={(e) => {
-                const point = pagePoint(
-                  e.currentTarget.getBoundingClientRect(),
-                  frame,
-                  e.clientX,
-                  e.clientY,
-                );
-                void send({
-                  kind: "mouse",
-                  event: "mouseWheel",
-                  ...point,
-                  deltaX: e.deltaX,
-                  deltaY: e.deltaY,
-                });
-              }}
-              onKeyDown={keyboard}
-              onKeyUp={keyboard}
-              onPaste={(e) => {
-                e.preventDefault();
-                void send({ kind: "insert", text: e.clipboardData.getData("text/plain") });
-              }}
-            />
-          </div>
-          {node && !matches && (
-            <div className="agent-bar border-t border-line">
-              {selection ? (
-                <>
-                  A medição 1:1 requer o tamanho da seleção.
-                  <button disabled={pending || busy} className="ml-auto" onClick={() => {
-                    setViewport("frame");
-                    void send({ kind: "resize", width: selection[0], height: selection[1] });
-                  }}>Usar {selection.join(" × ")}</button>
-                </>
-              ) : "Para medir em 1:1, selecione uma camada visível de até 3840 × 2160 px."}
-            </div>
-          )}
-          <div className="agent-bar border-t border-line">
-            <span className="truncate">
-              {frame.width} × {frame.height} ·{" "}
-              {browser.devtools
-                ? session.devtoolsAttached
-                  ? "DevTools MCP enviado à sessão"
-                  : "DevTools MCP configurado"
-                : "Chrome isolado"}
-            </span>
-            <button disabled={!node || pending || busy} className="ml-auto" onClick={compare}>
-              {pending ? <LoaderCircle className="animate-spin" /> : <Layers2 />}
-              Comparar com Figma
-            </button>
-            {browser.devtools && (
-              <button className="primary" disabled={busy || pending || (!!node && !matches)} onClick={onInspect}>
-                <ScanEye />
-                Inspecionar e corrigir
-              </button>
-            )}
-          </div>
-        </>
+          </>
+        )
       ) : (
         <div className="figmify-canvas-grid flex flex-1 items-center justify-center">
           <div className="max-w-[390px] px-6 text-body">

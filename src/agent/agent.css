@@ -89,6 +89,9 @@
   border-top: 1px solid var(--color-line);
   border-bottom: none;
 }
+.agent-compare-bar {
+  background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel));
+}
 .agent-tabs {
   display: flex;
   gap: 3px;
