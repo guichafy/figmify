@@ -1,0 +1,223 @@
+# Criar e rodar um projeto web
+
+- **Data:** 24/12/2026
+- **Situação:** aprovada em 24/12/2026, com as recomendações. Ainda não implementada. Ver o [plano](../plans/2026-12-24-criar-e-rodar-projeto.md).
+- **Posição:** primeira de quatro entregas. As próximas são mocks, revisão de mudanças e simplificação.
+
+O que está marcado com **(proposta)** foi sugerido por mim e aceito na aprovação.
+
+## Intenção
+
+O Figmify deve facilitar a criação e a modificação de projetos web NPM para dois públicos: devs frontend e designers ou PMs. Hoje **Criar projeto** grava `Telas.fig`, o perfil em `.figmify/design-systems.json` e, em um exemplo, `Biblioteca.ds.fig`. Não há `package.json`, então nada pode ser instalado, iniciado ou visualizado.
+
+Depois desta entrega, criar um projeto resulta em um app que abre no **Navegador** com um clique, sem terminal e sem agente configurado.
+
+## Objetivos
+
+1. **Criar projeto** grava um app React + Vite + TypeScript executável junto com o design.
+2. **Rodar projeto** instala o que falta, inicia o servidor e mostra o app.
+3. O mesmo botão funciona em repositórios NPM existentes.
+4. Problemas de ambiente aparecem com uma explicação e uma ação.
+5. O projeto já traz a base dos mocks, para a segunda entrega não precisar migrá-lo.
+
+## Fora do escopo
+
+- Painel de cenários e geração de contratos pelo agente (entrega 2).
+- Diff e reversão das edições do agente (entrega 3).
+- Unificar o servidor de **Code** e o da prévia de **Componentes**, renomear áreas e criar o modo de detalhes (entrega 4).
+- Converter automaticamente a tela do `.fig` em código. O app nasce com uma página inicial própria, e a tela é implementada em **Implementar**.
+- Escolher outro framework na criação. Next.js, Vue e demais continuam aceitos ao abrir um repositório.
+- Adicionar o app a uma pasta que só tem `.fig`, criar repositório Git e publicar o site.
+
+## O que tornaria o resultado ruim
+
+- O primeiro clique falhar por uma dependência que mudou depois do lançamento.
+- O designer precisar interpretar um script, uma porta ou um PID para ver o app.
+- O dev encontrar arquivos que só funcionam com o Figmify aberto.
+- Gravar por cima de arquivos existentes.
+- Executar código de um repositório externo sem confirmação.
+
+## Caminhos considerados
+
+| Caminho | Vantagem | Custo |
+| --- | --- | --- |
+| **Modelo embutido (escolhido por você)** | Resultado igual e testado, sem depender do agente | Atualizar as dependências do modelo a cada versão |
+| Geradores oficiais | Sempre atuais | Dependem de rede e podem mudar sem aviso |
+| Agente cria tudo | Adapta-se a qualquer pedido | Lento, variável e indisponível sem agente |
+
+## Experiência
+
+### Criar
+
+O formulário continua com nome, local, Design System e tela inicial. Abaixo do botão aparece: “O Figmify cria um app React e instala as dependências. A instalação usa a internet.” Um **Ver detalhes** recolhido mostra tecnologias, gerenciador e pastas.
+
+O projeto abre no Canvas, como hoje, e a instalação começa em segundo plano **(proposta)**. O app só abre quando a pessoa clica em **Rodar projeto**. Sem internet, a criação termina normalmente e a instalação pode ser repetida depois.
+
+### Rodar
+
+O botão fica na barra superior, visível em **Canvas & IR** e em **Code**.
+
+| Estado | O que aparece | Ação |
+| --- | --- | --- |
+| Pronto para iniciar | **Rodar projeto** | Instala, se necessário, inicia e abre |
+| Instalando | “Instalando dependências…” | Cancelar, Ver detalhes |
+| Iniciando | “Iniciando o app…” | Cancelar, Ver detalhes |
+| Rodando | **Ver app** | Reiniciar, Parar |
+| Dependências mudaram | **Atualizar e rodar** | Mostra as bibliotecas novas e confirma |
+| Falhou | Causa em linguagem comum | Tentar novamente, Ver detalhes |
+| Sem app no projeto | O botão não aparece | O **Navegador** explica que a pasta não tem um app web |
+
+- **Ver detalhes** abre a saída atual do servidor, que passa a incluir a instalação. Comando, porta e instâncias do Vite continuam ali.
+- Ao ficar pronto, o app abre em **Code → Navegador**. Se a pessoa cancelar ou trocar de projeto durante a preparação, nada é aberto.
+- Se o agente de **Code** estiver conectado ou em execução, o app abre em modo isolado e a conversa continua com o contexto. **Compartilhar com Code** fica como passo explícito. Sem sessão conectada, vale a escolha atual de compartilhamento. Se já houver uma aba, ela é reaproveitada.
+- Instalação e agente de **Code** não rodam ao mesmo tempo, porque os dois podem alterar `node_modules` **(proposta)**. Com o agente em execução, a instalação espera. Durante a instalação, o envio em **Code** fica indisponível com o motivo à vista. O chat do **Canvas** continua livre. Iniciar e reiniciar o servidor continuam permitidos.
+- Com vários scripts, vale o recomendado ou o último escolhido. A troca continua no seletor de **Code**.
+- Se houver um Vite externo do mesmo projeto, valem as escolhas atuais: conectar ou encerrar e iniciar.
+
+### Quando as dependências precisam ser instaladas
+
+- Sem `node_modules`, a instalação é necessária.
+- Com `node_modules` e sem registro do Figmify, o projeto conta como instalado. É o caso de repositórios que o dev já usa.
+- O Figmify também reconhece instalações feitas no terminal ou pelo agente, consultando o estado que o próprio gerenciador mantém, quando existir.
+- **Atualizar e rodar** só aparece quando uma dependência declarada está ausente ou não atende à versão pedida. Se não for possível verificar, o Figmify tenta iniciar e oferece a instalação se falhar.
+
+### Página inicial do app
+
+Mostra o nome do projeto, componentes do Design System e uma pequena lista carregada de `GET /api/exemplo` pelos mocks. Um texto curto indica o próximo passo: voltar ao Canvas e clicar em **Implementar**. É código comum, feito para ser substituído.
+
+### Abrir um projeto existente
+
+- Sem `.fig` e com um servidor detectado, o projeto abre em **Code**. Nos demais casos, abre no Canvas, como hoje.
+- Em repositórios que o Figmify não criou, a primeira execução pede uma confirmação única, que cobre instalar e iniciar. O texto principal é “Este projeto vai executar código neste computador. Continue se você confia na origem.” Os comandos ficam visíveis logo abaixo.
+
+### Verificação do ambiente
+
+Acontece antes de instalar e ao clicar em **Rodar projeto**. A versão mínima do Node.js vale para projetos criados pelo Figmify. Em repositórios existentes, exige apenas que o Node.js exista e mostra a versão pedida pelo projeto se ele falhar.
+
+| Falta | Mensagem | Ação |
+| --- | --- | --- |
+| Node.js ausente ou, em projeto criado pelo Figmify, antigo | “Para rodar projetos, instale o Node.js 22.12 ou mais recente.” | Abrir a página oficial, Verificar novamente |
+| Gerenciador do repositório | Nome do gerenciador exigido pelo projeto | Abrir a página oficial, Verificar novamente |
+| Google Chrome | “O app está rodando. Instale o Google Chrome para vê-lo aqui.” | Abrir a página oficial, Copiar endereço |
+
+O Figmify não instala esses programas. A falta do agente não impede criar nem rodar.
+
+## Projeto gerado
+
+```text
+meu-projeto/
+├── Telas.fig
+├── .figmify/design-systems.json
+├── AGENTS.md              convenções para agentes e devs
+├── README.md              como rodar sem o Figmify
+├── api/openapi.yaml       contrato, com o exemplo
+├── package.json
+├── package-lock.json
+├── index.html, vite.config.ts, tsconfig.json, .gitignore
+└── src/
+    ├── main.tsx, App.tsx
+    ├── components/ui/     componentes do Design System
+    ├── lib/
+    ├── mocks/             respostas de exemplo
+    └── styles/theme.css   tokens do perfil
+```
+
+- **Gerenciador:** npm, porque acompanha o Node.js **(proposta)**. As versões ficam travadas no `package-lock.json` do modelo.
+- **Independência:** `npm install` e `npm run dev` funcionam sem o Figmify. O projeto não depende de pacotes do Figmify.
+- **Nome:** o nome da pasta permanece como digitado. O `name` do `package.json` recebe uma versão válida para npm, com um valor padrão quando não sobrar nenhum caractere aceito.
+- **`AGENTS.md`:** informa onde ficam componentes, tokens, contrato e mocks, para o agente configurado seguir a mesma estrutura.
+- **`.gitignore`:** inclui `node_modules`, `dist`, `.env.local` e as prévias em `.figmify/`. O perfil continua versionável.
+- **Fast Refresh:** o plugin já vem configurado.
+
+### Design Systems
+
+| Perfil | Base do app | Componentes |
+| --- | --- | --- |
+| Acme | Tailwind v4 | `Button`, `StatusBadge`, `MetricCard` e `TextField` |
+| shadcn/ui | Tailwind v4 e Radix | `button`, `badge`, `card`, `input` e `alert` |
+| Cupertino UI | Tailwind v4 e Base UI | `button`, `badge`, `card`, `input` e `segmented-control` |
+| Material Design 3 | MUI, sem Tailwind | Os do pacote `@mui/material`, com tema do perfil |
+| Personalizado | Material usa MUI; os demais, Tailwind v4 | Nenhum componente do perfil é inventado |
+
+Todo import do catálogo e do Code Connect do perfil escolhido, quando for um dos incluídos, deve existir no projeto gerado, com as variantes e props descritas. `asChild` e `render` devem funcionar onde o perfil os promete.
+
+Em um perfil personalizado, a página inicial usa HTML simples com o tema. Se o perfil citar imports ausentes, **Ver detalhes** lista o que falta. O Figmify não adiciona pacotes de terceiros por conta própria **(proposta)**.
+
+**Trocar o Design System depois:** a barra superior lista todos os perfis, mas o app foi criado com a base de um deles. Ao escolher outro, o Figmify avisa que os componentes desse perfil podem não existir no projeto e que nada será convertido **(proposta)**. A pessoa pode continuar ou cancelar.
+
+`theme.css` recebe a cor da marca, uma cor de texto legível sobre ela e os `referenceTokens` do perfil. No Material, a cor da marca também alimenta o tema do MUI. Nomes de variáveis e valores são validados antes de entrar no CSS, e um valor inválido é omitido. O `tokenConfig` do novo projeto aponta para esse arquivo.
+
+### Base dos mocks
+
+- A interceptação ocorre dentro da página e cobre `fetch` e `XMLHttpRequest`. Usa `@mswjs/interceptors` **(proposta)**.
+- **Por que não service worker:** em um teste com WKWebView, ele funcionou na página aberta diretamente, mas não assumiu o iframe usado pela prévia de **Componentes**. A substituição de `fetch` funcionou nos dois. O teste não usou o Figmify nem cobriu `XMLHttpRequest`, então a primeira tarefa do plano é confirmar a biblioteca no app e no Chrome.
+- Os mocks iniciam antes da primeira renderização, só em desenvolvimento, e ficam fora do build de produção.
+- `VITE_API_MODE=mock` é o padrão em desenvolvimento. `real` desliga a interceptação.
+- No modo `mock`, uma chamada a `/api` ou a outro endereço sem resposta definida falha com uma mensagem clara no console e não vai à rede. Toda chamada da mesma origem fora de `/api` passa, o que inclui o Vite e o inspetor de **Componentes**.
+- A montagem isolada de **Analisar todos** usa uma entrada própria e não executa `src/main.tsx`. A primeira tarefa também testa carregar os mocks pelo Vite, para cobrir esse caso. Se não for viável, a limitação aparece no relatório.
+- Os dados de exemplo são fictícios.
+- Chamadas feitas por servidor, WebSocket e EventSource não são cobertas.
+
+## Confiança e segurança
+
+Esta entrega muda contratos de [product-decisions.md](../../product-decisions.md) em dois pontos.
+
+**1. Confirmação na primeira execução** (**Servidor local em Code** e **Catálogo e prévia de componentes**)
+
+- **Alternativa A, manter como hoje:** o designer vê até duas confirmações com comandos para um código que o próprio Figmify gravou.
+- **Alternativa B, recomendada:** um projeto recém-criado nasce aprovado para instalar, iniciar e abrir a prévia de **Componentes**. A aprovação usa os registros locais já existentes e cai quando os scripts ou a configuração verificados mudam. Repositórios externos continuam exigindo confirmação.
+
+**2. Abertura do Chrome** (**Servidor local em Code**, que hoje preenche o endereço sem abrir)
+
+- **Alternativa A, manter como hoje:** a pessoa roda o projeto e ainda precisa clicar em **Abrir no Navegador**.
+- **Alternativa B, recomendada:** **Rodar projeto** abre o app, por ser um pedido explícito de vê-lo, e nunca encerra uma sessão conectada do agente. O controle de servidor em **Code** e a reconexão automática continuam sem abrir o Chrome.
+
+Regras que valem em qualquer alternativa:
+
+- A aprovação da instalação fica vinculada às dependências, aos scripts do `package.json`, ao arquivo de travamento e ao gerenciador. Se algo mudar, inclusive por ação do agente, o Figmify mostra o que mudou e pede confirmação.
+- Em um projeto criado pelo Figmify, essa confirmação é escrita em linguagem comum, como “O projeto passou a usar 1 biblioteca: zod.”, e também renova as demais aprovações do projeto.
+- A primeira instalação do modelo desativa scripts de instalação. Em repositórios externos, vale o comportamento do gerenciador, sob confirmação.
+- O executável vem do ambiente do usuário, nunca de dentro do repositório. Os argumentos são fixos e não passam por shell.
+- A saída segue os limites e a ocultação de credenciais do servidor atual.
+- Copiar um projeto criado para outra máquina ou pasta não leva a aprovação junto.
+
+## Como se encaixa no código
+
+- **Criação (`workspace/project.rs`):** grava o modelo depois do design. Se algo falhar, remove apenas os arquivos e as pastas vazias que criou. Hoje essa lista é fixa e precisa passar a registrar cada arquivo gravado.
+- **Modelo:** arquivos-fonte versionados neste repositório e embutidos no binário. `node_modules` e `dist` do modelo nunca entram no Git.
+- **Instalação (`dev_server/`):** nova etapa anterior ao início, cancelável, encerrada ao trocar de projeto ou sair do app. O estado `dependencies_installed` já existe e precisa também reconhecer dependências alteradas.
+- **Aprovação:** reaproveita `dev-server-trust-v1.json` e `workbench-preview-trust-v1.json`, que guardam apenas hashes.
+- **Interface:** `useDevServer` vive em `CodeWorkspace`. O estado precisa subir para a barra superior, com um único controlador.
+- **Node.js:** a verificação deve usar o mesmo executável que rodará o projeto. A busca atual ordena versões do nvm como texto, o que coloca `v9` à frente de `v24`, e precisa ser corrigida.
+- **Documentação:** atualizar `product-decisions.md`, `guia-de-uso.md`, `code-e-agente.md`, `testes-e-qualidade.md`, os `AGENTS.md` locais e o README, que hoje descreve o produto apenas como editor de `.fig` com geração de código.
+
+## Verificação
+
+| O que provar | Como |
+| --- | --- |
+| Arquivos locais e dependências declaradas cobrem os imports de cada perfil incluído | Teste Rust rápido, em `pnpm test:rust` |
+| Imports, variantes e props do catálogo funcionam de fato | `pnpm test:template`: verificação de tipos de um arquivo que usa cada item |
+| O arquivo de travamento atende macOS, Linux e Windows | `pnpm test:template`: conferência dos binários opcionais por plataforma |
+| Rodar preserva a sessão conectada do agente | Playwright |
+| Instalação feita no terminal é reconhecida | Teste Rust |
+| Falha na criação remove só o que foi criado | Teste Rust com erro no meio da gravação |
+| Nomes, tokens e cores maliciosos não viram código | Teste Rust com valores hostis |
+| Estados do botão, abertura em Code e ambiente ausente | Playwright, com o IPC simulado |
+| Uma dependência nova exige confirmação | Teste Rust e Playwright |
+| Cada base instala, compila e inicia | Nova suíte `pnpm test:template`, com internet, em paralelo por perfil |
+| Mocks funcionam no Chrome e na prévia de **Componentes** | A mesma suíte e uma conferência no app |
+| O build não contém mocks | Busca pelo dado de exemplo em `dist/` |
+
+A nova suíte fica fora de `pnpm test:ci`, como `test:fast-refresh`, e roda em um job próprio **(proposta)**.
+
+## Critérios de aceite
+
+1. Com Node.js, Chrome e internet, uma pessoa cria um projeto e vê o app sem usar o terminal nem ler um comando.
+2. O mesmo projeto roda com `npm install` e `npm run dev` em outro computador.
+3. Um repositório NPM clonado roda após uma única confirmação.
+4. Sem internet, Node.js ou Chrome, a pessoa sabe o que falta e consegue tentar de novo.
+5. Nenhum arquivo existente é substituído e nenhum processo iniciado pelo Figmify sobra ao sair.
+
+## O que fica a critério de quem implementar
+
+Divisão interna dos módulos, nomes de comandos e tipos, limites de tempo da instalação, aparência exata da página inicial e formato do registro da última instalação feita pelo Figmify.

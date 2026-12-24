@@ -15,8 +15,10 @@
 
 ## Especificações e planos
 
+- [superpowers/specs/2026-12-24-criar-e-rodar-projeto-design.md](superpowers/specs/2026-12-24-criar-e-rodar-projeto-design.md) — proposta para criar projetos web executáveis e rodá-los com um clique.
 - [superpowers/specs/2026-12-21-prototipo-fase-2-design.md](superpowers/specs/2026-12-21-prototipo-fase-2-design.md) — especificação da fase 2 de protótipos interativos.
 - [superpowers/specs/2026-12-21-prototipo-fase-3-design.md](superpowers/specs/2026-12-21-prototipo-fase-3-design.md) — especificação da fase 3 de protótipos interativos.
+- [superpowers/plans/2026-12-24-criar-e-rodar-projeto.md](superpowers/plans/2026-12-24-criar-e-rodar-projeto.md) — plano de implementação para criar e rodar projetos web.
 - [superpowers/plans/2026-12-21-prototipo-componentes-interativos.md](superpowers/plans/2026-12-21-prototipo-componentes-interativos.md) — plano de implementação de componentes interativos no protótipo.
 - [superpowers/specs/2026-12-24-multi-agent-acp-design.md](superpowers/specs/2026-12-24-multi-agent-acp-design.md) — especificação da integração ACP multi-agente (Devin CLI, Claude Code e Codex).
 - [superpowers/plans/2026-12-24-multi-agent-acp.md](superpowers/plans/2026-12-24-multi-agent-acp.md) — plano de implementação da integração ACP multi-agente.
