@@ -777,7 +777,7 @@ test("distinguishes ACP mode from Manual and confirms Bypass explicitly", async 
   await button(chat, "Configurar").click();
 
   const dialog = page.getByRole("dialog", { name: "Agente e contexto do projeto" });
-  const mode = dialog.getByRole("combobox", { name: "Modo de permissão do Devin" });
+  const mode = dialog.getByRole("combobox", { name: "Modo de permissão" });
   const confirm = dialog.getByRole("checkbox", { name: /Confirmo o uso de Bypass/ });
   const save = button(dialog, "Salvar configuração");
   await expect(mode).toHaveValue("manual");
@@ -803,7 +803,7 @@ test("distinguishes ACP mode from Manual and confirms Bypass explicitly", async 
 test("migrates a Devin permission flag and never forwards the selector to another agent", async ({ page }) => {
   const settings = page.getByRole("button", { name: "Configurações do Harness ACP e Workspace" });
   await settings.click();
-  const mode = page.getByRole("combobox", { name: "Modo de permissão do Devin" });
+  const mode = page.getByRole("combobox", { name: "Modo de permissão" });
   const args = page.getByLabel("Argumentos", { exact: true });
   const save = button(page, "Salvar configuração");
   await args.fill("acp --sandbox");
@@ -844,7 +844,7 @@ test("changing only permissions keeps the browser and transcript but reconnects 
   await expect(page.getByRole("log")).toContainText("Resposta de code");
 
   await page.getByRole("button", { name: "Configurações do Harness ACP e Workspace" }).click();
-  await page.getByRole("combobox", { name: "Modo de permissão do Devin" }).selectOption("edit");
+  await page.getByRole("combobox", { name: "Modo de permissão" }).selectOption("edit");
   await button(page, "Salvar configuração").click();
   await expect(page.getByTitle("Conectar agente", { exact: true }).filter({ visible: true })).toBeVisible();
   await expect(address).toHaveValue("http://localhost:5173/produtos");
@@ -977,4 +977,141 @@ test("blocks manual Figma comparison on an isolated browser while Canvas agent i
   await button(areas(page), "Code").click();
   await expect(button(browser, "Comparar com Figma")).toBeEnabled();
   await expect(button(browser, "Compartilhar com Code")).toBeEnabled();
+});
+
+test("selects Claude Code and Codex with one-time npx confirmation and Bypass gating", async ({ page }) => {
+  const settings = page.getByRole("button", { name: "Configurações do Harness ACP e Workspace" });
+  await settings.click();
+  const dialog = page.getByRole("dialog", { name: "Agente e contexto do projeto" });
+  const save = button(dialog, "Salvar configuração");
+
+  await dialog.getByRole("radio", { name: /Claude Code/ }).check();
+  await expect(dialog).toContainText("npx -y @agentclientprotocol/claude-agent-acp@0.119.2");
+  await expect(dialog).toContainText("CLI local detectada");
+  const binaryInput = dialog.getByLabel("Executável ACP");
+  await binaryInput.fill("/opt/bin/claude-agent-acp");
+  await expect(dialog).toContainText("Executável manual");
+  await expect(dialog).not.toContainText("Via npx");
+  await expect(save).toBeEnabled();
+  await binaryInput.fill("");
+  await expect(dialog).toContainText("Via npx (@agentclientprotocol/claude-agent-acp@0.119.2)");
+  const claudeNpx = dialog.getByRole("checkbox", {
+    name: "Confirmo executar @agentclientprotocol/claude-agent-acp@0.119.2 via npx",
+  });
+  await expect(save).toBeDisabled();
+  await claudeNpx.check();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.savedConfigs.at(-1))).toMatchObject({
+    provider: "claude_code",
+    binary: "",
+    args: [],
+    permissionMode: "manual",
+    approveNpxFallback: true,
+  });
+
+  await settings.click();
+  await expect(dialog).toContainText("já aprovado para execução via npx");
+  await expect(claudeNpx).toHaveCount(0);
+  await expect(save).toBeEnabled();
+
+  await dialog.getByRole("radio", { name: /Codex/ }).check();
+  await expect(dialog).toContainText("npx -y @agentclientprotocol/codex-acp@2.16.1");
+  const codexNpx = dialog.getByRole("checkbox", {
+    name: "Confirmo executar @agentclientprotocol/codex-acp@2.16.1 via npx",
+  });
+  await dialog.getByRole("combobox", { name: "Modo de permissão" }).selectOption("bypass");
+  const bypassConfirm = dialog.getByRole("checkbox", { name: /Confirmo o uso de Bypass/ });
+  await expect(save).toBeDisabled();
+  await codexNpx.check();
+  await expect(save).toBeDisabled();
+  await bypassConfirm.check();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.savedConfigs.at(-1))).toMatchObject({
+    provider: "codex",
+    binary: "",
+    args: [],
+    permissionMode: "bypass",
+    approveNpxFallback: true,
+  });
+});
+
+test("changes session model inline, updates the session bar and persists it to settings", async ({ page }) => {
+  await button(areas(page), "Code").click();
+  const chat = page.getByRole("region", { name: "Chat de Code" });
+  await chat.getByTitle("Conectar agente", { exact: true }).click();
+  await chat.getByTitle("Ver detalhes da sessão ACP").click();
+
+  await chat.getByRole("combobox", { name: "Alterar Modelo" }).selectOption("modelo-pro");
+  await expect(chat.getByTitle("Ver detalhes da sessão ACP")).toContainText("Modelo Pro");
+  await chat.getByRole("combobox", { name: "Alterar Esforço" }).selectOption("high");
+  await chat.getByRole("checkbox", { name: "Alterar Modo rápido" }).check();
+
+  expect(await page.evaluate(() => window.configOptionRequests)).toEqual([
+    { mode: "code", configId: "model", value: "modelo-pro" },
+    { mode: "code", configId: "effort", value: "high" },
+    { mode: "code", configId: "fast", value: true },
+  ]);
+
+  await button(chat, "Configurar").click();
+  const dialog = page.getByRole("dialog", { name: "Agente e contexto do projeto" });
+  await expect(dialog.getByLabel(/Modelo solicitado/)).toHaveValue("modelo-pro");
+  await dialog.getByRole("button", { name: "Fechar configurações" }).click();
+  await expect(dialog).toBeHidden();
+
+  await chat.getByTitle("Desconectar agente", { exact: true }).click();
+  await chat.getByTitle("Conectar agente", { exact: true }).click();
+  await expect(chat.getByTitle("Ver detalhes da sessão ACP")).toContainText("Modelo Pro");
+});
+
+test("keeps chat header, session panel and Tokens free of Devin labels for Claude Code and Codex", async ({ page }) => {
+  const settings = page.getByRole("button", { name: "Configurações do Harness ACP e Workspace" });
+  const cases = [
+    {
+      label: /Claude Code/,
+      name: "Claude Code",
+      inventory: "Claude Code local",
+      npxConfirm: "Confirmo executar @agentclientprotocol/claude-agent-acp@0.119.2 via npx",
+    },
+    {
+      label: /Codex/,
+      name: "Codex",
+      inventory: "Codex local",
+      npxConfirm: "Confirmo executar @agentclientprotocol/codex-acp@2.16.1 via npx",
+    },
+  ];
+
+  await button(areas(page), "Code").click();
+  for (const agent of cases) {
+    await settings.click();
+    const dialog = page.getByRole("dialog", { name: "Agente e contexto do projeto" });
+    await dialog.getByRole("radio", { name: agent.label }).check();
+    await dialog.getByRole("checkbox", { name: agent.npxConfirm }).check();
+    await button(dialog, "Salvar configuração").click();
+    await expect(dialog).toBeHidden();
+
+    const chat = page.getByRole("region", { name: "Chat de Code" });
+    await chat.getByTitle("Conectar agente", { exact: true }).click();
+    await expect(chat.getByTitle("Configurar agente")).toContainText(agent.name);
+    await expect(chat.getByTitle("Configurar agente")).not.toContainText("Devin");
+
+    await chat.getByTitle("Ver detalhes da sessão ACP").click();
+    await expect(chat).toContainText(agent.inventory);
+    await expect(chat).not.toContainText("Devin");
+    await chat.getByTitle("Voltar à conversa").click();
+
+    await button(tools(page), "Tokens").click();
+    const tokensView = page.getByRole("region", { name: "Design Tokens e integração com Design System" });
+    await expect(tokensView).toBeVisible();
+    await expect(tokensView).not.toContainText("Devin");
+    await button(tokensView, "Configurar com agente").click();
+    await expect(chat).toBeVisible();
+    await expect(chat).toContainText("Configure tokens com o agente");
+    await expect(chat).not.toContainText("Devin");
+    await button(tokensView, "Ocultar agente").click();
+    await button(tools(page), "Arquivos").click();
+  }
 });

@@ -15,7 +15,9 @@ pub mod storybook;
 pub mod workspace;
 
 use crate::acp::client::{AcpClientManager, EventEmitter, SessionServers};
-use crate::acp::protocol::{AcpHarnessConfig, AcpSessionInfo, AcpUiEvent};
+use crate::acp::config_store::{AdapterTrustStore, ConfigStore};
+use crate::acp::protocol::{AcpHarnessConfig, AcpSessionInfo, AcpUiEvent, AgentProvider};
+use crate::acp::providers::{self, DetectedAgent};
 use crate::acp::skills;
 use crate::acp::turn::{self as agent_turn, Mode};
 use crate::browser::{code_browser, visual_review};
@@ -146,6 +148,7 @@ async fn start_project(
     state.reference_cache.clear();
     let mut current = state.workspace.lock();
     workspace.acp_config = current.acp_config.clone();
+    workspace.detected_agents = current.detected_agents.clone();
     if current.target_repo_path.is_some() && current.target_repo_path != workspace.target_repo_path {
         workspace.acp_config.reset_bypass();
     }
@@ -956,20 +959,66 @@ fn auto_discover_code_connect(
 #[serde(rename_all = "camelCase")]
 struct AcpConfigUpdate {
     config: AcpHarnessConfig,
+    detected_agents: Vec<DetectedAgent>,
     reconnect: bool,
     reset_preview: bool,
 }
 
+fn npx_package_for_config(config: &AcpHarnessConfig) -> Option<&'static str> {
+    if config.use_mock_agent || !config.binary.trim().is_empty() {
+        return None;
+    }
+    match config.effective_provider() {
+        AgentProvider::ClaudeCode => Some(providers::CLAUDE_ACP_NPX_PACKAGE),
+        AgentProvider::Codex => Some(providers::CODEX_ACP_NPX_PACKAGE),
+        AgentProvider::Devin | AgentProvider::Custom => None,
+    }
+}
+
+fn compare_acp_config_update(
+    previous: &AcpHarnessConfig,
+    next: &AcpHarnessConfig,
+) -> (bool, bool) {
+    let mut prev_norm = previous.clone();
+    let mut next_norm = next.clone();
+    prev_norm.approve_npx_fallback = false;
+    next_norm.approve_npx_fallback = false;
+    prev_norm.provider = Some(prev_norm.effective_provider());
+    next_norm.provider = Some(next_norm.effective_provider());
+    let reconnect = prev_norm != next_norm;
+    prev_norm.permission_mode = next_norm.permission_mode;
+    let reset_preview = prev_norm != next_norm;
+    (reconnect, reset_preview)
+}
+
 #[tauri::command]
 async fn update_acp_config(
-    config: AcpHarnessConfig,
+    mut config: AcpHarnessConfig,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<AcpConfigUpdate> {
     let _turn = state.reserve_turn()?;
-    let mut previous = state.workspace.lock().acp_config.clone();
-    let reconnect = previous != config;
-    previous.permission_mode = config.permission_mode;
-    let reset_preview = previous != config;
+    let approve_pkg = config
+        .approve_npx_fallback
+        .then(|| npx_package_for_config(&config))
+        .flatten();
+    config.approve_npx_fallback = false;
+
+    let previous = state.workspace.lock().acp_config.clone();
+    let (reconnect, reset_preview) = compare_acp_config_update(&previous, &config);
+
+    let config_to_save = config.clone();
+    let detected_agents = tokio::task::spawn_blocking(move || -> AppResult<Vec<DetectedAgent>> {
+        let trust = AdapterTrustStore::default_store()?;
+        if let Some(pkg) = approve_pkg {
+            trust.approve(pkg)?;
+        }
+        let store = ConfigStore::default_store()?;
+        store.save(&config_to_save)?;
+        Ok(providers::detect_agents(&trust))
+    })
+    .await
+    .map_err(|e| AppError::Acp(e.to_string()))??;
+
     if reset_preview {
         state.reset_sessions().await;
     } else if reconnect {
@@ -979,7 +1028,77 @@ async fn update_acp_config(
     }
     let mut ws = state.workspace.lock();
     ws.acp_config = config.clone();
-    Ok(AcpConfigUpdate { config, reconnect, reset_preview })
+    ws.detected_agents = detected_agents.clone();
+    Ok(AcpConfigUpdate {
+        config,
+        detected_agents,
+        reconnect,
+        reset_preview,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpConfigOptionUpdate {
+    session: AcpSessionInfo,
+    config: Option<AcpHarnessConfig>,
+}
+
+fn should_persist_model(is_model: bool, session_is_mock: bool, config: &AcpHarnessConfig) -> bool {
+    is_model
+        && !session_is_mock
+        && !providers::is_devin_cloud(config)
+        && !providers::has_model_arg(config)
+}
+
+async fn set_session_config_option(
+    state: &ManagedAppState,
+    mode: Mode,
+    config_id: &str,
+    value: Value,
+    resolve_store: impl FnOnce() -> AppResult<Option<ConfigStore>>,
+) -> AppResult<AcpConfigOptionUpdate> {
+    let _turn = state.reserve_turn()?;
+    let (session, is_model) = state
+        .client(mode)
+        .set_config_option(config_id, value)
+        .await?;
+    let updated = {
+        let ws = state.workspace.lock();
+        if should_persist_model(is_model, session.is_mock, &ws.acp_config) {
+            let mut next = ws.acp_config.clone();
+            next.model = session.details.model().map(str::to_owned);
+            Some(next)
+        } else {
+            None
+        }
+    };
+    if let Some(ref next) = updated {
+        if let Some(store) = resolve_store()? {
+            let to_save = next.clone();
+            tokio::task::spawn_blocking(move || store.save(&to_save))
+                .await
+                .map_err(|e| AppError::Acp(e.to_string()))??;
+        }
+        state.workspace.lock().acp_config.model = next.model.clone();
+    }
+    Ok(AcpConfigOptionUpdate {
+        session,
+        config: updated,
+    })
+}
+
+#[tauri::command]
+async fn acp_set_config_option(
+    mode: Mode,
+    config_id: String,
+    value: Value,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<AcpConfigOptionUpdate> {
+    set_session_config_option(&state, mode, &config_id, value, || {
+        ConfigStore::default_store().map(Some)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1031,7 +1150,7 @@ async fn acp_inventory(
         || !acp::inventory::supported(&config)
     {
         return Err(AppError::Acp(
-            "Conecte o Devin local para consultar os recursos.".into(),
+            "Conecte um agente local compatível (Devin, Claude Code ou Codex) para consultar os recursos.".into(),
         ));
     }
     Ok(acp::inventory::load(&config, &session.cwd).await)
@@ -1089,9 +1208,10 @@ async fn acp_connect(
         read_only: mode == Mode::Code,
         devtools,
     };
+    let trust = AdapterTrustStore::default_store()?;
     state
         .client(mode)
-        .connect_with_servers(config, cwd, servers, emitter)
+        .connect_for_area(config, mode, cwd, servers, &trust, emitter)
         .await
 }
 
@@ -1455,7 +1575,7 @@ fn install_quit_through_window(app: &tauri::AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let workspace = Arc::new(Mutex::new(WorkspaceState::empty()));
+    let workspace = Arc::new(Mutex::new(WorkspaceState::for_desktop()));
     let mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>> = Arc::new(Mutex::new(None));
 
     let code_bridge = Arc::new(Mutex::new(None));
@@ -1599,6 +1719,7 @@ pub fn run() {
             acp_send_prompt,
             acp_cancel_turn,
             acp_respond_permission,
+            acp_set_config_option,
             acp::chat_history::list_chat_history,
             acp::chat_history::load_chat_thread,
             acp::chat_history::save_chat_thread,
@@ -1618,4 +1739,229 @@ pub fn run() {
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod acp_config_tests {
+    use super::*;
+    use crate::acp::protocol::AgentProvider;
+    use serde_json::json;
+
+    async fn connected_code(repo: &std::path::Path) -> Arc<ManagedAppState> {
+        let mut config = acp::tests::config();
+        config.provider = Some(AgentProvider::ClaudeCode);
+        config.attach_mcp_server = false;
+        config
+            .env
+            .insert("FIGMIFY_TEST_STDIO".into(), "claude-code-code".into());
+        let mut workspace = WorkspaceState::empty();
+        workspace.target_repo_path = Some(repo.to_path_buf());
+        workspace.acp_config = config.clone();
+        let state = Arc::new(ManagedAppState {
+            workspace: Arc::new(Mutex::new(workspace)),
+            design: AcpClientManager::default(),
+            code: AcpClientManager::default(),
+            dev_server: dev_server::DevServerManager::default(),
+            workbench_preview: storybook::preview::WorkbenchPreviewManager::default(),
+            preview: code_browser::PreviewSlot::default(),
+            reference_cache: visual_review::ReferenceCache::default(),
+            visual_gate: visual_review::Gate::default(),
+            canvas_write: Arc::new(AtomicBool::new(false)),
+            turn: tokio::sync::Mutex::new(()),
+            mcp_bridge: Default::default(),
+            code_bridge: Default::default(),
+        });
+        let trust_dir = tempfile::tempdir().unwrap();
+        let trust = AdapterTrustStore::with_path(trust_dir.path().join("trust.json"));
+        state
+            .code
+            .connect_for_area(
+                config,
+                Mode::Code,
+                repo.to_path_buf(),
+                SessionServers::default(),
+                &trust,
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        state
+    }
+
+    #[tokio::test]
+    async fn set_session_config_option_refuses_mode_and_active_turn() {
+        let repo = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path = config_dir.path().join("acp-config-v1.json");
+        let state = connected_code(repo.path()).await;
+
+        let err = set_session_config_option(
+            &state,
+            Mode::Code,
+            "mode",
+            json!("bypassPermissions"),
+            || Ok(Some(ConfigStore::with_path(config_path.clone()))),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("configurações"), "{err}");
+        assert!(!config_path.exists());
+
+        let _turn = state.turn.lock().await;
+        let err = set_session_config_option(
+            &state,
+            Mode::Code,
+            "model",
+            json!("claude-sonnet-4-6"),
+            || Ok(Some(ConfigStore::with_path(config_path.clone()))),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("execução atual"), "{err}");
+        assert!(!config_path.exists());
+        state.code.disconnect().await;
+    }
+
+    #[tokio::test]
+    async fn set_session_config_option_persists_model_only_for_real_non_cloud_sessions() {
+        let repo = tempfile::tempdir().unwrap();
+        let config_dir = tempfile::tempdir().unwrap();
+        let config_path = config_dir.path().join("acp-config-v1.json");
+        let state = connected_code(repo.path()).await;
+
+        // Non-model options return config: None and never resolve ConfigStore.
+        let effort = set_session_config_option(
+            &state,
+            Mode::Code,
+            "effort",
+            json!("high"),
+            || Err(AppError::Acp("missing data_local_dir".into())),
+        )
+        .await
+        .unwrap();
+        assert!(effort.config.is_none());
+        assert!(!config_path.exists());
+
+        let fast = set_session_config_option(
+            &state,
+            Mode::Code,
+            "fast",
+            json!(true),
+            || Err(AppError::Acp("missing data_local_dir".into())),
+        )
+        .await
+        .unwrap();
+        assert!(fast.config.is_none());
+        assert!(!config_path.exists());
+
+        // Real non-mock, non-Devin-cloud model change surfaces store resolution errors cleanly.
+        let store_err = set_session_config_option(
+            &state,
+            Mode::Code,
+            "model",
+            json!("claude-sonnet-4-6"),
+            || Err(AppError::Acp("missing data_local_dir".into())),
+        )
+        .await
+        .unwrap_err();
+        assert!(store_err.to_string().contains("missing data_local_dir"), "{store_err}");
+        assert!(state.workspace.lock().acp_config.model.is_none());
+
+        // Real non-mock, non-Devin-cloud model change persists and returns config: Some.
+        let model = set_session_config_option(
+            &state,
+            Mode::Code,
+            "model",
+            json!("claude-sonnet-4-6"),
+            || Ok(Some(ConfigStore::with_path(config_path.clone()))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            model.config.as_ref().and_then(|c| c.model.as_deref()),
+            Some("claude-sonnet-4-6")
+        );
+        assert_eq!(
+            state.workspace.lock().acp_config.model.as_deref(),
+            Some("claude-sonnet-4-6")
+        );
+        assert_eq!(
+            ConfigStore::with_path(config_path.clone())
+                .load()
+                .and_then(|c| c.model),
+            Some("claude-sonnet-4-6".into())
+        );
+
+        // Devin --cloud never persists model changes.
+        {
+            let mut ws = state.workspace.lock();
+            ws.acp_config.provider = Some(AgentProvider::Devin);
+            ws.acp_config.args = vec!["acp".into(), "--cloud".into()];
+        }
+        let cloud_model = set_session_config_option(
+            &state,
+            Mode::Code,
+            "model",
+            json!("claude-opus-4"),
+            || Ok(Some(ConfigStore::with_path(config_path.clone()))),
+        )
+        .await
+        .unwrap();
+        assert!(cloud_model.config.is_none());
+        assert_eq!(
+            state.workspace.lock().acp_config.model.as_deref(),
+            Some("claude-sonnet-4-6")
+        );
+        assert_eq!(
+            ConfigStore::with_path(config_path)
+                .load()
+                .and_then(|c| c.model),
+            Some("claude-sonnet-4-6".into())
+        );
+
+        // Mock sessions, Devin --cloud, and Devin --model args never persist model changes.
+        let mut real_cfg = AcpHarnessConfig {
+            provider: Some(AgentProvider::ClaudeCode),
+            args: vec!["--model".into(), "claude-sonnet-4-6".into()],
+            ..Default::default()
+        };
+        assert!(should_persist_model(true, false, &real_cfg));
+        assert!(!should_persist_model(true, true, &real_cfg));
+        assert!(!should_persist_model(false, false, &real_cfg));
+        real_cfg.provider = Some(AgentProvider::Devin);
+        real_cfg.args = vec!["acp".into(), "--cloud".into()];
+        assert!(!should_persist_model(true, false, &real_cfg));
+        real_cfg.args = vec!["acp".into(), "--model".into(), "swe-1".into()];
+        assert!(!should_persist_model(true, false, &real_cfg));
+        real_cfg.args = vec!["acp".into(), "--model=swe-1".into()];
+        assert!(!should_persist_model(true, false, &real_cfg));
+
+        state.code.disconnect().await;
+    }
+
+    #[test]
+    fn compare_acp_config_update_normalizes_legacy_provider_none() {
+        let legacy = AcpHarnessConfig {
+            provider: None,
+            binary: "devin".into(),
+            args: vec!["acp".into()],
+            permission_mode: Some(acp::protocol::PermissionMode::Manual),
+            ..Default::default()
+        };
+        let mut next = legacy.clone();
+        next.provider = Some(AgentProvider::Devin);
+        next.permission_mode = Some(acp::protocol::PermissionMode::Edit);
+        assert_eq!(compare_acp_config_update(&legacy, &next), (true, false));
+
+        let mut same = legacy.clone();
+        same.provider = Some(AgentProvider::Devin);
+        assert_eq!(compare_acp_config_update(&legacy, &same), (false, false));
+
+        let mut changed_provider = legacy.clone();
+        changed_provider.provider = Some(AgentProvider::ClaudeCode);
+        assert_eq!(
+            compare_acp_config_update(&legacy, &changed_provider),
+            (true, true)
+        );
+    }
 }

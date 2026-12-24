@@ -94,7 +94,7 @@ pub(super) fn review(context: &Value) -> String {
         };
         let _ = write!(text, "\n• {name} · {action}");
     }
-    text.push_str("\nO simulador usa os dados do design. Para procurar equivalentes no código, conecte o Devin.");
+    text.push_str("\nO simulador usa os dados do design. Para procurar equivalentes no código, conecte o agente.");
     text
 }
 

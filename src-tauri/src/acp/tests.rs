@@ -1,7 +1,9 @@
 //! End-to-end stdio tests using an isolated child test binary. No CLI, internet or
 //! external credentials are required.
 use super::client::{AcpClientManager, EventEmitter, SessionServers};
-use super::protocol::{AcpHarnessConfig, AcpUiEvent};
+use super::config_store::AdapterTrustStore;
+use super::protocol::{AcpHarnessConfig, AcpUiEvent, AgentProvider, PermissionMode};
+use super::turn::Mode;
 use crate::workspace::WorkspaceState;
 use serde_json::json;
 use std::sync::Arc;
@@ -131,7 +133,343 @@ fn stdio_fixture() {
             lines.next();
             return;
         }
+        if let Ok(variant) = std::env::var("FIGMIFY_TEST_STDIO") {
+            if run_provider_fixture(&variant) {
+                return;
+            }
+        }
         super::mock_agent::run_mock_acp_agent_stdio();
+    }
+}
+
+fn run_provider_fixture(variant: &str) -> bool {
+    use std::io::Write;
+    let send = |val: serde_json::Value| {
+        println!("{val}");
+        let _ = std::io::stdout().flush();
+    };
+    let mut lines = std::io::stdin().lines();
+    let mut next_msg = || -> Option<serde_json::Value> {
+        let line = lines.next()?.ok()?;
+        serde_json::from_str(&line).ok()
+    };
+
+    match variant {
+        "claude-code-design" => {
+            assert!(!std::env::args().any(|arg| arg == "--model"));
+            let init = next_msg().unwrap();
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(init["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
+            send(json!({"id": init["id"], "result": {"protocolVersion": 1}}));
+
+            let new_sess = next_msg().unwrap();
+            assert_eq!(new_sess["method"], "session/new");
+            let opts = &new_sess["params"]["_meta"]["claudeCode"]["options"];
+            assert_eq!(opts["allowDangerouslySkipPermissions"], false);
+            assert_eq!(
+                opts["disallowedTools"],
+                json!(["Bash", "Edit", "Write", "NotebookEdit"])
+            );
+            send(json!({
+                "method": "session/update",
+                "params": {
+                    "sessionId": "cc-design",
+                    "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [{"name": "design-check", "description": "Verifica o Canvas"}]
+                    }
+                }
+            }));
+            let make_opts = |mode: &str, model: &str| {
+                json!([
+                    {"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": [
+                        {"value": "default", "name": "Default"},
+                        {"value": "acceptEdits", "name": "Accept edits"},
+                        {"value": "auto", "name": "Auto"},
+                        {"value": "bypassPermissions", "name": "Bypass"}
+                    ]},
+                    {"id": "model", "category": "model", "type": "select", "currentValue": model, "options": [
+                        {"value": "claude-opus-4", "name": "Opus 4"},
+                        {"value": "claude-sonnet-4-6", "name": "Sonnet 4.6"}
+                    ]}
+                ])
+            };
+            send(json!({
+                "id": new_sess["id"],
+                "result": {"sessionId": "cc-design", "configOptions": make_opts("acceptEdits", "claude-opus-4")}
+            }));
+
+            let set_mode = next_msg().unwrap();
+            assert_eq!(set_mode["method"], "session/set_config_option");
+            assert!(set_mode["params"].get("type").is_none());
+            assert_eq!(set_mode["params"]["configId"], "mode");
+            assert_eq!(set_mode["params"]["value"], "default");
+            send(json!({
+                "id": set_mode["id"],
+                "result": {"configOptions": make_opts("default", "claude-opus-4")}
+            }));
+
+            let set_model = next_msg().unwrap();
+            assert_eq!(set_model["method"], "session/set_config_option");
+            assert!(set_model["params"].get("type").is_none());
+            assert_eq!(set_model["params"]["configId"], "model");
+            assert_eq!(set_model["params"]["value"], "claude-sonnet-4-6");
+            send(json!({
+                "id": set_model["id"],
+                "result": {"configOptions": make_opts("default", "claude-sonnet-4-6")}
+            }));
+
+            let prompt = next_msg().unwrap();
+            assert_eq!(prompt["method"], "session/prompt");
+            send(json!({
+                "id": 99,
+                "method": "fs/write_text_file",
+                "params": {"sessionId": "cc-design", "path": "unauthorized.txt", "content": "no"}
+            }));
+            let write_reply = next_msg().unwrap();
+            assert!(write_reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Design turns"));
+            send(json!({"id": prompt["id"], "result": {"stopReason": "end_turn"}}));
+            let _ = next_msg();
+            true
+        }
+        "claude-code-code" | "claude-code-code-bypass" => {
+            let is_bypass = variant == "claude-code-code-bypass";
+            let init = next_msg().unwrap();
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(init["params"]["clientCapabilities"]["fs"]["writeTextFile"], true);
+            send(json!({"id": init["id"], "result": {"protocolVersion": 1}}));
+
+            let new_sess = next_msg().unwrap();
+            assert_eq!(new_sess["method"], "session/new");
+            if is_bypass {
+                assert!(new_sess["params"].get("_meta").is_none());
+            } else {
+                let opts = &new_sess["params"]["_meta"]["claudeCode"]["options"];
+                assert_eq!(opts["allowDangerouslySkipPermissions"], false);
+                assert!(opts.get("disallowedTools").is_none());
+            }
+            let mut mode = "default".to_owned();
+            let mut model = "claude-opus-4".to_owned();
+            let mut effort = "medium".to_owned();
+            let mut fast = false;
+            let make_opts = |mode: &str, model: &str, effort: &str, fast: bool| {
+                json!([
+                    {"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": [
+                        {"value": "default", "name": "Default"},
+                        {"value": "acceptEdits", "name": "Accept edits"},
+                        {"value": "auto", "name": "Auto"},
+                        {"value": "bypassPermissions", "name": "Bypass"}
+                    ]},
+                    {"id": "model", "category": "model", "type": "select", "currentValue": model, "options": [
+                        {"value": "claude-opus-4", "name": "Opus 4"},
+                        {"value": "claude-sonnet-4-6", "name": "Sonnet 4.6"}
+                    ]},
+                    {"id": "effort", "type": "select", "currentValue": effort, "options": [
+                        {"value": "medium", "name": "Medium"},
+                        {"value": "high", "name": "High"}
+                    ]},
+                    {"id": "fast", "type": "boolean", "currentValue": fast}
+                ])
+            };
+            send(json!({
+                "id": new_sess["id"],
+                "result": {"sessionId": "cc-code", "configOptions": make_opts(&mode, &model, &effort, fast)}
+            }));
+            while let Some(msg) = next_msg() {
+                if msg["method"] == "session/set_config_option" {
+                    let config_id = msg["params"]["configId"].as_str().unwrap();
+                    match config_id {
+                        "mode" => {
+                            assert!(msg["params"].get("type").is_none());
+                            mode = msg["params"]["value"].as_str().unwrap().to_owned();
+                        }
+                        "model" => {
+                            assert!(msg["params"].get("type").is_none());
+                            model = msg["params"]["value"].as_str().unwrap().to_owned();
+                        }
+                        "effort" => {
+                            assert!(msg["params"].get("type").is_none());
+                            effort = msg["params"]["value"].as_str().unwrap().to_owned();
+                        }
+                        "fast" => {
+                            assert_eq!(msg["params"]["type"], "boolean");
+                            fast = msg["params"]["value"].as_bool().unwrap();
+                        }
+                        other => panic!("unexpected configId: {other}"),
+                    }
+                    send(json!({
+                        "id": msg["id"],
+                        "result": {"configOptions": make_opts(&mode, &model, &effort, fast)}
+                    }));
+                }
+            }
+            true
+        }
+        "codex-auth-design" => {
+            assert_eq!(std::env::var("CODEX_API_KEY").as_deref(), Ok("sk-PRIVATE-KEY"));
+            assert_eq!(std::env::var("INITIAL_AGENT_MODE").as_deref(), Ok("read-only"));
+            let init = next_msg().unwrap();
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(init["params"]["clientCapabilities"]["fs"]["writeTextFile"], false);
+            send(json!({
+                "id": init["id"],
+                "result": {
+                    "protocolVersion": 1,
+                    "authMethods": [{"id": "api-key", "name": "API Key"}]
+                }
+            }));
+
+            let auth = next_msg().unwrap();
+            assert_eq!(auth["method"], "authenticate");
+            assert_eq!(auth["params"], json!({"methodId": "api-key"}));
+            assert!(!auth.to_string().contains("sk-PRIVATE-KEY"));
+            send(json!({"id": auth["id"], "result": {}}));
+
+            let new_sess = next_msg().unwrap();
+            assert_eq!(new_sess["method"], "session/new");
+            assert_eq!(new_sess["params"]["_meta"]["mcpStartupAwaitTimeoutMs"], 5000);
+            let make_opts = |mode: &str, model: &str| {
+                json!([
+                    {"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": [
+                        {"value": "read-only", "name": "Read only"},
+                        {"value": "workspace-write", "name": "Workspace write"},
+                        {"value": "agent", "name": "Agent"},
+                        {"value": "agent-full-access", "name": "Full access"}
+                    ]},
+                    {"id": "model", "category": "model", "type": "select", "currentValue": model, "options": [
+                        {"value": "gpt-5", "name": "GPT-5"},
+                        {"value": "gpt-5-codex", "name": "GPT-5 Codex"}
+                    ]}
+                ])
+            };
+            send(json!({
+                "id": new_sess["id"],
+                "result": {"sessionId": "cx-design", "configOptions": make_opts("workspace-write", "gpt-5")}
+            }));
+
+            let set_mode = next_msg().unwrap();
+            assert_eq!(set_mode["method"], "session/set_config_option");
+            assert!(set_mode["params"].get("type").is_none());
+            assert_eq!(set_mode["params"]["value"], "read-only");
+            send(json!({
+                "id": set_mode["id"],
+                "result": {"configOptions": make_opts("read-only", "gpt-5")}
+            }));
+
+            let set_model = next_msg().unwrap();
+            assert_eq!(set_model["method"], "session/set_config_option");
+            assert!(set_model["params"].get("type").is_none());
+            assert_eq!(set_model["params"]["value"], "gpt-5-codex");
+            send(json!({
+                "id": set_model["id"],
+                "result": {"configOptions": make_opts("read-only", "gpt-5-codex")}
+            }));
+            let _ = next_msg();
+            true
+        }
+        "codex-code" => {
+            let expected_mode = std::env::var("FIGMIFY_TEST_EXPECTED_MODE").unwrap();
+            let init = next_msg().unwrap();
+            assert_eq!(init["method"], "initialize");
+            assert_eq!(init["params"]["clientCapabilities"]["fs"]["writeTextFile"], true);
+            send(json!({"id": init["id"], "result": {"protocolVersion": 1}}));
+
+            let new_sess = next_msg().unwrap();
+            assert_eq!(new_sess["method"], "session/new");
+            assert_eq!(new_sess["params"]["_meta"]["mcpStartupAwaitTimeoutMs"], 5000);
+            let make_opts = |mode: &str| {
+                json!([
+                    {"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": [
+                        {"value": "read-only", "name": "Read only"},
+                        {"value": "workspace-write", "name": "Workspace write"},
+                        {"value": "agent", "name": "Agent"},
+                        {"value": "agent-full-access", "name": "Full access"}
+                    ]},
+                    {"id": "model", "category": "model", "type": "select", "currentValue": "gpt-5", "options": [
+                        {"value": "gpt-5", "name": "GPT-5"}
+                    ]}
+                ])
+            };
+            send(json!({
+                "id": new_sess["id"],
+                "result": {"sessionId": "cx-code", "configOptions": make_opts("read-only")}
+            }));
+
+            let set_mode = next_msg().unwrap();
+            assert_eq!(set_mode["method"], "session/set_config_option");
+            assert!(set_mode["params"].get("type").is_none());
+            assert_eq!(set_mode["params"]["value"], expected_mode);
+            send(json!({
+                "id": set_mode["id"],
+                "result": {"configOptions": make_opts(&expected_mode)}
+            }));
+            let _ = next_msg();
+            true
+        }
+        "codex-mcp-fail-figmify" | "codex-mcp-fail-devtools" => {
+            let failing_tool = if variant == "codex-mcp-fail-figmify" {
+                "mcp__figmify__startup"
+            } else {
+                "mcp__chrome-devtools__startup"
+            };
+            let init = next_msg().unwrap();
+            send(json!({"id": init["id"], "result": {"protocolVersion": 1}}));
+            let new_sess = next_msg().unwrap();
+            assert_eq!(new_sess["params"]["_meta"]["mcpStartupAwaitTimeoutMs"], 5000);
+            send(json!({
+                "method": "session/update",
+                "params": {
+                    "sessionId": "cx-fail",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "startup-1",
+                        "title": failing_tool,
+                        "status": "failed"
+                    }
+                }
+            }));
+            let mode = std::env::var("FIGMIFY_TEST_EXPECTED_MODE").unwrap_or_else(|_| "read-only".into());
+            send(json!({
+                "id": new_sess["id"],
+                "result": {
+                    "sessionId": "cx-fail",
+                    "configOptions": [
+                        {"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": [
+                            {"value": "read-only", "name": "Read only"},
+                            {"value": "workspace-write", "name": "Workspace write"}
+                        ]}
+                    ]
+                }
+            }));
+            let _ = next_msg();
+            true
+        }
+        "custom-agent" => {
+            let init = next_msg().unwrap();
+            send(json!({"id": init["id"], "result": {"protocolVersion": 1}}));
+            let new_sess = next_msg().unwrap();
+            assert_eq!(new_sess["method"], "session/new");
+            assert!(new_sess["params"].get("_meta").is_none());
+            send(json!({
+                "id": new_sess["id"],
+                "result": {
+                    "sessionId": "custom",
+                    "modes": {"currentModeId": "ask", "availableModes": [{"id": "ask"}, {"id": "code"}]}
+                }
+            }));
+            while let Some(msg) = next_msg() {
+                assert_ne!(msg["method"], "session/set_mode");
+                assert_ne!(msg["method"], "session/set_config_option");
+                if msg["method"] == "session/prompt" {
+                    send(json!({"id": msg["id"], "result": {"stopReason": "end_turn"}}));
+                }
+            }
+            true
+        }
+        _ => false,
     }
 }
 
@@ -607,4 +945,388 @@ async fn concurrent_canvas_and_code_sessions_keep_separate_tools_and_lifetimes()
     assert!(!code.status().await.connected);
     assert!(canvas.status().await.connected);
     canvas.disconnect().await;
+}
+
+fn provider_config(provider: AgentProvider, variant: &str) -> AcpHarnessConfig {
+    let mut cfg = config();
+    cfg.provider = Some(provider);
+    cfg.attach_mcp_server = false;
+    cfg.env
+        .insert("FIGMIFY_TEST_STDIO".into(), variant.into());
+    cfg
+}
+
+fn temp_trust() -> (tempfile::TempDir, AdapterTrustStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = AdapterTrustStore::with_path(dir.path().join("trust.json"));
+    (dir, store)
+}
+
+#[tokio::test]
+async fn claude_code_design_isolates_writes_and_negotiates_mode_and_model() {
+    timeout(Duration::from_secs(8), async {
+        let temp = tempfile::tempdir().unwrap();
+        let (_trust_dir, trust) = temp_trust();
+        let mut cfg = provider_config(AgentProvider::ClaudeCode, "claude-code-design");
+        cfg.permission_mode = Some(PermissionMode::Bypass);
+        cfg.model = Some("claude-sonnet-4-6".into());
+
+        let client = AcpClientManager::default();
+        let info = client
+            .connect_for_area(
+                cfg,
+                Mode::Design,
+                temp.path().into(),
+                SessionServers::default(),
+                &trust,
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info.details.mode(), Some("default"));
+        assert_eq!(info.details.model(), Some("claude-sonnet-4-6"));
+        let json_info = serde_json::to_value(&info).unwrap();
+        assert_eq!(
+            json_info["details"]["commands"][0]["description"],
+            "Verifica o Canvas"
+        );
+
+        let result = client
+            .send_prompt("Ajuste o botão".into(), Arc::new(|_| {}))
+            .await
+            .unwrap();
+        assert_eq!(result["figmify"]["filesWritten"], json!([]));
+        assert!(!temp.path().join("unauthorized.txt").exists());
+        client.disconnect().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn claude_code_code_negotiates_modes_and_updates_inline_config_options() {
+    timeout(Duration::from_secs(8), async {
+        let temp = tempfile::tempdir().unwrap();
+        let (_trust_dir, trust) = temp_trust();
+        let mut cfg = provider_config(AgentProvider::ClaudeCode, "claude-code-code");
+        cfg.permission_mode = Some(PermissionMode::Edit);
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let emit: EventEmitter = Arc::new(move |event| {
+            let _ = tx.send(event);
+        });
+        let client = AcpClientManager::default();
+        let info = client
+            .connect_for_area(
+                cfg,
+                Mode::Code,
+                temp.path().into(),
+                SessionServers::default(),
+                &trust,
+                emit,
+            )
+            .await
+            .unwrap();
+        assert_eq!(info.details.mode(), Some("acceptEdits"));
+
+        assert!(client
+            .set_config_option("mode", json!("bypassPermissions"))
+            .await
+            .is_err());
+        assert!(client
+            .set_config_option("unknown", json!("value"))
+            .await
+            .is_err());
+
+        let (info, is_model) = client
+            .set_config_option("model", json!("claude-sonnet-4-6"))
+            .await
+            .unwrap();
+        assert!(is_model);
+        assert_eq!(info.details.model(), Some("claude-sonnet-4-6"));
+
+        let (info, is_model) = client
+            .set_config_option("effort", json!("high"))
+            .await
+            .unwrap();
+        assert!(!is_model);
+        assert_eq!(
+            info.details
+                .options
+                .iter()
+                .find(|o| o.id == "effort")
+                .unwrap()
+                .current,
+            "high"
+        );
+
+        let (info, is_model) = client
+            .set_config_option("fast", json!(true))
+            .await
+            .unwrap();
+        assert!(!is_model);
+        assert_eq!(
+            info.details
+                .options
+                .iter()
+                .find(|o| o.id == "fast")
+                .unwrap()
+                .current,
+            "true"
+        );
+
+        let mut saw_session_changed = false;
+        while let Ok(evt) = rx.try_recv() {
+            if matches!(evt, AcpUiEvent::SessionChanged { .. }) {
+                saw_session_changed = true;
+            }
+        }
+        assert!(saw_session_changed);
+        client.disconnect().await;
+
+        let (_trust_dir2, trust2) = temp_trust();
+        let mut bypass_cfg = provider_config(AgentProvider::ClaudeCode, "claude-code-code-bypass");
+        bypass_cfg.permission_mode = Some(PermissionMode::Bypass);
+        let bypass_info = client
+            .connect_for_area(
+                bypass_cfg,
+                Mode::Code,
+                temp.path().into(),
+                SessionServers::default(),
+                &trust2,
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bypass_info.details.mode(), Some("bypassPermissions"));
+        client.disconnect().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn codex_authenticates_without_leaking_key_and_enforces_design_read_only() {
+    timeout(Duration::from_secs(8), async {
+        let temp = tempfile::tempdir().unwrap();
+        let (_trust_dir, trust) = temp_trust();
+        let mut cfg = provider_config(AgentProvider::Codex, "codex-auth-design");
+        cfg.permission_mode = Some(PermissionMode::Bypass);
+        cfg.model = Some("gpt-5-codex".into());
+        cfg.env.insert("CODEX_API_KEY".into(), "sk-PRIVATE-KEY".into());
+        // Must be overridden by launch.extra_env INITIAL_AGENT_MODE=read-only in Design.
+        cfg.env
+            .insert("INITIAL_AGENT_MODE".into(), "agent-full-access".into());
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let emit: EventEmitter = Arc::new(move |event| {
+            let _ = tx.send(event);
+        });
+        let client = AcpClientManager::default();
+        let info = client
+            .connect_for_area(
+                cfg,
+                Mode::Design,
+                temp.path().into(),
+                SessionServers::default(),
+                &trust,
+                emit,
+            )
+            .await
+            .unwrap();
+        assert_eq!(info.details.mode(), Some("read-only"));
+        assert_eq!(info.details.model(), Some("gpt-5-codex"));
+
+        let mut wire = Vec::new();
+        while let Ok(evt) = rx.try_recv() {
+            let raw = serde_json::to_value(&evt).unwrap();
+            assert!(!raw.to_string().contains("sk-PRIVATE-KEY"));
+            if let AcpUiEvent::RawWireLog {
+                direction,
+                payload,
+            } = evt
+            {
+                if direction == "client->agent" {
+                    wire.push(payload);
+                }
+            }
+        }
+        assert!(wire.iter().any(|entry| entry == "#2 authenticate"));
+        client.disconnect().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn codex_code_negotiates_all_permission_modes() {
+    timeout(Duration::from_secs(12), async {
+        let temp = tempfile::tempdir().unwrap();
+        for (mode, expected) in [
+            (PermissionMode::Manual, "workspace-write"),
+            (PermissionMode::Edit, "workspace-write"),
+            (PermissionMode::Smart, "agent"),
+            (PermissionMode::Bypass, "agent-full-access"),
+        ] {
+            let (_trust_dir, trust) = temp_trust();
+            let mut cfg = provider_config(AgentProvider::Codex, "codex-code");
+            cfg.permission_mode = Some(mode);
+            cfg.env
+                .insert("FIGMIFY_TEST_EXPECTED_MODE".into(), expected.into());
+            let client = AcpClientManager::default();
+            let info = client
+                .connect_for_area(
+                    cfg,
+                    Mode::Code,
+                    temp.path().into(),
+                    SessionServers::default(),
+                    &trust,
+                    Arc::new(|_| {}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(info.details.mode(), Some(expected));
+            client.disconnect().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn codex_mcp_startup_failures_abort_design_and_downgrade_code() {
+    timeout(Duration::from_secs(10), async {
+        let temp = tempfile::tempdir().unwrap();
+
+        // Design + figmify startup failure -> hard error
+        let (_trust_dir, trust) = temp_trust();
+        let mut design_cfg = provider_config(AgentProvider::Codex, "codex-mcp-fail-figmify");
+        design_cfg.attach_mcp_server = true;
+        design_cfg
+            .env
+            .insert("FIGMIFY_TEST_EXPECTED_MODE".into(), "read-only".into());
+        let client = AcpClientManager::default();
+        let err = client
+            .connect_for_area(
+                design_cfg,
+                Mode::Design,
+                temp.path().into(),
+                SessionServers {
+                    bridge: Some(("127.0.0.1:0".into(), "token".into())),
+                    ..Default::default()
+                },
+                &trust,
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("MCP"));
+        assert!(!client.status().await.connected);
+
+        // Code + figmify startup failure -> connects with mcpLive/mcpAttached false + Error event
+        let (_trust_dir2, trust2) = temp_trust();
+        let mut code_cfg = provider_config(AgentProvider::Codex, "codex-mcp-fail-figmify");
+        code_cfg.attach_mcp_server = true;
+        code_cfg
+            .env
+            .insert("FIGMIFY_TEST_EXPECTED_MODE".into(), "workspace-write".into());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let emit: EventEmitter = Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+        let info = client
+            .connect_for_area(
+                code_cfg,
+                Mode::Code,
+                temp.path().into(),
+                SessionServers {
+                    bridge: Some(("127.0.0.1:0".into(), "token".into())),
+                    read_only: true,
+                    ..Default::default()
+                },
+                &trust2,
+                emit,
+            )
+            .await
+            .unwrap();
+        assert!(info.connected);
+        assert!(!info.mcp_live);
+        assert!(!info.mcp_attached);
+        assert!(info.details.mcp_tools.is_empty());
+        let mut saw_error = false;
+        while let Ok(evt) = rx.try_recv() {
+            if matches!(evt, AcpUiEvent::Error { .. }) {
+                saw_error = true;
+            }
+        }
+        assert!(saw_error);
+        client.disconnect().await;
+
+        // Code + chrome-devtools startup failure -> devtoolsAttached false + Error event
+        let (_trust_dir3, trust3) = temp_trust();
+        let mut dt_cfg = provider_config(AgentProvider::Codex, "codex-mcp-fail-devtools");
+        dt_cfg
+            .env
+            .insert("FIGMIFY_TEST_EXPECTED_MODE".into(), "workspace-write".into());
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let emit2: EventEmitter = Arc::new(move |evt| {
+            let _ = tx2.send(evt);
+        });
+        let info2 = client
+            .connect_for_area(
+                dt_cfg,
+                Mode::Code,
+                temp.path().into(),
+                SessionServers {
+                    devtools: Some(json!({"name": "chrome-devtools", "command": "node", "args": [], "env": []})),
+                    ..Default::default()
+                },
+                &trust3,
+                emit2,
+            )
+            .await
+            .unwrap();
+        assert!(info2.connected);
+        assert!(!info2.devtools_attached);
+        let mut saw_dt_error = false;
+        while let Ok(evt) = rx2.try_recv() {
+            if matches!(evt, AcpUiEvent::Error { .. }) {
+                saw_dt_error = true;
+            }
+        }
+        assert!(saw_dt_error);
+        client.disconnect().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn custom_agent_receives_no_provider_meta_or_mode_negotiation() {
+    timeout(Duration::from_secs(8), async {
+        let temp = tempfile::tempdir().unwrap();
+        let (_trust_dir, trust) = temp_trust();
+        let cfg = provider_config(AgentProvider::Custom, "custom-agent");
+        let client = AcpClientManager::default();
+        let info = client
+            .connect_for_area(
+                cfg,
+                Mode::Code,
+                temp.path().into(),
+                SessionServers::default(),
+                &trust,
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(info.session_id.as_deref(), Some("custom"));
+        let res = client
+            .send_prompt("hello".into(), Arc::new(|_| {}))
+            .await
+            .unwrap();
+        assert_eq!(res["stopReason"], "end_turn");
+        client.disconnect().await;
+    })
+    .await
+    .unwrap();
 }

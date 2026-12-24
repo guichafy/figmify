@@ -7,7 +7,9 @@ pub(crate) mod project;
 pub(crate) mod repository_files;
 pub(crate) mod template_studio;
 
-use crate::acp::protocol::AcpHarnessConfig;
+use crate::acp::config_store::{AdapterTrustStore, ConfigStore};
+use crate::acp::protocol::{AcpHarnessConfig, AgentProvider};
+use crate::acp::providers::{self, DetectedAgent};
 use crate::code_connect::CodeConnectRegistry;
 use crate::design_systems::registry::{detect_shadcn_components_json, DetectedShadcnConfig};
 use crate::design_systems::{DesignSystemProfile, DesignSystemStore};
@@ -42,8 +44,7 @@ pub struct WorkspaceSnapshot {
     pub code_connect: CodeConnectRegistry,
     pub component_catalog: ComponentCatalog,
     pub acp_config: AcpHarnessConfig,
-    pub devin_detected: bool,
-    pub devin_path: Option<String>,
+    pub detected_agents: Vec<DetectedAgent>,
 }
 
 pub struct WorkspaceState {
@@ -59,8 +60,7 @@ pub struct WorkspaceState {
     pub detected_shadcn: Option<DetectedShadcnConfig>,
     pub repo_scanned_components: Vec<ScannedComponent>,
     pub acp_config: AcpHarnessConfig,
-    pub devin_detected: bool,
-    pub devin_path: Option<String>,
+    pub detected_agents: Vec<DetectedAgent>,
 }
 
 /// Read everything before disconnecting the agent or changing the workspace.
@@ -160,15 +160,27 @@ impl WorkspaceState {
         ws
     }
 
-    /// Desktop startup has no implicit repository or example documents.
+    /// Deterministic startup state for tests and temporary workspaces without reading persisted ACP config.
     pub fn empty() -> Self {
-        let (devin_detected, devin_path) = detect_devin_binary();
-        let mut acp_config = AcpHarnessConfig::default();
-        if let Some(ref p) = devin_path {
-            acp_config.binary = p.clone();
-        } else {
-            acp_config.use_mock_agent = true;
-        }
+        let trust_store = AdapterTrustStore::default_store().ok();
+        Self::empty_with(None, trust_store.as_ref())
+    }
+
+    /// Desktop startup loads persisted non-sensitive ACP config and adapter trust state.
+    pub fn for_desktop() -> Self {
+        let config_store = ConfigStore::default_store().ok();
+        let trust_store = AdapterTrustStore::default_store().ok();
+        Self::empty_with(config_store.as_ref(), trust_store.as_ref())
+    }
+
+    pub(crate) fn empty_with(
+        config_store: Option<&ConfigStore>,
+        trust_store: Option<&AdapterTrustStore>,
+    ) -> Self {
+        let detected_agents = trust_store
+            .map(providers::detect_agents)
+            .unwrap_or_default();
+        let acp_config = select_initial_acp_config(config_store, &detected_agents);
 
         Self {
             mcp_read_only: false,
@@ -180,8 +192,7 @@ impl WorkspaceState {
             detected_shadcn: None,
             repo_scanned_components: vec![],
             acp_config,
-            devin_detected,
-            devin_path,
+            detected_agents,
         }
     }
 
@@ -241,8 +252,7 @@ impl WorkspaceState {
             code_connect: active.code_connect.clone(),
             component_catalog: self.component_catalog(),
             acp_config: self.acp_config.clone(),
-            devin_detected: self.devin_detected,
-            devin_path: self.devin_path.clone(),
+            detected_agents: self.detected_agents.clone(),
         }
     }
 
@@ -267,27 +277,39 @@ pub(crate) fn mcp_snapshot_path() -> PathBuf {
         .clone()
 }
 
-fn detect_devin_binary() -> (bool, Option<String>) {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            candidates.push(dir.join("devin"));
+fn select_initial_acp_config(
+    config_store: Option<&ConfigStore>,
+    detected_agents: &[DetectedAgent],
+) -> AcpHarnessConfig {
+    if let Some(saved) = config_store.and_then(ConfigStore::load) {
+        return saved;
+    }
+    // Never auto-select an npx fallback on startup; require an installed native adapter or fall back to the simulator.
+    if let Some((provider, path)) = detected_agents.iter().find_map(|agent| {
+        if agent.uses_npx_fallback {
+            return None;
         }
+        agent
+            .adapter_path
+            .as_deref()
+            .map(|path| (agent.provider, path))
+    }) {
+        let args = if provider == AgentProvider::Devin {
+            vec!["acp".into()]
+        } else {
+            Vec::new()
+        };
+        return AcpHarnessConfig {
+            provider: Some(provider),
+            binary: path.to_owned(),
+            args,
+            ..Default::default()
+        };
     }
-    if let Ok(home) = std::env::var("HOME") {
-        let h = PathBuf::from(home);
-        candidates.push(h.join(".local/bin/devin"));
-        candidates.push(h.join(".devin/bin/devin"));
-        candidates.push(PathBuf::from("/opt/homebrew/bin/devin"));
-        candidates.push(PathBuf::from("/usr/local/bin/devin"));
+    AcpHarnessConfig {
+        use_mock_agent: true,
+        ..Default::default()
     }
-
-    for cand in candidates {
-        if cand.is_file() {
-            return (true, Some(cand.to_string_lossy().into_owned()));
-        }
-    }
-    (false, None)
 }
 
 #[cfg(test)]
@@ -387,5 +409,105 @@ mod tests {
             .apply(&mut ws);
         assert_eq!(ws.active_ds().name, "First project");
         assert_eq!(ws.active_ds().code_connect.version, "first-only");
+    }
+
+    #[test]
+    fn empty_with_loads_saved_config_downgrading_bypass_and_dropping_env() {
+        use crate::acp::protocol::{AgentProvider, PermissionMode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("acp-config-v1.json");
+        std::fs::write(
+            &config_path,
+            r#"{"provider":"claude_code","binary":"","args":[],"permissionMode":"bypass","model":"sonnet","env":{"ANTHROPIC_API_KEY":"SECRET"},"approveNpxFallback":true}"#,
+        )
+        .unwrap();
+        let config_store = ConfigStore::with_path(config_path);
+        let trust_store = AdapterTrustStore::with_path(dir.path().join("trust.json"));
+
+        let ws = WorkspaceState::empty_with(Some(&config_store), Some(&trust_store));
+        assert_eq!(ws.acp_config.provider, Some(AgentProvider::ClaudeCode));
+        assert_eq!(ws.acp_config.permission_mode, Some(PermissionMode::Manual));
+        assert_eq!(ws.acp_config.model.as_deref(), Some("sonnet"));
+        assert!(ws.acp_config.env.is_empty());
+        assert!(!ws.acp_config.approve_npx_fallback);
+    }
+
+    #[test]
+    fn empty_with_without_saved_config_prefers_native_or_simulator_without_npx() {
+        use crate::acp::protocol::AgentProvider;
+
+        let dir = tempfile::tempdir().unwrap();
+        let trust_store = AdapterTrustStore::with_path(dir.path().join("trust.json"));
+        let ws = WorkspaceState::empty_with(None, Some(&trust_store));
+        let expected_native = ws
+            .detected_agents
+            .iter()
+            .find(|agent| agent.adapter_path.is_some() && !agent.uses_npx_fallback);
+        if let Some(native) = expected_native {
+            assert!(!ws.acp_config.use_mock_agent);
+            assert_eq!(ws.acp_config.effective_provider(), native.provider);
+            assert_eq!(
+                ws.acp_config.binary,
+                native.adapter_path.as_deref().unwrap()
+            );
+        } else {
+            assert!(ws.acp_config.use_mock_agent);
+        }
+
+        let detected = |provider, adapter_path: Option<&str>, uses_npx_fallback, npx_trusted| {
+            DetectedAgent {
+                provider,
+                ready: adapter_path.is_some() || uses_npx_fallback,
+                adapter_path: adapter_path.map(str::to_owned),
+                cli_path: None,
+                uses_npx_fallback,
+                npx_package: uses_npx_fallback.then(|| "pkg".into()),
+                npx_trusted,
+            }
+        };
+
+        let all_native = vec![
+            detected(AgentProvider::Devin, Some("/bin/devin"), false, false),
+            detected(AgentProvider::ClaudeCode, Some("/bin/claude-agent-acp"), false, false),
+            detected(AgentProvider::Codex, Some("/bin/codex-acp"), false, false),
+        ];
+        let cfg = select_initial_acp_config(None, &all_native);
+        assert!(!cfg.use_mock_agent);
+        assert_eq!(cfg.provider, Some(AgentProvider::Devin));
+        assert_eq!(cfg.binary, "/bin/devin");
+        assert_eq!(cfg.args, vec!["acp"]);
+
+        let claude_native = vec![
+            detected(AgentProvider::Devin, None, false, false),
+            detected(AgentProvider::ClaudeCode, Some("/bin/claude-agent-acp"), false, false),
+            detected(AgentProvider::Codex, None, true, true),
+        ];
+        let cfg = select_initial_acp_config(None, &claude_native);
+        assert!(!cfg.use_mock_agent);
+        assert_eq!(cfg.provider, Some(AgentProvider::ClaudeCode));
+        assert_eq!(cfg.binary, "/bin/claude-agent-acp");
+        assert!(cfg.args.is_empty());
+
+        let codex_native = vec![
+            detected(AgentProvider::Devin, None, false, false),
+            detected(AgentProvider::ClaudeCode, None, true, true),
+            detected(AgentProvider::Codex, Some("/bin/codex-acp"), false, false),
+        ];
+        let cfg = select_initial_acp_config(None, &codex_native);
+        assert!(!cfg.use_mock_agent);
+        assert_eq!(cfg.provider, Some(AgentProvider::Codex));
+        assert_eq!(cfg.binary, "/bin/codex-acp");
+        assert!(cfg.args.is_empty());
+
+        let npx_only = vec![
+            detected(AgentProvider::Devin, None, false, false),
+            detected(AgentProvider::ClaudeCode, None, true, true),
+            detected(AgentProvider::Codex, None, true, true),
+        ];
+        let cfg = select_initial_acp_config(None, &npx_only);
+        assert!(cfg.use_mock_agent);
+
+        assert!(select_initial_acp_config(None, &[]).use_mock_agent);
     }
 }

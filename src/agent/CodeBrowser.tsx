@@ -18,6 +18,7 @@ import type { AcpHarnessConfig, AcpSessionInfo, FigNode, VisualIssue } from "../
 import { formatServerActionLabel, shouldAutoFillAddress } from "./devServer";
 import type { DevServerController } from "./useDevServer";
 import { localPreviewUrl } from "./turn";
+import { canShareCodeBrowser } from "./providers";
 import { BrowserComparison, makeReference, selectionSize, type VisualCapture } from "./visualReview";
 import { pagePoint, queueAction, type BrowserAction, type OpenBrowser } from "./browser";
 
@@ -71,7 +72,7 @@ export function CodeBrowser({
   const comparing = Boolean(browser && frame && node && comparisonCapture);
   const frameDelay = frameFailure ? FRAME_RETRY_DELAYS.at(frameFailure.count - 1) : 220;
   const framePaused = frameDelay === undefined;
-  const localAgent = !config.useMockAgent && !config.args.includes("--cloud");
+  const localAgent = canShareCodeBrowser(config);
   const openBlocked = !browser && busy && session.devtoolsAttached;
   const forceIsolated = !browser && busy && share && localAgent && !session.devtoolsAttached;
   const effectiveShare = share && localAgent && !busy;

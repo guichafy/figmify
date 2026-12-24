@@ -9,7 +9,8 @@ Concentra a experiência de colaboração com o agente nas duas áreas (**Canvas
 - [CodeWorkspace.tsx](CodeWorkspace.tsx) — coordena as cinco abas internas de Code (`Arquivos`, `Navegador`, `Componentes`, `Code Connect`, `Tokens`).
 - [CodeBrowser.tsx](CodeBrowser.tsx) e [browser.ts](browser.ts) — controle do navegador isolado, mapeamento de ponteiro para pixels do Chrome, fila de ações, recuperação de capturas (0,5 s, 1 s, 2 s + botão manual) e modo comparação inline com o Figma.
 - [PreviewModal.tsx](PreviewModal.tsx) e [visualReview.tsx](visualReview.tsx) — modal lightbox sob demanda para referência DOM/SVG do Figma (`Ver referência do Figma`), capturas salvas do Chrome e prévia HTML do simulador, além dos componentes de comparação visual (`BrowserComparison` / `ComparisonDetails`).
-- [SessionPanel.tsx](SessionPanel.tsx) e [session.ts](session.ts) — inspeção de modelo, janela de contexto, opções anunciadas e inventário local do Devin CLI.
+- [providers.ts](providers.ts) — registro puro espelhando `src-tauri/src/acp/providers.rs` (`PROVIDERS`, `resolveProvider`, `binaryMatchesProvider`, `presetConfig`, `agentDisplayName`, `canShareCodeBrowser`, `supportsLocalInventory`).
+- [SessionPanel.tsx](SessionPanel.tsx) e [session.ts](session.ts) — inspeção de modelo, janela de contexto, opções anunciadas com troca inline via `acp_set_config_option` (sem `mode`), skills por categoria ou prefixo `$` e inventário local de **Devin CLI**, **Claude Code** e **Codex**.
 - [PermissionActions.tsx](PermissionActions.tsx) — cartões de permissão (incluindo expansão sob demanda de comandos longos e JS de `evaluate_script`).
 - [FastRefresh.tsx](FastRefresh.tsx) — banner e diálogo de aprovação de plano do Fast Refresh (com atalho para reiniciar o servidor local gerenciado).
 - [DevServerControl.tsx](DevServerControl.tsx), [useDevServer.ts](useDevServer.ts) e [devServer.ts](devServer.ts) — controle estilo VS Code para iniciar, parar e reiniciar o servidor local na aba Code, diálogo de confiança na primeira execução, painel recolhível de saída e reconexão ao Vite externo. A preferência por projeto e repositório seleciona apenas um identificador recém-validado para o mesmo script aprovado, host e porta. Desconectar pausa a reconexão.
@@ -18,7 +19,7 @@ Concentra a experiência de colaboração com o agente nas duas áreas (**Canvas
 
 ## Invariantes críticos
 
-- **Compatibilidade Node strip-types:** [browser.ts](browser.ts), [devServer.ts](devServer.ts), [session.ts](session.ts) e [turn.ts](turn.ts) são importados diretamente por [tests/agent.test.mjs](../../tests/agent.test.mjs). Mantenha-os puros (sem JSX, sem `enum`, usando `import type` e `.ts` nos imports relativos).
+- **Compatibilidade Node strip-types:** [browser.ts](browser.ts), [devServer.ts](devServer.ts), [providers.ts](providers.ts), [session.ts](session.ts) e [turn.ts](turn.ts) são importados diretamente por [tests/agent.test.mjs](../../tests/agent.test.mjs). Mantenha-os puros (sem JSX, sem `enum`, usando `import type` e `.ts` nos imports relativos).
 - **Canvas e Code isolados:** rascunho, histórico, permissões e sessão ACP nunca se misturam entre `design` e `code`. Abrir ou fechar a aba compartilhada encerra apenas a sessão de Code, preservando o histórico visível.
 - **Recuperação de captura sem efeitos colaterais (`CodeBrowser.tsx`):** retentativas automáticas (0,5 s, 1 s, 2 s) pausam quando a aba/janela fica oculta e **nunca** repetem cliques, navegação ou recarga.
 - **Privacidade em permissões e sessão:** nunca renderize credenciais, variáveis de ambiente ou argumentos sensíveis; preserve ocultação/truncamento e o limite de aviso de 256 KiB nos cartões de permissão.

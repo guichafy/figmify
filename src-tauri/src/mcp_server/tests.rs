@@ -516,3 +516,264 @@ fn cross_file_overrides_survive_v101_and_reach_ir_and_context() {
         assert_eq!(page["nodes"][0]["codeConnect"]["props"][prop], expected);
     }
 }
+
+fn assert_no_key_recursive(value: &Value, forbidden: &str, path: &str) {
+    match value {
+        Value::Object(map) => {
+            assert!(
+                !map.contains_key(forbidden),
+                "unexpected key '{forbidden}' at {path}"
+            );
+            for (k, v) in map {
+                assert_no_key_recursive(v, forbidden, &format!("{path}.{k}"));
+            }
+        }
+        Value::Array(items) => {
+            for (i, v) in items.iter().enumerate() {
+                assert_no_key_recursive(v, forbidden, &format!("{path}[{i}]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn protocol_version_negotiation_and_initialize_instructions() {
+    assert_eq!(
+        SUPPORTED_MCP_PROTOCOL_VERSIONS,
+        &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+    );
+    for version in SUPPORTED_MCP_PROTOCOL_VERSIONS {
+        assert_eq!(negotiate_protocol_version(Some(version)), *version);
+    }
+    assert_eq!(negotiate_protocol_version(None), "2025-11-25");
+    assert_eq!(
+        negotiate_protocol_version(Some("2099-01-01")),
+        "2025-11-25"
+    );
+
+    let ro = initialize_result(&json!({"protocolVersion": "2025-03-26"}), true);
+    let rw = initialize_result(&json!({"protocolVersion": "2099-01-01"}), false);
+    assert_eq!(ro["protocolVersion"], "2025-03-26");
+    assert_eq!(rw["protocolVersion"], "2025-11-25");
+    assert_eq!(ro["serverInfo"]["name"], "figmify");
+    assert_eq!(rw["capabilities"], json!({ "tools": {} }));
+    let ro_instr = ro["instructions"].as_str().unwrap();
+    let rw_instr = rw["instructions"].as_str().unwrap();
+    assert!(!ro_instr.is_empty() && !rw_instr.is_empty());
+    assert_ne!(ro_instr, rw_instr);
+    assert!(ro_instr.to_ascii_lowercase().contains("read-only"));
+    assert!(rw_instr.to_ascii_lowercase().contains("canvas"));
+}
+
+#[test]
+fn tool_schemas_avoid_one_of_and_type_variant_props() {
+    let sets = [
+        ("canvas", stdio_schemas(Access::Canvas, true)),
+        ("read_only", stdio_schemas(Access::ReadOnly, true)),
+        ("standalone", mcp_tool_schemas()),
+    ];
+    for (label, schemas) in sets {
+        let tools = schemas.as_array().unwrap();
+        assert!(!tools.is_empty(), "{label} should advertise tools");
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            let input_schema = &tool["inputSchema"];
+            assert_eq!(
+                input_schema["type"], "object",
+                "{label}.{name} inputSchema.type must be object"
+            );
+            assert!(
+                input_schema["properties"].is_object(),
+                "{label}.{name} inputSchema.properties must be object"
+            );
+            assert_no_key_recursive(input_schema, "oneOf", &format!("{label}.{name}"));
+            if name == "switch_instance_variant" {
+                assert_eq!(
+                    input_schema["properties"]["variantProps"]["additionalProperties"],
+                    json!({ "type": "string" }),
+                    "{label}.switch_instance_variant must type variantProps values as strings"
+                );
+            }
+            if name == "compose_frame" {
+                let desc = input_schema["properties"]["elements"]["items"]["description"]
+                    .as_str()
+                    .unwrap_or("");
+                assert!(
+                    desc.contains("nodeType") && desc.contains("componentName"),
+                    "{label}.compose_frame elements.items.description must clarify nodeType vs componentName"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn compose_frame_rejects_missing_or_both_node_type_and_component_name() {
+    let mut ws = WorkspaceState::initialize_with_sample();
+    let doc = &ws.documents[1];
+    let page = &doc.pages[0];
+    let doc_id = doc.id.clone();
+    let page_id = page.id.clone();
+    let before = page.children.len();
+
+    for bad_element in [
+        json!({"x": 0, "y": 0, "width": 100, "height": 40}),
+        json!({"nodeType": "TEXT", "componentName": "Button", "x": 0, "y": 0}),
+    ] {
+        let args = json!({
+            "docId": doc_id,
+            "parentId": page_id,
+            "name": "Invalid",
+            "width": 390,
+            "height": 844,
+            "elements": [bad_element]
+        });
+        assert!(try_execute(&mut ws, "compose_frame", &args).is_err());
+    }
+    assert_eq!(ws.documents[1].pages[0].children.len(), before);
+    assert!(!ws.history.by_doc.contains_key(&doc_id));
+}
+
+#[test]
+fn mcp_write_history_labels_are_agent_neutral() {
+    let mut ws = WorkspaceState::initialize_with_sample();
+
+    let (created_doc_text, mutated) = try_execute(&mut ws, "create_document", &json!({})).unwrap();
+    assert!(mutated);
+    let created_doc: Value = serde_json::from_str(&created_doc_text).unwrap();
+    assert_eq!(created_doc["name"], "AgentScreen.fig");
+
+    let doc_id = ws.documents[1].id.clone();
+    let page_id = ws.documents[1].pages[0].id.clone();
+
+    let assert_last_label = |ws: &WorkspaceState, tool: &str| {
+        let label = &ws.history.by_doc[&doc_id].undo_stack.last().unwrap().label;
+        assert!(
+            label.starts_with("Agente:"),
+            "{tool} recorded non-neutral label: {label}"
+        );
+        assert!(
+            !label.contains("Devin:"),
+            "{tool} label still contains 'Devin:': {label}"
+        );
+    };
+
+    let (composed_text, _) = try_execute(
+        &mut ws,
+        "compose_frame",
+        &json!({
+            "docId": doc_id,
+            "parentId": page_id,
+            "name": "Neutral",
+            "width": 320,
+            "height": 480,
+            "elements": [{"nodeType": "TEXT", "text": "Oi", "x": 16, "y": 16}]
+        }),
+    )
+    .unwrap();
+    let frame_id = serde_json::from_str::<Value>(&composed_text).unwrap()["frameId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_last_label(&ws, "compose_frame");
+
+    try_execute(
+        &mut ws,
+        "create_frame",
+        &json!({"docId": doc_id, "parentId": frame_id, "name": "Box"}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "create_frame");
+
+    let (elem_text, _) = try_execute(
+        &mut ws,
+        "create_element",
+        &json!({"docId": doc_id, "parentId": frame_id, "nodeType": "RECTANGLE"}),
+    )
+    .unwrap();
+    let rect_id = serde_json::from_str::<Value>(&elem_text).unwrap()["outcome"]["createdNodeIds"]
+        [0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_last_label(&ws, "create_element");
+
+    try_execute(
+        &mut ws,
+        "insert_ds_component",
+        &json!({"docId": doc_id, "parentId": frame_id, "componentName": "Button"}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "insert_ds_component");
+
+    try_execute(
+        &mut ws,
+        "update_node",
+        &json!({"docId": doc_id, "nodeId": rect_id, "name": "Updated"}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "update_node");
+
+    try_execute(
+        &mut ws,
+        "apply_auto_layout",
+        &json!({"docId": doc_id, "nodeId": frame_id, "mode": "VERTICAL"}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "apply_auto_layout");
+
+    try_execute(
+        &mut ws,
+        "bind_design_token",
+        &json!({"docId": doc_id, "nodeId": rect_id, "tokenName": "primary", "fallbackHex": "#3b82f6"}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "bind_design_token");
+
+    try_execute(
+        &mut ws,
+        "set_variable_mode",
+        &json!({"docId": doc_id, "nodeId": frame_id, "modeId": "dark"}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "set_variable_mode");
+
+    let (set_text, _) = try_execute(
+        &mut ws,
+        "create_component_set",
+        &json!({"docId": doc_id, "nodeId": frame_id, "name": "CardSet"}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "create_component_set");
+    let set_id = serde_json::from_str::<Value>(&set_text).unwrap()["outcome"]["createdNodeIds"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let set_node = find_node(&ws.documents[1], &set_id).unwrap().clone();
+    let inst_id = crate::editor::components::instantiate_symbol_in_doc(
+        &mut ws.documents[1],
+        &page_id,
+        &set_node,
+        &doc_id,
+        0.0,
+        0.0,
+    )
+    .unwrap();
+
+    try_execute(
+        &mut ws,
+        "switch_instance_variant",
+        &json!({"docId": doc_id, "nodeId": inst_id, "variantProps": {"variant": "Secondary"}}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "switch_instance_variant");
+
+    try_execute(
+        &mut ws,
+        "delete_nodes",
+        &json!({"docId": doc_id, "nodeIds": [inst_id]}),
+    )
+    .unwrap();
+    assert_last_label(&ws, "delete_nodes");
+}

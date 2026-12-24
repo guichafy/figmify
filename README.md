@@ -26,7 +26,7 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 - **Canvas & IR + Protótipos:** canvas infinito 2D com redlines, réguas e inspetor (`Chat`, `Design`, `Protótipo`, `Inspect`, `IR & Audit`), edição visual com desfazer/refazer, gravação atômica e reprodução de protótipos navegáveis com troca de variantes.
 - **Multi-Design System e Tokens:** perfis em 3 camadas (marca, arquitetura/spec e primitivos headless), templates reutilizáveis, importação `shadcn` e exportação de tokens em **W3C DTCG**, CSS e Tailwind v4 `@theme` com detecção de drift.
 - **Componentes e Code Connect** permitem explorar os componentes TSX do projeto e do perfil ativo, montar templates com JSX, comparar o React em execução via Vite com o Figma e aplicar tokens de cor, tipografia, espaçamento e raio dos cantos diretamente no TSX. Use **Analisar todos** para conferir os vínculos salvos, inclusive componentes fora da página com providers React configuráveis, revisar as correções por arquivo e aplicá-las em vários componentes. **Desfazer tudo** reverte o último lote. Revise os vínculos em **Code → Tokens**.
-- **Agente ACP com servidor MCP próprio:** integração com `devin acp` (ou outro agente ACP v1 via stdio) mantendo sessões, histórico e permissões isolados entre **Canvas & IR** (24 ferramentas MCP, edição local) e **Code** (11 ferramentas de leitura).
+- **Agente ACP multi-provedor com servidor MCP próprio:** integração de primeira classe com **Devin CLI** (`devin acp`), **Claude Code** (`claude-agent-acp` ou fallback `npx` confirmado), **Codex** (`codex-acp` ou fallback `npx` confirmado) e executáveis ACP v1 **Personalizados**, mantendo sessões, histórico e permissões isolados entre **Canvas & IR** (24 ferramentas MCP, edição local e bloqueio de escrita no repositório) e **Code** (11 ferramentas de leitura).
 - **Navegador compartilhado, Fast Refresh e comparação 1×:** aba controlada do Chrome com Chrome DevTools MCP, detecção e setup assistido de Fast Refresh (React + Vite), salvamento automático de prévias e comparação visual pixel a pixel com o Figma.
 
 ## Fluxo principal
@@ -45,7 +45,7 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 - **Rust** estável (`cargo` e `rustc`)
 - **Node.js 22.12+** e **`pnpm`** (CI usa Node.js 24)
 - **Google Chrome** instalado (ou variável `CHROME_PATH` com o caminho absoluto) para o navegador integrado; o pacote `chrome-devtools-mcp` já vem incluído
-- *Opcional:* `devin-cli` autenticado (`devin auth login` ou `WINDSURF_API_KEY`) para geração real via ACP
+- *Opcional:* um agente ACP autenticado — **Devin CLI** (`devin auth login` ou `WINDSURF_API_KEY`), **Claude Code** (`claude login` ou `ANTHROPIC_API_KEY`) ou **Codex** (`codex login` ou `CODEX_API_KEY`) — para geração real via ACP
 
 ### Comandos essenciais
 
@@ -82,7 +82,7 @@ Suítes opcionais (`pnpm test:browser`, `pnpm test:fast-refresh`, `pnpm test:com
 | Documento | Conteúdo |
 | --- | --- |
 | [docs/guia-de-uso.md](docs/guia-de-uso.md) | Projetos, templates, aparência, Canvas & IR, protótipos, copiar/colar com o Figma, imagens/instâncias, Design Systems, Code Connect e Componentes |
-| [docs/code-e-agente.md](docs/code-e-agente.md) | Fluxo em Code, navegador Chrome compartilhado, recuperação de capturas, Fast Refresh, comparação visual 1×, skills, sessão ACP, permissões do Devin e limites |
+| [docs/code-e-agente.md](docs/code-e-agente.md) | Fluxo em Code, navegador Chrome compartilhado, recuperação de capturas, Fast Refresh, comparação visual 1×, skills, sessão ACP, agentes (**Devin CLI**, **Claude Code**, **Codex**), permissões e limites |
 | [docs/testes-e-qualidade.md](docs/testes-e-qualidade.md) | Suítes automatizadas, manutenção de fixtures e snapshots, Semgrep e compatibilidade com arquivos reais do Figma e Primer React |
 | [docs/product-decisions.md](docs/product-decisions.md) | Decisões permanentes de produto e contratos comportamentais |
 | [docs/README.md](docs/README.md) | Índice geral de documentação, análises técnicas, especificações e arquivo histórico |

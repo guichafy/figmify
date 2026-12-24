@@ -1862,7 +1862,7 @@ export function CanvasViewport({
                     className="absolute rounded-sm border border-component/80 shadow-[0_0_0_2px_rgba(139,92,246,0.2)]"
                   >
                     <span className="absolute -top-4 right-0 rounded bg-violet-500 px-1 py-px font-mono text-[9px] font-semibold text-white shadow">
-                      ✦ Devin
+                      ✦ Agente
                     </span>
                   </div>
                 ))}

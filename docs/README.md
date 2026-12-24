@@ -6,7 +6,7 @@
 
 - [README.md](../README.md) — visão geral compacta do produto, fluxo principal e comandos essenciais.
 - [guia-de-uso.md](guia-de-uso.md) — comportamento detalhado de projetos, templates, Canvas & IR, protótipos, copiar/colar com o Figma, Design Systems, Code Connect e Componentes.
-- [code-e-agente.md](code-e-agente.md) — fluxo em Code, navegador Chrome compartilhado, Fast Refresh, comparação visual 1×, skills, sessão ACP, permissões do Devin e limites.
+- [code-e-agente.md](code-e-agente.md) — fluxo em Code, navegador Chrome compartilhado, Fast Refresh, comparação visual 1×, skills, sessão ACP, agentes multi-provedor (**Devin CLI**, **Claude Code**, **Codex**), permissões e limites.
 - [testes-e-qualidade.md](testes-e-qualidade.md) — suítes automatizadas, manutenção de fixtures/snapshots, Semgrep e testes de compatibilidade local.
 - [AGENTS.md](../AGENTS.md) — índice do harness de engenharia, regras globais, mapa de `AGENTS.md` por módulo e catálogo de skills em `.agents/skills/`.
 - [product-decisions.md](product-decisions.md) — decisões permanentes de produto e invariantes comportamentais que devem ser preservadas em evoluções futuras.
@@ -18,6 +18,8 @@
 - [superpowers/specs/2026-12-21-prototipo-fase-2-design.md](superpowers/specs/2026-12-21-prototipo-fase-2-design.md) — especificação da fase 2 de protótipos interativos.
 - [superpowers/specs/2026-12-21-prototipo-fase-3-design.md](superpowers/specs/2026-12-21-prototipo-fase-3-design.md) — especificação da fase 3 de protótipos interativos.
 - [superpowers/plans/2026-12-21-prototipo-componentes-interativos.md](superpowers/plans/2026-12-21-prototipo-componentes-interativos.md) — plano de implementação de componentes interativos no protótipo.
+- [superpowers/specs/2026-12-24-multi-agent-acp-design.md](superpowers/specs/2026-12-24-multi-agent-acp-design.md) — especificação da integração ACP multi-agente (Devin CLI, Claude Code e Codex).
+- [superpowers/plans/2026-12-24-multi-agent-acp.md](superpowers/plans/2026-12-24-multi-agent-acp.md) — plano de implementação da integração ACP multi-agente.
 
 ## Arquivo histórico
 

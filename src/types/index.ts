@@ -552,17 +552,38 @@ export interface WorkbenchPreviewSnapshot {
   logs: WorkbenchPreviewLogLine[];
 }
 
-export type DevinPermissionMode = "manual" | "edit" | "smart" | "bypass";
+export type AgentProvider = "devin" | "claude_code" | "codex" | "custom";
+
+export type AgentPermissionMode = "manual" | "edit" | "smart" | "bypass";
+
+export interface DetectedAgent {
+  provider: Exclude<AgentProvider, "custom">;
+  ready: boolean;
+  adapterPath: string | null;
+  cliPath: string | null;
+  usesNpxFallback: boolean;
+  npxPackage: string | null;
+  npxTrusted: boolean;
+}
 
 export interface AcpHarnessConfig {
+  provider?: AgentProvider;
   binary: string;
   args: string[];
-  permissionMode?: DevinPermissionMode;
+  permissionMode?: AgentPermissionMode;
   model: string | null;
   agentType: string | null;
   useMockAgent: boolean;
   attachMcpServer: boolean;
   env: Record<string, string>;
+  approveNpxFallback?: boolean;
+}
+
+export interface AcpConfigUpdate {
+  config: AcpHarnessConfig;
+  detectedAgents: DetectedAgent[];
+  reconnect: boolean;
+  resetPreview: boolean;
 }
 
 export interface AcpSetting {
@@ -577,9 +598,11 @@ export interface AcpSetting {
     description: string | null;
     supportsImages: boolean | null;
   }[];
+  optionType?: "select" | "boolean";
 }
 
-export interface DevinInventory {
+export interface AgentInventory {
+  provider: AgentProvider;
   skills: { name: string; provider: string | null; triggers: string[] }[] | null;
   servers: { name: string; transport: string | null; enabled: boolean | null }[] | null;
 }
@@ -597,12 +620,17 @@ export interface AcpSessionInfo {
   devtoolsAttached: boolean;
   details: {
     options: AcpSetting[];
-    commands: { name: string; category: string | null }[] | null;
+    commands: { name: string; category: string | null; description?: string | null }[] | null;
     plugins: { name: string; version: string | null; skills: string[] }[] | null;
     capabilities: string[];
     mcpTools: string[];
     usage: { used: number; size: number } | null;
   };
+}
+
+export interface AcpConfigOptionUpdate {
+  session: AcpSessionInfo;
+  config: AcpHarnessConfig | null;
 }
 
 export interface PermissionOption {
@@ -909,8 +937,7 @@ export interface WorkspaceSnapshot {
   codeConnect: CodeConnectRegistry;
   componentCatalog: ComponentCatalog;
   acpConfig: AcpHarnessConfig;
-  devinDetected: boolean;
-  devinPath: string | null;
+  detectedAgents: DetectedAgent[];
 }
 
 export type StudioTab = "canvas" | "code";

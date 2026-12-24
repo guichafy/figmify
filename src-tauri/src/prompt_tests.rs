@@ -28,9 +28,18 @@ async fn connected(script: &str, repo: &std::path::Path) -> Arc<ManagedAppState>
         bridge: Some(("http://127.0.0.1:1".into(), "token".into())),
         ..Default::default()
     };
+    let trust_dir = tempfile::tempdir().unwrap();
+    let trust = acp::config_store::AdapterTrustStore::with_path(trust_dir.path().join("trust.json"));
     state
         .design
-        .connect_with_servers(config, repo.to_path_buf(), servers, silent())
+        .connect_for_area(
+            config,
+            Mode::Design,
+            repo.to_path_buf(),
+            servers,
+            &trust,
+            silent(),
+        )
         .await
         .unwrap();
     state

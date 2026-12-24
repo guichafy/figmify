@@ -27,7 +27,7 @@ pub(crate) fn scoped_entry(cwd: &Path, requested: &str) -> Result<PathBuf, Strin
                 let lower = name.to_string_lossy().to_ascii_lowercase();
                 if matches!(
                     lower.as_str(),
-                    ".git" | ".ssh" | ".devin" | ".vscode" | ".mcp.json"
+                    ".git" | ".ssh" | ".devin" | ".claude" | ".codex" | ".vscode" | ".mcp.json"
                 ) || lower.contains(':')
                 {
                     return Err("Protected repository path".into());
@@ -126,6 +126,24 @@ mod tests {
         assert!(write_scoped_file(dir, "../other", "").is_err());
         assert!(write_scoped_file(dir, ".git/hooks/post-checkout", "").is_err());
         assert!(write_scoped_file(dir, "", "").is_err());
+    }
+
+    #[test]
+    fn protects_claude_and_codex_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        assert_eq!(
+            write_scoped_file(dir, ".claude/settings.json", "{}"),
+            Err("Protected repository path".into())
+        );
+        assert_eq!(
+            read_scoped_file(dir, &json!({"path": ".claude/hooks.json"})),
+            Err("Protected repository path".into())
+        );
+        assert_eq!(
+            write_scoped_file(dir, ".codex/config.toml", ""),
+            Err("Protected repository path".into())
+        );
     }
 
     #[cfg(unix)]

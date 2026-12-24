@@ -4,7 +4,7 @@ Instruções raiz para agentes de código que trabalham no repositório **Figmif
 
 ## Visão geral
 
-**Figmify** é um aplicativo desktop (Tauri v2) que lê e grava arquivos `.fig` localmente (sem API do Figma), oferece edição visual em Canvas, associa camadas a componentes de Design System e gera código com um agente via ACP (por padrão, `devin acp`). Backend em Rust; frontend em React 19, TypeScript, Vite e Tailwind CSS v4.
+**Figmify** é um aplicativo desktop (Tauri v2) que lê e grava arquivos `.fig` localmente (sem API do Figma), oferece edição visual em Canvas, associa camadas a componentes de Design System e gera código com agentes via ACP (**Devin CLI**, **Claude Code**, **Codex** e **Personalizado**). Backend em Rust; frontend em React 19, TypeScript, Vite e Tailwind CSS v4.
 
 - [README.md](README.md) — visão geral do produto e comandos essenciais.
 - [docs/guia-de-uso.md](docs/guia-de-uso.md), [docs/code-e-agente.md](docs/code-e-agente.md) e [docs/testes-e-qualidade.md](docs/testes-e-qualidade.md) — comportamento detalhado, limites operacionais e guias de teste. Consulte a área afetada antes de mudar seu comportamento e atualize a documentação correspondente na mesma mudança.
@@ -33,8 +33,8 @@ Leia o `AGENTS.md` do diretório antes de alterar arquivos daquele domínio.
 | `src-tauri/` | Estado gerenciado, comandos Tauri, `error.rs`, `fs_atomic.rs` | [src-tauri/AGENTS.md](src-tauri/AGENTS.md) |
 | `src-tauri/src/figma/` | Formato Kiwi, parser, round-trip `.fig`, protótipos, IR, tokens | [figma/AGENTS.md](src-tauri/src/figma/AGENTS.md) |
 | `src-tauri/src/editor/` | Grafo de cena, `EditorOp`, histórico, Auto Layout (`taffy`), modos | [editor/AGENTS.md](src-tauri/src/editor/AGENTS.md) |
-| `src-tauri/src/acp/` | Cliente ACP, `files.rs`, turnos (`turn.rs`), `skills.rs`, simulador | [acp/AGENTS.md](src-tauri/src/acp/AGENTS.md) |
-| `src-tauri/src/mcp_server/` | Servidor MCP embutido e ponte loopback com o Canvas | [mcp_server/AGENTS.md](src-tauri/src/mcp_server/AGENTS.md) |
+| `src-tauri/src/acp/` | Cliente ACP multi-provedor, `providers.rs`, `config_store.rs`, `files.rs`, turnos, `skills.rs`, simulador | [acp/AGENTS.md](src-tauri/src/acp/AGENTS.md) |
+| `src-tauri/src/mcp_server/` | Servidor MCP embutido (`2025-11-25`..`2024-11-05`) e ponte loopback com o Canvas | [mcp_server/AGENTS.md](src-tauri/src/mcp_server/AGENTS.md) |
 | `src-tauri/src/browser/` | Chrome isolado, CDP, `code_browser`, `visual_review`, `visual_diff` | [browser/AGENTS.md](src-tauri/src/browser/AGENTS.md) |
 | `src-tauri/src/dev_server/` | Detecção estática e ciclo de vida do servidor local em Code | [dev_server/AGENTS.md](src-tauri/src/dev_server/AGENTS.md) |
 | `src-tauri/src/fast_refresh/` | Análise AST e configuração do plugin Vite React | [fast_refresh/AGENTS.md](src-tauri/src/fast_refresh/AGENTS.md) |
@@ -48,7 +48,7 @@ Leia o `AGENTS.md` do diretório antes de alterar arquivos daquele domínio.
 | Módulo | Responsabilidade | Guia local |
 | --- | --- | --- |
 | `src/` | Regras globais de UI, `App.tsx`, `src/shell/`, `src/lib/`, `src/types/` | [src/AGENTS.md](src/AGENTS.md) |
-| `src/agent/` | Chat, `AgentPanel`, sessões, permissões, navegador e prévias de Code | [src/agent/AGENTS.md](src/agent/AGENTS.md) |
+| `src/agent/` | Chat, `AgentPanel`, `providers.ts`, sessões, permissões, navegador e prévias de Code | [src/agent/AGENTS.md](src/agent/AGENTS.md) |
 | `src/canvas/` | Motores DOM/SVG e Skia/CanvasKit, exportação, guias e índice espacial | [src/canvas/AGENTS.md](src/canvas/AGENTS.md) |
 | `src/editor/` | `CanvasViewport`, inspetor, árvore de camadas, propriedades e imagens | [src/editor/AGENTS.md](src/editor/AGENTS.md) |
 | `src/prototype/` | Painel e reprodutor de protótipos navegáveis e entrada de gestos | [src/prototype/AGENTS.md](src/prototype/AGENTS.md) |

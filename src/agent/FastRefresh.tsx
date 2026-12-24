@@ -69,7 +69,7 @@ export function FastRefresh({
         className={`shrink-0 ${plan ? "text-accent" : error ? "text-warning" : "text-success"}`}
       />
       <p role={error ? "alert" : "status"} className="min-w-0 flex-1 wrap-anywhere">
-        {plan && <><strong>React com Vite sem Fast Refresh.</strong> Preserve a rolagem e as animações durante as edições do Devin.</>}
+        {plan && <><strong>React com Vite sem Fast Refresh.</strong> Preserve a rolagem e as animações durante as edições do agente.</>}
         {error && <><strong>Fast Refresh</strong> · {error}</>}
         {"success" in notice && (
           <><strong>Fast Refresh configurado.</strong> Se o Vite não aplicar a mudança, reinicie o servidor de desenvolvimento.</>
@@ -131,7 +131,7 @@ export function FastRefresh({
             </div>
             <p>
               Nas edições compatíveis, o Vite atualiza os componentes React na mesma página.
-              Isso ajuda a preservar a rolagem e as animações durante os ajustes do Devin.
+              Isso ajuda a preservar a rolagem e as animações durante os ajustes do agente.
             </p>
             <div className="space-y-2 rounded-lg bg-surface p-4">
               <p>

@@ -250,6 +250,38 @@ async fn bridge_response(
     }
 }
 
+pub(crate) const SUPPORTED_MCP_PROTOCOL_VERSIONS: &[&str] =
+    &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+pub(crate) fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
+    requested
+        .and_then(|req| {
+            SUPPORTED_MCP_PROTOCOL_VERSIONS
+                .iter()
+                .copied()
+                .find(|&supported| supported == req)
+        })
+        .unwrap_or(SUPPORTED_MCP_PROTOCOL_VERSIONS[0])
+}
+
+fn initialize_result(params: &Value, read_only: bool) -> Value {
+    let version = negotiate_protocol_version(params.get("protocolVersion").and_then(Value::as_str));
+    let instructions = if read_only {
+        "Read-only Figmify MCP context for inspecting designs, tokens, and Code Connect mappings."
+    } else {
+        "Figmify MCP server for inspecting designs and editing layers on the active Canvas."
+    };
+    json!({
+        "protocolVersion": version,
+        "capabilities": { "tools": {} },
+        "serverInfo": {
+            "name": "figmify",
+            "version": env!("CARGO_PKG_VERSION")
+        },
+        "instructions": instructions
+    })
+}
+
 /// Headless stdio MCP JSON-RPC 2.0 server entrypoint (`--mcp-server`).
 pub fn run_mcp_server_stdio(
     snapshot_path: &Path,
@@ -303,14 +335,7 @@ pub fn run_mcp_server_stdio(
                         &json!({
                             "jsonrpc": "2.0",
                             "id": req_id,
-                            "result": {
-                                "protocolVersion": "2024-11-05",
-                                "capabilities": { "tools": {} },
-                                "serverInfo": {
-                                    "name": "figmify",
-                                    "version": env!("CARGO_PKG_VERSION")
-                                }
-                            }
+                            "result": initialize_result(&params, read_only)
                         }),
                     );
                 }
@@ -873,7 +898,10 @@ fn schemas_for(access: Access) -> Value {
                 "properties": {
                     "docId": { "type": "string" },
                     "nodeId": { "type": "string" },
-                    "variantProps": { "type": "object" }
+                    "variantProps": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" }
+                    }
                 },
                 "required": ["docId", "nodeId", "variantProps"]
             }
@@ -1068,7 +1096,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             let name = args
                 .get("name")
                 .and_then(|v| v.as_str())
-                .unwrap_or("DevinScreen.fig")
+                .unwrap_or("AgentScreen.fig")
                 .to_string();
             let preset = args.get("preset").and_then(|v| v.as_str());
             let doc = create_blank_document(name, DocumentRole::Screen, preset);
@@ -1139,7 +1167,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             run_ai_ops(
                 ws,
                 doc_id,
-                format!("Devin: Atualizar nó {}", node_id),
+                format!("Agente: Atualizar nó {}", node_id),
                 vec![EditorOp::UpdateNode {
                     node_id: node_id.to_string(),
                     patch,
@@ -1197,7 +1225,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             run_ai_ops(
                 ws,
                 doc_id,
-                format!("Devin: Auto Layout em {}", node_id),
+                format!("Agente: Auto Layout em {}", node_id),
                 vec![op],
             )
         }
@@ -1223,7 +1251,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             run_ai_ops(
                 ws,
                 doc_id,
-                format!("Devin: Vincular token '{}'", token_name),
+                format!("Agente: Vincular token '{}'", token_name),
                 vec![EditorOp::BindFillToken {
                     node_id: node_id.to_string(),
                     token_name: Some(
@@ -1250,7 +1278,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             run_ai_ops(
                 ws,
                 doc_id,
-                "Devin: Excluir camadas".into(),
+                "Agente: Excluir camadas".into(),
                 vec![EditorOp::DeleteNodes { node_ids }],
             )
         }
@@ -1327,7 +1355,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             run_ai_ops(
                 ws,
                 doc_id,
-                "Devin: Criar Component Set".into(),
+                "Agente: Criar Component Set".into(),
                 vec![EditorOp::CreateComponentSet {
                     node_id: node_id.to_string(),
                     name,
@@ -1356,7 +1384,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
                     crate::editor::layout::recompute_document_layouts(&mut ws.documents[doc_idx]);
                     let after = ws.documents[doc_idx].pages.clone();
                     ws.history.get_or_create(doc_id).record(
-                        "Devin: Trocar variante".into(),
+                        "Agente: Trocar variante".into(),
                         "ai_mcp".into(),
                         None,
                         before,
@@ -1397,7 +1425,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
                 Ok(mutated) => {
                     let after = ws.documents[doc_idx].pages.clone();
                     ws.history.get_or_create(doc_id).record(
-                        format!("Devin: Modo {}", mode_id),
+                        format!("Agente: Modo {}", mode_id),
                         "ai_mcp".into(),
                         None,
                         before,

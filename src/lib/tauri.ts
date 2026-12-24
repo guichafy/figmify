@@ -7,7 +7,10 @@ import type { PersonalTemplate, ProfileOption, ProjectRequest, ProjectTemplate, 
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AcpConfigOptionUpdate,
+  AcpConfigUpdate,
   AcpHarnessConfig,
+  AgentInventory,
   AgentMode,
   AgentResult,
   AgentTaskKind,
@@ -17,7 +20,6 @@ import type {
   VisualIssue,
   AcpSessionInfo,
   AcpUiEvent,
-  DevinInventory,
   CodeConnectEntry,
   ComponentStyleChange,
   ComponentStylePlan,
@@ -250,7 +252,7 @@ export const api = {
     invoke<WorkbenchPreviewSnapshot>("start_workbench_preview", { revision, trust }),
   stopWorkbenchPreview: () => invoke<WorkbenchPreviewSnapshot>("stop_workbench_preview"),
   updateAcpConfig: (config: AcpHarnessConfig) =>
-    invoke<{ config: AcpHarnessConfig; reconnect: boolean; resetPreview: boolean }>("update_acp_config", { config }),
+    invoke<AcpConfigUpdate>("update_acp_config", { config }),
   listSkills: () => invoke<ProjectSkill[]>("list_skills"),
   setSkillEnabled: (id: string, enabled: boolean) =>
     invoke<ProjectSkill[]>("set_skill_enabled", { id, enabled }),
@@ -266,7 +268,9 @@ export const api = {
     invoke<VisualCapture>("compare_code_browser", { id, reference }),
   closeCodeBrowser: (id: string) => invoke<void>("close_code_browser", { id }),
   acpStatus: (mode: AgentMode) => invoke<AcpSessionInfo>("acp_status", { mode }),
-  acpInventory: (sessionId: string) => invoke<DevinInventory>("acp_inventory", { sessionId }),
+  acpInventory: (sessionId: string) => invoke<AgentInventory>("acp_inventory", { sessionId }),
+  acpSetConfigOption: (mode: AgentMode, configId: string, value: string | boolean) =>
+    invoke<AcpConfigOptionUpdate>("acp_set_config_option", { mode, configId, value }),
   acpConnect: (mode: AgentMode) => invoke<AcpSessionInfo>("acp_connect", { mode }),
   acpDisconnect: (mode: AgentMode) => invoke<void>("acp_disconnect", { mode }),
   acpSendPrompt: (

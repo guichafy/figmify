@@ -6,6 +6,16 @@ use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AgentProvider {
+    #[default]
+    Devin,
+    ClaudeCode,
+    Codex,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     #[default]
     Manual,
@@ -14,21 +24,12 @@ pub enum PermissionMode {
     Bypass,
 }
 
-impl PermissionMode {
-    pub(crate) fn acp_id(self) -> &'static str {
-        match self {
-            // Devin ACP's "ask" is read-only. Manual needs Code capabilities,
-            // with explicit write approval enforced on the client side.
-            Self::Manual | Self::Edit => "accept-edits",
-            Self::Smart => "smart",
-            Self::Bypass => "bypass",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpHarnessConfig {
+    /// Explicit provider preset. When `None` (legacy payloads), inferred from `binary`/`args`.
+    #[serde(default)]
+    pub provider: Option<AgentProvider>,
     /// Executable name or absolute path (default: "devin")
     pub binary: String,
     /// Subcommand & flags passed before session args (default: ["acp"])
@@ -45,9 +46,17 @@ pub struct AcpHarnessConfig {
     pub attach_mcp_server: bool,
     /// Optional extra environment variables (e.g. WINDSURF_API_KEY)
     pub env: HashMap<String, String>,
+    /// One-shot consent flag carried only in save payloads to trust the pinned npx fallback.
+    #[serde(default, skip_serializing)]
+    pub approve_npx_fallback: bool,
 }
 
 impl AcpHarnessConfig {
+    pub fn effective_provider(&self) -> AgentProvider {
+        self.provider
+            .unwrap_or_else(|| super::providers::infer_provider(&self.binary, &self.args))
+    }
+
     pub(crate) fn reset_bypass(&mut self) {
         if self.permission_mode == Some(PermissionMode::Bypass) {
             self.permission_mode = Some(PermissionMode::Manual);
@@ -58,6 +67,8 @@ impl AcpHarnessConfig {
 impl Default for AcpHarnessConfig {
     fn default() -> Self {
         Self {
+            // Leave `None` so callers overriding only `binary`/`args` infer their actual provider.
+            provider: None,
             binary: "devin".into(),
             args: vec!["acp".into()],
             permission_mode: Some(PermissionMode::Manual),
@@ -66,6 +77,7 @@ impl Default for AcpHarnessConfig {
             use_mock_agent: false,
             attach_mcp_server: true,
             env: HashMap::new(),
+            approve_npx_fallback: false,
         }
     }
 }

@@ -12,6 +12,72 @@ export function installTauri() {
     mappings: [],
     notes: null,
   };
+  const defaultDetectedAgents = [
+    {
+      provider: "devin",
+      ready: true,
+      adapterPath: "/usr/local/bin/devin",
+      cliPath: null,
+      usesNpxFallback: false,
+      npxPackage: null,
+      npxTrusted: false,
+    },
+    {
+      provider: "claude_code",
+      ready: true,
+      adapterPath: null,
+      cliPath: "/usr/local/bin/claude",
+      usesNpxFallback: true,
+      npxPackage: "@agentclientprotocol/claude-agent-acp@0.119.2",
+      npxTrusted: false,
+    },
+    {
+      provider: "codex",
+      ready: true,
+      adapterPath: null,
+      cliPath: "/usr/local/bin/codex",
+      usesNpxFallback: true,
+      npxPackage: "@agentclientprotocol/codex-acp@2.16.1",
+      npxTrusted: false,
+    },
+  ];
+  const inferProvider = (cfg) => {
+    if (cfg.provider) return cfg.provider;
+    const stem = (cfg.binary || "")
+      .trim()
+      .split(/[/\\]/)
+      .at(-1)
+      ?.toLowerCase()
+      .replace(/\.(exe|cmd|bat)$/, "") ?? "";
+    if (stem === "devin" && (cfg.args ?? []).includes("acp")) return "devin";
+    if (stem === "claude-agent-acp" || stem === "claude-code-acp") return "claude_code";
+    if (stem === "codex-acp") return "codex";
+    return "custom";
+  };
+  const agentNames = {
+    devin: "Devin",
+    claude_code: "Claude Code",
+    codex: "Codex",
+  };
+  const agentNameFor = (cfg) => {
+    if (cfg.useMockAgent) return "Simulador local";
+    return agentNames[inferProvider(cfg)] ?? "Agente personalizado";
+  };
+  const modeOptions = {
+    claude_code: {
+      id: "mode", name: "Modo", category: "mode", current: "default", optionType: "select",
+      choices: [{ value: "default", name: "Default", group: null, description: null, supportsImages: null }],
+    },
+    codex: {
+      id: "mode", name: "Modo", category: "mode", current: "workspace-write", optionType: "select",
+      choices: [{ value: "workspace-write", name: "Workspace Write", group: null, description: null, supportsImages: null }],
+    },
+  };
+  const defaultModeOption = {
+    id: "mode", name: "Modo", category: "mode", current: "accept-edits", optionType: "select",
+    choices: [{ value: "accept-edits", name: "Code", group: null, description: null, supportsImages: null }],
+  };
+  const modeOptionFor = (cfg) => structuredClone(modeOptions[inferProvider(cfg)] ?? defaultModeOption);
   const workspace = {
     documents: [], history: {}, activeDesignSystemId: "shadcn", codeConnect,
     designSystems: [{
@@ -20,7 +86,19 @@ export function installTauri() {
       referenceTokens: [], tokenConfig: structuredClone(defaultTokenConfig), catalogComponents: [], packageScope: "@/components/ui", codeConnect,
     }],
     componentCatalog: { localComponents: [] },
-    acpConfig: { binary: "devin", args: ["acp"], useMockAgent: false, attachMcpServer: true, env: {} },
+    acpConfig: {
+      provider: "devin", binary: "devin", args: ["acp"], permissionMode: "manual",
+      model: null, agentType: null, useMockAgent: false, attachMcpServer: true, env: {},
+    },
+    detectedAgents: structuredClone(defaultDetectedAgents),
+  };
+  let detectedSeeded = false;
+  const currentDetectedAgents = () => {
+    if (!detectedSeeded && window.detectedAgents) {
+      workspace.detectedAgents = structuredClone(window.detectedAgents);
+      detectedSeeded = true;
+    }
+    return structuredClone(workspace.detectedAgents);
   };
   const listeners = new Map();
   const sessions = new Map();
@@ -95,13 +173,42 @@ export function installTauri() {
     };
   }
   function session(mode, connected = false) {
+    const isMock = !!workspace.acpConfig.useMockAgent;
+    const defaultModel = "modelo-" + mode;
+    const currentModel = workspace.acpConfig.model || defaultModel;
+    const modelChoices = [
+      { value: defaultModel, name: defaultModel, group: null, description: null, supportsImages: null },
+      { value: "modelo-pro", name: "Modelo Pro", group: null, description: null, supportsImages: null },
+    ];
+    if (!modelChoices.some((choice) => choice.value === currentModel)) {
+      modelChoices.push({ value: currentModel, name: currentModel, group: null, description: null, supportsImages: null });
+    }
     return {
-      connected, sessionId: connected ? mode : null, agentName: "Devin", isMock: false, cwd: path,
-      mcpLive: connected, mcpAttached: connected, devtoolsAttached: connected && mode === "code" && !!browser?.share,
+      connected, sessionId: connected ? mode : null,
+      agentName: agentNameFor(workspace.acpConfig), agentVersion: "1.0.0", protocolVersion: 1,
+      isMock, cwd: path,
+      mcpLive: connected, mcpAttached: connected && workspace.acpConfig.attachMcpServer !== false,
+      devtoolsAttached: connected && mode === "code" && !isMock && !!browser?.share,
       details: {
         options: connected ? [
-          { id: "model", current: "modelo-" + mode, choices: [] },
-          { id: "mode", current: "accept-edits", choices: [{ value: "accept-edits", name: "Code" }] },
+          {
+            id: "model", name: "Modelo", category: "model", current: currentModel,
+            optionType: "select", choices: modelChoices,
+          },
+          modeOptionFor(workspace.acpConfig),
+          {
+            id: "effort", name: "Esforço", category: "thought_level", current: "medium",
+            optionType: "select",
+            choices: [
+              { value: "low", name: "Baixo", group: null, description: null, supportsImages: null },
+              { value: "medium", name: "Médio", group: null, description: null, supportsImages: null },
+              { value: "high", name: "Alto", group: null, description: null, supportsImages: null },
+            ],
+          },
+          {
+            id: "fast", name: "Modo rápido", category: "fast", current: "false",
+            optionType: "boolean", choices: [],
+          },
         ] : [],
         commands: null, plugins: null, usage: null, capabilities: [], mcpTools: [],
       },
@@ -112,6 +219,7 @@ export function installTauri() {
   window.permissionRequests = [];
   window.permissionResponses = [];
   window.savedConfigs = [];
+  window.configOptionRequests = [];
   window.designSystemRequests = [];
   window.browserRequests = [];
   window.browserActions = [];
@@ -154,10 +262,11 @@ export function installTauri() {
         case "export_asset_file":
           window.exportedAssets.push(args);
           return { path: args.path, format: args.format, bytesWritten: args.payload.length };
-        case "get_workspace_state": return { ...workspace, targetRepoPath: null };
+        case "get_workspace_state":
+          return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: null };
         case "start_project":
           Object.assign(workspace, window.projectDocuments);
-          return { ...workspace, targetRepoPath: args.request.path };
+          return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: args.request.path };
         case "plugin:dialog|message": {
           window.confirmRequests.push({ title: args.title, message: args.message });
           return args.buttons.OkCancelCustom[window.confirmAnswer ? 0 : 1];
@@ -360,18 +469,64 @@ export function installTauri() {
           window.writtenGeneratedFiles.push({ relativePath: args.relativePath, content: args.content });
           return `${path}/${args.relativePath}`;
         case "acp_status": return sessions.get(mode) ?? session(mode);
-        case "acp_inventory": return { servers: [], skills: [] };
+        case "acp_inventory":
+          return { provider: inferProvider(workspace.acpConfig), servers: [], skills: [] };
         case "update_acp_config": {
-          const config = args.config;
-          const resetPreview = workspace.acpConfig.binary !== config.binary ||
-            JSON.stringify(workspace.acpConfig.args) !== JSON.stringify(config.args);
+          const incoming = args.config;
+          const approved = !!incoming.approveNpxFallback;
+          const { approveNpxFallback: _ignored, ...stored } = incoming;
+          const nextProvider = inferProvider(stored);
+          const prevProvider = inferProvider(workspace.acpConfig);
+          const resetPreview =
+            prevProvider !== nextProvider ||
+            workspace.acpConfig.binary !== stored.binary ||
+            JSON.stringify(workspace.acpConfig.args ?? []) !== JSON.stringify(stored.args ?? []) ||
+            (workspace.acpConfig.model ?? null) !== (stored.model ?? null) ||
+            !!workspace.acpConfig.useMockAgent !== !!stored.useMockAgent ||
+            (workspace.acpConfig.attachMcpServer ?? true) !== (stored.attachMcpServer ?? true);
+          currentDetectedAgents();
+          if (approved && (nextProvider === "claude_code" || nextProvider === "codex")) {
+            workspace.detectedAgents = workspace.detectedAgents.map((agent) =>
+              agent.provider === nextProvider ? { ...agent, npxTrusted: true } : agent
+            );
+            if (window.detectedAgents) {
+              window.detectedAgents = structuredClone(workspace.detectedAgents);
+            }
+          }
           for (const active of sessions.keys()) {
             listeners.get("acp:" + active)({ payload: { eventType: "disconnected", reason: "config" } });
           }
           sessions.clear();
-          window.savedConfigs.push(args.config);
-          workspace.acpConfig = args.config;
-          return { config, resetPreview, reconnect: true };
+          window.savedConfigs.push(incoming);
+          workspace.acpConfig = stored;
+          return {
+            config: structuredClone(stored),
+            detectedAgents: structuredClone(workspace.detectedAgents),
+            resetPreview,
+            reconnect: true,
+          };
+        }
+        case "acp_set_config_option": {
+          window.configOptionRequests.push(args);
+          const current = sessions.get(mode);
+          if (!current) throw new Error("Sessão desconectada");
+          const option = current.details.options.find((o) => o.id === args.configId);
+          if (args.configId === "mode" || option?.category === "mode") {
+            throw new Error("O modo de permissão só pode ser alterado em Configurações.");
+          }
+          if (!option) throw new Error("Opção de sessão não encontrada: " + args.configId);
+          option.current = String(args.value);
+          const isModel = option.category === "model" || option.id === "model";
+          const isDevinCloud =
+            !current.isMock &&
+            inferProvider(workspace.acpConfig) === "devin" &&
+            (workspace.acpConfig.args ?? []).some((arg) => arg === "--cloud" || arg.startsWith("--cloud="));
+          let updatedConfig = null;
+          if (isModel && !current.isMock && !isDevinCloud) {
+            workspace.acpConfig = { ...workspace.acpConfig, model: String(args.value) };
+            updatedConfig = structuredClone(workspace.acpConfig);
+          }
+          return { session: structuredClone(current), config: updatedConfig };
         }
         case "acp_connect":
           sessions.set(mode, session(mode, true));
