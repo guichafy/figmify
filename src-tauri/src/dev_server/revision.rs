@@ -44,8 +44,13 @@ const LOCKS: &[&str] = &[
     "bun.lock",
     "bun.lockb",
 ];
-/// Dependencies that point at local files, whose own scripts this hash does not cover.
-const LOCAL_SPECS: &[&str] = &["file:", "link:", "portal:", "exec:", ".", "/", "~/"];
+/// Protocols whose packages come from elsewhere or are workspace packages, already hashed. Local
+/// folders and tarballs have scripts that this hash does not cover, so anything else is refused.
+const KNOWN_PROTOCOLS: &[&str] = &[
+    "npm", "jsr", "workspace", "catalog", "http", "https", "git", "git+http", "git+https",
+    "git+ssh", "ssh", "github", "gitlab", "bitbucket", "gist",
+];
+const GLOB: &[char] = &['*', '?', '[', '{', '('];
 
 pub(super) struct Revision {
     /// Root, package manager, manifests, configuration and locks.
@@ -236,15 +241,25 @@ impl Inputs<'_> {
 
     fn expand_pattern(&mut self, dir: &str, pattern: &str, found: &mut BTreeSet<String>) {
         if let Some(excluded) = pattern.strip_prefix('!') {
-            // Excluded packages are hashed anyway. A second `!` includes again.
-            self.complete &= !excluded.starts_with('!');
+            // Excluded packages are hashed anyway. `!!x` and `!(x)` include folders instead.
+            self.complete &= !excluded.starts_with(['!', '(']);
             return;
         }
         let segments: Vec<&str> = pattern
             .split('/')
             .filter(|segment| !matches!(*segment, "" | "."))
             .collect();
-        if pattern.starts_with('/') || pattern.contains('\\') || segments.contains(&"..") {
+        // `subdirectories` skips hidden folders, which these globs can match.
+        let hidden = pattern.contains(GLOB)
+            && segments.iter().any(|segment| {
+                segment.starts_with('.')
+                    || ["{.", ",.", "(.", "|.", "[."].iter().any(|dot| segment.contains(dot))
+            });
+        if hidden
+            || pattern.starts_with('/')
+            || pattern.contains('\\')
+            || segments.contains(&"..")
+        {
             self.complete = false;
             return;
         }
@@ -258,7 +273,7 @@ impl Inputs<'_> {
             found.insert(dir.to_owned());
             return;
         };
-        if !first.contains(['*', '?', '[', '{', '(']) {
+        if !first.contains(GLOB) {
             let next = join(dir, first);
             if self.directory(&next).is_some() {
                 self.expand(&next, rest, found);
@@ -291,7 +306,7 @@ impl Inputs<'_> {
                 return children;
             };
             let name = entry.file_name();
-            // Globs skip hidden folders unless the pattern spells them out.
+            // Globs skip hidden folders. `expand_pattern` refuses the ones that do not.
             if name == "node_modules" || name.as_encoded_bytes().starts_with(b".") {
                 continue;
             }
@@ -314,8 +329,30 @@ fn join(dir: &str, name: &str) -> String {
     }
 }
 
+/// Whether the package may come from a local folder or tarball. Follows how npm reads a spec.
 fn is_local_spec(spec: &str) -> bool {
-    LOCAL_SPECS.iter().any(|prefix| spec.trim().starts_with(prefix))
+    let spec = spec.trim().to_ascii_lowercase();
+    let source = spec.split('#').next().unwrap_or_default();
+    if let Some((protocol, _)) = source.split_once(':') {
+        return !KNOWN_PROTOCOLS.contains(&protocol);
+    }
+    if source.starts_with('.')
+        || source.contains('\\')
+        || [".tgz", ".tar.gz", ".tar"].iter().any(|end| source.ends_with(end))
+    {
+        return true;
+    }
+    // `owner/repo` is a GitHub repository. Any other path is a folder.
+    let part = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    match source.split_once('/') {
+        Some((owner, repo)) => !part(owner) || !part(repo),
+        None => false,
+    }
 }
 
 fn has_local_spec(value: &Value) -> bool {
@@ -336,6 +373,7 @@ fn manifest_patterns(path: &Path, name: &str) -> Option<Vec<String>> {
         &manifest["dependencies"],
         &manifest["devDependencies"],
         &manifest["optionalDependencies"],
+        &manifest["peerDependencies"],
         &manifest["overrides"],
         &manifest["resolutions"],
         &manifest["pnpm"]["overrides"],
@@ -366,10 +404,16 @@ fn pnpm_patterns(path: &Path) -> Option<Vec<String>> {
         .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
         .collect();
     // Overrides and catalogs can also point at local files.
-    let local = lines.iter().any(|line| {
-        line.split_once(": ")
-            .is_some_and(|(_, value)| is_local_spec(&unquoted(value)))
-    });
+    let local = lines
+        .iter()
+        .filter(|line| !line.trim_start().starts_with('-'))
+        .any(|line| {
+            let line = line.split(" #").next().unwrap_or_default().to_ascii_lowercase();
+            ["file:", "link:", "portal:", "./"].iter().any(|mark| line.contains(mark))
+                || line
+                    .split_once(": ")
+                    .is_some_and(|(_, value)| is_local_spec(&unquoted(value)))
+        });
     if local {
         return None;
     }

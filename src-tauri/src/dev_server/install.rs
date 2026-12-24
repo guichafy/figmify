@@ -645,12 +645,47 @@ mod tests {
             ("pnpm-workspace.yaml", "  packages:\n  - apps/*\n".into()),
             ("pnpm-workspace.yaml", "{ packages: [apps/*] }\n".into()),
             ("package.yaml", "name: x\n".into()),
+            ("pnpm-workspace.yaml", "overrides: { x: 'file:./x' }\n".into()),
+            ("pnpm-workspace.yaml", "overrides:\n  x:\n    FILE:x\n".into()),
+            ("pnpm-workspace.yaml", "overrides:\n  x: libs/a/b # local\n".into()),
         ];
-        for (file, content) in cases {
+        let patterns = ["!(x)", "!!x", ".pkg*", ".*/x", "{.a,b}", "{a/.b,c}", "/abs", r"a\b"];
+        // Every form that npm resolves to a local folder or tarball, and unknown protocols.
+        let specs = [
+            "FILE:./x", "./x", "../x", "/x", "~/x", "C:/x", "libs/a/b", "x.tgz", "x.tar.gz",
+            "X.TAR", "link:x", "portal:x", "exec:x.js", "git+file:///x", r"libs\a", ".",
+        ];
+        let manifests = patterns
+            .iter()
+            .map(|pattern| json!({ "workspaces": [pattern] }))
+            .chain(specs.iter().map(|spec| json!({ "dependencies": { "x": spec } })))
+            .chain([json!({ "peerDependencies": { "x": "file:x" } })])
+            .map(|manifest| ("package.json", manifest.to_string()));
+        for (file, content) in cases.into_iter().chain(manifests) {
             let fixture = Fixture::external();
             put(fixture.root(), file, &content);
             assert!(!fixture.approve().trusted, "{content}");
         }
+    }
+
+    #[test]
+    fn remote_and_workspace_dependencies_can_be_trusted() {
+        let fixture = Fixture::external();
+        let specs = [
+            "^1.2.3 || >=2 <3", "*", "", "latest", "workspace:*", "catalog:", "npm:a@1",
+            "npm:@a/b@^1", "owner/repo", "owner/repo.js#feat/x", "owner/repo#semver:^1", "github:owner/repo",
+            "git+https://example.test/a.git#v1", "https://example.test/a.tgz", "$react",
+        ];
+        let dependencies: serde_json::Map<_, _> = specs
+            .iter()
+            .enumerate()
+            .map(|(index, spec)| (format!("pkg-{index}"), json!(spec)))
+            .collect();
+        let manifest = json!({ "dependencies": dependencies, "workspaces": ["./apps/*", ".tools/x"] });
+        put(fixture.root(), "package.json", manifest.to_string());
+        let settings = "packages:\n  - ./apps/*\ncatalog:\n  zod: ^4.0.0 # a/b/c\n  x: 'npm:y@1'\n";
+        put(fixture.root(), "pnpm-workspace.yaml", settings);
+        assert!(fixture.approve().trusted);
     }
 
     #[test]
