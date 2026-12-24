@@ -150,6 +150,151 @@ function readComponentColors(root, plan) {
   return { colors, evidence: { revision: plan.revision, variables, matches } };
 }
 
+// Serialized alongside the color reader. Never change the app's DOM to measure a token.
+function readComponentMetrics(root, plan) {
+  const style = getComputedStyle(root);
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const em = parseFloat(style.fontSize);
+  const parentSize = root.parentElement ? parseFloat(getComputedStyle(root.parentElement).fontSize) : rem;
+  const textKeys = ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing"];
+  const values = {};
+  const tokens = {};
+  const matches = [];
+  function normalize(kind, raw) {
+    const value = String(raw ?? "").trim();
+    if (kind === "fontFamily") {
+      const first = value.split(",")[0].trim().replace(/^(['"])(.*)\1$/, "$2");
+      return /^[\p{L}0-9 _-]{1,100}$/u.test(first) && !/^(inherit|initial|unset|revert)$/i.test(first) ? first : null;
+    }
+    if (kind === "fontWeight") {
+      if (value === "normal") return "400";
+      if (value === "bold") return "700";
+      return /^\d+(?:\.\d+)?$/.test(value) && +value >= 1 && +value <= 1000 ? String(+value) : null;
+    }
+    if (value === "normal" && ["rowGap", "columnGap", "letterSpacing"].includes(kind)) return "0px";
+    const parsed = /^(-?(?:\d+\.?\d*|\.\d+))(px|em|rem|%)?$/.exec(value);
+    if (!parsed) return null;
+    let amount = Number(parsed[1]);
+    if (amount < 0 && kind !== "letterSpacing") return null;
+    const base = kind === "fontSize" ? parentSize : em;
+    switch (parsed[2]) {
+      case "px": break;
+      case "rem": amount *= rem; break;
+      case "em": amount *= base; break;
+      case "%":
+        if (kind !== "fontSize" && kind !== "lineHeight") return null;
+        amount *= base / 100;
+        break;
+      default:
+        if (kind === "lineHeight") amount *= em;
+        else if (amount !== 0) return null;
+    }
+    return Number.isFinite(amount) ? Number(amount.toFixed(3)) + "px" : null;
+  }
+
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const labels = new Set();
+  let text;
+  while ((text = walker.nextNode())) {
+    const el = text.parentElement;
+    if (!text.textContent.trim() || !el || !el.getClientRects().length || labels.has(el)) continue;
+    const computed = getComputedStyle(el);
+    if (computed.visibility !== "visible") continue;
+    let hidden = false;
+    for (let node = el; node && node !== root; node = node.parentElement) {
+      if (getComputedStyle(node).opacity === "0") hidden = true;
+    }
+    if (hidden) continue;
+    labels.add(el);
+    for (const key of textKeys) {
+      const actual = normalize(key, computed[key]);
+      values[key] = labels.size === 1 || actual === values[key] ? actual : null;
+    }
+  }
+  for (const side of ["Top", "Right", "Bottom", "Left"]) {
+    const key = "padding" + side;
+    values[key] = normalize(key, style[key]);
+  }
+  for (const corner of ["TopLeft", "TopRight", "BottomRight", "BottomLeft"]) {
+    const key = "border" + corner + "Radius";
+    values[key] = normalize(key, style[key]);
+  }
+  // A computed gap alone does not imply that two items occupy that axis.
+  if (/flex|grid/.test(style.display) && !style.justifyContent.startsWith("space-")) {
+    const items = [];
+    for (const child of root.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE && child.textContent.trim()) {
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        items.push(range.getBoundingClientRect());
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const css = getComputedStyle(child);
+        if (css.visibility !== "visible" || css.opacity === "0" || /^(absolute|fixed)$/.test(css.position)) continue;
+        if (child.getClientRects().length) items.push(child.getBoundingClientRect());
+      }
+      if (items.length === 2) break;
+    }
+    if (items.length === 2) {
+      const [a, b] = items;
+      if (a.right <= b.left || b.right <= a.left) values.columnGap = normalize("columnGap", style.columnGap);
+      if (a.bottom <= b.top || b.bottom <= a.top) values.rowGap = normalize("rowGap", style.rowGap);
+    }
+  }
+  if (!plan) return { values, tokens, matches };
+
+  for (const [name, kind] of Object.entries(plan.metricTokens || {})) {
+    const resolved = normalize(kind, style.getPropertyValue(name));
+    if (resolved) tokens[name] = resolved;
+  }
+  const props = root[Object.keys(root).find((key) => key.startsWith("__reactProps$"))];
+  function classValue(metric, before) {
+    const part = before.slice(metric.prefix.length + 1);
+    if (part.startsWith("[")) return part.slice(1, -1).replace(/^(length|number|family-name):/, "");
+    if (metric.kind === "spacing" && /^\d+(\.\d+)?$/.test(part)) {
+      const unit = normalize("spacing", style.getPropertyValue("--spacing"));
+      return unit && parseFloat(unit) * Number(part) + "px";
+    }
+    const prefix = { spacing: "spacing", radius: "radius", fontWeight: "font-weight", fontSize: "text",
+      fontFamily: "font", lineHeight: "leading", letterSpacing: "tracking" }[metric.kind];
+    return style.getPropertyValue("--" + prefix + "-" + part);
+  }
+  plan.edits.forEach(({ metric, property, tag, before }, index) => {
+    if (!metric || !props || tag !== root.localName) return;
+    let literal;
+    if (metric.prefix) {
+      if (!root.classList.contains(before) || !String(props.className || "").split(/\s+/).includes(before)) return;
+      literal = classValue(metric, before);
+    } else {
+      const raw = props.style?.[property];
+      if (metric.numeric !== (typeof raw === "number")) return;
+      const part = metric.kind === "fontFamily" ? raw : String(raw).trim().split(/\s+/)[metric.slot];
+      if (String(part) !== before) return;
+      literal = metric.numeric && !["fontWeight", "lineHeight"].includes(metric.kind) ? before + "px" : before;
+    }
+    const ref = /^var\((--[\w-]+)\)$/.exec(literal);
+    const expected = normalize(metric.kind, ref ? style.getPropertyValue(ref[1]) : literal);
+    if (expected && metric.affects.some((key) => values[key] === expected) && metric.affects.every((key) =>
+      (values[key] === expected || (key.endsWith("Gap") && values[key] === undefined)) &&
+      normalize(key, style[key]) === expected)) matches.push(index);
+  });
+  return { values, tokens, matches };
+}
+
+function readComponentStyles(root, plan) {
+  const color = readComponentColors(root, plan);
+  const metrics = readComponentMetrics(root, plan);
+  return {
+    colors: color?.colors,
+    metrics: metrics.values,
+    evidence: plan && {
+      revision: plan.revision,
+      variables: color?.evidence?.variables || {},
+      metrics: metrics.tokens,
+      matches: [...(color?.evidence?.matches || []), ...metrics.matches],
+    },
+  };
+}
+
 function buildInspectorSource(basePrefix) {
   const configJson = JSON.stringify({ basePrefix });
   return `// Figmify Live React Component Inspector (React DevTools-style Fiber overlay).
@@ -157,6 +302,8 @@ function buildInspectorSource(basePrefix) {
 
 const CONFIG = ${configJson};
 ${readComponentColors.toString()}
+${readComponentMetrics.toString()}
+${readComponentStyles.toString()}
 const TOKEN_STORAGE_KEY = "__figmify_workbench_token";
 
 function readAndCleanToken() {
@@ -701,7 +848,7 @@ function renderOverlayAndNotify(shouldScroll) {
   }
 
   const measured = state.comparison && activeMetrics?.singleRoot
-    ? readComponentColors(activeMetrics.primaryEl, state.colorPlan) : null;
+    ? readComponentStyles(activeMetrics.primaryEl, state.stylePlan) : null;
   notifyParent({
     type: "figmify:inspector-state",
     componentId: compId,
@@ -713,6 +860,7 @@ function renderOverlayAndNotify(shouldScroll) {
     requestId: state.requestId,
     propsMatch: !!active && matches(active),
     colors: measured?.colors,
+    metrics: measured?.metrics,
     evidence: measured?.evidence,
     runtimeProps: active && !state.comparison ? serializeRuntimeProps(active.fiber) : [],
     mountedCounts: state.mountedCounts,
@@ -828,7 +976,7 @@ window.addEventListener("message", (event) => {
 
   if (data.type === "figmify:inspector-update") {
     state.comparison = data.comparison || null;
-    state.colorPlan = data.colorPlan || null;
+    state.stylePlan = data.stylePlan || null;
     state.requestId = data.requestId;
     const changedSelection =
       (typeof data.componentId === "string" && data.componentId !== state.selectedComponentId) ||
@@ -865,8 +1013,8 @@ function boot() {
   observer.observe(document.documentElement, {
     childList: true, subtree: true, attributes: true, characterData: true,
   });
-  // Style sheets, media queries and CSS transitions can change colors without a DOM mutation.
-  let lastColors = "";
+  // Style sheets, media queries and CSS transitions can change styles without a DOM mutation.
+  let lastStyles = "";
   setInterval(() => {
     if (!state.comparison || document.hidden) return;
     // React can commit a prop change without touching a single DOM attribute.
@@ -880,10 +1028,10 @@ function boot() {
     if (!instances?.length) return;
     const entry = instances[lastActiveIndex];
     const metrics = entry && collectHostMetrics(entry.fiber);
-    const colors = metrics?.singleRoot ? readComponentColors(metrics.primaryEl, state.colorPlan) : null;
-    const signature = JSON.stringify([colors, metrics?.rect]);
-    if (signature !== lastColors) {
-      lastColors = signature;
+    const styles = metrics?.singleRoot ? readComponentStyles(metrics.primaryEl, state.stylePlan) : null;
+    const signature = JSON.stringify([styles, metrics?.rect]);
+    if (signature !== lastStyles) {
+      lastStyles = signature;
       scheduleOverlayOnly();
     }
   }, 400);

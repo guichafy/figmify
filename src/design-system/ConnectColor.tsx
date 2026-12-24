@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
-import type { DesignSystemProfile, DesignToken, FigNode, RepoTokenEntry, UpdateDsTokenConfigInput } from "../types";
-import { figmaColors, matchingColorToken, resolveRepoColor, solidBackground, type ComponentColors, type ColorEvidence } from "../lib/connectColor";
-import { ComponentColorFix, type ColorChanges } from "./ComponentColorFix";
+import { figmaMetrics } from "../lib/connectMetrics";
+import { MetricComparison, metricRows } from "./MetricComparison";
+import type { MetricValues, DesignSystemProfile, DesignToken, FigNode, RepoTokenEntry, UpdateDsTokenConfigInput } from "../types";
+import { figmaColors, matchingColorToken, resolveRepoColor, solidBackground, type ComponentColors, type StyleEvidence } from "../lib/connectColor";
+import { ComponentStyleFix, type StyleChanges } from "./ComponentStyleFix";
 import { api } from "../lib/tauri";
 
 export interface ColorActions {
@@ -31,10 +33,11 @@ function swatch(color: string) {
   </span>;
 }
 
-export function useConnectColor({ measured, changes, evidence, node, profile, component, importPath, tokens, active, onAdjustColor, onOpenTokens, onSaveTokenConfig, notify }: ColorActions & {
+export function useConnectColor({ measured, metrics, changes, evidence, node, profile, component, importPath, tokens, active, onAdjustColor, onOpenTokens, onSaveTokenConfig, notify }: ColorActions & {
   measured: ComponentColors | null;
-  evidence: ColorEvidence | null;
-  changes: ColorChanges;
+  metrics: MetricValues | null;
+  evidence: StyleEvidence | null;
+  changes: StyleChanges;
   node?: FigNode;
   profile: DesignSystemProfile | null;
   component: string;
@@ -119,11 +122,16 @@ export function useConnectColor({ measured, changes, evidence, node, profile, co
   }
 
   const figma = useMemo(() => node && figmaColors(node), [node]);
+  const design = useMemo(() => node && figmaMetrics(node), [node]);
+  const rows = design && metrics ? metricRows(design.values, metrics, changes.plan, evidence) : [];
   const channels = [["background", "Fundo"], ["text", "Texto"], ["border", "Borda"]] as const;
   const readings = channels.filter(([key]) => figma?.[key] || measured?.[key]);
   const differences = readings.filter(([key]) => figma?.[key] && measured?.[key] && figma[key] !== measured[key])
     .map(([key, label]) => label + " no Figma " + figma?.[key] + " e no React " + measured?.[key]);
 
+  for (const row of rows) {
+    if (row.different) differences.push(row.label + " no Figma " + row.target + " e no React " + row.actual);
+  }
   return (
     <div className="space-y-2">
       {figma && measured && (
@@ -150,7 +158,7 @@ export function useConnectColor({ measured, changes, evidence, node, profile, co
                   </strong>
                 </div>
                 {target && actual && target !== actual && (
-                  <ComponentColorFix key={JSON.stringify([changes.plan?.revision, changes.instance, actual, target, preferred])}
+                  <ComponentStyleFix key={JSON.stringify([changes.plan?.revision, changes.instance, actual, target, preferred])}
                     changes={changes} evidence={evidence} channel={key} label={label} target={target} preferred={preferred} />
                 )}
               </Fragment>
@@ -158,6 +166,9 @@ export function useConnectColor({ measured, changes, evidence, node, profile, co
           })}
           {!readings.length && <p className="px-4 py-2">Nenhuma cor sólida opaca para comparar.</p>}
         </section>
+      )}
+      {design && rows.length > 0 && (
+        <MetricComparison rows={rows} design={design} changes={changes} evidence={evidence} tokens={tokens} profile={profile} />
       )}
       <section aria-label="Token de fundo" className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-panel px-4 py-3 text-xs text-muted">
         {fill ? <>
@@ -188,11 +199,11 @@ export function useConnectColor({ measured, changes, evidence, node, profile, co
         </> : <span>Sem fundo sólido opaco para vincular.</span>}
         {(fill || differences.length > 0) && <button className={button} onClick={() => onAdjustColor(
           [
-            `Confira as cores de ${component} em ${importPath} para “${node?.name}”.`,
+            `Confira os estilos de ${component} em ${importPath} para “${node?.name}”.`,
             ...differences,
             fill && `Fundo no Figma ${fill.hex}${matched ? " (" + matched.name + ")" : ""}.`,
             selected && `Verifique ${selected.name} em ${selected.filePath} no modo ${selected.mode} (${selected.value}).`,
-            "Use os tokens do Design System, preserve outras variantes e modos e valide as cores renderizadas.",
+            "Use os tokens do Design System, preserve outras variantes e modos e valide os estilos renderizados.",
           ].filter(Boolean).join("\n")
         )}>Pedir ajuste ao agente</button>}
         <button className="ml-auto font-medium text-accent" onClick={() => onOpenTokens(matched?.name ?? fill?.hex)}>Ver em Tokens</button>

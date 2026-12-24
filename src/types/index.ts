@@ -431,12 +431,29 @@ export interface TokenProposal {
   warnings: string[];
 }
 
-export interface ComponentColorPlan {
+export type TypographyKey = "fontFamily" | "fontSize" | "fontWeight" | "lineHeight" | "letterSpacing";
+export type MetricKey = TypographyKey | "rowGap" | "columnGap"
+  | "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft"
+  | "borderTopLeftRadius" | "borderTopRightRadius" | "borderBottomRightRadius" | "borderBottomLeftRadius";
+export type MetricKind = TypographyKey | "spacing" | "radius";
+export type MetricValues = Partial<Record<MetricKey, string | null>>;
+export type StyleChannel = "background" | "text" | "border" | MetricKey;
+
+export interface ComponentStylePlan {
   revision: string;
   filePath: string;
   tokens: string[];
+  metricTokens: Record<string, MetricKind>;
   edits: {
-    channel: "background" | "text" | "border";
+    channel: StyleChannel;
+    metric?: {
+      kind: MetricKind;
+      affects: MetricKey[];
+      template: string;
+      slot: number;
+      numeric: boolean;
+      prefix: string | null;
+    } | null;
     property: string;
     tag: string;
     before: string;
@@ -444,7 +461,7 @@ export interface ComponentColorPlan {
   }[];
 }
 
-export interface ComponentColorChange {
+export interface ComponentStyleChange {
   componentId: string;
   revision: string;
   edit: number;

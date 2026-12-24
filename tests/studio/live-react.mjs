@@ -31,8 +31,11 @@ export async function withReactPreview(page, catalog, run) {
     await writeFile(join(dir, component.filePath), `
       import React from "react";
       export function Button({variant}) {
-        return <button id={variant} style={{background: "var(--action)", color: "white", border: "1px solid black"}}>
+        return <button id={variant} style={{background: "var(--action)", color: "white", border: "1px solid black",
+          display: "flex", fontFamily: "Arial", fontSize: 14, fontWeight: 400, lineHeight: 1.5, letterSpacing: "0px",
+          padding: "8px 10px", gap: 4, borderRadius: 6}}>
           <span>{variant}</span>
+          <i aria-hidden="true" style={{width: 12, height: 12}} />
         </button>;
       }
     `);

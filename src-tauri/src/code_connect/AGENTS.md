@@ -5,7 +5,8 @@ Mapeia `componentKey` e nomes canônicos do Figma para componentes reais do repo
 ## Mapa do módulo
 
 - [mod.rs](mod.rs) — `CodeConnectRegistry`, `CodeConnectEntry`, resolução de vínculos, descoberta automática a partir do catálogo escaneado e exportação/carga de `figmify.connect.json`.
-- [colors.rs](colors.rs) — sugestões por análise da árvore sintática TSX, troca atômica de uma referência de cor e reversão do último ajuste. As operações de escrita usam o catálogo do repositório, conferem a revisão e reservam o turno de edição.
+- [styles.rs](styles.rs) — sugestões por análise da árvore sintática TSX, troca atômica de um valor de estilo por uma variável CSS e reversão do último ajuste. As operações de escrita usam o catálogo do repositório, conferem a revisão e reservam o turno de edição.
+- [metrics.rs](metrics.rs) — classificação dos tokens de tipografia, espaçamentos e raios e identificação dos lados afetados por cada valor em estilos e classes estáticas.
 
 ## Invariantes críticos
 

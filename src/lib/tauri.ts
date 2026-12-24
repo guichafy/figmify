@@ -19,8 +19,8 @@ import type {
   AcpUiEvent,
   DevinInventory,
   CodeConnectEntry,
-  ComponentColorChange,
-  ComponentColorPlan,
+  ComponentStyleChange,
+  ComponentStylePlan,
   CreateDesignSystemInput,
   DesignIRDocument,
   DocumentRole,
@@ -195,9 +195,9 @@ export const api = {
   getFrameIr: (docId: string, nodeId: string) =>
     invoke<DesignIRDocument>("get_frame_ir", { docId, nodeId }),
   getDesignTokens: () => invoke<TokenExportBundle>("get_design_tokens"),
-  planComponentColors: (componentId: string) => invoke<ComponentColorPlan>("plan_component_colors", { componentId }),
-  applyComponentColor: (input: ComponentColorChange) => invoke<string>("apply_component_color", { input }),
-  undoComponentColor: (id: string) => invoke<void>("undo_component_color", { id }),
+  planComponentStyles: (componentId: string) => invoke<ComponentStylePlan>("plan_component_styles", { componentId }),
+  applyComponentStyle: (input: ComponentStyleChange) => invoke<string>("apply_component_style", { input }),
+  undoComponentStyle: (id: string) => invoke<void>("undo_component_style", { id }),
   scanRepoTokens: () => invoke<RepoTokensScan>("scan_repo_tokens"),
   updateDsTokenConfig: (input: UpdateDsTokenConfigInput) =>
     invoke<WorkspaceSnapshot>("update_ds_token_config", { input }),

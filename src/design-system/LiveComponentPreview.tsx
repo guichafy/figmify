@@ -7,8 +7,9 @@ import {
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
 } from "../lib/componentWorkbench";
+import { readMetrics } from "../lib/connectMetrics";
 import { readInspectorColors, readEvidence } from "../lib/connectColor";
-import type { ComponentColorPlan, ScannedComponent } from "../types";
+import type { ComponentStylePlan, ScannedComponent } from "../types";
 
 interface LiveComponentPreviewProps {
   baseUrl: string;
@@ -21,7 +22,7 @@ interface LiveComponentPreviewProps {
   pickMode: boolean;
   rescanNonce: number;
   comparison?: Record<string, string>;
-  colorPlan?: ComponentColorPlan | null;
+  stylePlan?: ComponentStylePlan | null;
   onReset?: () => void;
   inspectorState: InspectorStateSnapshot | null;
   onInspectorState: (state: InspectorStateSnapshot) => void;
@@ -39,7 +40,7 @@ export function LiveComponentPreview({
   pickMode,
   rescanNonce,
   comparison,
-  colorPlan,
+  stylePlan,
   onReset,
   inspectorState,
   onInspectorState,
@@ -72,7 +73,7 @@ export function LiveComponentPreview({
   latestCmdRef.current = {
     componentId: component.id,
     comparison,
-    colorPlan,
+    stylePlan,
     instanceIndex,
     highlight,
     spotlight: viewMode === "context" && highlight,
@@ -132,6 +133,7 @@ export function LiveComponentPreview({
             (data.requestId !== requestId.current || data.componentId !== latestCmdRef.current.componentId)) return;
         callbacks.current.onInspectorState({
           colors: readInspectorColors(data.colors),
+          metrics: readMetrics(data.metrics),
           evidence: readEvidence(data.evidence),
           propsMatch: data.propsMatch === true,
           componentId: String(data.componentId ?? ""),
@@ -166,7 +168,7 @@ export function LiveComponentPreview({
     if (!readyRef.current) return;
     sendUpdate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison, colorPlan]);
+  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison, stylePlan]);
 
   useEffect(() => {
     if (rescanNonce === 0) return;

@@ -1,4 +1,4 @@
-import type { ComponentColorPlan, DesignToken, FigNode, RepoTokenEntry } from "../types/index.ts";
+import type { ComponentStylePlan, DesignToken, FigNode, RepoTokenEntry } from "../types/index.ts";
 import { paintToHex } from "./figmaGeometry.ts";
 
 export function solidBackground(node?: FigNode) {
@@ -69,26 +69,29 @@ export function readInspectorColors(value: unknown): ComponentColors | null {
   return { background: parse(raw.background), text: parse(raw.text), border: parse(raw.border) };
 }
 
-export interface ColorEvidence {
+export interface StyleEvidence {
   revision: string;
   variables: Record<string, string>;
+  metrics: Record<string, string>;
   matches: number[];
 }
 
-export function readEvidence(input: unknown): ColorEvidence | null {
+export function readEvidence(input: unknown): StyleEvidence | null {
   if (!input || typeof input !== "object") return null;
-  const { revision, variables, matches } = input as Partial<ColorEvidence>;
+  const { revision, variables, metrics, matches } = input as Partial<StyleEvidence>;
   if (typeof revision !== "string" || !variables || typeof variables !== "object" || !Array.isArray(matches)) return null;
   return {
     revision,
     variables: Object.fromEntries(Object.entries(variables).filter(([name, value]) =>
       /^--[\w-]{1,128}$/.test(name) && typeof value === "string" && /^#[A-F0-9]{6}$/.test(value))),
+    metrics: Object.fromEntries(Object.entries(metrics ?? {}).filter(([name, value]) =>
+      /^--[\w-]{1,128}$/.test(name) && typeof value === "string" && /^[\p{L}0-9 _.\-]{1,100}$/u.test(value))),
     matches: matches.filter((index) => Number.isSafeInteger(index) && index >= 0),
   };
 }
 
 export function colorSuggestions(
-  plan: ComponentColorPlan, evidence: ColorEvidence, channel: keyof ComponentColors,
+  plan: ComponentStylePlan, evidence: StyleEvidence, channel: keyof ComponentColors,
   target: string, preferred?: string | null,
 ) {
   if (plan.revision !== evidence.revision) return null;
@@ -102,8 +105,9 @@ export function colorSuggestions(
   };
 }
 
-export function replacementFor(edit: ComponentColorPlan["edits"][number], token: string) {
+export function replacementFor(edit: ComponentStylePlan["edits"][number], token: string) {
+  if (edit.metric) return edit.metric.template.replace("--token", token);
   if (edit.property !== "className") return `var(${token})`;
-  const prefix = { background: "bg", text: "text", border: "border" }[edit.channel];
+  const prefix = edit.channel === "background" ? "bg" : edit.channel === "border" ? "border" : "text";
   return `${prefix}-[color:var(${token})]`;
 }

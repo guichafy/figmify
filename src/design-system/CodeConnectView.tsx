@@ -21,7 +21,7 @@ import {
 import { componentJsx, mappedProps, withImport } from "../lib/componentSnippet";
 import { findCodeConnectEntry } from "../lib/figmaGeometry";
 import { useConnectColor, type ColorActions } from "./ConnectColor";
-import { ColorChangeStatus } from "./ComponentColorFix";
+import { StyleChangeStatus } from "./ComponentStyleFix";
 import { useConnectPreview } from "./useConnectPreview";
 import {
   FigmaMiniPreview,
@@ -414,7 +414,7 @@ export function CodeConnectView({
   const canCompare = Boolean(resolvedFigma && existsInCatalog);
   const live = useConnectPreview(colorActions.active, matchedScannedComp, previewProps, compareMode === "overlay", onCodeChanged);
   const panel = useConnectColor({
-    measured: live.colors, changes: live.changes, evidence: live.evidence,
+    measured: live.colors, metrics: live.metrics, changes: live.changes, evidence: live.evidence,
     ...colorActions, node: resolvedFigma?.node, profile: activeDesignSystem,
     component: editing.componentName, importPath: editing.importPath, notify,
   });
@@ -820,7 +820,7 @@ export function CodeConnectView({
             </div>
           </div>
 
-          <ColorChangeStatus changes={live.changes} measured={live.colors} />
+          <StyleChangeStatus changes={live.changes} measured={{ ...live.colors, ...live.metrics }} />
           {canCompare && panel}
 
           {/* STREAMLINED CODE CONNECT BINDING & PROP MAPPING EDITOR */}

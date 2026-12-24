@@ -1,5 +1,6 @@
-//! Direct edits are limited to a color literal on the returned host element of a scanned export.
+//! Direct edits are limited to a style literal on the returned host element of a scanned export.
 //! The client selects an edit and a CSS token, never a path, byte range or replacement string.
+use super::metrics::{self, Metric};
 use crate::acp::files::{scoped_entry, write_scoped_file};
 use crate::design_systems::{tokens_scanner::scan_repository_tokens, DesignSystemProfile};
 use crate::error::{AppError, AppResult};
@@ -10,6 +11,7 @@ use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::{
     fs,
     ops::Range,
@@ -29,10 +31,11 @@ fn invalid(message: &str) -> AppError {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ColorPlan {
+pub(crate) struct StylePlan {
     revision: String,
     file_path: String,
     tokens: Vec<String>,
+    metric_tokens: BTreeMap<String, &'static str>,
     edits: Vec<Edit>,
 }
 
@@ -44,12 +47,16 @@ struct Edit {
     before: String,
     line: usize,
     tag: String,
+    metric: Option<Metric>,
     #[serde(skip)]
     range: Range<usize>,
 }
 
 impl Edit {
     fn replacement(&self, token: &str) -> String {
+        if let Some(metric) = &self.metric {
+            return metric.template.replace("--token", token);
+        }
         if self.property == "className" {
             let prefix = match self.channel {
                 "background" => "bg",
@@ -122,17 +129,17 @@ fn literals(node: Node<'_>) -> Vec<Node<'_>> {
         return vec![];
     };
     match node.kind() {
-        "string" => vec![node],
+        "string" | "number" | "unary_expression" => vec![node],
         "ternary_expression" => ["consequence", "alternative"]
             .iter()
             .filter_map(|field| node.child_by_field_name(field).and_then(unwrap))
-            .filter(|branch| branch.kind() == "string")
+            .filter(|branch| matches!(branch.kind(), "string" | "number" | "unary_expression"))
             .collect(),
         _ => vec![],
     }
 }
 
-fn color_edits(source: &str, component: &ScannedComponent) -> AppResult<Vec<Edit>> {
+fn style_edits(source: &str, component: &ScannedComponent) -> AppResult<Vec<Edit>> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_typescript::LANGUAGE_TSX.into())
@@ -187,7 +194,7 @@ fn color_edits(source: &str, component: &ScannedComponent) -> AppResult<Vec<Edit
         let Some(value) = unwrap(*value) else {
             continue;
         };
-        let mut push = |channel, property: &str, range: Range<usize>| {
+        let mut push = |channel, property: &str, range: Range<usize>, metric: Option<Metric>| {
             // AST nodes and the class names inside each literal are visited in source order.
             line += source[previous..range.start]
                 .bytes()
@@ -197,6 +204,7 @@ fn color_edits(source: &str, component: &ScannedComponent) -> AppResult<Vec<Edit
             edits.push(Edit {
                 channel,
                 property: property.into(),
+                metric,
                 before: source[range.clone()].into(),
                 tag: tag.into(),
                 line,
@@ -214,13 +222,34 @@ fn color_edits(source: &str, component: &ScannedComponent) -> AppResult<Vec<Edit
                         "background" | "backgroundColor" => "background",
                         "color" => "text",
                         "borderColor" | "border" => "border",
-                        _ => continue,
+                        _ => "",
                     };
                     let Some(expression) = pair.child_by_field_name("value") else {
                         continue;
                     };
                     for literal in literals(expression) {
-                        let mut range = literal.start_byte() + 1..literal.end_byte() - 1;
+                        let numeric = literal.kind() != "string";
+                        let mut range = if numeric {
+                            literal.byte_range()
+                        } else {
+                            literal.start_byte() + 1..literal.end_byte() - 1
+                        };
+                        if channel.is_empty() {
+                            for (part, metric) in
+                                metrics::inline(property, &source[range.clone()], numeric)
+                            {
+                                push(
+                                    metric.affects[0],
+                                    property,
+                                    range.start + part.start..range.start + part.end,
+                                    Some(metric),
+                                );
+                            }
+                            continue;
+                        }
+                        if numeric {
+                            continue;
+                        }
                         if property == "border" {
                             let Some((_, last)) = source[range.clone()].rsplit_once(' ') else {
                                 continue;
@@ -228,17 +257,30 @@ fn color_edits(source: &str, component: &ScannedComponent) -> AppResult<Vec<Edit
                             range.start = range.end - last.len();
                         }
                         if color.is_match(&source[range.clone()]) {
-                            push(channel, property, range);
+                            push(channel, property, range, None);
                         }
                     }
                 }
             }
             "className" => {
                 for literal in literals(value) {
+                    if literal.kind() != "string" {
+                        continue;
+                    }
                     let start = literal.start_byte() + 1;
                     let raw = &source[start..literal.end_byte() - 1];
                     for span in words.find_iter(raw) {
                         let word = span.as_str();
+                        let offset = start + span.start();
+                        if let Some(metric) = metrics::utility(word) {
+                            push(
+                                metric.affects[0],
+                                "className",
+                                offset..offset + word.len(),
+                                Some(metric),
+                            );
+                            continue;
+                        }
                         let Some(captures) = utility.captures(word) else {
                             continue;
                         };
@@ -247,8 +289,7 @@ fn color_edits(source: &str, component: &ScannedComponent) -> AppResult<Vec<Edit
                             "text" => "text",
                             _ => "border",
                         };
-                        let offset = start + span.start();
-                        push(channel, "className", offset..offset + word.len());
+                        push(channel, "className", offset..offset + word.len(), None);
                     }
                 }
             }
@@ -289,14 +330,15 @@ impl Target {
         })
     }
 
-    fn plan(&self) -> AppResult<(ColorPlan, String)> {
+    fn plan(&self) -> AppResult<(StylePlan, String)> {
         let file_path = self.component.file_path.clone();
         let source = read(&self.repo, &file_path)?;
-        let edits = color_edits(&source, &self.component)?;
+        let edits = style_edits(&source, &self.component)?;
         let scan = scan_repository_tokens(&self.repo, &self.profile, &[], &[])?;
         let revision = Sha256::digest(serde_json::to_vec(&(
             &self.repo,
             &self.profile.id,
+            &self.profile.token_config,
             &self.component.id,
             &self.component.name,
             &file_path,
@@ -307,24 +349,52 @@ impl Target {
         .map(|byte| format!("{byte:02x}"))
         .collect();
         let valid = Regex::new(r"^--[A-Za-z0-9_-]{1,128}$").unwrap();
-        let mut tokens: Vec<_> = scan
-            .repo_tokens
-            .into_iter()
-            .filter(|t| {
-                valid.is_match(&t.name)
-                    && (t.token_type == "color" || t.value.starts_with("var("))
-                    && (t.file_path.ends_with(".css") || t.file_path.ends_with(".scss"))
-            })
-            .map(|t| t.name)
-            .collect();
+        let mut tokens = Vec::new();
+        let mut metric_tokens = BTreeMap::new();
+        let mut mapped = BTreeMap::new();
+        for mapping in &self.profile.token_config.mappings {
+            let raw = mapping.code_token.trim();
+            let name = raw
+                .strip_prefix("var(")
+                .and_then(|v| v.strip_suffix(')'))
+                .unwrap_or(raw);
+            if let Some(kind) = metrics::token_kind(&mapping.figma_token_name)
+                .or_else(|| metrics::token_kind(&mapping.token_type))
+            {
+                mapped
+                    .entry(name)
+                    .and_modify(|prior| {
+                        if *prior != Some(kind) {
+                            *prior = None;
+                        }
+                    })
+                    .or_insert(Some(kind));
+            }
+        }
+        for entry in scan.repo_tokens {
+            if !valid.is_match(&entry.name)
+                || !(entry.file_path.ends_with(".css") || entry.file_path.ends_with(".scss"))
+            {
+                continue;
+            }
+            if entry.token_type == "color" || entry.value.starts_with("var(") {
+                tokens.push(entry.name.clone());
+            }
+            if let Some(kind) = metrics::token_kind(&entry.name)
+                .or_else(|| mapped.get(entry.name.as_str()).copied().flatten())
+            {
+                metric_tokens.insert(entry.name, kind);
+            }
+        }
         tokens.sort();
         tokens.dedup();
         Ok((
-            ColorPlan {
+            StylePlan {
                 revision,
                 file_path,
                 edits,
                 tokens,
+                metric_tokens,
             },
             source,
         ))
@@ -345,7 +415,7 @@ fn read(repo: &Path, relative: &str) -> AppResult<String> {
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ColorChange {
+pub(crate) struct StyleChange {
     component_id: String,
     revision: String,
     edit: usize,
@@ -362,7 +432,7 @@ struct Undo {
 }
 
 #[derive(Default, Clone)]
-pub(crate) struct ColorHistory(Arc<Mutex<Option<Undo>>>);
+pub(crate) struct StyleHistory(Arc<Mutex<Option<Undo>>>);
 
 fn replace(
     ws: &mut WorkspaceState,
@@ -396,15 +466,19 @@ fn replace(
 
 fn apply(
     workspace: &Mutex<WorkspaceState>,
-    history: &ColorHistory,
-    input: ColorChange,
+    history: &StyleHistory,
+    input: StyleChange,
 ) -> AppResult<String> {
     let target = Target::new(&workspace.lock(), &input.component_id)?;
     let (plan, original) = target.plan()?;
-    if plan.revision != input.revision || !plan.tokens.contains(&input.token) {
+    let edit = plan.edits.get(input.edit).ok_or_else(|| invalid(CHANGED))?;
+    let compatible = match &edit.metric {
+        Some(metric) => plan.metric_tokens.get(&input.token) == Some(&metric.kind),
+        None => plan.tokens.contains(&input.token),
+    };
+    if plan.revision != input.revision || !compatible {
         return Err(invalid(CHANGED));
     }
-    let edit = plan.edits.get(input.edit).ok_or_else(|| invalid(CHANGED))?;
     let mut applied = original.clone();
     applied.replace_range(edit.range.clone(), &edit.replacement(&input.token));
     if applied == original {
@@ -430,7 +504,7 @@ fn apply(
     Ok(id)
 }
 
-fn undo(workspace: &Mutex<WorkspaceState>, history: &ColorHistory, id: &str) -> AppResult<()> {
+fn undo(workspace: &Mutex<WorkspaceState>, history: &StyleHistory, id: &str) -> AppResult<()> {
     let mut last = history.0.lock();
     let change = last
         .as_ref()
@@ -449,10 +523,10 @@ fn undo(workspace: &Mutex<WorkspaceState>, history: &ColorHistory, id: &str) -> 
 }
 
 #[tauri::command]
-pub(crate) async fn plan_component_colors(
+pub(crate) async fn plan_component_styles(
     component_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<ColorPlan> {
+) -> AppResult<StylePlan> {
     let target = Target::new(&state.workspace.lock(), &component_id)?;
     tokio::task::spawn_blocking(move || target.plan().map(|(plan, _)| plan))
         .await
@@ -460,24 +534,24 @@ pub(crate) async fn plan_component_colors(
 }
 
 #[tauri::command]
-pub(crate) async fn apply_component_color(
-    input: ColorChange,
+pub(crate) async fn apply_component_style(
+    input: StyleChange,
     state: State<'_, ManagedAppState>,
-    history: State<'_, ColorHistory>,
+    history: State<'_, StyleHistory>,
 ) -> AppResult<String> {
     let _turn = state.reserve_turn()?;
     let workspace = state.workspace.clone();
     let history = history.inner().clone();
     tokio::task::spawn_blocking(move || apply(&workspace, &history, input))
         .await
-        .map_err(|_| invalid("Não foi possível aplicar a cor."))?
+        .map_err(|_| invalid("Não foi possível aplicar o estilo."))?
 }
 
 #[tauri::command]
-pub(crate) async fn undo_component_color(
+pub(crate) async fn undo_component_style(
     id: String,
     state: State<'_, ManagedAppState>,
-    history: State<'_, ColorHistory>,
+    history: State<'_, StyleHistory>,
 ) -> AppResult<()> {
     let _turn = state.reserve_turn()?;
     let workspace = state.workspace.clone();
@@ -500,7 +574,7 @@ export function Button({ primary }) {
 }
 export function Other() { return <button style={{ background: "#123456" }} />; }
 "##;
-    fn fixture() -> (tempfile::TempDir, Mutex<WorkspaceState>, ColorChange) {
+    fn fixture() -> (tempfile::TempDir, Mutex<WorkspaceState>, StyleChange) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir(root.join("src")).unwrap();
@@ -529,7 +603,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
             ["#123456", "#789abc", "white", "var(--line)"]
         );
         assert_eq!(plan.edits[0].line, 3);
-        let change = ColorChange {
+        let change = StyleChange {
             component_id,
             revision: plan.revision,
             edit: 0,
@@ -541,7 +615,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
     #[test]
     fn changes_one_branch_and_restores_exact_bytes() {
         let (dir, ws, input) = fixture();
-        let history = ColorHistory::default();
+        let history = StyleHistory::default();
         let id = apply(&ws, &history, input).unwrap();
         let path = dir.path().join("src/Button.tsx");
         assert_eq!(
@@ -562,7 +636,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
         ] {
             let (dir, ws, mut input) = fixture();
             input.edit = index;
-            apply(&ws, &ColorHistory::default(), input).unwrap();
+            apply(&ws, &StyleHistory::default(), input).unwrap();
             assert_eq!(
                 fs::read_to_string(dir.path().join("src/Button.tsx")).unwrap(),
                 SOURCE.replace(before, after)
@@ -577,7 +651,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
     #[test]
     fn never_overwrites_edits_or_trusts_client_strings() {
         let (dir, ws, mut input) = fixture();
-        let history = ColorHistory::default();
+        let history = StyleHistory::default();
         let path = dir.path().join("src/Button.tsx");
         fs::write(&path, "// changed").unwrap();
         assert!(apply(&ws, &history, input.clone()).is_err());
@@ -591,7 +665,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
     #[test]
     fn rejects_changed_tokens_and_stale_undo() {
         let (dir, ws, input) = fixture();
-        let history = ColorHistory::default();
+        let history = StyleHistory::default();
         fs::write(
             dir.path().join("src/index.css"),
             ":root { --action: #eee; }",
@@ -610,10 +684,10 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
     fn parses_static_utilities_and_skips_computed_styles_and_other_exports() {
         let (_dir, ws, _) = fixture();
         let comp = &ws.lock().repo_scanned_components[0];
-        let edits = color_edits(r##"export const Button = () => <button className="bg-[#123456] hover:bg-blue-500 text-white" style={{color: theme.fg}} />;"##,comp).unwrap();
+        let edits = style_edits(r##"export const Button = () => <button className="bg-[#123456] hover:bg-blue-500 text-white" style={{color: theme.fg}} />;"##,comp).unwrap();
         assert_eq!(edits.len(), 2);
         assert_eq!(edits[0].replacement("--action"), "bg-[color:var(--action)]");
-        assert!(color_edits(
+        assert!(style_edits(
             "export const Button = () => <Other style={{color:'red'}} />;",
             comp
         )
@@ -629,7 +703,127 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
         let other = dir.path().join("original");
         fs::rename(&path, &other).unwrap();
         std::os::unix::fs::symlink(&other, &path).unwrap();
-        assert!(apply(&ws, &ColorHistory::default(), input).is_err());
+        assert!(apply(&ws, &StyleHistory::default(), input).is_err());
         assert_eq!(fs::read_to_string(other).unwrap(), SOURCE);
+    }
+    #[test]
+    fn rewrites_numeric_styles_and_shorthand_slots_without_touching_siblings() {
+        let (dir, ws, mut input) = fixture();
+        let file = dir.path().join("src/Button.tsx");
+        let source = r#"export function Button() {
+  return <button style={{fontSize: 14, fontFamily: 'Open Sans', fontWeight: 400, lineHeight: 1.5, letterSpacing: -0.5,
+    padding: "4px 8px 6px", gap: 4, borderRadius: "4px 6px 8px 10px"}} />;
+}"#;
+        fs::write(&file, source).unwrap();
+        fs::write(dir.path().join("src/index.css"), ":root { --font-size-body: 1rem; --font-sans: Inter; --font-weight-semibold: 600; --line-height-body: 1.25; --tracking-normal: 0px; --space-md: 16px; --radius-lg: 16px; }").unwrap();
+        let (plan, _) = Target::new(&ws.lock(), &input.component_id)
+            .unwrap()
+            .plan()
+            .unwrap();
+        input.revision = plan.revision;
+        input.token = "--radius-lg".into();
+        let history = StyleHistory::default();
+        assert!(apply(&ws, &history, input.clone()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        for (index, token, before, after) in [
+            (
+                0,
+                "--font-size-body",
+                "fontSize: 14",
+                r#"fontSize: "var(--font-size-body)""#,
+            ),
+            (1, "--font-sans", "'Open Sans'", "'var(--font-sans)'"),
+            (
+                2,
+                "--font-weight-semibold",
+                "fontWeight: 400",
+                r#"fontWeight: "var(--font-weight-semibold)""#,
+            ),
+            (
+                3,
+                "--line-height-body",
+                "lineHeight: 1.5",
+                r#"lineHeight: "var(--line-height-body)""#,
+            ),
+            (
+                4,
+                "--tracking-normal",
+                "letterSpacing: -0.5",
+                r#"letterSpacing: "var(--tracking-normal)""#,
+            ),
+            (6, "--space-md", "4px 8px 6px", "4px var(--space-md) 6px"),
+            (8, "--space-md", "gap: 4", r#"gap: "var(--space-md)""#),
+            (
+                11,
+                "--radius-lg",
+                "4px 6px 8px 10px",
+                "4px 6px var(--radius-lg) 10px",
+            ),
+        ] {
+            input.edit = index;
+            input.token = token.into();
+            let id = apply(&ws, &history, input.clone()).unwrap();
+            assert_eq!(
+                fs::read_to_string(&file).unwrap(),
+                source.replace(before, after)
+            );
+            undo(&ws, &history, &id).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        }
+    }
+
+    #[test]
+    fn matches_custom_names_by_profile_and_invalidates_stale_mappings() {
+        let (dir, ws, mut input) = fixture();
+        let file = dir.path().join("src/Button.tsx");
+        let source = "export const Button = () => <button style={{padding: 4}} />;";
+        fs::write(&file, source).unwrap();
+        fs::write(
+            dir.path().join("src/index.css"),
+            ":root { --unit-md: 16px; }",
+        )
+        .unwrap();
+        let mapping = serde_json::from_value(serde_json::json!({
+            "id": "unit", "figmaTokenName": "Spacing/Medium", "tokenType": "dimension",
+            "codeToken": "var(--unit-md)"
+        }))
+        .unwrap();
+        ws.lock().active_ds_mut().token_config.mappings = vec![mapping];
+        let (plan, _) = Target::new(&ws.lock(), &input.component_id)
+            .unwrap()
+            .plan()
+            .unwrap();
+        assert_eq!(plan.metric_tokens["--unit-md"], "spacing");
+        input.revision = plan.revision;
+        input.token = "--unit-md".into();
+        ws.lock().active_ds_mut().token_config.mappings[0].figma_token_name =
+            "Spacing/Large".into();
+        assert!(apply(&ws, &StyleHistory::default(), input).is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), source);
+    }
+
+    #[test]
+    fn handles_static_metric_utilities_and_rejects_dynamic_values() {
+        let (_dir, ws, _) = fixture();
+        let comp = &ws.lock().repo_scanned_components[0];
+        let edits = style_edits(r#"export const Button = () => <button className="px-4 rounded-lg text-sm font-bold gap-x-2 hover:p-3" style={{fontSize: theme.size, padding: - inset, fontFamily: typeof name, borderRadius: size * 2}} />;"#,comp).unwrap();
+        assert_eq!(edits.len(), 5);
+        assert_eq!(edits[0].replacement("--space-sm"), "px-[var(--space-sm)]");
+        assert_eq!(
+            edits[1].replacement("--radius-lg"),
+            "rounded-[var(--radius-lg)]"
+        );
+        assert_eq!(
+            edits[2].replacement("--font-size-md"),
+            "text-[length:var(--font-size-md)]"
+        );
+        assert_eq!(
+            edits[3].replacement("--font-weight-bold"),
+            "font-[number:var(--font-weight-bold)]"
+        );
+        assert_eq!(
+            edits[4].replacement("--space-sm"),
+            "gap-x-[var(--space-sm)]"
+        );
     }
 }

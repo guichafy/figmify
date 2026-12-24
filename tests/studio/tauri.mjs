@@ -281,14 +281,14 @@ export function installTauri() {
           });
           return { ...base, tokens: enrichedTokens };
         }
-        case "plan_component_colors":
-          return window.mockComponentColorPlan ?? { revision: "empty", filePath: "", tokens: [], edits: [] };
-        case "apply_component_color":
-          if (!window.testColorChange) throw new Error("Nenhum ajuste configurado.");
-          return window.testColorChange(args.input);
-        case "undo_component_color":
-          if (!window.testColorUndo) throw new Error("Nenhum ajuste para desfazer.");
-          return window.testColorUndo(args.id);
+        case "plan_component_styles":
+          return window.mockComponentStylePlan ?? { revision: "empty", filePath: "", tokens: [], metricTokens: {}, edits: [] };
+        case "apply_component_style":
+          if (!window.testStyleChange) throw new Error("Nenhum ajuste configurado.");
+          return window.testStyleChange(args.input);
+        case "undo_component_style":
+          if (!window.testStyleUndo) throw new Error("Nenhum ajuste para desfazer.");
+          return window.testStyleUndo(args.id);
         case "scan_repo_tokens":
           return window.mockRepoTokensScan ?? {
             repoPath: path,

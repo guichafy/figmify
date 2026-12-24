@@ -481,22 +481,23 @@ test("applies a suggested DS token to the real Vite component and undoes the cha
     window.projectDocuments.codeConnect.entries[0].propMappings = [{
       figmaProp: "variant", codeProp: "variant", fixedValue: "primary", propType: "enum", defaultValue: null,
     }];
-    window.mockComponentColorPlan = {
+    window.mockComponentStylePlan = {
       filePath: "src/components/ui/Button.tsx", revision: "a",
       tokens: ["--brand-action", "--other", "--action"],
+      metricTokens: {},
       edits: [{ channel: "background", tag: "button", property: "background", before: "var(--action)", line: 4 }],
     };
   }, samplePreviewPlan());
   await withReactPreview(page, sampleCatalog(), async (file) => {
     const source = await readFile(file, "utf8");
     const edits = [];
-    await page.exposeFunction("testColorChange", async (input) => {
+    await page.exposeFunction("testStyleChange", async (input) => {
       edits.push(input);
       if (edits.length > 1) throw new Error("O arquivo mudou. Releia as sugestões antes de aplicar.");
       await writeFile(file, source.replace("var(--action)", "var(--brand-action)"));
       return "undo-first";
     });
-    await page.exposeFunction("testColorUndo", async (id) => {
+    await page.exposeFunction("testStyleUndo", async (id) => {
       if (id !== "undo-first") throw new Error("Unexpected undo id");
       await writeFile(file, source);
     });
@@ -538,5 +539,89 @@ test("applies a suggested DS token to the real Vite component and undoes the cha
     await button(page, "Reler sugestões").click();
     await expect(apply).toBeVisible();
     expect(await readFile(file, "utf8")).toEqual(source);
+  });
+});
+
+test("compares live typography, spacing and radii and verifies each applied token in Vite", async ({ page }) => {
+  await setupColorProject(page);
+  await page.evaluate((plan) => {
+    window.workbenchPreviewPlan = plan;
+    const layer = window.projectDocuments.documents[0].pages[0].children[0];
+    layer.cornerRadius = 12;
+    layer.autoLayout = { mode: "HORIZONTAL", spacing: 8, paddingTop: 8, paddingRight: 16, paddingBottom: 8, paddingLeft: 16 };
+    layer.children = [
+      { ...layer, autoLayout: null, nodeType: "TEXT", name: "Label", id: "1:2", fills: [], text: {
+        characters: "Comprar", fontFamily: "Arial", fontSize: 16, fontWeight: 400, lineHeight: 24, letterSpacing: 0,
+      } },
+      { ...layer, autoLayout: null, nodeType: "RECTANGLE", id: "1:3", name: "Icon", fills: [] },
+    ];
+    const edit = (property, before, kind, affects, numeric = true, slot = 0) => ({
+      tag: "button", line: 5, channel: affects[0], property, before,
+      metric: { kind, affects, numeric, slot, prefix: null, template: numeric ? '"var(--token)"' : "var(--token)" },
+    });
+    window.mockComponentStylePlan = {
+      revision: "s1", filePath: "src/components/ui/Button.tsx", tokens: [],
+      metricTokens: { "--font-size-body": "fontSize", "--space-md": "spacing", "--space-sm": "spacing", "--radius-lg": "radius" },
+      edits: [
+        edit("fontSize", "14", "fontSize", ["fontSize"]),
+        edit("padding", "10px", "spacing", ["paddingRight", "paddingLeft"], false, 1),
+        edit("gap", "4", "spacing", ["rowGap", "columnGap"]),
+        edit("borderRadius", "6", "radius", ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"]),
+      ],
+    };
+  }, samplePreviewPlan());
+  await withReactPreview(page, sampleCatalog(), async (file) => {
+    const source = await readFile(file, "utf8");
+    const cases = [
+      ["Tipografia", "tamanho da fonte", "--font-size-body", "fontSize: 14", 'fontSize: "var(--font-size-body)"'],
+      ["Espaçamentos", "padding horizontal", "--space-md", "8px 10px", "8px var(--space-md)"],
+      ["Espaçamentos", "distância horizontal", "--space-sm", "gap: 4", 'gap: "var(--space-sm)"'],
+      ["Raio dos cantos", "raio", "--radius-lg", "borderRadius: 6", 'borderRadius: "var(--radius-lg)"'],
+    ];
+    let previous;
+    await page.exposeFunction("testStyleChange", async (input) => {
+      const [, , token, before, after] = cases[input.edit];
+      expect(input).toEqual({ componentId: "repo-button-1", edit: input.edit, revision: "s1", token });
+      previous = await readFile(file, "utf8");
+      await writeFile(file, previous.replace(before, after));
+      return "undo-style";
+    });
+    await page.exposeFunction("testStyleUndo", async () => writeFile(file, previous));
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    await button(page, "Iniciar prévia real").click();
+    await button(page.getByRole("dialog"), "Confiar e iniciar").click();
+    const panel = page.getByRole("region", { name: "Medidas do componente" });
+    await expect(panel).toContainText("14px", { timeout: 12000 });
+    const app = page.frameLocator('iframe[title="Prévia real do app: Button"]');
+    await app.locator("html").evaluate((el) => {
+      el.style.setProperty("--font-size-body", "1rem");
+      el.style.setProperty("--space-md", "16px");
+      el.style.setProperty("--space-sm", "0.5rem");
+      el.style.setProperty("--radius-lg", "12px");
+    });
+    for (const [, label, token] of cases) {
+      await expect(panel.getByLabel("Token para " + label)).toHaveValue(token);
+    }
+    const icons = app.locator("button i");
+    await icons.evaluateAll((items) => items.forEach((item) => item.hidden = true));
+    await expect(panel.getByLabel("Token para distância horizontal")).toHaveCount(0);
+    await expect(panel.getByRole("region", { name: "Espaçamentos" })).toContainText("Sem comparação");
+    await icons.evaluateAll((items) => items.forEach((item) => item.hidden = false));
+    await expect(panel.getByLabel("Token para distância horizontal")).toHaveValue("--space-sm");
+    await panel.scrollIntoViewIfNeeded();
+    expect(await readFile(file, "utf8")).toEqual(source);
+    for (const [, label, , , after] of cases) {
+      const apply = button(panel, "Aplicar token de " + label);
+      await apply.click();
+      await expect(apply).toHaveCount(0);
+      await expect(page.getByText("Medida conferida no React.")).toBeVisible();
+      expect(await readFile(file, "utf8")).toContain(after);
+    }
+    await expect(panel.getByText("Tudo igual")).toHaveCount(3);
+    await button(page, "Desfazer").click();
+    await expect(button(panel, "Aplicar token de raio")).toBeVisible();
+    expect(await readFile(file, "utf8")).toBe(previous);
   });
 });

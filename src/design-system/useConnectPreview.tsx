@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Play, RefreshCw, Square } from "lucide-react";
 import type { ScannedComponent } from "../types";
 import { isLivePreviewRunning, isRepoScannedComponent, type InspectorStateSnapshot } from "../lib/componentWorkbench";
-import { useColorChanges } from "./ComponentColorFix";
+import { useStyleChanges } from "./ComponentStyleFix";
 import { LiveComponentPreview } from "./LiveComponentPreview";
 import { useWorkbenchPreview } from "./useWorkbenchPreview";
 
@@ -44,7 +44,7 @@ export function useConnectPreview(
   }, [selection, running?.token]);
   const current = running && snapshot?.componentId === local?.id ? snapshot : null;
   const instance = JSON.stringify([selection, current?.instanceIndex, current?.currentPath]);
-  const changes = useColorChanges(running && active ? local?.id : undefined, instance, onCodeChanged);
+  const changes = useStyleChanges(running && active ? local?.id : undefined, instance, onCodeChanged);
   const count = current?.instanceCount ?? 0;
   const mismatch = count > 0 && !current?.propsMatch;
   const canMeasure = !!current?.rect && count > 0 && !mismatch;
@@ -91,7 +91,7 @@ export function useConnectPreview(
       token={running.token}
       component={local}
       comparison={comparison}
-      colorPlan={changes.plan}
+      stylePlan={changes.plan}
       instanceIndex={index}
       viewport="desktop"
       viewMode={context && !overlay ? "context" : "focus"}
@@ -109,7 +109,7 @@ export function useConnectPreview(
         "Escolha um componente do repositório.") : <>
         <p>{errorMsg || livePreview?.error || livePreview?.unsupportedReason ||
           (!livePreview ? "Verificando projeto…" : livePreview.plan ?
-            "Abra o app local para medir as cores da instância React." : "Prévia indisponível. Selecione um projeto React com Vite.")}</p>
+            "Abra o app local para comparar cores, tipografia, espaçamentos e raios com o Figma." : "Prévia indisponível. Selecione um projeto React com Vite.")}</p>
         {livePreview?.plan && (
           <button className="flex items-center gap-2 rounded-lg bg-action px-3 py-2 font-semibold text-white disabled:opacity-50"
             disabled={liveBusy} onClick={requestStartLivePreview}>
@@ -124,9 +124,10 @@ export function useConnectPreview(
     errorMsg || (timedOut ? "O inspetor não respondeu. Confira se o app carregou e reinspecione o componente."
       : mismatch ? "As props visuais da instância não correspondem ao vínculo. Selecione outra instância ou revise as props."
       : count > 0 && !current?.rect ? "A instância está oculta. Abra a página em que ela aparece."
-      : canMeasure && !current.colors ? "Não foi possível identificar um único elemento opaco para medir." : null)
+      : canMeasure && !current.colors ? "A comparação de cores requer um único elemento opaco." : null)
   );
 
   return { stage, controls, notice, trustDialog, canMeasure, changes, colors: canMeasure ? current.colors : null,
+    metrics: canMeasure ? current.metrics : null,
     evidence: canMeasure ? current.evidence : null };
 }
