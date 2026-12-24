@@ -132,6 +132,8 @@ pub(crate) struct DevServerTarget {
     pub package_manager: PackageManager,
     pub script_name: String,
     pub script_command: String,
+    /// `pre` and `post` scripts that also run with this one, as `name: command`, in order.
+    pub lifecycle_commands: Vec<String>,
     pub display_command: String,
     pub cwd_relative: String,
     pub default_port: Option<u16>,
@@ -793,13 +795,27 @@ fn extract_targets_for_manifest(
                 })
                 .or_else(|| framework.default_port());
             let port_blocked = default_port == Some(1420);
-            let trust_fingerprint = sha256_b64(&[
+            // npm, Yarn 1, Bun and some pnpm versions run these without naming them.
+            let hooks: Vec<(String, &str)> = ["pre", "post"]
+                .into_iter()
+                .map(|prefix| format!("{prefix}{script_name}"))
+                .filter_map(|name| {
+                    let command = scripts.get(&name)?.as_str()?.trim();
+                    (!command.is_empty()).then_some((name, command))
+                })
+                .collect();
+            let mut approved = vec![
                 root_bytes,
                 cwd_relative.as_bytes(),
                 ctx.manager.binary_name().as_bytes(),
                 script_name.as_bytes(),
                 script_command.as_bytes(),
-            ]);
+            ];
+            // Only added when present, so approvals of projects without hooks stay valid.
+            for (name, command) in &hooks {
+                approved.extend([name.as_bytes(), command.as_bytes()]);
+            }
+            let trust_fingerprint = sha256_b64(&approved);
             let revision = sha256_b64(&[
                 root_bytes,
                 id.as_bytes(),
@@ -811,6 +827,12 @@ fn extract_targets_for_manifest(
                 .is_some_and(|store| store.is_trusted(ctx.root, &id, &trust_fingerprint));
             let display_command = ctx.manager.display_command(&script_name, cwd_relative);
             let sanitized_script = super::runner::redact_secrets(&script_command);
+            let lifecycle_commands = hooks
+                .iter()
+                .map(|(name, command)| {
+                    format!("{name}: {}", super::runner::redact_secrets(command))
+                })
+                .collect();
             DevServerTarget {
                 id,
                 name,
@@ -819,6 +841,7 @@ fn extract_targets_for_manifest(
                 package_manager: ctx.manager,
                 script_name,
                 script_command: sanitized_script,
+                lifecycle_commands,
                 display_command,
                 cwd_relative: cwd_relative.to_owned(),
                 default_port,

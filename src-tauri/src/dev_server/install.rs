@@ -328,9 +328,14 @@ fn install_args(manager: PackageManager, untouched_template: bool) -> Vec<&'stat
     match manager {
         // `npm install` would rewrite the template's lock, since npm 10 and 11 format it
         // differently, and the project would no longer be the original.
-        PackageManager::Npm if untouched_template => {
-            vec!["ci", "--no-audit", "--no-fund", "--ignore-scripts"]
-        }
+        // Inside another npm workspace, `--no-workspaces` keeps npm in the project's own folder.
+        PackageManager::Npm if untouched_template => vec![
+            "ci",
+            "--no-workspaces",
+            "--no-audit",
+            "--no-fund",
+            "--ignore-scripts",
+        ],
         PackageManager::Npm => vec!["install", "--no-audit", "--no-fund"],
         PackageManager::Pnpm => vec![
             "install",
@@ -855,10 +860,13 @@ mod tests {
     fn only_the_original_template_skips_install_scripts() {
         let project = Created::new();
         let original = project.target().install;
-        assert_eq!(original.args, ["ci", "--no-audit", "--no-fund", "--ignore-scripts"]);
+        assert_eq!(
+            original.args,
+            ["ci", "--no-workspaces", "--no-audit", "--no-fund", "--ignore-scripts"]
+        );
         assert_eq!(
             original.display_command,
-            "npm ci --no-audit --no-fund --ignore-scripts"
+            "npm ci --no-workspaces --no-audit --no-fund --ignore-scripts"
         );
 
         project.add_dependency();
@@ -869,6 +877,16 @@ mod tests {
         let approved = project.target().install;
         assert_eq!(approved.args, ["install", "--no-audit", "--no-fund"]);
         assert!(approved.created && approved.trusted);
+    }
+
+    #[test]
+    fn templates_inside_another_workspace_ask_and_install_in_their_own_folder() {
+        let project = Created::new();
+        put(project.parent.path(), "package.json", r#"{"workspaces":["*"]}"#);
+        trust_created_project_in(&project.root, project.data.path()).unwrap();
+        let install = project.target().install;
+        assert!(install.created && !install.trusted);
+        assert!(install.args.contains(&"--no-workspaces"));
     }
 
     #[test]

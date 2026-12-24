@@ -188,6 +188,63 @@ fn trust_survives_dependency_updates_but_invalidates_on_script_change() {
     assert!(!after_edit.targets[0].trusted);
 }
 
+#[test]
+fn hooks_of_the_script_require_approval_and_are_listed_in_order() {
+    let trust_dir = tempfile::tempdir().unwrap();
+    let store = TrustStore::at(trust_dir.path().join("trust.json"));
+    let dir = repo_with(json!({ "scripts": { "dev": "vite" } }));
+    let root = dir.path().canonicalize().unwrap();
+    let inspect = |scripts: serde_json::Value| {
+        write_json(&root, "package.json", json!({ "scripts": scripts }));
+        inspect_with_store(&root, Some(&store)).unwrap().unwrap().targets.remove(0)
+    };
+    let listed = |target: &super::detect::DevServerTarget| {
+        serde_json::to_value(target).unwrap()["lifecycleCommands"].clone()
+    };
+
+    let plain = inspect(json!({ "dev": "vite" }));
+    store.record_trust(&root, &plain.id, &plain.trust_fingerprint).unwrap();
+    assert_eq!(listed(&plain), json!([]));
+    // Hooks of other scripts and empty ones do not run with `dev`.
+    let unrelated = json!({ "dev": "vite", "prebuild": "x", "predev": " ", "postdev": 1 });
+    assert!(inspect(unrelated).trusted);
+
+    let mut fingerprints = std::collections::BTreeSet::from([plain.trust_fingerprint]);
+    for (scripts, commands) in [
+        (json!({ "dev": "vite", "predev": "x" }), json!(["predev: x"])),
+        (json!({ "dev": "vite", "predev": "y" }), json!(["predev: y"])),
+        (json!({ "dev": "vite", "postdev": "x" }), json!(["postdev: x"])),
+        (
+            json!({ "postdev": "API_TOKEN=abc123 b", "dev": "vite", "predev": "a" }),
+            json!(["predev: a", "postdev: API_TOKEN=[oculto] b"]),
+        ),
+    ] {
+        let target = inspect(scripts);
+        assert!(!target.trusted, "{commands}");
+        assert_eq!(listed(&target), commands);
+        assert!(fingerprints.insert(target.trust_fingerprint), "{commands}");
+    }
+}
+
+/// Approvals are stored as this hash, so changing it would ask everyone to confirm again.
+#[test]
+fn fingerprint_without_hooks_never_changes() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
+    let dir = repo_with(json!({ "scripts": { "dev": " vite --host " } }));
+    let root = dir.path().canonicalize().unwrap();
+    let plan = inspect_with_store(&root, None).unwrap().unwrap();
+    let mut hash = Sha256::new();
+    for part in [root.to_str().unwrap(), "", "npm", "dev", "vite --host"] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    assert_eq!(
+        plan.targets[0].trust_fingerprint,
+        URL_SAFE_NO_PAD.encode(hash.finalize())
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_symlinked_package_json() {
