@@ -10,6 +10,7 @@
 - [testes-e-qualidade.md](testes-e-qualidade.md) — suítes automatizadas, manutenção de fixtures/snapshots, Semgrep e testes de compatibilidade local.
 - [AGENTS.md](../AGENTS.md) — índice do harness de engenharia, regras globais, mapa de `AGENTS.md` por módulo e catálogo de skills em `.agents/skills/`.
 - [product-decisions.md](product-decisions.md) — decisões permanentes de produto e invariantes comportamentais que devem ser preservadas em evoluções futuras.
+- [storybook-workbench-preview.md](storybook-workbench-preview.md) — memória do projeto sobre a separação Design System vs. componentes do app e a adoção da prévia real via Vite no Workbench.
 - [analise-tecnica-2026-12-21.md](analise-tecnica-2026-12-21.md) — análise técnica de dívidas, riscos e lacunas de teste priorizadas.
 
 ## Especificações e planos

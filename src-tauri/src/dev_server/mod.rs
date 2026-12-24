@@ -2,7 +2,7 @@
 //! Tied to the active target repository path (never torn down by Design System or ACP config switches).
 
 mod detect;
-mod runner;
+pub(crate) mod runner;
 mod trust;
 
 use crate::error::{AppError, AppResult};

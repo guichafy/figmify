@@ -29,6 +29,7 @@ import type {
   TokenExportBundle,
   TransactionRequest,
   UpdateDesignSystemInput,
+  WorkbenchPreviewSnapshot,
   WorkspaceSnapshot,
 } from "../types";
 
@@ -92,6 +93,12 @@ export async function pickDirectoryDialog(title = "Selecionar repositório alvo"
 export interface RepositoryDirectory {
   entries: { name: string; directory: boolean }[];
   truncated: boolean;
+}
+
+export interface ResolvedComponentSource {
+  displayPath: string;
+  sourceKind: "repository" | "dependency" | "profile";
+  content: string | null;
 }
 
 export interface FastRefreshPlan {
@@ -209,6 +216,12 @@ export const api = {
     invoke<RepositoryDirectory>("list_repository_directory", { relativePath }),
   readRepositoryFile: (relativePath: string) =>
     invoke<string>("read_repository_file", { relativePath }),
+  resolveComponentSource: (componentName: string, filePath: string, importPath: string) =>
+    invoke<ResolvedComponentSource>("resolve_component_source", {
+      componentName,
+      filePath,
+      importPath,
+    }),
   upsertCodeConnect: (entry: CodeConnectEntry) =>
     invoke<[WorkspaceSnapshot, CodeConnectEntry]>("upsert_code_connect", { entry }),
   deleteCodeConnect: (entryId: string) =>
@@ -217,6 +230,10 @@ export const api = {
   autoDiscoverCodeConnect: () => invoke<CodeConnectEntry[]>("auto_discover_code_connect"),
   connectStorybook: (url: string) => invoke<StorybookCatalog>("connect_storybook", { url }),
   disconnectStorybook: () => invoke<StorybookCatalog>("disconnect_storybook"),
+  workbenchPreviewState: () => invoke<WorkbenchPreviewSnapshot>("workbench_preview_state"),
+  startWorkbenchPreview: (revision: string, trust: boolean) =>
+    invoke<WorkbenchPreviewSnapshot>("start_workbench_preview", { revision, trust }),
+  stopWorkbenchPreview: () => invoke<WorkbenchPreviewSnapshot>("stop_workbench_preview"),
   updateAcpConfig: (config: AcpHarnessConfig) =>
     invoke<{ config: AcpHarnessConfig; reconnect: boolean; resetPreview: boolean }>("update_acp_config", { config }),
   listSkills: () => invoke<ProjectSkill[]>("list_skills"),
@@ -290,5 +307,15 @@ export const api = {
       return () => {};
     }
     return listen<DevServerSnapshot>("dev-server:updated", (event) => cb(event.payload));
+  },
+  listenWorkbenchPreviewUpdates: async (
+    cb: (snap: WorkbenchPreviewSnapshot) => void
+  ): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<WorkbenchPreviewSnapshot>("workbench-preview:updated", (event) =>
+      cb(event.payload)
+    );
   },
 };

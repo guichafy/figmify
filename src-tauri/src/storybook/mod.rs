@@ -5,6 +5,8 @@
 //!   TypeScript props/union variants, JSDoc descriptions, and `.stories.tsx` files) to power
 //!   Figmify's built-in Component Workbench when no Storybook is configured.
 
+pub mod preview;
+
 use crate::error::{AppError, AppResult};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -507,7 +509,11 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
         Regex::new(r"(?m)export\s+(default\s+)?(?:function|const)\s+([A-Z][A-Za-z0-9_]*)\b")
             .unwrap();
     let iface_re = Regex::new(
-        r"(?s)(?:export\s+)?(?:interface|type)\s+([A-Z][A-Za-z0-9_]*Props)\s*(?:extends\s+[^{}]+|=\s*)?\{([^}]*)\}",
+        r"(?s)(?:export\s+)?(?:interface|type)\s+([A-Z][A-Za-z0-9_]*Props|Props)\s*(?:extends\s+[^{}]+|=\s*)?\{([^}]*)\}",
+    )
+    .unwrap();
+    let inline_props_re = Regex::new(
+        r"(?s)export\s+(?:default\s+)?function\s+([A-Z][A-Za-z0-9_]*)\s*\(\s*\{[^}]*\}\s*:\s*\{([^}]*)\}",
     )
     .unwrap();
     let prop_line_re = Regex::new(
@@ -586,11 +592,9 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
             continue;
         };
 
-        // Parse any `*Props` interfaces in this file
+        // Parse any `*Props` / `Props` interfaces and inline parameter types in this file.
         let mut props_by_name: HashMap<String, Vec<ComponentPropSpec>> = HashMap::new();
-        for cap in iface_re.captures_iter(&content) {
-            let props_type_name = cap[1].to_string();
-            let body = &cap[2];
+        let parse_prop_body = |body: &str| -> Vec<ComponentPropSpec> {
             let mut specs = Vec::new();
             for pcap in prop_line_re.captures_iter(body) {
                 let pname = pcap[1].to_string();
@@ -613,7 +617,17 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
                     default_value,
                 });
             }
-            props_by_name.insert(props_type_name, specs);
+            specs
+        };
+        for cap in iface_re.captures_iter(&content) {
+            let props_type_name = cap[1].to_string();
+            props_by_name.insert(props_type_name, parse_prop_body(&cap[2]));
+        }
+        for cap in inline_props_re.captures_iter(&content) {
+            let key = format!("{}Props", &cap[1]);
+            props_by_name
+                .entry(key)
+                .or_insert_with(|| parse_prop_body(&cap[2]));
         }
 
         // The closest package owns the source, even when it exports nothing.
@@ -629,18 +643,35 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
             .unwrap_or_else(|| derive_import_path(&rel_path));
         let preview: String = content.lines().take(28).collect::<Vec<_>>().join("\n");
 
-        for cap in fn_re.captures_iter(&content) {
-            let export_type = if cap.get(1).is_some() {
-                "default".to_string()
-            } else {
-                "named".to_string()
-            };
-            let comp_name = cap[2].to_string();
-            if comp_name.ends_with("Props") || comp_name.ends_with("Context") {
-                continue;
-            }
+        let exported_in_file: Vec<(String, String)> = fn_re
+            .captures_iter(&content)
+            .filter_map(|cap| {
+                let comp_name = cap[2].to_string();
+                if comp_name.ends_with("Props") || comp_name.ends_with("Context") {
+                    return None;
+                }
+                let export_type = if cap.get(1).is_some() {
+                    "default".to_string()
+                } else {
+                    "named".to_string()
+                };
+                Some((comp_name, export_type))
+            })
+            .collect();
+        let single_export = exported_in_file.len() == 1;
+
+        for (comp_name, export_type) in exported_in_file {
             let props_key = format!("{}Props", comp_name);
-            let props = props_by_name.remove(&props_key).unwrap_or_default();
+            let props = props_by_name
+                .remove(&props_key)
+                .or_else(|| {
+                    if single_export {
+                        props_by_name.remove("Props")
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_default();
             let story_file = story_files.get(&comp_name.to_lowercase()).cloned();
             components.push(ScannedComponent {
                 id: format!("repo-{}-{}", comp_name.to_lowercase(), components.len()),
@@ -957,5 +988,46 @@ mod tests {
             "shop--checkout"
         );
         assert!(match_story(&components[1], &stories).is_none());
+    }
+
+    #[test]
+    fn scans_generic_props_interface_and_inline_destructured_props() {
+        let repo = tempfile::tempdir().unwrap();
+        let src = repo.path().join("src/components/landing");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("TextLayer.tsx"),
+            r#"
+            interface Props {
+                text: string;
+                x: number;
+                y?: number;
+            }
+            export function TextLayer({ text, x, y }: Props) { return null; }
+            "#,
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("StatsSection.tsx"),
+            r#"
+            export function StatsSection({ title, compact }: { title: string; compact?: boolean }) {
+                return null;
+            }
+            "#,
+        )
+        .unwrap();
+
+        let components = scan_repository_components(repo.path()).unwrap();
+        let text_layer = components.iter().find(|c| c.name == "TextLayer").unwrap();
+        assert_eq!(text_layer.props.len(), 3);
+        assert_eq!(text_layer.props[0].name, "text");
+        assert!(text_layer.props[0].required);
+        assert_eq!(text_layer.props[1].prop_type, "number");
+        assert!(!text_layer.props[2].required);
+
+        let stats = components.iter().find(|c| c.name == "StatsSection").unwrap();
+        assert_eq!(stats.props.len(), 2);
+        assert_eq!(stats.props[0].name, "title");
+        assert_eq!(stats.props[1].prop_type, "boolean");
     }
 }

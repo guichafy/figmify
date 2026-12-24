@@ -1,5 +1,5 @@
 import { StoryPreview } from "./StoryPreview";
-import { AlertTriangle, FileQuestion } from "lucide-react";
+import { AlertTriangle, FileQuestion, Play } from "lucide-react";
 import type { DesignSystemProfile, StorybookStoryEntry } from "../types";
 
 interface DesignSystemPreviewProps {
@@ -11,6 +11,10 @@ interface DesignSystemPreviewProps {
   /** Whether the component actually exists in the scanned repo, active DS catalog, or Storybook */
   existsInCatalog?: boolean;
   compact?: boolean;
+  unavailableHint?: string;
+  onStartLivePreview?: () => void;
+  livePreviewActionLabel?: string;
+  livePreviewPending?: boolean;
 }
 
 /**
@@ -26,6 +30,10 @@ export function DesignSystemPreview({
   preferStorybookIframe = true,
   existsInCatalog = true,
   compact = false,
+  unavailableHint,
+  onStartLivePreview,
+  livePreviewActionLabel = "Iniciar prévia real",
+  livePreviewPending = false,
 }: DesignSystemPreviewProps) {
   if (storybookStory && preferStorybookIframe) {
     return (
@@ -383,14 +391,16 @@ export function DesignSystemPreview({
 
   return (
     <div
-      style={{ borderColor: `${brand}77` }}
-      className="rounded-xl border bg-panel px-5 py-3.5 text-center shadow"
+      style={{ borderColor: `${brand}55` }}
+      className={`flex flex-col items-center gap-2 rounded-xl border bg-panel text-center shadow ${
+        compact ? "px-4 py-2.5" : "max-w-md px-6 py-5"
+      }`}
     >
-      <div className="font-mono text-xs font-semibold text-success">
+      <div className="font-mono text-xs font-semibold text-ink">
         &lt;{name} /&gt;
       </div>
       {Object.keys(props).length > 0 && (
-        <div className="mt-1.5 flex flex-wrap justify-center gap-1">
+        <div className="flex flex-wrap justify-center gap-1">
           {Object.entries(props)
             .filter(([, v]) => v)
             .slice(0, 4)
@@ -403,6 +413,23 @@ export function DesignSystemPreview({
               </span>
             ))}
         </div>
+      )}
+      {!compact && (
+        <p className="max-w-sm text-xs leading-relaxed text-muted">
+          {unavailableHint ??
+            "O Workbench estático não executa o código TSX/CSS deste componente."}
+        </p>
+      )}
+      {!compact && onStartLivePreview && (
+        <button
+          type="button"
+          disabled={livePreviewPending}
+          onClick={onStartLivePreview}
+          className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-action px-3 py-1.5 text-xs font-semibold text-white hover:bg-action-hover disabled:opacity-50"
+        >
+          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{livePreviewPending ? "Iniciando prévia…" : livePreviewActionLabel}</span>
+        </button>
       )}
     </div>
   );

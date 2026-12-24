@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentPanel } from "./agent/AgentPanel";
 import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
+import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
@@ -37,6 +38,7 @@ import type {
   EditorOp,
   FigNode,
   ParsedFigDocument,
+  ScannedComponent,
   StudioTab,
   TokenExportBundle,
   WorkspaceSnapshot,
@@ -109,6 +111,7 @@ export default function App() {
   const [draftCodeConnect, setDraftCodeConnect] = useState<CodeConnectEntry | null>(null);
   const [selectedCodeConnectId, setSelectedCodeConnectId] = useState<string | null>(null);
   const [agentPrefillPrompt, setAgentPrefillPrompt] = useState<string | null>(null);
+  const [requestedCodeFile, setRequestedCodeFile] = useState<RequestedRepositoryFile | null>(null);
   const [designSystemsOpen, setDesignSystemsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
@@ -717,6 +720,7 @@ export default function App() {
       void refreshTokens();
       setDraftCodeConnect(null);
       setSelectedCodeConnectId(null);
+      setRequestedCodeFile(null);
       setWorkspace(snap);
       const count = snap.storybook.localComponents.filter((comp) => comp.id.startsWith("repo-")).length;
       notify(`Repositório conectado · ${count} ${count === 1 ? "componente encontrado" : "componentes encontrados"} no código.`);
@@ -763,6 +767,41 @@ export default function App() {
     setAgentPrefillPrompt(text);
     setCodePage("preview");
     setActiveTab("code");
+  };
+
+  const handleOpenComponentCode = async (comp: ScannedComponent) => {
+    const fallbackPath = comp.filePath || comp.importPath || `${comp.name}.tsx`;
+    if (!workspace?.targetRepoPath) {
+      setRequestedCodeFile({
+        path: fallbackPath,
+        sourceKind: "profile",
+        content: comp.sourcePreview,
+        nonce: Date.now(),
+      });
+      setCodePage("files");
+      setActiveTab("code");
+      return;
+    }
+    try {
+      const resolved = await api.resolveComponentSource(
+        comp.name,
+        comp.filePath,
+        comp.importPath,
+      );
+      setRequestedCodeFile({
+        path: resolved.displayPath,
+        sourceKind: resolved.sourceKind,
+        content:
+          resolved.sourceKind === "profile"
+            ? comp.sourcePreview
+            : resolved.content,
+        nonce: Date.now(),
+      });
+      setCodePage("files");
+      setActiveTab("code");
+    } catch (err) {
+      notify(`Não foi possível abrir o código de <${comp.name} />: ${String(err)}`);
+    }
   };
 
   const handleAskDevinToCreateComponent = (
@@ -1010,7 +1049,8 @@ export default function App() {
           visible={activeTab === "code"} page={codePage} onPage={setCodePage}
           onCanvas={() => setActiveTab("canvas")} onOpenFig={() => handleOpenFig("screen")}
           onPrepare={setAgentPrefillPrompt} prefill={agentPrefillPrompt}
-          onClearPrefill={() => setAgentPrefillPrompt(null)}>
+          onClearPrefill={() => setAgentPrefillPrompt(null)}
+          requestedFile={requestedCodeFile}>
           <CodeConnectView
             key={catalogKey}
             selection={selectedNode}
@@ -1053,6 +1093,7 @@ export default function App() {
             key={catalogKey}
             onSelectRepo={handleSelectRepo}
             onUseInAgent={requestImplementation}
+            onOpenComponentCode={handleOpenComponentCode}
             activeDesignSystem={activeDesignSystem}
             catalog={workspace.storybook}
             onConnectStorybook={async (url) => {

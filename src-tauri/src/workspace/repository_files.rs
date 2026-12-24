@@ -24,6 +24,14 @@ struct Entry {
     directory: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ResolvedComponentSource {
+    pub display_path: String,
+    pub source_kind: &'static str,
+    pub content: Option<String>,
+}
+
 fn visible(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
@@ -191,8 +199,7 @@ fn list(repo: &Path, relative: &str) -> Result<Directory, String> {
     Ok(Directory { entries, truncated })
 }
 
-fn read(repo: &Path, relative: &str) -> Result<String, String> {
-    let path = resolve(repo, relative)?;
+fn read_safe_text_file(path: &Path) -> Result<String, String> {
     let unavailable = "Não foi possível ler o arquivo. Confira o caminho e as permissões.";
     if !path.is_file() {
         return Err("Arquivo indisponível. Atualize a lista de arquivos.".into());
@@ -216,6 +223,274 @@ fn read(repo: &Path, relative: &str) -> Result<String, String> {
         return Err("A visualização aceita arquivos de até 20 mil linhas.".into());
     }
     Ok(text)
+}
+
+fn read(repo: &Path, relative: &str) -> Result<String, String> {
+    let path = resolve(repo, relative)?;
+    read_safe_text_file(&path)
+}
+
+fn valid_dep_segment(seg: &str, allow_scope_at: bool) -> bool {
+    if seg.is_empty() || matches!(seg, "." | "..") {
+        return false;
+    }
+    seg.bytes().enumerate().all(|(idx, b)| {
+        b.is_ascii_alphanumeric()
+            || b"-_.".contains(&b)
+            || (allow_scope_at && idx == 0 && b == b'@')
+    })
+}
+
+fn parse_package_specifier(import_path: &str) -> Option<(String, String)> {
+    let trimmed = import_path.trim().replace('\\', "/");
+    if trimmed.is_empty()
+        || trimmed.starts_with('.')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("@/")
+        || trimmed.contains("..")
+    {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    if trimmed.starts_with('@') {
+        if parts.len() < 2
+            || !valid_dep_segment(parts[0], true)
+            || !valid_dep_segment(parts[1], false)
+        {
+            return None;
+        }
+        let pkg = format!("{}/{}", parts[0], parts[1]);
+        let rest = &parts[2..];
+        if !rest.iter().all(|s| valid_dep_segment(s, false)) {
+            return None;
+        }
+        Some((pkg, rest.join("/")))
+    } else {
+        if !valid_dep_segment(parts[0], false) {
+            return None;
+        }
+        let rest = &parts[1..];
+        if !rest.iter().all(|s| valid_dep_segment(s, false)) {
+            return None;
+        }
+        Some((parts[0].to_owned(), rest.join("/")))
+    }
+}
+
+fn canonical_within_node_modules(node_modules_root: &Path, candidate: &Path) -> Option<PathBuf> {
+    let resolved = candidate.canonicalize().ok()?;
+    if resolved.is_file() && resolved.starts_with(node_modules_root) {
+        Some(resolved)
+    } else {
+        None
+    }
+}
+
+fn export_entry_target(value: &serde_json::Value) -> Option<&str> {
+    match value {
+        serde_json::Value::String(s) => Some(s.as_str()),
+        serde_json::Value::Object(map) => {
+            for key in ["import", "default", "types", "module", "require"] {
+                if let Some(found) = map.get(key).and_then(export_entry_target) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn resolve_package_export_file(
+    pkg_dir: &Path,
+    node_modules_root: &Path,
+    subpath: &str,
+) -> Option<PathBuf> {
+    let manifest_path = canonical_within_node_modules(node_modules_root, &pkg_dir.join("package.json"))?;
+    let bytes = fs::read(manifest_path).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+
+    let lookup_target = |rel_spec: &str| -> Option<PathBuf> {
+        let cleaned = rel_spec.trim().trim_start_matches("./").replace('\\', "/");
+        if cleaned.is_empty()
+            || cleaned.contains('*')
+            || !cleaned.split('/').all(|s| valid_dep_segment(s, false))
+        {
+            return None;
+        }
+        canonical_within_node_modules(node_modules_root, &pkg_dir.join(cleaned))
+    };
+
+    if let Some(exports) = manifest.get("exports") {
+        let key = if subpath.is_empty() {
+            ".".to_owned()
+        } else {
+            format!("./{subpath}")
+        };
+        if let Some(obj) = exports.as_object() {
+            if let Some(target) = obj.get(&key).and_then(export_entry_target) {
+                if let Some(found) = lookup_target(target) {
+                    return Some(found);
+                }
+            }
+        } else if subpath.is_empty() {
+            if let Some(target) = export_entry_target(exports) {
+                if let Some(found) = lookup_target(target) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+
+    if subpath.is_empty() {
+        for field in ["module", "main", "types", "typings"] {
+            if let Some(target) = manifest.get(field).and_then(|v| v.as_str()) {
+                if let Some(found) = lookup_target(target) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_dependency_source(
+    repo: &Path,
+    component_name: &str,
+    file_path: &str,
+    import_path: &str,
+) -> Result<Option<ResolvedComponentSource>, String> {
+    let nm_dir = repo.join("node_modules");
+    let Ok(nm_root) = nm_dir.canonicalize() else {
+        return Ok(None);
+    };
+    if !nm_root.starts_with(repo) {
+        return Ok(None);
+    }
+
+    // 1. Direct explicit `node_modules/...` file path.
+    let norm_file = file_path.trim().replace('\\', "/");
+    if let Some(rest) = norm_file.strip_prefix("node_modules/") {
+        if rest
+            .split('/')
+            .enumerate()
+            .all(|(i, seg)| valid_dep_segment(seg, i == 0))
+        {
+            if let Some(resolved) = canonical_within_node_modules(&nm_root, &nm_dir.join(rest)) {
+                let content = read_safe_text_file(&resolved)?;
+                return Ok(Some(ResolvedComponentSource {
+                    display_path: format!("node_modules/{rest}"),
+                    source_kind: "dependency",
+                    content: Some(content),
+                }));
+            }
+        }
+    }
+
+    // 2. Resolve bare npm package import (`@mui/material`, `@mui/material/Button`, etc.).
+    let Some((pkg_name, subpath)) = parse_package_specifier(import_path) else {
+        return Ok(None);
+    };
+    let pkg_dir = nm_dir.join(&pkg_name);
+    let Ok(canonical_pkg) = pkg_dir.canonicalize() else {
+        return Ok(None);
+    };
+    if !canonical_pkg.is_dir() || !canonical_pkg.starts_with(&nm_root) {
+        return Ok(None);
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let exts = ["tsx", "ts", "d.ts", "mjs", "js", "cjs"];
+    let comp_clean = component_name.trim();
+    let valid_comp = !comp_clean.is_empty() && valid_dep_segment(comp_clean, false);
+
+    if !subpath.is_empty() {
+        if let Some(exported) = resolve_package_export_file(&canonical_pkg, &nm_root, &subpath) {
+            candidates.push(exported);
+        }
+        let sub_base = canonical_pkg.join(&subpath);
+        candidates.push(sub_base.clone());
+        for ext in exts {
+            candidates.push(canonical_pkg.join(format!("{subpath}.{ext}")));
+            candidates.push(sub_base.join(format!("index.{ext}")));
+            if valid_comp {
+                candidates.push(sub_base.join(format!("{comp_clean}.{ext}")));
+            }
+        }
+    } else {
+        if valid_comp {
+            for prefix in ["", "src/", "esm/", "es/", "lib/", "dist/"] {
+                for ext in exts {
+                    candidates.push(canonical_pkg.join(format!("{prefix}{comp_clean}/{comp_clean}.{ext}")));
+                    candidates.push(canonical_pkg.join(format!("{prefix}{comp_clean}/index.{ext}")));
+                    candidates.push(canonical_pkg.join(format!("{prefix}{comp_clean}.{ext}")));
+                }
+            }
+        }
+        if let Some(exported) = resolve_package_export_file(&canonical_pkg, &nm_root, "") {
+            candidates.push(exported);
+        }
+        for ext in exts {
+            candidates.push(canonical_pkg.join(format!("index.{ext}")));
+        }
+        candidates.push(canonical_pkg.join("package.json"));
+    }
+
+    for candidate in candidates {
+        let Some(resolved) = canonical_within_node_modules(&nm_root, &candidate) else {
+            continue;
+        };
+        let display_rel = resolved
+            .strip_prefix(&canonical_pkg)
+            .ok()
+            .map(|rel| format!("node_modules/{pkg_name}/{}", rel.to_string_lossy().replace('\\', "/")))
+            .unwrap_or_else(|| format!("node_modules/{pkg_name}"));
+        let content = read_safe_text_file(&resolved)?;
+        return Ok(Some(ResolvedComponentSource {
+            display_path: display_rel,
+            source_kind: "dependency",
+            content: Some(content),
+        }));
+    }
+
+    Ok(None)
+}
+
+fn resolve_component_source_in_repo(
+    repo: &Path,
+    component_name: &str,
+    file_path: &str,
+    import_path: &str,
+) -> Result<ResolvedComponentSource, String> {
+    let norm_file = file_path.trim().replace('\\', "/");
+    if !norm_file.is_empty() && !norm_file.starts_with("node_modules/") {
+        if let Ok(resolved) = resolve(repo, &norm_file) {
+            if resolved.is_file() {
+                return Ok(ResolvedComponentSource {
+                    display_path: norm_file,
+                    source_kind: "repository",
+                    content: None,
+                });
+            }
+        }
+    }
+
+    if let Some(dep) = resolve_dependency_source(repo, component_name, file_path, import_path)? {
+        return Ok(dep);
+    }
+
+    let fallback = if !norm_file.is_empty() {
+        norm_file
+    } else if !import_path.trim().is_empty() {
+        import_path.trim().to_owned()
+    } else {
+        format!("{component_name}.tsx")
+    };
+    Ok(ResolvedComponentSource {
+        display_path: fallback,
+        source_kind: "profile",
+        content: None,
+    })
 }
 
 async fn inspect<T: Send + 'static>(
@@ -253,6 +528,31 @@ pub(crate) async fn read_repository_file(
     relative_path: String,
 ) -> Result<String, String> {
     inspect(state, relative_path, read).await
+}
+
+#[tauri::command]
+pub(crate) async fn resolve_component_source(
+    state: State<'_, ManagedAppState>,
+    component_name: String,
+    file_path: String,
+    import_path: String,
+) -> Result<ResolvedComponentSource, String> {
+    let repo = state
+        .workspace
+        .lock()
+        .target_repo_path
+        .clone()
+        .ok_or("Selecione o repositório do projeto.")?;
+    let root = repo.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        resolve_component_source_in_repo(&root, &component_name, &file_path, &import_path)
+    })
+    .await
+    .map_err(|_| "Falha ao consultar o repositório.")?;
+    if state.workspace.lock().target_repo_path.as_ref() != Some(&repo) {
+        return Err("O repositório mudou. Atualize a lista de arquivos.".into());
+    }
+    result
 }
 
 #[cfg(test)]
@@ -388,5 +688,97 @@ mod tests {
         assert!(list(root, "linked").is_err());
         assert!(read(root, "linked/secret").is_err());
         assert!(read(root, "alias").is_err());
+    }
+
+    #[test]
+    fn resolves_repo_and_node_modules_dependency_component_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = &dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("src/components/ui")).unwrap();
+        fs::write(
+            root.join("src/components/ui/Button.tsx"),
+            "export function Button() { return null; }\n",
+        )
+        .unwrap();
+
+        let local = resolve_component_source_in_repo(
+            root,
+            "Button",
+            "src/components/ui/Button.tsx",
+            "@/components/ui/Button",
+        )
+        .unwrap();
+        assert_eq!(local.source_kind, "repository");
+        assert_eq!(local.display_path, "src/components/ui/Button.tsx");
+        assert!(local.content.is_none());
+
+        // Scoped npm package installed inside node_modules (e.g. @mui/material).
+        fs::create_dir_all(root.join("node_modules/@mui/material/Button")).unwrap();
+        fs::write(
+            root.join("node_modules/@mui/material/package.json"),
+            r#"{"name":"@mui/material","module":"./index.js"}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("node_modules/@mui/material/Button/Button.d.ts"),
+            "export default function Button(): JSX.Element;\n",
+        )
+        .unwrap();
+
+        let dep =
+            resolve_component_source_in_repo(root, "Button", "", "@mui/material").unwrap();
+        assert_eq!(dep.source_kind, "dependency");
+        assert_eq!(
+            dep.display_path,
+            "node_modules/@mui/material/Button/Button.d.ts"
+        );
+        assert!(dep
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("export default function Button"));
+
+        // Profile-only component absent on disk falls back cleanly to "profile".
+        let profile = resolve_component_source_in_repo(
+            root,
+            "MetricCard",
+            "src/components/ui/MetricCard.tsx",
+            "@/components/ui/MetricCard",
+        )
+        .unwrap();
+        assert_eq!(profile.source_kind, "profile");
+        assert_eq!(profile.display_path, "src/components/ui/MetricCard.tsx");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_pnpm_symlink_inside_node_modules_but_blocks_escape() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = &dir.path().canonicalize().unwrap();
+
+        // Simulate pnpm's internal store symlink inside node_modules/.pnpm
+        let store_pkg = root.join("node_modules/.pnpm/acme-ui@1.0.0/node_modules/acme-ui");
+        fs::create_dir_all(&store_pkg).unwrap();
+        fs::write(
+            store_pkg.join("package.json"),
+            r#"{"name":"acme-ui","exports":{".":"./index.d.ts"}}"#,
+        )
+        .unwrap();
+        fs::write(store_pkg.join("index.d.ts"), "export const Badge = 1;\n").unwrap();
+        symlink(&store_pkg, root.join("node_modules/acme-ui")).unwrap();
+
+        let dep = resolve_component_source_in_repo(root, "Badge", "", "acme-ui").unwrap();
+        assert_eq!(dep.source_kind, "dependency");
+        assert_eq!(dep.display_path, "node_modules/acme-ui/index.d.ts");
+        assert!(dep.content.as_deref().unwrap().contains("export const Badge"));
+
+        // Symlink escaping outside node_modules must never be read.
+        fs::write(outside.path().join("index.js"), "secret").unwrap();
+        symlink(outside.path(), root.join("node_modules/evil-pkg")).unwrap();
+        let blocked = resolve_component_source_in_repo(root, "Evil", "", "evil-pkg").unwrap();
+        assert_eq!(blocked.source_kind, "profile");
+        assert!(blocked.content.is_none());
     }
 }

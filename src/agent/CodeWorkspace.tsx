@@ -11,7 +11,7 @@ import {
   DevServerTrustDialog,
 } from "./DevServerControl";
 import { FastRefresh } from "./FastRefresh";
-import { RepositoryFiles } from "./RepositoryFiles";
+import { RepositoryFiles, type RequestedRepositoryFile } from "./RepositoryFiles";
 import { artifacts } from "./turn";
 import { useDevServer } from "./useDevServer";
 import { selectionSize, type VisualCapture } from "./visualReview";
@@ -36,6 +36,7 @@ interface Props extends ComponentProps<typeof AgentPanel> {
   onPrepare: (request: string) => void;
   onCanvas: () => void;
   onOpenFig: () => void;
+  requestedFile?: RequestedRepositoryFile | null;
   children: ReactNode;
 }
 
@@ -45,6 +46,7 @@ export function CodeWorkspace({
   onPrepare,
   onCanvas,
   onOpenFig,
+  requestedFile,
   children,
   ...chat
 }: Props) {
@@ -181,6 +183,7 @@ export function CodeWorkspace({
                   onSelectRepo={chat.onSelectRepo}
                   busy={locked}
                   revision={lastTurn + "/" + configRevision}
+                  requestedFile={requestedFile}
                   onAsk={(path) =>
                     onPrepare(`Revise o arquivo ${JSON.stringify(path)} no repositório selecionado. `)
                   }

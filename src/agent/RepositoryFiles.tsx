@@ -16,26 +16,40 @@ import {
 import { api } from "../lib/tauri";
 import "./repositoryFiles.css";
 
+export interface RequestedRepositoryFile {
+  path: string;
+  sourceKind: "repository" | "dependency" | "profile";
+  content?: string | null;
+  nonce: number;
+}
+
 interface Props {
   repoPath: string | null;
   onSelectRepo: () => void;
   busy: boolean;
   revision: string;
   onAsk: (relativePath: string) => void;
+  requestedFile?: RequestedRepositoryFile | null;
 }
 
 // Each open folder and the selected document refresh independently. Keep existing
 // results mounted during a refresh to preserve scroll and expansion state.
-function useEntry<T>(load: (path: string) => Promise<T>, path: string, revision: string) {
+function useEntry<T>(
+  load: (path: string) => Promise<T>,
+  path: string,
+  revision: string,
+  enabled = true,
+) {
   const [result, setResult] = useState<{ data?: T; error?: string }>({});
   useEffect(() => {
+    if (!enabled) return;
     let current = true;
     load(path).then(
       (data) => { if (current) setResult({ data }); },
       (error) => { if (current) setResult({ error: String(error) }); },
     );
     return () => { current = false; };
-  }, [load, path, revision]);
+  }, [load, path, revision, enabled]);
   return result;
 }
 
@@ -44,11 +58,29 @@ interface FolderProps {
   selected: string;
   select: (path: string) => void;
   revision: string;
+  autoExpandPath?: string;
 }
 
-function Directory({ path, selected, select, revision }: FolderProps) {
+function Directory({ path, selected, select, revision, autoExpandPath }: FolderProps) {
   const { data, error } = useEntry(api.listRepositoryDirectory, path, revision);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!autoExpandPath || !data) return;
+    const prefix = path ? path + "/" : "";
+    if (!autoExpandPath.startsWith(prefix)) return;
+    const rest = autoExpandPath.slice(prefix.length);
+    const nextSegment = rest.includes("/") ? rest.slice(0, rest.indexOf("/")) : "";
+    if (!nextSegment) return;
+    if (data.entries.some((entry) => entry.directory && entry.name === nextSegment)) {
+      setOpen((prev) => {
+        if (prev.has(nextSegment)) return prev;
+        const next = new Set(prev);
+        next.add(nextSegment);
+        return next;
+      });
+    }
+  }, [autoExpandPath, data, path]);
 
   function toggle(name: string) {
     setOpen((prev) => {
@@ -81,7 +113,13 @@ function Directory({ path, selected, select, revision }: FolderProps) {
               <span className="truncate">{name}</span>
             </button>
             {expanded && (
-              <Directory path={child} selected={selected} select={select} revision={revision} />
+              <Directory
+                path={child}
+                selected={selected}
+                select={select}
+                revision={revision}
+                autoExpandPath={autoExpandPath}
+              />
             )}
           </li>
         );
@@ -95,12 +133,26 @@ const FileTree = memo(Directory);
 
 interface SourceProps extends Pick<Props, "revision" | "busy" | "onAsk"> {
   path: string;
+  sourceKind: "repository" | "dependency" | "profile";
+  inlineContent?: string | null;
   toggleFiles: () => void;
   showFiles: boolean;
 }
 
-function Source({ path, revision, busy, onAsk, showFiles, toggleFiles }: SourceProps) {
-  const { data: text, error } = useEntry(api.readRepositoryFile, path, revision);
+function Source({
+  path,
+  sourceKind,
+  inlineContent,
+  revision,
+  busy,
+  onAsk,
+  showFiles,
+  toggleFiles,
+}: SourceProps) {
+  const isInline = sourceKind !== "repository";
+  const remote = useEntry(api.readRepositoryFile, path, revision, !isInline);
+  const text = isInline ? (inlineContent ?? "") : remote.data;
+  const error = isInline ? undefined : remote.error;
   const [copy, setCopy] = useState("");
   const numbers = useMemo(
     () => text?.split(/\r\n?|\n/).map((_, i) => i + 1).join("\n"),
@@ -113,6 +165,13 @@ function Source({ path, revision, busy, onAsk, showFiles, toggleFiles }: SourceP
   }, [copy]);
 
   const label = showFiles ? "Ocultar arquivos" : "Exibir arquivos";
+  const badge =
+    sourceKind === "dependency"
+      ? "Dependência · node_modules"
+      : sourceKind === "profile"
+        ? "Modelo do perfil"
+        : null;
+
   return (
     <section className="repo-source" aria-label={path}>
       <div className="repo-bar">
@@ -120,6 +179,11 @@ function Source({ path, revision, busy, onAsk, showFiles, toggleFiles }: SourceP
           {showFiles ? <PanelLeftClose /> : <PanelLeftOpen />}
         </button>
         <span className="min-w-0 flex-1 truncate" title={path}>{path}</span>
+        {badge && (
+          <span className="shrink-0 rounded-full border border-line bg-surface px-2 py-0.5 text-[10px] font-medium text-muted">
+            {badge}
+          </span>
+        )}
         {text !== undefined && (
           <>
             <button
@@ -156,7 +220,11 @@ function Source({ path, revision, busy, onAsk, showFiles, toggleFiles }: SourceP
         </p>
       ) : !text ? (
         <p className="repo-message" role="status">
-          {text === "" ? "Arquivo vazio." : "Carregando arquivo…"}
+          {text === ""
+            ? sourceKind === "profile"
+              ? "Este componente existe apenas no perfil do Design System e ainda não foi criado no repositório."
+              : "Arquivo vazio."
+            : "Carregando arquivo…"}
         </p>
       ) : (
         <div className="repo-code figmify-scroll" role="region" tabIndex={0} aria-label="Conteúdo do arquivo">
@@ -168,11 +236,39 @@ function Source({ path, revision, busy, onAsk, showFiles, toggleFiles }: SourceP
   );
 }
 
-function Explorer({ repoPath, busy, onAsk, revision }: Omit<Props, "onSelectRepo">) {
-  const [selected, setSelected] = useState("");
+function Explorer({
+  repoPath,
+  busy,
+  onAsk,
+  revision,
+  requestedFile,
+}: Omit<Props, "onSelectRepo">) {
+  const [selected, setSelected] = useState(
+    requestedFile?.sourceKind === "repository" ? requestedFile.path : "",
+  );
+  const [externalFile, setExternalFile] = useState<RequestedRepositoryFile | null>(
+    requestedFile && requestedFile.sourceKind !== "repository" ? requestedFile : null,
+  );
   const [showFiles, setShowFiles] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const version = revision + "/" + refresh;
+
+  useEffect(() => {
+    if (!requestedFile) return;
+    if (requestedFile.sourceKind === "repository") {
+      setExternalFile(null);
+      setSelected(requestedFile.path);
+    } else {
+      setSelected("");
+      setExternalFile(requestedFile);
+    }
+  }, [requestedFile?.nonce]);
+
+  const handleSelectRepoFile = (nextPath: string) => {
+    setExternalFile(null);
+    setSelected(nextPath);
+  };
+
   return (
     <section className="repo-files" aria-label="Arquivos do repositório">
       <aside hidden={!showFiles}>
@@ -190,13 +286,32 @@ function Explorer({ repoPath, busy, onAsk, revision }: Omit<Props, "onSelectRepo
           </button>
         </div>
         <nav className="repo-tree figmify-scroll" aria-label="Pastas e arquivos">
-          <FileTree path="" selected={selected} select={setSelected} revision={version} />
+          <FileTree
+            path=""
+            selected={selected}
+            select={handleSelectRepoFile}
+            revision={version}
+            autoExpandPath={selected || undefined}
+          />
         </nav>
       </aside>
-      {selected ? (
+      {externalFile ? (
+        <Source
+          key={`ext:${externalFile.path}:${externalFile.nonce}`}
+          path={externalFile.path}
+          sourceKind={externalFile.sourceKind}
+          inlineContent={externalFile.content}
+          revision={version}
+          busy={busy}
+          onAsk={onAsk}
+          showFiles={showFiles}
+          toggleFiles={() => setShowFiles(!showFiles)}
+        />
+      ) : selected ? (
         <Source
           key={selected}
           path={selected}
+          sourceKind="repository"
           revision={version}
           busy={busy}
           onAsk={onAsk}
@@ -214,7 +329,14 @@ function Explorer({ repoPath, busy, onAsk, revision }: Omit<Props, "onSelectRepo
   );
 }
 
-export function RepositoryFiles({ repoPath, onSelectRepo, busy, revision, onAsk }: Props) {
+export function RepositoryFiles({
+  repoPath,
+  onSelectRepo,
+  busy,
+  revision,
+  onAsk,
+  requestedFile,
+}: Props) {
   if (!repoPath) {
     return (
       <div className="repo-message">
@@ -226,5 +348,14 @@ export function RepositoryFiles({ repoPath, onSelectRepo, busy, revision, onAsk 
       </div>
     );
   }
-  return <Explorer key={repoPath} repoPath={repoPath} busy={busy} onAsk={onAsk} revision={revision} />;
+  return (
+    <Explorer
+      key={repoPath}
+      repoPath={repoPath}
+      busy={busy}
+      onAsk={onAsk}
+      revision={revision}
+      requestedFile={requestedFile}
+    />
+  );
 }

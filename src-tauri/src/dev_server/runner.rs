@@ -181,6 +181,48 @@ fn candidate_bin_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+pub(crate) fn resolve_binary_outside_repo(
+    binary_name: &str,
+    repo_root: &Path,
+) -> Result<(PathBuf, OsString), String> {
+    let names: Vec<String> = if cfg!(windows) {
+        vec![
+            format!("{binary_name}.exe"),
+            format!("{binary_name}.cmd"),
+            binary_name.to_owned(),
+        ]
+    } else {
+        vec![binary_name.to_owned()]
+    };
+
+    let dirs = candidate_bin_dirs();
+    let binary = dirs
+        .iter()
+        .find_map(|dir| {
+            names.iter().find_map(|name| {
+                let candidate = dir.join(name);
+                if candidate.is_file()
+                    && candidate
+                        .canonicalize()
+                        .is_ok_and(|resolved| !resolved.starts_with(repo_root))
+                {
+                    Some(candidate)
+                } else {
+                    None
+                }
+            })
+        })
+        .ok_or_else(|| {
+            format!(
+                "Não encontrei {binary_name} no PATH. Confira a instalação do Node.js e tente novamente."
+            )
+        })?;
+
+    let joined_path = std::env::join_paths(&dirs)
+        .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default());
+    Ok((binary, joined_path))
+}
+
 pub(crate) fn resolve_manager(
     manager: PackageManager,
     repo_root: &Path,

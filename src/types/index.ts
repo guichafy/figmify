@@ -393,6 +393,44 @@ export interface StorybookCatalog {
   localComponents: ScannedComponent[];
 }
 
+export type WorkbenchPreviewStatus =
+  | "stopped"
+  | "starting"
+  | "running"
+  | "stopping"
+  | "error";
+
+export interface WorkbenchPreviewLogLine {
+  id: number;
+  stream: "stdout" | "stderr" | "system";
+  text: string;
+}
+
+export interface WorkbenchPreviewPlan {
+  repoPath: string;
+  projectRootRelative: string;
+  frameworkLabel: string;
+  viteConfigFile: string | null;
+  entryHtmlFile: string;
+  displayCommand: string;
+  dependenciesInstalled: boolean;
+  revision: string;
+  trusted: boolean;
+  warnings: string[];
+}
+
+export interface WorkbenchPreviewSnapshot {
+  repoPath: string | null;
+  status: WorkbenchPreviewStatus;
+  baseUrl: string | null;
+  port: number | null;
+  token: string | null;
+  error: string | null;
+  unsupportedReason: string | null;
+  plan: WorkbenchPreviewPlan | null;
+  logs: WorkbenchPreviewLogLine[];
+}
+
 export type DevinPermissionMode = "manual" | "edit" | "smart" | "bypass";
 
 export interface AcpHarnessConfig {

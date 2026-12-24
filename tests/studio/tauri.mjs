@@ -21,14 +21,30 @@ export function installTauri() {
   let devServer = {
     repoPath: path, status: "stopped", activeTargetId: null, url: null, port: null, error: null, plan: null, logs: [],
   };
+  let workbenchPreview = {
+    repoPath: path, status: "stopped", baseUrl: null, port: null, token: null, error: null, unsupportedReason: null, plan: null, logs: [],
+  };
   const emitDevServer = () => {
     const snap = structuredClone({ ...devServer, plan: window.devServerPlan ?? null });
     listeners.get("dev-server:updated")?.({ payload: snap });
     return snap;
   };
+  const emitWorkbenchPreview = () => {
+    const snap = structuredClone({
+      ...workbenchPreview,
+      plan: window.workbenchPreviewPlan ?? null,
+      unsupportedReason: window.workbenchPreviewUnsupported ?? null,
+    });
+    listeners.get("workbench-preview:updated")?.({ payload: snap });
+    return snap;
+  };
   window.emitDevServerUpdate = (patch) => {
     devServer = { ...devServer, ...patch };
     return emitDevServer();
+  };
+  window.emitWorkbenchPreviewUpdate = (patch) => {
+    workbenchPreview = { ...workbenchPreview, ...patch };
+    return emitWorkbenchPreview();
   };
   const history = [];
   let index = 0;
@@ -62,6 +78,7 @@ export function installTauri() {
   window.browserActions = [];
   window.fastRefreshRequests = [];
   window.devServerRequests = [];
+  window.workbenchPreviewRequests = [];
   window.frameFailures = 0;
   window.unexpectedCommands = [];
   window.editorRequests = [];
@@ -342,17 +359,129 @@ export function installTauri() {
           window.devServerRequests.push({ command });
           devServer = { ...devServer, logs: [] };
           return emitDevServer();
+        case "workbench_preview_state":
+          return structuredClone({
+            ...workbenchPreview,
+            plan: window.workbenchPreviewPlan ?? null,
+            unsupportedReason: window.workbenchPreviewUnsupported ?? null,
+          });
+        case "start_workbench_preview": {
+          window.workbenchPreviewRequests.push({ command, ...args });
+          const plan = window.workbenchPreviewPlan;
+          if (!plan) throw new Error("Nenhum projeto React com Vite foi detectado.");
+          if (plan.revision !== args.revision) throw new Error("A configuração do projeto mudou.");
+          if (!plan.trusted && !args.trust) throw new Error("Confirme a execução local antes de iniciar.");
+          if (args.trust) plan.trusted = true;
+          if (window.workbenchPreviewStartError) throw new Error(window.workbenchPreviewStartError);
+          const port = window.workbenchPreviewPort ?? 54321;
+          const baseUrl = window.workbenchPreviewBaseUrl ?? `http://127.0.0.1:${port}`;
+          workbenchPreview = {
+            repoPath: path,
+            status: "running",
+            baseUrl,
+            port,
+            token: "mock-workbench-token",
+            error: null,
+            unsupportedReason: null,
+            plan,
+            logs: [
+              { id: 1, stream: "system", text: "Iniciando prévia real…" },
+              { id: 2, stream: "system", text: `Prévia real pronta em 127.0.0.1:${port}` },
+            ],
+          };
+          return emitWorkbenchPreview();
+        }
+        case "stop_workbench_preview":
+          window.workbenchPreviewRequests.push({ command });
+          workbenchPreview = {
+            ...workbenchPreview,
+            status: "stopped",
+            baseUrl: null,
+            port: null,
+            token: null,
+            error: null,
+            logs: [...workbenchPreview.logs, { id: workbenchPreview.logs.length + 1, stream: "system", text: "Prévia real encerrada." }],
+          };
+          return emitWorkbenchPreview();
+        case "connect_storybook": {
+          const stories = window.externalStories ?? [];
+          const localComponents = workspace.storybook.localComponents.map((comp) => {
+            const match = stories.find((s) => s.title.toLowerCase().endsWith(comp.name.toLowerCase()));
+            return match ? { ...comp, storybookId: match.id } : comp;
+          });
+          workspace.storybook = {
+            mode: "hybrid",
+            connectedUrl: args.url,
+            externalStories: stories,
+            localComponents,
+          };
+          return structuredClone(workspace.storybook);
+        }
+        case "disconnect_storybook":
+          workspace.storybook = {
+            ...workspace.storybook,
+            mode: "workbench",
+            connectedUrl: null,
+            externalStories: [],
+            localComponents: workspace.storybook.localComponents.map((comp) => ({
+              ...comp,
+              storybookId: null,
+            })),
+          };
+          return structuredClone(workspace.storybook);
         case "list_repository_directory":
           if (relativePath === "") {
             const entries = [{ name: "src", directory: true }];
             if (window.configuredFile) entries.push({ name: window.configuredFile, directory: false });
             return { entries, truncated: false };
           }
-          if (relativePath === "src") return { entries: [{ name: "Card.tsx", directory: false }], truncated: false };
+          if (relativePath === "src") {
+            return {
+              entries: [
+                { name: "components", directory: true },
+                { name: "Card.tsx", directory: false },
+              ],
+              truncated: false,
+            };
+          }
+          if (relativePath === "src/components") {
+            return { entries: [{ name: "landing", directory: true }, { name: "ui", directory: true }], truncated: false };
+          }
+          if (relativePath === "src/components/landing") {
+            return { entries: [{ name: "ChristmasScene.tsx", directory: false }], truncated: false };
+          }
+          if (relativePath === "src/components/ui") {
+            return { entries: [{ name: "Button.tsx", directory: false }], truncated: false };
+          }
           break;
         case "read_repository_file":
           if (relativePath === "src/Card.tsx") return "export function Card() {\n  return <h1>Produtos</h1>;\n}\n";
+          if (relativePath === "src/components/landing/ChristmasScene.tsx") {
+            return "export function ChristmasScene() {\n  return <div />;\n}\n";
+          }
+          if (relativePath === "src/components/ui/Button.tsx") {
+            return "export function Button() {\n  return <button />;\n}\n";
+          }
           break;
+        case "resolve_component_source": {
+          if (window.resolvedComponentSources?.[args.componentName]) {
+            return window.resolvedComponentSources[args.componentName];
+          }
+          if (args.importPath && !args.importPath.startsWith("@/") && !args.importPath.startsWith(".")) {
+            return {
+              displayPath: `node_modules/${args.importPath}/${args.componentName}.d.ts`,
+              sourceKind: "dependency",
+              content: `export declare function ${args.componentName}(): JSX.Element;\n`,
+            };
+          }
+          if (args.filePath && args.filePath.startsWith("src/components/landing/")) {
+            return { displayPath: args.filePath, sourceKind: "repository", content: null };
+          }
+          if (args.filePath === "src/components/ui/Button.tsx") {
+            return { displayPath: args.filePath, sourceKind: "repository", content: null };
+          }
+          return { displayPath: args.filePath || args.importPath, sourceKind: "profile", content: null };
+        }
         case "open_code_browser":
           window.browserRequests.push(args);
           if (args.share && sessions.delete("code")) {

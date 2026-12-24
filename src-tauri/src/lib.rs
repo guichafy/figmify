@@ -74,6 +74,7 @@ pub struct ManagedAppState {
     design: AcpClientManager,
     code: AcpClientManager,
     dev_server: dev_server::DevServerManager,
+    workbench_preview: storybook::preview::WorkbenchPreviewManager,
     preview: code_browser::PreviewSlot,
     reference_cache: visual_review::ReferenceCache,
     visual_gate: visual_review::Gate,
@@ -132,6 +133,10 @@ async fn start_project(
     state.reset_sessions().await;
     state
         .dev_server
+        .stop_for_repo_change(workspace.target_repo_path.as_deref(), Some(&app))
+        .await;
+    state
+        .workbench_preview
         .stop_for_repo_change(workspace.target_repo_path.as_deref(), Some(&app))
         .await;
     state.reference_cache.clear();
@@ -783,6 +788,10 @@ async fn set_target_repository(
         .dev_server
         .stop_for_repo_change(Some(&next_repo), Some(&app))
         .await;
+    state
+        .workbench_preview
+        .stop_for_repo_change(Some(&next_repo), Some(&app))
+        .await;
     state.reference_cache.clear();
     let mut ws = state.workspace.lock();
     repo.apply(&mut ws);
@@ -1364,6 +1373,7 @@ pub fn run() {
         design: AcpClientManager::default(),
         code: AcpClientManager::default(),
         dev_server: dev_server::DevServerManager::default(),
+        workbench_preview: storybook::preview::WorkbenchPreviewManager::default(),
         preview: preview.clone(),
         reference_cache: visual_review::ReferenceCache::default(),
         visual_gate: visual_gate.clone(),
@@ -1458,12 +1468,16 @@ pub fn run() {
             dev_server::clear_dev_server_logs,
             workspace::repository_files::list_repository_directory,
             workspace::repository_files::read_repository_file,
+            workspace::repository_files::resolve_component_source,
             upsert_code_connect,
             delete_code_connect,
             save_code_connect_to_repo,
             auto_discover_code_connect,
             connect_storybook,
             disconnect_storybook,
+            storybook::preview::workbench_preview_state,
+            storybook::preview::start_workbench_preview,
+            storybook::preview::stop_workbench_preview,
             update_acp_config,
             list_skills,
             set_skill_enabled,
@@ -1490,6 +1504,7 @@ pub fn run() {
                 tauri::async_runtime::block_on(async {
                     state.reset_sessions().await;
                     state.dev_server.stop_if_running(None).await;
+                    state.workbench_preview.stop_if_running(None).await;
                 });
             }
         });
