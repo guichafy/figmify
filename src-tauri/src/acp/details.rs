@@ -14,19 +14,28 @@ pub struct SessionDetails {
     pub mcp_tools: Vec<String>,
 }
 
+fn default_option_type() -> String {
+    "select".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Setting {
     pub id: String,
     pub name: String,
     pub category: Option<String>,
     pub current: String,
     pub choices: Vec<Choice>,
+    #[serde(default = "default_option_type")]
+    pub option_type: String,
+    #[serde(skip)]
+    from_config_options: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Choice {
-    value: String,
+    pub(super) value: String,
     name: String,
     group: Option<String>,
     description: Option<String>,
@@ -43,6 +52,8 @@ pub struct Usage {
 pub struct Command {
     name: String,
     category: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,12 +129,19 @@ fn settings(values: &Value) -> Vec<Setting> {
                 Value::Bool(_) | Value::Number(_) => value.to_string(),
                 _ => label(value)?,
             };
+            let option_type = if option["type"].as_str() == Some("boolean") || value.is_boolean() {
+                "boolean".into()
+            } else {
+                default_option_type()
+            };
             Some(Setting {
                 id,
                 name,
                 current,
                 category: label(&option["category"]),
                 choices: choices(&option["options"], "value"),
+                option_type,
+                from_config_options: true,
             })
         })
         .take(128)
@@ -186,11 +204,55 @@ impl SessionDetails {
                         category: Some(key.into()),
                         current,
                         choices: choices(&session[list][available], id_key),
+                        option_type: default_option_type(),
+                        from_config_options: false,
                     });
                 }
             }
         }
         details
+    }
+
+    pub(super) fn option(&self, id: &str) -> Option<&Setting> {
+        self.options.iter().find(|o| o.id == id)
+    }
+
+    pub(super) fn mode_option_id(&self) -> Option<&str> {
+        self.options
+            .iter()
+            .find(|o| o.from_config_options && o.matches("mode"))
+            .map(|o| o.id.as_str())
+    }
+
+    pub(super) fn model_option_id(&self) -> Option<&str> {
+        self.options
+            .iter()
+            .find(|o| o.from_config_options && o.matches("model"))
+            .map(|o| o.id.as_str())
+    }
+
+    pub(super) fn is_mode_option(&self, id: &str) -> bool {
+        self.options.iter().any(|o| o.id == id && o.matches("mode")) || id == "mode"
+    }
+
+    pub(super) fn is_model_option(&self, id: &str) -> bool {
+        self.options.iter().any(|o| o.id == id && o.matches("model")) || id == "model"
+    }
+
+    pub(super) fn mode_choices(&self) -> Vec<&str> {
+        self.options
+            .iter()
+            .find(|o| o.matches("mode"))
+            .map(|o| o.choices.iter().map(|c| c.value.as_str()).collect())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn apply_options_response(&mut self, value: &Value) -> bool {
+        if !value["configOptions"].is_array() {
+            return false;
+        }
+        self.apply(Change::Settings(settings(&value["configOptions"])));
+        true
     }
 
     pub(super) fn mode(&self) -> Option<&str> {
@@ -232,6 +294,8 @@ impl SessionDetails {
                         category: Some("mode".into()),
                         current,
                         choices: vec![],
+                        option_type: default_option_type(),
+                        from_config_options: false,
                     });
                 }
             }
@@ -268,6 +332,7 @@ impl Change {
                             Some(Command {
                                 name: label(&cmd["name"])?,
                                 category: label(&cmd["_meta"]["cognition.ai/category"]),
+                                description: label(&cmd["description"]),
                             })
                         })
                         .collect(),
@@ -321,6 +386,8 @@ mod tests {
             }),
         );
         assert_eq!(details.model(), Some("old"));
+        assert_eq!(details.model_option_id(), None);
+        assert_eq!(details.mode_option_id(), None);
         assert_eq!(details.options[0].choices[0].name, "Previous");
         assert_eq!(
             details.capabilities,
@@ -345,7 +412,96 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(details.model(), Some("new"));
+        assert_eq!(details.model_option_id(), Some("custom"));
         assert_eq!(details.options[1].current, "false");
+        assert!(details.usage.is_none());
+    }
+
+    #[test]
+    fn parses_command_descriptions_option_types_and_options_response() {
+        let long_desc = "d".repeat(300);
+        let parsed = Change::parse(&json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [
+                {"name": "review", "description": "Revise mudanças locais"},
+                {"name": "long", "description": long_desc}
+            ]
+        }))
+        .unwrap();
+        let mut details = SessionDetails::new(
+            &json!({}),
+            &json!({
+                "configOptions": [
+                    {"id": "perm", "category": "mode", "type": "select", "currentValue": "default", "options": [{"value": "default", "name": "Default"}]},
+                    {"id": "llm", "category": "model", "type": "select", "currentValue": "m1", "options": [{"value": "m1", "name": "M1"}, {"value": "m2", "name": "M2"}]},
+                    {"id": "fast", "type": "boolean", "currentValue": false}
+                ]
+            }),
+        );
+        details.apply(parsed);
+        let json_details = serde_json::to_value(&details).unwrap();
+        assert_eq!(json_details["commands"][0]["name"], "review");
+        assert_eq!(
+            json_details["commands"][0]["description"],
+            "Revise mudanças locais"
+        );
+        assert!(json_details["commands"][0]["category"].is_null());
+        assert_eq!(
+            json_details["commands"][1]["description"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count(),
+            256
+        );
+        assert_eq!(details.option("perm").unwrap().option_type, "select");
+        assert_eq!(details.option("fast").unwrap().option_type, "boolean");
+        assert_eq!(json_details["options"][0]["optionType"], "select");
+        assert_eq!(json_details["options"][2]["optionType"], "boolean");
+        assert_eq!(details.mode_option_id(), Some("perm"));
+        assert_eq!(details.model_option_id(), Some("llm"));
+        assert!(details.is_mode_option("perm"));
+        assert!(details.is_mode_option("mode"));
+        assert!(!details.is_mode_option("llm"));
+        assert!(details.is_model_option("llm"));
+        assert!(details.is_model_option("model"));
+        assert!(!details.is_model_option("fast"));
+
+        let legacy: Setting = serde_json::from_value(json!({
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "current": "m1",
+            "choices": []
+        }))
+        .unwrap();
+        assert_eq!(legacy.option_type, "select");
+
+        details.apply(Change::Usage(Usage {
+            used: 50,
+            size: 100,
+        }));
+        assert!(!details.apply_options_response(&json!({})));
+        assert!(details.usage.is_some());
+
+        assert!(details.apply_options_response(&json!({
+            "configOptions": [
+                {"id": "perm", "category": "mode", "type": "select", "currentValue": "default"},
+                {"id": "llm", "category": "model", "type": "select", "currentValue": "m1"},
+                {"id": "fast", "type": "boolean", "currentValue": true}
+            ]
+        })));
+        assert_eq!(details.option("fast").unwrap().current, "true");
+        assert!(details.usage.is_some());
+
+        assert!(details.apply_options_response(&json!({
+            "configOptions": [
+                {"id": "perm", "category": "mode", "type": "select", "currentValue": "default"},
+                {"id": "llm", "category": "model", "type": "select", "currentValue": "m2"},
+                {"id": "fast", "type": "boolean", "currentValue": true}
+            ]
+        })));
+        assert_eq!(details.model(), Some("m2"));
         assert!(details.usage.is_none());
     }
 }

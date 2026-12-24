@@ -200,7 +200,7 @@ pub(crate) fn devtools_server(root: &Path, port: u16) -> AppResult<Value> {
 }
 
 fn can_share(config: &AcpHarnessConfig) -> bool {
-    !config.use_mock_agent && !config.args.iter().any(|arg| arg == "--cloud")
+    !config.use_mock_agent && !crate::acp::providers::is_devin_cloud(config)
 }
 
 fn requires_turn_lock_to_open(
@@ -601,6 +601,8 @@ mod tests {
 
     #[test]
     fn simulator_and_cloud_never_receive_the_local_browser() {
+        use crate::acp::protocol::AgentProvider;
+
         let mut config = AcpHarnessConfig::default();
         assert!(can_share(&config));
         config.use_mock_agent = true;
@@ -608,6 +610,33 @@ mod tests {
         config.use_mock_agent = false;
         config.args.push("--cloud".into());
         assert!(!can_share(&config));
+
+        config.args = vec!["acp".into(), "--cloud=1".into()];
+        assert!(!can_share(&config));
+
+        for provider in [
+            AgentProvider::ClaudeCode,
+            AgentProvider::Codex,
+            AgentProvider::Custom,
+        ] {
+            let plain = AcpHarnessConfig {
+                provider: Some(provider),
+                binary: String::new(),
+                args: vec![],
+                ..Default::default()
+            };
+            assert!(can_share(&plain), "{provider:?} should share");
+            let with_cloud_flag = AcpHarnessConfig {
+                provider: Some(provider),
+                binary: String::new(),
+                args: vec!["--cloud".into()],
+                ..Default::default()
+            };
+            assert!(
+                can_share(&with_cloud_flag),
+                "{provider:?} should ignore Devin --cloud flag"
+            );
+        }
     }
 
     #[test]

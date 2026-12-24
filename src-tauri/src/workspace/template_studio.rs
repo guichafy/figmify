@@ -1,6 +1,7 @@
 //! The builder uses a separate ACP session, workspace and event stream. Only
 //! an explicitly saved preview becomes available in the personal library.
-use crate::acp::client::{AcpClientManager, EventEmitter};
+use crate::acp::client::{AcpClientManager, EventEmitter, SessionServers};
+use crate::acp::config_store::AdapterTrustStore;
 use crate::acp::protocol::{AcpHarnessConfig, AcpUiEvent};
 use crate::design_systems::DesignSystemProfile;
 use crate::error::{AppError, AppResult};
@@ -104,12 +105,18 @@ async fn generate(
     let workspace = Arc::new(Mutex::new(ws));
     let gate = Arc::new(AtomicBool::new(false));
     let bridge = start_guarded_mcp_bridge(workspace.clone(), |_| {}, gate.clone()).await?;
+    let trust = AdapterTrustStore::default_store()?;
+    let servers = SessionServers {
+        bridge: Some((bridge.addr.clone(), bridge.token.clone())),
+        ..Default::default()
+    };
     let session = client
-        .connect(
+        .connect_for_area(
             config,
+            agent_turn::Mode::Design,
             dir.path().into(),
-            None,
-            Some((bridge.addr.clone(), bridge.token.clone())),
+            servers,
+            &trust,
             emit.clone(),
         )
         .await?;

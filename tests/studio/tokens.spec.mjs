@@ -14,7 +14,7 @@ test.afterEach(async ({ page }) => {
   expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
 });
 
-test("scans repository tokens, requests Devin ACP suggestion side-by-side in Tokens, and applies mappings to the active DS", async ({ page }) => {
+test("scans repository tokens, requests agent ACP suggestion side-by-side in Tokens, and applies mappings to the active DS", async ({ page }) => {
   await page.evaluate(() => {
     window.mockTokensBundle = {
       tokens: [
@@ -78,7 +78,7 @@ test("scans repository tokens, requests Devin ACP suggestion side-by-side in Tok
   await page.getByRole("button", { name: /Criar \/ Gerenciar Design Systems/ }).click();
   const dsDialog = page.getByRole("dialog", { name: "Design Systems" });
   await expect(dsDialog).toContainText("Tokens do Design System");
-  await button(dsDialog, "Gerenciar tokens com Devin").click();
+  await button(dsDialog, "Gerenciar tokens com o agente").click();
   await expect(dsDialog).toBeHidden();
   await expect(button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Tokens")).toHaveAttribute("aria-current", "page");
 
@@ -90,11 +90,11 @@ test("scans repository tokens, requests Devin ACP suggestion side-by-side in Tok
   await button(advanced, "Detectar no repositório").click();
   await expect(advanced.getByText(/Detecção local: 1 token\(s\) no repositório/)).toBeVisible();
 
-  // Trigger Devin ACP guided flow side-by-side inside Tokens
-  await button(page, "Configurar com Devin").click();
+  // Trigger agent ACP guided flow side-by-side inside Tokens
+  await button(page, "Configurar com agente").click();
   const chat = page.getByRole("region", { name: "Chat de Code" });
   await expect(chat).toBeVisible();
-  await expect(chat).toContainText("Configure tokens com o Devin");
+  await expect(chat).toContainText("Configure tokens com o agente");
   await expect(chat).toContainText("Modo Tokens · Sugestão somente leitura");
   await expect(button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Tokens")).toHaveAttribute("aria-current", "page");
   await chat.getByRole("button", { name: "Enviar pedido" }).click();
@@ -106,7 +106,7 @@ test("scans repository tokens, requests Devin ACP suggestion side-by-side in Tok
   });
 
   // Proposal banner appears in TokensView while raw JSON stays hidden in chat
-  const proposalBanner = page.getByRole("region", { name: "Proposta de tokens do Devin" });
+  const proposalBanner = page.getByRole("region", { name: "Proposta de tokens do agente" });
   await expect(proposalBanner).toBeVisible();
   await expect(proposalBanner).toContainText("Mapeamento sugerido para shadcn/ui em src/index.css");
   await expect(chat.getByRole("log")).not.toContainText('"inferredFromLayers"');
@@ -179,10 +179,10 @@ test("supports observed-layer fallback when .fig has no Variables or Styles", as
 
   await button(page, "Analisar e sugerir").click();
   const chat = page.getByRole("region", { name: "Chat de Code" });
-  await expect(chat).toContainText("Configure tokens com o Devin");
+  await expect(chat).toContainText("Configure tokens com o agente");
   await chat.getByRole("button", { name: "Enviar pedido" }).click();
 
-  const proposalBanner = page.getByRole("region", { name: "Proposta de tokens do Devin" });
+  const proposalBanner = page.getByRole("region", { name: "Proposta de tokens do agente" });
   await expect(proposalBanner).toContainText("Inferido das camadas");
   await expect(proposalBanner).toContainText("--foreground");
 });

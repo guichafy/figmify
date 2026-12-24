@@ -35,7 +35,8 @@ import {
 import { ChatHistoryView } from "./ChatHistoryView";
 import { PermissionActions } from "./PermissionActions";
 import { PreviewModal, type PreviewModalPayload } from "./PreviewModal";
-import { permissionModes, permissionSettings } from "./session";
+import { agentDisplayName } from "./providers";
+import { permissionModesFor, permissionSettings } from "./session";
 import { SessionBar, SessionPanel } from "./SessionPanel";
 import { artifacts, messageParts, type Turn } from "./turn";
 import type { AgentController } from "./useAgent";
@@ -382,13 +383,10 @@ export function AgentPanel({
   const { acpConfig: config, documents, targetRepoPath } = workspace;
   const ds = workspace.designSystems.find((d) => d.id === workspace.activeDesignSystemId);
   const mock = session.connected ? session.isMock : config.useMockAgent;
-  const binary = config.binary.split(/[\\/]/).pop();
-  const permission = permissionSettings(config).permissionMode;
-  const agentName = mock
-    ? "Simulador ACP"
-    : binary === "devin"
-      ? "Devin"
-      : session.agentName || binary || "ACP";
+  const permissionInfo = permissionSettings(config);
+  const permission = permissionInfo.permissionMode;
+  const permissionsMeta = permissionModesFor(permissionInfo.provider);
+  const agentName = agentDisplayName(config, session);
   const mcp = session.connected ? session.mcpAttached : config.attachMcpServer;
   const design = mode === "design";
   const tokensContext = !design && contextArea === "tokens";
@@ -641,9 +639,9 @@ export function AgentPanel({
           {permission && (
             <span
               className={permission === "bypass" ? "text-warning font-semibold" : "text-muted"}
-              title={permissionModes[permission].description}
+              title={permissionsMeta[permission].description}
             >
-              {permissionModes[permission].label}
+              {permissionsMeta[permission].label}
             </span>
           )}
           <Settings2 />
@@ -758,6 +756,7 @@ export function AgentPanel({
               busy={locked}
               connect={agent.toggleConnection}
               settings={onOpenSettings}
+              setConfigOption={agent.setConfigOption}
               projectSkills={skillsError ? null : skills.filter((s) => s.enabled).map((s) => s.title)}
             />
           ) : tab === "skills" ? (
@@ -860,7 +859,7 @@ export function AgentPanel({
                   {design
                     ? "Crie e edite no Canvas"
                     : tokensContext
-                      ? "Configure tokens com o Devin"
+                      ? "Configure tokens com o agente"
                       : browserOpen
                         ? "Revise o site em execução"
                         : node
@@ -881,7 +880,7 @@ export function AgentPanel({
                     )
                   ) : tokensContext ? (
                     <>
-                      O Devin analisa o repositório via ACP e sugere ou configura os tokens do Figma
+                      {agentName} analisa o repositório via ACP e sugere ou configura os tokens do Figma
                       para <strong>{ds?.name ?? "o Design System ativo"}</strong> sem preenchimento manual.
                     </>
                   ) : mock ? (

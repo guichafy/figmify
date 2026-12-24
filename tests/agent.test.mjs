@@ -11,7 +11,26 @@ import {
   shouldAutoFillAddress,
   vitePreferenceKey,
 } from "../src/agent/devServer.ts";
-import { announcedMode, contextWindow, launchOptions, modelName, permissionSettings, sessionEvent } from "../src/agent/session.ts";
+import {
+  PROVIDERS,
+  agentDisplayName,
+  binaryMatchesProvider,
+  canShareCodeBrowser,
+  presetConfig,
+  resolveProvider,
+  supportsLocalInventory,
+} from "../src/agent/providers.ts";
+import {
+  announcedMode,
+  contextWindow,
+  hasModelArg,
+  isSkillCommand,
+  launchOptions,
+  modelName,
+  permissionModesFor,
+  permissionSettings,
+  sessionEvent,
+} from "../src/agent/session.ts";
 import {
   applyUpdate,
   artifacts,
@@ -351,4 +370,216 @@ test("deriveChatTitle and buildHistoryContext normalize, strip fences, and keep 
   assert.match(tight, /Turnos anteriores omitidos/);
   assert.match(tight, /Ajuste o botão primário/);
   assert.doesNotMatch(tight, /Primeiro pedido antigo/);
+});
+
+test("providers resolve explicitly or by binary, match known executables, and expose neutral metadata", () => {
+  assert.deepEqual(Object.keys(PROVIDERS), ["devin", "claude_code", "codex", "custom"]);
+  assert.equal(PROVIDERS.devin.apiKeyEnv, "WINDSURF_API_KEY");
+  assert.equal(PROVIDERS.claude_code.apiKeyEnv, "ANTHROPIC_API_KEY");
+  assert.equal(PROVIDERS.codex.apiKeyEnv, "CODEX_API_KEY");
+  assert.equal(PROVIDERS.custom.apiKeyEnv, null);
+
+  assert.equal(resolveProvider({ provider: "codex", binary: "devin", args: ["acp"] }), "codex");
+  assert.equal(resolveProvider({ binary: "devin", args: ["acp"] }), "devin");
+  assert.equal(resolveProvider({ binary: "C:\\bin\\devin.exe", args: ["acp", "--cloud"] }), "devin");
+  assert.equal(resolveProvider({ binary: "devin", args: [] }), "custom");
+  assert.equal(resolveProvider({ binary: "/opt/bin/claude-agent-acp", args: [] }), "claude_code");
+  assert.equal(resolveProvider({ binary: "claude-code-acp.cmd", args: [] }), "claude_code");
+  assert.equal(resolveProvider({ binary: "/usr/local/bin/codex-acp", args: [] }), "codex");
+  assert.equal(resolveProvider({ binary: "outro-agente", args: ["acp"] }), "custom");
+
+  assert.equal(binaryMatchesProvider("/opt/bin/claude-agent-acp", "claude_code"), true);
+  assert.equal(binaryMatchesProvider("claude-code-acp", "claude_code"), true);
+  assert.equal(binaryMatchesProvider("outro-agente", "claude_code"), false);
+  assert.equal(binaryMatchesProvider("", "claude_code"), false);
+  assert.equal(binaryMatchesProvider("/usr/local/bin/codex-acp", "codex"), true);
+  assert.equal(binaryMatchesProvider("devin", "codex"), false);
+  assert.equal(binaryMatchesProvider("C:\\bin\\devin.exe", "devin"), true);
+  assert.equal(binaryMatchesProvider("outro-agente", "custom"), true);
+
+  const devinCfg = {
+    provider: "devin",
+    binary: "devin",
+    args: ["acp"],
+    permissionMode: "bypass",
+    model: "swe-1.5",
+    agentType: "review",
+    useMockAgent: false,
+    attachMcpServer: true,
+    env: { WINDSURF_API_KEY: "SECRET" },
+    approveNpxFallback: true,
+  };
+  const claudePreset = presetConfig("claude_code", devinCfg);
+  assert.equal(claudePreset.provider, "claude_code");
+  assert.equal(claudePreset.binary, "");
+  assert.deepEqual(claudePreset.args, []);
+  assert.equal(claudePreset.permissionMode, "manual");
+  assert.equal(claudePreset.model, null);
+  assert.equal(claudePreset.agentType, null);
+  assert.equal(claudePreset.approveNpxFallback, false);
+  assert.equal(claudePreset.attachMcpServer, true);
+  assert.deepEqual(claudePreset.env, {});
+
+  const smartDevin = { ...devinCfg, permissionMode: "smart" };
+  const codexPreset = presetConfig("codex", smartDevin);
+  assert.equal(codexPreset.provider, "codex");
+  assert.equal(codexPreset.binary, "");
+  assert.deepEqual(codexPreset.args, []);
+  assert.equal(codexPreset.permissionMode, "smart");
+  assert.equal(codexPreset.model, null);
+  assert.equal(codexPreset.agentType, null);
+  assert.equal(codexPreset.approveNpxFallback, false);
+  assert.deepEqual(codexPreset.env, {});
+
+  const devinPreset = presetConfig("devin", claudePreset, {
+    provider: "devin",
+    ready: true,
+    adapterPath: "/opt/homebrew/bin/devin",
+    cliPath: null,
+    usesNpxFallback: false,
+    npxPackage: null,
+    npxTrusted: false,
+  });
+  assert.equal(devinPreset.provider, "devin");
+  assert.equal(devinPreset.binary, "/opt/homebrew/bin/devin");
+  assert.deepEqual(devinPreset.args, ["acp"]);
+  assert.equal(devinPreset.permissionMode, "manual");
+
+  const devinDefault = presetConfig("devin", claudePreset);
+  assert.equal(devinDefault.binary, "devin");
+  assert.deepEqual(devinDefault.args, ["acp"]);
+
+  const customPreset = presetConfig("custom", smartDevin);
+  assert.equal(customPreset.provider, "custom");
+  assert.equal(customPreset.permissionMode, undefined);
+  assert.equal(customPreset.agentType, null);
+  assert.equal(customPreset.binary, "");
+  assert.deepEqual(customPreset.args, []);
+  assert.deepEqual(customPreset.env, {});
+
+  const allSecrets = {
+    WINDSURF_API_KEY: "SECRET_W",
+    ANTHROPIC_API_KEY: "SECRET_A",
+    CODEX_API_KEY: "SECRET_C",
+    OPENAI_API_KEY: "SECRET_O",
+  };
+  for (const [from, to] of [
+    ["devin", "claude_code"],
+    ["claude_code", "codex"],
+    ["codex", "custom"],
+    ["custom", "devin"],
+  ]) {
+    const switched = presetConfig(to, { ...devinCfg, provider: from, env: allSecrets });
+    assert.deepEqual(switched.env, {});
+  }
+  const sameDevin = presetConfig("devin", { ...devinCfg, env: { WINDSURF_API_KEY: "KEEP_ME" } });
+  assert.deepEqual(sameDevin.env, { WINDSURF_API_KEY: "KEEP_ME" });
+  const sameClaude = presetConfig("claude_code", { ...claudePreset, env: { ANTHROPIC_API_KEY: "KEEP_A" } });
+  assert.deepEqual(sameClaude.env, { ANTHROPIC_API_KEY: "KEEP_A" });
+
+  assert.equal(agentDisplayName(claudePreset), "Claude Code");
+  assert.equal(agentDisplayName({ ...claudePreset, useMockAgent: true }), "Simulador local");
+  assert.equal(
+    agentDisplayName(claudePreset, { connected: true, isMock: false, agentName: "Claude Agent" }),
+    "Claude Agent",
+  );
+  assert.equal(
+    agentDisplayName(claudePreset, { connected: true, isMock: true, agentName: "Mock" }),
+    "Simulador local",
+  );
+  assert.equal(
+    agentDisplayName(claudePreset, { connected: false, isMock: true, agentName: "Stale" }),
+    "Claude Code",
+  );
+
+  assert.equal(canShareCodeBrowser(devinCfg), true);
+  assert.equal(canShareCodeBrowser({ ...devinCfg, args: ["acp", "--cloud"] }), false);
+  assert.equal(canShareCodeBrowser({ ...devinCfg, useMockAgent: true }), false);
+  assert.equal(canShareCodeBrowser({ ...claudePreset, args: ["--cloud"] }), true);
+  assert.equal(canShareCodeBrowser({ ...codexPreset, args: ["--cloud"] }), true);
+  assert.equal(canShareCodeBrowser({ ...customPreset, args: ["--cloud"] }), true);
+
+  assert.equal(supportsLocalInventory(devinCfg), true);
+  assert.equal(supportsLocalInventory({ ...devinCfg, args: ["acp", "--cloud"] }), false);
+  assert.equal(supportsLocalInventory({ ...devinCfg, useMockAgent: true }), false);
+  assert.equal(supportsLocalInventory(claudePreset), true);
+  assert.equal(supportsLocalInventory(codexPreset), true);
+  assert.equal(supportsLocalInventory({ ...codexPreset, useMockAgent: true }), false);
+  assert.equal(supportsLocalInventory(customPreset), false);
+});
+
+test("multi-provider permissions and launchOptions preserve custom args verbatim and exclude secrets", () => {
+  for (const provider of ["claude_code", "codex"]) {
+    const baseCfg = {
+      provider,
+      binary: "",
+      args: ["--flag", "value"],
+      model: provider === "claude_code" ? "sonnet" : "gpt-5",
+      agentType: "ignored",
+      useMockAgent: false,
+      attachMcpServer: true,
+      env: { ANTHROPIC_API_KEY: "PRIVATE", CODEX_API_KEY: "PRIVATE" },
+    };
+    assert.equal(permissionSettings(baseCfg).permissionMode, "manual");
+    assert.equal(launchOptions(baseCfg).permission, "manual");
+    for (const mode of ["manual", "edit", "smart", "bypass"]) {
+      const opts = launchOptions({ ...baseCfg, permissionMode: mode });
+      assert.equal(opts.provider, provider);
+      assert.equal(opts.devin, false);
+      assert.equal(opts.permission, mode);
+      assert.equal(opts.model, baseCfg.model);
+      assert.equal(opts.agentType, null);
+      assert.equal(opts.process, null);
+      assert.equal(opts.fallback, null);
+      assert(!JSON.stringify(opts).includes("PRIVATE"));
+    }
+    assert.deepEqual(permissionSettings({ ...baseCfg, args: ["--permission-mode", "smart"] }).args, ["--permission-mode", "smart"]);
+    assert.equal(permissionSettings({ ...baseCfg, args: ["--permission-mode", "smart"] }).invalid, false);
+    assert.equal(launchOptions({ ...baseCfg, useMockAgent: true }).permission, null);
+  }
+
+  assert.match(permissionModesFor("codex").manual.description, /workspace-write/);
+  assert.match(permissionModesFor("codex").manual.description, /Canvas & IR/);
+  assert.match(permissionModesFor("claude_code").manual.description, /Canvas & IR/);
+  assert.match(permissionModesFor("custom").manual.description, /Canvas & IR/);
+
+  const customCfg = {
+    provider: "custom",
+    binary: "outro-agente",
+    args: ["--permission-mode", "custom-value", "--model", "ignored"],
+    permissionMode: "bypass",
+    model: "my-model",
+    agentType: "ignored",
+    useMockAgent: false,
+    attachMcpServer: true,
+    env: { TOKEN: "PRIVATE" },
+  };
+  const customPerms = permissionSettings(customCfg);
+  assert.equal(customPerms.permissionMode, undefined);
+  assert.equal(customPerms.invalid, false);
+  assert.deepEqual(customPerms.args, customCfg.args);
+  const customLaunch = launchOptions(customCfg);
+  assert.equal(customLaunch.provider, "custom");
+  assert.equal(customLaunch.permission, null);
+  assert.equal(customLaunch.model, "my-model");
+  assert.equal(customLaunch.agentType, null);
+  assert(!JSON.stringify(customLaunch).includes("PRIVATE"));
+});
+
+test("isSkillCommand recognizes category skills and dollar-prefixed names", () => {
+  assert.equal(isSkillCommand({ name: "review", category: "Skills" }), true);
+  assert.equal(isSkillCommand({ name: "review", category: "skills" }), true);
+  assert.equal(isSkillCommand({ name: "$frontend-design", category: null }), true);
+  assert.equal(isSkillCommand({ name: "compact", category: "Session" }), false);
+  assert.equal(isSkillCommand({ name: "help", category: null }), false);
+});
+
+test("hasModelArg detects explicit --model flags only for Devin", () => {
+  assert.equal(hasModelArg({ provider: "devin", binary: "devin", args: ["acp", "--model", "swe-1"] }), true);
+  assert.equal(hasModelArg({ provider: "devin", binary: "devin", args: ["acp", "--model=swe-1"] }), true);
+  assert.equal(hasModelArg({ binary: "devin", args: ["acp", "--model=swe-1"] }), true);
+  assert.equal(hasModelArg({ provider: "devin", binary: "devin", args: ["acp"] }), false);
+  assert.equal(hasModelArg({ provider: "claude_code", binary: "", args: ["--model", "sonnet"] }), false);
+  assert.equal(hasModelArg({ provider: "codex", binary: "", args: ["--model=gpt-5"] }), false);
+  assert.equal(hasModelArg({ provider: "custom", binary: "my-agent", args: ["--model", "m"] }), false);
 });

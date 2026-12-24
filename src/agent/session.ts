@@ -1,4 +1,12 @@
-import type { AcpHarnessConfig, AcpSessionInfo, AcpSetting, AcpUiEvent, DevinPermissionMode } from "../types/index.ts";
+import type {
+  AcpHarnessConfig,
+  AcpSessionInfo,
+  AcpSetting,
+  AcpUiEvent,
+  AgentPermissionMode,
+  AgentProvider,
+} from "../types/index.ts";
+import { isDevinCloud, isDevinSandbox, resolveProvider } from "./providers.ts";
 
 export const offline: AcpSessionInfo = {
   connected: false,
@@ -35,27 +43,93 @@ export function modelName(session: AcpSessionInfo) {
   return option ? choiceName(option) : null;
 }
 
-export const permissionModes = {
-  manual: {
-    label: "Manual",
-    description: "Você confirma as gravações de arquivos via ACP e responde aos pedidos de permissão do Devin.",
-  },
-  edit: {
-    label: "Edit",
-    description: "O Devin pode editar arquivos do projeto sem perguntar. As demais ações seguem as regras de permissão.",
-  },
-  smart: {
-    label: "Smart",
-    description: "O Devin libera edições no projeto e usa um modelo para aprovar outras ações consideradas seguras. Em caso de dúvida, pede confirmação.",
-  },
-  bypass: {
-    label: "Bypass",
-    description: "O Devin pode executar comandos, alterar arquivos e usar ferramentas sem pedir confirmação. As restrições da organização continuam valendo.",
-  },
-} satisfies Record<DevinPermissionMode, { label: string; description: string }>;
+export function isSkillCommand(cmd: { name: string; category: string | null }): boolean {
+  return cmd.category?.toLowerCase() === "skills" || cmd.name.startsWith("$");
+}
 
-// ACP may report "Code" (accept-edits) even when the app separately guards
-// file writes in Manual. Never infer the negotiated agent mode from a request.
+type PermissionModeMeta = { label: string; description: string };
+
+const PERMISSION_MODES: Record<AgentProvider, Record<AgentPermissionMode, PermissionModeMeta>> = {
+  devin: {
+    manual: {
+      label: "Manual",
+      description: "Você confirma as gravações de arquivos via ACP e responde aos pedidos de permissão do Devin CLI.",
+    },
+    edit: {
+      label: "Edit",
+      description: "O Devin CLI pode editar arquivos do projeto sem perguntar. As demais ações seguem as regras de permissão.",
+    },
+    smart: {
+      label: "Smart",
+      description: "O Devin CLI libera edições no projeto e usa um modelo para aprovar outras ações consideradas seguras. Em caso de dúvida, pede confirmação.",
+    },
+    bypass: {
+      label: "Bypass",
+      description: "O Devin CLI pode executar comandos, alterar arquivos e usar ferramentas sem pedir confirmação. As restrições da organização continuam valendo.",
+    },
+  },
+  claude_code: {
+    manual: {
+      label: "Manual",
+      description: "Você confirma as gravações de arquivos via ACP e responde aos pedidos de permissão do Claude Code. Em Canvas & IR, a edição no repositório fica bloqueada.",
+    },
+    edit: {
+      label: "Edit",
+      description: "O Claude Code pode editar arquivos do projeto sem perguntar (acceptEdits). Em Canvas & IR, a edição no repositório fica bloqueada.",
+    },
+    smart: {
+      label: "Smart",
+      description: "O Claude Code usa aprovação automática (auto, se disponível na sessão). Em Canvas & IR, a edição no repositório fica bloqueada.",
+    },
+    bypass: {
+      label: "Bypass",
+      description: "O Claude Code pode executar comandos, alterar arquivos e usar ferramentas sem pedir confirmação em Code (bypassPermissions). Em Canvas & IR, a edição no repositório continua bloqueada.",
+    },
+  },
+  codex: {
+    manual: {
+      label: "Manual",
+      description: "O Codex usa workspace-write com confirmação extra do Figmify para gravações via ACP. Em Canvas & IR, opera em read-only sem escrever no repositório.",
+    },
+    edit: {
+      label: "Edit",
+      description: "O Codex edita arquivos do projeto em workspace-write sem interceptação extra via ACP. Em Canvas & IR, opera em read-only sem escrever no repositório.",
+    },
+    smart: {
+      label: "Smart",
+      description: "O Codex usa revisão automática (agent). Em Canvas & IR, opera em read-only sem escrever no repositório.",
+    },
+    bypass: {
+      label: "Bypass",
+      description: "O Codex opera com acesso total em Code (agent-full-access) sem pedir confirmação. Em Canvas & IR, opera em read-only sem escrever no repositório.",
+    },
+  },
+  custom: {
+    manual: {
+      label: "Manual",
+      description: "Você confirma as gravações de arquivos via ACP e responde aos pedidos de permissão do agente. Em Canvas & IR, a edição no repositório fica bloqueada.",
+    },
+    edit: {
+      label: "Edit",
+      description: "O agente pode editar arquivos do projeto sem perguntar. Em Canvas & IR, a edição no repositório fica bloqueada.",
+    },
+    smart: {
+      label: "Smart",
+      description: "O agente libera edições no projeto e pede confirmação para ações fora do escopo seguro. Em Canvas & IR, a edição no repositório fica bloqueada.",
+    },
+    bypass: {
+      label: "Bypass",
+      description: "O agente pode executar comandos, alterar arquivos e usar ferramentas sem pedir confirmação em Code. Em Canvas & IR, a edição no repositório continua bloqueada.",
+    },
+  },
+};
+
+export function permissionModesFor(provider: AgentProvider): Record<AgentPermissionMode, PermissionModeMeta> {
+  return PERMISSION_MODES[provider];
+}
+
+// ACP may report a broader mode (such as accept-edits or workspace-write) even when
+// the app separately guards file writes in Manual. Never infer it from a request.
 export function announcedMode(session: AcpSessionInfo) {
   if (!session.connected || session.isMock) return null;
   const option = session.details.options.find((o) => o.id === "mode" || o.category === "mode");
@@ -64,7 +138,7 @@ export function announcedMode(session: AcpSessionInfo) {
   return name === option.current ? name : `${name} (${option.current})`;
 }
 
-function permissionAlias(value: string | undefined): DevinPermissionMode | undefined {
+function permissionAlias(value: string | undefined): AgentPermissionMode | undefined {
   switch (value) {
     case "normal": case "manual": return "manual";
     case "accept-edits": case "edit": return "edit";
@@ -77,15 +151,19 @@ function permissionAlias(value: string | undefined): DevinPermissionMode | undef
 // Other agents own their argument syntax. Preserve their argv verbatim.
 export function permissionSettings(config: AcpHarnessConfig) {
   const { args } = config;
-  const devin = !config.useMockAgent && /(^|[/\\])devin(\.exe)?$/.test(config.binary) && args.includes("acp");
-  const cloud = devin && args.some((v) => v === "--cloud" || v.startsWith("--cloud="));
-  const sandbox = devin && args.some((v) => v === "--sandbox" || v.startsWith("--sandbox="));
-  const context = { devin, cloud, sandbox };
-  if (!devin || cloud || sandbox) {
+  const provider = resolveProvider(config);
+  const devin = !config.useMockAgent && provider === "devin";
+  const cloud = isDevinCloud(config);
+  const sandbox = isDevinSandbox(config);
+  const context = { provider, devin, cloud, sandbox };
+  if (config.useMockAgent || provider === "custom" || cloud || sandbox) {
     return { ...context, args, permissionMode: undefined, invalid: false };
   }
+  if (provider !== "devin") {
+    return { ...context, args, permissionMode: config.permissionMode ?? "manual", invalid: false };
+  }
   const clean: string[] = [];
-  let mode: DevinPermissionMode | undefined;
+  let mode: AgentPermissionMode | undefined;
   const flag = "--permission-mode";
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -116,10 +194,17 @@ export function contextWindow({ details }: AcpSessionInfo) {
   return window ? { label: choiceName(window), percent: null } : null;
 }
 
+export function hasModelArg(config: AcpHarnessConfig): boolean {
+  return (
+    resolveProvider(config) === "devin" &&
+    config.args.some((arg) => arg === "--model" || arg.startsWith("--model="))
+  );
+}
+
 // The launch request is distinct from the configuration confirmed by the agent.
 export function launchOptions(config: AcpHarnessConfig) {
   const args = config.useMockAgent ? [] : config.args;
-  const { devin, cloud, sandbox, permissionMode } = permissionSettings(config);
+  const { provider, devin, cloud, sandbox, permissionMode } = permissionSettings(config);
   function flag(name: string) {
     const index = args.findIndex((arg) => arg === name || arg.startsWith(name + "="));
     if (index < 0) return null;
@@ -127,10 +212,11 @@ export function launchOptions(config: AcpHarnessConfig) {
     return value && !value.startsWith("-") ? value : null;
   }
   return {
+    provider,
     devin,
     cloud,
-    model: config.useMockAgent || cloud ? null : config.model || flag("--model"),
-    agentType: config.useMockAgent || cloud ? null : config.agentType || flag("--agent-type"),
+    model: config.useMockAgent || cloud ? null : config.model?.trim() || (devin ? flag("--model") : null),
+    agentType: devin && !cloud ? config.agentType?.trim() || flag("--agent-type") : null,
     process: devin && !cloud ? flag("--process-model") : null,
     permission: permissionMode ?? null,
     sandbox,

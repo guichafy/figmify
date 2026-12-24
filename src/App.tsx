@@ -139,13 +139,31 @@ export default function App() {
   const catalogKey = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId]);
   const projectScope = JSON.stringify([projectRevision, projectPath, workspace?.targetRepoPath]);
   const sessionScope = JSON.stringify([
+    workspace?.acpConfig.provider,
     workspace?.acpConfig.binary,
     workspace?.acpConfig.args,
     workspace?.acpConfig.useMockAgent,
   ]);
+  const handleAcpConfigChange = useCallback((updated: AcpHarnessConfig) => {
+    setWorkspace((prev) => (prev ? { ...prev, acpConfig: updated } : prev));
+  }, []);
   const scope = JSON.stringify([projectScope, workspace?.activeDesignSystemId, sessionScope]);
-  const canvas = useAgent("design", projectScope, sessionScope, workspace?.targetRepoPath ?? null, notify);
-  const code = useAgent("code", projectScope, sessionScope, workspace?.targetRepoPath ?? null, notify);
+  const canvas = useAgent(
+    "design",
+    projectScope,
+    sessionScope,
+    workspace?.targetRepoPath ?? null,
+    notify,
+    handleAcpConfigChange,
+  );
+  const code = useAgent(
+    "code",
+    projectScope,
+    sessionScope,
+    workspace?.targetRepoPath ?? null,
+    notify,
+    handleAcpConfigChange,
+  );
   const agentBusy = canvas.busy || code.busy;
   const activeAgent = activeTab === "code" ? code : canvas;
 
@@ -764,9 +782,9 @@ export default function App() {
 
   const handleSaveAcpConfig = async (cfg: AcpHarnessConfig) => {
     if (agentBusy) throw new Error("Aguarde o agente antes de reconfigurar a sessão.");
-    const { config: updated, reconnect, resetPreview } = await api.updateAcpConfig(cfg);
+    const { config: updated, detectedAgents, reconnect, resetPreview } = await api.updateAcpConfig(cfg);
     if (resetPreview) setProjectRevision((revision) => revision + 1);
-    setWorkspace((prev) => (prev ? { ...prev, acpConfig: updated } : prev));
+    setWorkspace((prev) => (prev ? { ...prev, acpConfig: updated, detectedAgents } : prev));
     notify(reconnect && !resetPreview
       ? "Permissões atualizadas. O agente usará uma nova sessão no próximo pedido."
       : "Configuração ACP atualizada.");
@@ -1363,8 +1381,7 @@ export default function App() {
           open={settingsOpen}
           config={workspace.acpConfig}
           session={activeAgent.session}
-          devinDetected={workspace.devinDetected}
-          devinPath={workspace.devinPath}
+          detectedAgents={workspace.detectedAgents}
           onClose={() => setSettingsOpen(false)}
           onSave={handleSaveAcpConfig}
         />

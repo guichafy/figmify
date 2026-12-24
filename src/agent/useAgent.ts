@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauriRuntime } from "../lib/tauri";
-import type { AcpUiEvent, AgentMode, AgentTaskKind, ChatSummary, ChatThread } from "../types";
+import type { AcpHarnessConfig, AcpUiEvent, AgentMode, AgentTaskKind, ChatSummary, ChatThread } from "../types";
 import { applyUpdate, buildHistoryContext, deriveChatTitle, type Target, type Turn } from "./turn";
 import { offline, sessionEvent } from "./session";
 import type { VisualReference } from "./visualReview";
@@ -28,6 +28,7 @@ export function useAgent(
   sessionScope: string,
   repoPath: string | null,
   notify: (message: string) => void,
+  onConfigChange?: (config: AcpHarnessConfig) => void,
 ) {
   const [session, setSession] = useState(offline);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -366,6 +367,14 @@ export function useAgent(
     }
   }
 
+  async function setConfigOption(configId: string, value: string | boolean) {
+    if (busy) return;
+    const revision = sessionRevision.current;
+    const update = await api.acpSetConfigOption(mode, configId, value);
+    if (revision === sessionRevision.current) setSession(update.session);
+    if (update.config) onConfigChange?.(update.config);
+  }
+
   async function cancel() {
     setPhase("cancelling");
     try {
@@ -392,6 +401,7 @@ export function useAgent(
     needsHistoryContext,
     respond,
     toggleConnection,
+    setConfigOption,
     send,
     cancel,
     refreshHistory,

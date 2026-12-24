@@ -18,6 +18,7 @@ pub(super) fn schema() -> Value {
                     "type":"array","minItems":1,"maxItems":MAX_ELEMENTS,
                     "items":{
                         "type":"object",
+                        "description":"Provide exactly one of nodeType (shape or text) or componentName (active DS component).",
                         "properties":{
                             "nodeType":{"type":"string","enum":["RECTANGLE","ELLIPSE","LINE","TEXT"]},
                             "name":{"type":"string"}, "componentName":{"type":"string"},
@@ -26,8 +27,7 @@ pub(super) fn schema() -> Value {
                             "width":{"type":"number"},"height":{"type":"number"},
                             "fillHex":{"type":"string"},"cornerRadius":{"type":"number"},
                             "text":{"type":"string"},"fontSize":{"type":"number"},"fontWeight":{"type":"integer"}
-                        },
-                        "oneOf":[{"required":["nodeType"]},{"required":["componentName"]}]
+                        }
                     }
                 }
             },
@@ -63,7 +63,7 @@ pub(super) fn create(ws: &mut WorkspaceState, tool: &str, args: &Value) -> Resul
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
                 .ok_or("name is required")?;
-            let label = format!("Devin: Criar tela '{name}'");
+            let label = format!("Agente: Criar tela '{name}'");
             let (id, frame) = frame_ops(doc, parent, ws.active_ds(), layer, args)?;
             ops = frame;
             frame_id = Some(id);
@@ -71,17 +71,17 @@ pub(super) fn create(ws: &mut WorkspaceState, tool: &str, args: &Value) -> Resul
         }
         "create_frame" => {
             let name = layer.name.as_deref().unwrap_or("Frame");
-            let label = format!("Devin: Criar Frame '{name}'");
+            let label = format!("Agente: Criar Frame '{name}'");
             ops.push(layer.shape(parent_id, true)?);
             label
         }
         "create_element" => {
-            let label = format!("Devin: Criar {}", layer.node_type.as_deref().unwrap_or(""));
+            let label = format!("Agente: Criar {}", layer.node_type.as_deref().unwrap_or(""));
             ops.push(layer.shape(parent_id, false)?);
             label
         }
         "insert_ds_component" => {
-            let label = format!("Devin: Inserir componente ({})", ws.active_ds().name);
+            let label = format!("Agente: Inserir componente ({})", ws.active_ds().name);
             ops.push(layer.component(parent_id, ws.active_ds())?);
             label
         }

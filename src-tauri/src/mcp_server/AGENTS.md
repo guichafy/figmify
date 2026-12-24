@@ -18,6 +18,8 @@ Expõe o estado do Figmify ao agente ACP via MCP stdio e ponte HTTP loopback aut
 - **Mesmo pipeline de edição:** toda ferramenta de escrita (`compose_frame`, edições de camada) deve passar por `crate::editor` (`EditorOp` + `HistoryStack` + `library.rs`) e respeitar o limite de 128 camadas por transação.
 - **Consistência IR ↔ MCP:** `get_implementation_context` e a IR resolvem instâncias Code Connect com a mesma prioridade: valor fixo > override > variante > valor padrão.
 - **Limites de comparação visual:** `compare_preview_to_figma` aceita `{}` e respeita o teto de 6 consultas por pedido controlado por `browser::visual_review::Gate`.
+- **Negociação MCP e higiene de schemas:** `initialize` negocia `SUPPORTED_MCP_PROTOCOL_VERSIONS` (`2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`) e inclui `instructions` curtas. `compose_frame` não usa `oneOf` em `elements.items` (compatibilidade com Codex/OpenAI e Claude), e `switch_instance_variant.variantProps` declara `additionalProperties: { type: "string" }`.
+- **Rótulos neutros:** operações de escrita registram rótulos `"Agente: ..."` no histórico Undo/Redo e `create_document` usa `"AgentScreen.fig"` como nome padrão.
 - **Segurança da ponte:** credenciais/tokens de loopback passam apenas via `FIGMIFY_MCP_BRIDGE_TOKEN` no ambiente do servidor filho e nunca devem aparecer em logs, erros ou `acp/details.rs`.
 
 ## Validação

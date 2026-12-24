@@ -6,8 +6,8 @@
 //! Agent -> Client requests (`session/request_permission`, `fs/read_text_file`, `fs/write_text_file`).
 
 use crate::acp::protocol::{
-    AcpHarnessConfig, AcpSessionInfo, AcpUiEvent, JsonRpcOutgoing, JsonRpcResponseOut,
-    PermissionMode, PermissionOption,
+    AcpHarnessConfig, AcpSessionInfo, AcpUiEvent, AgentProvider, JsonRpcOutgoing,
+    JsonRpcResponseOut, PermissionMode, PermissionOption,
 };
 use crate::error::{AppError, AppResult};
 use parking_lot::Mutex;
@@ -23,13 +23,19 @@ use tokio::sync::{mpsc, oneshot};
 
 pub type EventEmitter = Arc<dyn Fn(AcpUiEvent) + Send + Sync>;
 
+use super::config_store::AdapterTrustStore;
 use super::details::{Change, SessionDetails};
 use super::files::read_scoped_file;
 pub(crate) use super::files::write_scoped_file;
+use super::providers::{
+    auth_login_hint, display_name, enforces_manual_write_guard, resolve_launch, target_acp_mode,
+};
+use super::turn::Mode;
 
 #[derive(Default)]
 struct ToolCall {
     title: Option<String>,
+    kind: Option<String>,
     status: String,
     edits_files: bool,
     input: Option<PermissionInput>,
@@ -156,21 +162,12 @@ fn permission_input(input: &Value) -> Option<PermissionInput> {
     let mut projected = project(input, 5, &mut left);
     // Only top-level executable text is eligible. Check beyond the preview boundary
     // before retaining anything, even if the preview budget ran out earlier.
-    let mut expanded = |field: &str, label: &str| {
-        let text = input[field].as_str()?;
-        if input.as_object().is_some_and(env_file) {
-            projected[field] = json!("[oculto]");
-        } else if text.len() > COMMAND_LIMIT {
-            projected[field] = json!(format!("[{label} acima de 256 KiB]"));
-        } else if contains_secret(text) {
-            projected[field] = json!("[oculto]");
-        } else if projected[field].as_str() != Some(text) {
-            return Some(text.to_owned());
-        }
-        None
+    let full_command = if !input["command"].is_null() {
+        expand_command(&mut projected, input, "command", "comando")
+    } else {
+        expand_command(&mut projected, input, "cmd", "comando")
     };
-    let full_command = expanded("command", "comando");
-    let full_function = expanded("function", "função");
+    let full_function = expand_string(&mut projected, input, "function", "função");
     let pretty = serde_json::to_string_pretty(&projected).ok()?;
     let description = if pretty.len() <= PERMISSION_INPUT_LIMIT {
         pretty
@@ -182,6 +179,145 @@ fn permission_input(input: &Value) -> Option<PermissionInput> {
         full_command,
         full_function,
     })
+}
+
+fn expand_string(projected: &mut Value, input: &Value, field: &str, label: &str) -> Option<String> {
+    let text = input[field].as_str()?;
+    if input.as_object().is_some_and(env_file) {
+        projected[field] = json!("[oculto]");
+    } else if text.len() > COMMAND_LIMIT {
+        projected[field] = json!(format!("[{label} acima de 256 KiB]"));
+    } else if contains_secret(text) {
+        projected[field] = json!("[oculto]");
+    } else if projected[field].as_str() != Some(text) {
+        return Some(text.to_owned());
+    }
+    None
+}
+
+fn format_command_array(items: &[Value]) -> Option<Result<String, ()>> {
+    if items.is_empty() {
+        return None;
+    }
+    let mut joined = String::new();
+    for (idx, item) in items.iter().enumerate() {
+        let arg = item.as_str()?;
+        if idx > 0 {
+            joined.push(' ');
+        }
+        let needs_quotes = arg.is_empty()
+            || arg.chars().any(|c| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '\'' | '"' | '\\' | '$' | '`' | ';' | '&' | '|' | '<' | '>' | '(' | ')'
+                    )
+            });
+        if needs_quotes {
+            let escaped = arg.replace('\'', "'\\''");
+            joined.push('\'');
+            joined.push_str(&escaped);
+            joined.push('\'');
+        } else {
+            joined.push_str(arg);
+        }
+        if joined.len() > COMMAND_LIMIT {
+            return Some(Err(()));
+        }
+    }
+    Some(Ok(joined))
+}
+
+fn expand_command(projected: &mut Value, input: &Value, field: &str, label: &str) -> Option<String> {
+    match &input[field] {
+        Value::String(text) => {
+            if input.as_object().is_some_and(env_file) {
+                projected[field] = json!("[oculto]");
+            } else if text.len() > COMMAND_LIMIT {
+                projected[field] = json!(format!("[{label} acima de 256 KiB]"));
+            } else if contains_secret(text) {
+                projected[field] = json!("[oculto]");
+            } else if projected[field].as_str() != Some(text.as_str()) {
+                return Some(text.clone());
+            }
+            None
+        }
+        Value::Array(items) => {
+            let formatted = format_command_array(items)?;
+            if input.as_object().is_some_and(env_file) {
+                projected[field] = json!("[oculto]");
+                return None;
+            }
+            match formatted {
+                Err(()) => {
+                    projected[field] = json!(format!("[{label} acima de 256 KiB]"));
+                    None
+                }
+                Ok(text) if contains_secret(&text) => {
+                    projected[field] = json!("[oculto]");
+                    None
+                }
+                Ok(text) => {
+                    let array_truncated = projected[field].as_array().is_none_or(|proj| {
+                        proj.len() != items.len()
+                            || proj
+                                .iter()
+                                .zip(items.iter())
+                                .any(|(p, orig)| p.as_str() != orig.as_str())
+                    });
+                    if array_truncated || text.len() > 768 {
+                        Some(text)
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+fn is_devtools_evaluate_script(title: &str) -> bool {
+    let trimmed = title.trim();
+    trimmed == "evaluate_script"
+        || (trimmed.contains("evaluate_script")
+            && (trimmed.contains("chrome-devtools") || trimmed.contains("chrome_devtools")))
+}
+
+fn has_non_empty_env(env: &HashMap<String, String>, keys: &[&str]) -> bool {
+    keys.iter()
+        .any(|key| env.get(*key).is_some_and(|val| !val.trim().is_empty()))
+}
+
+fn is_auth_error(error: &Value, message: &str) -> bool {
+    if error["authRequired"].as_bool() == Some(true)
+        || error["data"]["authRequired"].as_bool() == Some(true)
+    {
+        return true;
+    }
+    let lower = message.to_lowercase();
+    if [
+        "unauthenticated",
+        "unauthorized",
+        "authentication",
+        "not logged in",
+        "login required",
+        "sign in",
+        "api key",
+        "api_key",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+    {
+        return true;
+    }
+    lower
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| matches!(word, "auth" | "login"))
+}
+
+fn is_mcp_startup_title(title: &str) -> bool {
+    matches!(title, "mcp__figmify__startup" | "mcp__chrome-devtools__startup")
 }
 
 #[derive(Default)]
@@ -205,7 +341,15 @@ impl Turn {
         };
         let call = self.tools.entry(id.to_owned()).or_default();
         if let Some(kind) = update["kind"].as_str() {
+            call.kind = Some(kind.to_owned());
             call.edits_files = matches!(kind, "edit" | "delete" | "move");
+        }
+        if update["locations"]
+            .as_array()
+            .is_some_and(|locations| !locations.is_empty())
+            && !matches!(call.kind.as_deref(), Some("read" | "search" | "fetch"))
+        {
+            call.edits_files = true;
         }
         if let Some(status) = update["status"].as_str() {
             call.status = status.to_owned();
@@ -257,6 +401,10 @@ struct State {
     next_id: u64,
     // Devin sends commands and activated plugins before session/new resolves.
     early_updates: Vec<(String, Change)>,
+    // Codex reports MCP startup failures as tool calls before session/new resolves.
+    early_mcp_failures: Vec<(String, String)>,
+    early_tool_titles: HashMap<(String, String), String>,
+    last_rpc_error_code: Option<i64>,
     // A single foreground turn is valid in ACP v1. Handshakes are also sequential.
     pending: Option<oneshot::Sender<AppResult<Value>>>,
     permissions: HashMap<String, Permission>,
@@ -266,27 +414,12 @@ struct State {
 struct Connection {
     state: Mutex<State>,
     cwd: PathBuf,
-    permission_mode: Option<PermissionMode>,
+    provider: AgentProvider,
+    area: Mode,
+    target_mode: Option<&'static str>,
+    manual_write_guard: bool,
     stdin_tx: mpsc::UnboundedSender<String>,
     emit: EventEmitter,
-}
-
-fn local_permission_mode(config: &AcpHarnessConfig) -> AppResult<Option<PermissionMode>> {
-    if !super::inventory::supported(config)
-        || config.args.iter().any(|arg| {
-            arg == "--sandbox" || arg.starts_with("--sandbox=") || arg.starts_with("--cloud=")
-        })
-    {
-        return Ok(None);
-    }
-    if config
-        .args
-        .iter()
-        .any(|arg| arg == "--permission-mode" || arg.starts_with("--permission-mode="))
-    {
-        return Err(AppError::Acp("Selecione o modo de permissão do Devin nas configurações e remova --permission-mode dos argumentos.".into()));
-    }
-    Ok(Some(config.permission_mode.unwrap_or_default()))
 }
 
 #[derive(Default)]
@@ -348,44 +481,58 @@ impl AcpClientManager {
         servers: SessionServers,
         emitter: EventEmitter,
     ) -> AppResult<AcpSessionInfo> {
+        let trust = AdapterTrustStore::default_store()?;
+        self.connect_for_area(config, Mode::Code, cwd, servers, &trust, emitter)
+            .await
+    }
+
+    pub(crate) async fn connect_for_area(
+        &self,
+        config: AcpHarnessConfig,
+        area: Mode,
+        cwd: PathBuf,
+        servers: SessionServers,
+        trust: &AdapterTrustStore,
+        emitter: EventEmitter,
+    ) -> AppResult<AcpSessionInfo> {
         let cwd = cwd.canonicalize()?;
-        let permission_mode = local_permission_mode(&config)?;
+        let provider = config.effective_provider();
+        let target_mode = target_acp_mode(&config, area)?;
+        let manual_write_guard = enforces_manual_write_guard(&config, area);
+        let permission_mode = config.permission_mode;
 
         let current_exe = std::env::current_exe()
             .map_err(|e| AppError::Acp(format!("Cannot locate current executable path: {}", e)))?;
 
-        let (program, args, is_mock) = if config.use_mock_agent {
-            (
-                current_exe.to_string_lossy().into_owned(),
-                vec!["--acp-mock-agent".to_string()],
-                true,
-            )
+        let launch = resolve_launch(&config, area, &current_exe, trust)?;
+        let has_codex_api_key = provider == AgentProvider::Codex
+            && has_non_empty_env(&config.env, &["CODEX_API_KEY", "OPENAI_API_KEY"]);
+        let requested_model = if !launch.is_mock && provider != AgentProvider::Devin {
+            config
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
         } else {
-            let mut full_args = config.args.clone();
-            if let Some(model) = &config.model {
-                if !model.trim().is_empty() {
-                    full_args.push("--model".into());
-                    full_args.push(model.trim().to_string());
-                }
-            }
-            if let Some(agent_type) = &config.agent_type {
-                if !agent_type.trim().is_empty() {
-                    full_args.push("--agent-type".into());
-                    full_args.push(agent_type.trim().to_string());
-                }
-            }
-            (config.binary.clone(), full_args, false)
+            None
         };
 
-        let mut cmd = Command::new(&program);
-        cmd.args(&args)
+        let mut cmd = Command::new(&launch.program);
+        cmd.args(&launch.args)
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        // Apply user env first so provider safety overrides (e.g. INITIAL_AGENT_MODE=read-only) always win.
         for (k, v) in &config.env {
+            if !k.trim().is_empty() {
+                cmd.env(k, v);
+            }
+        }
+        for (k, v) in &launch.extra_env {
             if !k.trim().is_empty() {
                 cmd.env(k, v);
             }
@@ -393,9 +540,11 @@ impl AcpClientManager {
 
         let mut child = cmd.spawn().map_err(|e| {
             AppError::Acp(format!(
-                "Failed to spawn ACP harness '{}': {}. Tip: verify Devin CLI is installed or enable Mock ACP Harness in Settings.",
-                program,
-                e
+                "Failed to spawn ACP harness '{}' ({}): {}. Tip: verify {} is installed or enable Mock ACP Harness in Settings.",
+                launch.program,
+                display_name(provider),
+                e,
+                display_name(provider),
             ))
         })?;
 
@@ -417,7 +566,10 @@ impl AcpClientManager {
             }),
             stdin_tx,
             cwd,
-            permission_mode,
+            provider,
+            area,
+            target_mode,
+            manual_write_guard,
             emit: emitter,
         });
         {
@@ -438,10 +590,13 @@ impl AcpClientManager {
         }
 
         let init = connection.initialize(
-            &program,
+            &launch.program,
             current_exe,
-            is_mock,
+            launch.is_mock,
             config.attach_mcp_server,
+            permission_mode,
+            has_codex_api_key,
+            requested_model,
             servers,
         );
         match tokio::time::timeout(Duration::from_secs(45), init).await {
@@ -548,6 +703,80 @@ impl AcpClientManager {
             .map_err(|e| AppError::Acp(e.to_string()))?
     }
 
+    pub async fn set_config_option(
+        &self,
+        config_id: &str,
+        value: Value,
+    ) -> AppResult<(AcpSessionInfo, bool)> {
+        let conn = self.connection()?;
+        let (session_id, is_model, params) = {
+            let state = conn.state.lock();
+            let session_id = state
+                .info
+                .session_id
+                .clone()
+                .filter(|_| state.info.connected)
+                .ok_or_else(|| AppError::Acp("No active ACP session".into()))?;
+            if state.turn.is_some() {
+                return Err(AppError::Acp(
+                    "Aguarde o turno atual terminar antes de alterar opções da sessão.".into(),
+                ));
+            }
+            if state.info.details.is_mode_option(config_id) {
+                return Err(AppError::Acp(
+                    "O modo de permissão só pode ser alterado nas configurações.".into(),
+                ));
+            }
+            let setting = state
+                .info
+                .details
+                .option(config_id)
+                .ok_or_else(|| AppError::InvalidInput(format!("Opção de sessão desconhecida: {config_id}")))?;
+            let is_model = state.info.details.is_model_option(config_id);
+            let params = if setting.option_type == "boolean" {
+                let bool_val = value
+                    .as_bool()
+                    .ok_or_else(|| AppError::InvalidInput("Valor booleano esperado.".into()))?;
+                json!({
+                    "sessionId": session_id,
+                    "configId": config_id,
+                    "type": "boolean",
+                    "value": bool_val
+                })
+            } else {
+                let str_val = value
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| AppError::InvalidInput("Valor textual esperado.".into()))?;
+                if !setting.choices.is_empty()
+                    && !setting.choices.iter().any(|choice| choice.value == str_val)
+                {
+                    return Err(AppError::InvalidInput(format!(
+                        "Valor inválido para a opção {config_id}."
+                    )));
+                }
+                // ACP v1 select config options are untagged (no "type": "id").
+                json!({
+                    "sessionId": session_id,
+                    "configId": config_id,
+                    "value": str_val
+                })
+            };
+            (session_id, is_model, params)
+        };
+
+        let response = conn.rpc("session/set_config_option", params).await?;
+        let mut state = conn.state.lock();
+        if !state.info.connected || state.info.session_id.as_deref() != Some(session_id.as_str()) {
+            return Err(AppError::Acp("ACP session changed while updating option".into()));
+        }
+        state.info.details.apply_options_response(&response);
+        let info = state.info.clone();
+        (conn.emit)(AcpUiEvent::SessionChanged { info: info.clone() });
+        Ok((info, is_model))
+    }
+
     pub async fn disconnect(&self) {
         if let Some(conn) = self.active.lock().take() {
             conn.close("ACP session closed");
@@ -579,12 +808,16 @@ impl Connection {
         self.permission_response(&permission.rpc_id, selected_option_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn initialize(
         &self,
         program: &str,
         current_exe: PathBuf,
         is_mock: bool,
         attach_mcp_server: bool,
+        permission_mode: Option<PermissionMode>,
+        has_codex_api_key: bool,
+        requested_model: Option<String>,
         servers: SessionServers,
     ) -> AppResult<AcpSessionInfo> {
         // 1. Handshake: `initialize`
@@ -596,7 +829,7 @@ impl Connection {
                     "clientCapabilities": {
                         "fs": {
                             "readTextFile": true,
-                            "writeTextFile": true
+                            "writeTextFile": self.area == Mode::Code
                         },
                         "terminal": false,
                         "session": {"configOptions":{"boolean":{}}}
@@ -627,13 +860,28 @@ impl Connection {
             return Err(AppError::Acp("Expected ACP protocol version 1".into()));
         }
 
+        // Authenticate Codex via env-backed api-key method without placing the key on the wire.
+        let offers_api_key_auth = init_res["authMethods"]
+            .as_array()
+            .is_some_and(|methods| {
+                methods
+                    .iter()
+                    .any(|method| method["id"].as_str() == Some("api-key"))
+            });
+        if !is_mock && has_codex_api_key && offers_api_key_auth {
+            self.rpc("authenticate", json!({"methodId": "api-key"}))
+                .await?;
+        }
+
         // 2. Build embedded MCP server definition for `session/new.mcpServers`
         let mut mcp_servers = Vec::new();
-        let mcp_live = attach_mcp_server && servers.bridge.is_some();
+        let mut mcp_live = attach_mcp_server && servers.bridge.is_some();
+        let mut mcp_attached = attach_mcp_server;
+        let read_only_mcp = servers.read_only;
         if attach_mcp_server {
             let mut args = vec!["--mcp-server".to_string()];
             let mut env = Vec::new();
-            if servers.read_only {
+            if read_only_mcp {
                 args.push("--read-only".into());
             }
             if let Some((addr, token)) = servers.bridge {
@@ -654,19 +902,45 @@ impl Connection {
             }));
         }
 
-        let devtools_attached = servers.devtools.is_some();
+        let mut devtools_attached = servers.devtools.is_some();
         mcp_servers.extend(servers.devtools);
 
         // 3. Create ACP session: `session/new`
-        let session_res = self
-            .rpc(
-                "session/new",
-                json!({
-                    "cwd": self.cwd.to_string_lossy(),
-                    "mcpServers": mcp_servers
-                }),
-            )
-            .await?;
+        let mut session_params = json!({
+            "cwd": self.cwd.to_string_lossy(),
+            "mcpServers": mcp_servers
+        });
+        if !is_mock {
+            let meta = match (self.provider, self.area) {
+                (AgentProvider::ClaudeCode, Mode::Design) => Some(json!({
+                    "claudeCode": {
+                        "options": {
+                            "allowDangerouslySkipPermissions": false,
+                            "disallowedTools": ["Bash", "Edit", "Write", "NotebookEdit"]
+                        }
+                    }
+                })),
+                (AgentProvider::ClaudeCode, Mode::Code)
+                    if permission_mode != Some(PermissionMode::Bypass) =>
+                {
+                    Some(json!({
+                        "claudeCode": {
+                            "options": {
+                                "allowDangerouslySkipPermissions": false
+                            }
+                        }
+                    }))
+                }
+                (AgentProvider::Codex, _) => Some(json!({
+                    "mcpStartupAwaitTimeoutMs": 5000
+                })),
+                _ => None,
+            };
+            if let Some(meta) = meta {
+                session_params["_meta"] = meta;
+            }
+        }
+        let session_res = self.rpc("session/new", session_params).await?;
 
         let session_id = session_res
             .get("sessionId")
@@ -676,31 +950,152 @@ impl Connection {
             .to_string();
 
         let mut details = SessionDetails::new(&init_res, &session_res);
-        if let Some(mode) = self.permission_mode {
-            let requested = mode.acp_id();
-            if details.mode() != Some(requested) {
-                if !details.offers_mode(requested) {
-                    return Err(AppError::Acp(format!(
-                        "Devin não oferece o modo ACP {requested}. Escolha outro modo nas configurações."
-                    )));
+        let mut figmify_failed = false;
+        let mut devtools_failed = false;
+        {
+            let mut state = self.state.lock();
+            for (session, change) in state.early_updates.drain(..) {
+                if session == session_id {
+                    details.apply(change);
                 }
-                // The CLI launch flag alone does not select the ACP session mode.
-                // Keep the session unavailable until the agent confirms the change.
-                self.rpc(
-                    "session/set_mode",
-                    json!({"sessionId":session_id, "modeId":requested}),
-                )
-                .await?;
+            }
+            for (session, title) in state.early_mcp_failures.drain(..) {
+                if session == session_id {
+                    match title.as_str() {
+                        "mcp__figmify__startup" => figmify_failed = true,
+                        "mcp__chrome-devtools__startup" => devtools_failed = true,
+                        _ => {}
+                    }
+                }
             }
         }
-        if attach_mcp_server {
-            details.mcp_tools = if mcp_live && servers.read_only {
+        if mcp_attached && figmify_failed && self.area == Mode::Design {
+            return Err(AppError::Acp(
+                "O servidor MCP do Figmify não iniciou nesta sessão de Design. Reconecte ou verifique o agente configurado."
+                    .into(),
+            ));
+        }
+
+        if let Some(requested) = self.target_mode {
+            if details.mode() != Some(requested) {
+                if !details.offers_mode(requested) {
+                    let offered = details.mode_choices();
+                    let label = display_name(self.provider);
+                    let detail = if offered.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (disponíveis: {})", offered.join(", "))
+                    };
+                    return Err(AppError::Acp(format!(
+                        "{label} não oferece o modo ACP {requested}{detail}. Escolha outro modo nas configurações."
+                    )));
+                }
+                // Keep the session unavailable until the agent confirms the change.
+                if let Some(opt_id) = details.mode_option_id().map(str::to_owned) {
+                    let res = self
+                        .rpc(
+                            "session/set_config_option",
+                            json!({"sessionId": session_id, "configId": opt_id, "value": requested}),
+                        )
+                        .await?;
+                    details.apply_options_response(&res);
+                } else {
+                    self.rpc(
+                        "session/set_mode",
+                        json!({"sessionId": session_id, "modeId": requested}),
+                    )
+                    .await?;
+                }
+            }
+        }
+
+        if let Some(model) = requested_model {
+            if details.model() != Some(model.as_str()) {
+                let result = if let Some(opt_id) = details.model_option_id().map(str::to_owned) {
+                    self.rpc(
+                        "session/set_config_option",
+                        json!({"sessionId": session_id, "configId": opt_id, "value": model}),
+                    )
+                    .await
+                } else {
+                    self.rpc(
+                        "session/set_model",
+                        json!({"sessionId": session_id, "modelId": model}),
+                    )
+                    .await
+                };
+                match result {
+                    Ok(res) => {
+                        details.apply_options_response(&res);
+                    }
+                    Err(err) => {
+                        if self.state.lock().last_rpc_error_code == Some(-32602) {
+                            return Err(AppError::Acp(format!(
+                                "O modelo '{model}' não está disponível na sessão de {}. Escolha outro modelo nas configurações.",
+                                display_name(self.provider)
+                            )));
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+        }
+
+        if mcp_attached {
+            details.mcp_tools = if mcp_live && read_only_mcp {
                 crate::mcp_server::code_tool_names()
             } else {
                 crate::mcp_server::session_tool_names(mcp_live)
             };
         }
-        let mut info = AcpSessionInfo {
+
+        let mut startup_errors = Vec::new();
+        let mut state = self.state.lock();
+        if state.child.is_none() {
+            return Err(AppError::Acp(
+                "ACP session closed during initialization".into(),
+            ));
+        }
+        for (session, change) in state.early_updates.drain(..) {
+            if session == session_id {
+                details.apply(change);
+            }
+        }
+        for (session, title) in state.early_mcp_failures.drain(..) {
+            if session == session_id {
+                match title.as_str() {
+                    "mcp__figmify__startup" => figmify_failed = true,
+                    "mcp__chrome-devtools__startup" => devtools_failed = true,
+                    _ => {}
+                }
+            }
+        }
+        state.early_tool_titles.clear();
+
+        if mcp_attached && figmify_failed {
+            mcp_attached = false;
+            mcp_live = false;
+            details.mcp_tools.clear();
+            if self.area == Mode::Design {
+                return Err(AppError::Acp(
+                    "O servidor MCP do Figmify não iniciou nesta sessão de Design. Reconecte ou verifique o agente configurado."
+                        .into(),
+                ));
+            }
+            startup_errors.push(
+                "O servidor MCP do Figmify não iniciou nesta sessão de Code. Ferramentas de leitura do Figma ficarão indisponíveis."
+                    .to_owned(),
+            );
+        }
+        if devtools_attached && devtools_failed {
+            devtools_attached = false;
+            startup_errors.push(
+                "O servidor Chrome DevTools MCP não iniciou nesta sessão. A inspeção do navegador compartilhado ficará indisponível."
+                    .to_owned(),
+            );
+        }
+
+        let info = AcpSessionInfo {
             details: Box::new(details),
             connected: true,
             session_id: Some(session_id),
@@ -709,34 +1104,26 @@ impl Connection {
             protocol_version,
             cwd: self.cwd.to_string_lossy().into_owned(),
             is_mock,
-            mcp_attached: attach_mcp_server,
+            mcp_attached,
             mcp_live,
             devtools_attached,
         };
-
-        let mut state = self.state.lock();
-        if state.child.is_none() {
-            return Err(AppError::Acp(
-                "ACP session closed during initialization".into(),
-            ));
-        }
-        for (session, change) in state.early_updates.drain(..) {
-            if Some(&session) == info.session_id.as_ref() {
-                info.details.apply(change);
-            }
-        }
         self.check_mode(&info)?;
         state.info = info.clone();
+        drop(state);
         (self.emit)(AcpUiEvent::Connected { info: info.clone() });
+        for message in startup_errors {
+            (self.emit)(AcpUiEvent::Error { message });
+        }
         Ok(info)
     }
 
     fn check_mode(&self, info: &AcpSessionInfo) -> AppResult<()> {
-        if let Some(mode) = self.permission_mode {
-            if info.details.mode() != Some(mode.acp_id()) {
+        if let Some(requested) = self.target_mode {
+            if info.details.mode() != Some(requested) {
+                let label = display_name(self.provider);
                 return Err(AppError::Acp(format!(
-                    "Devin não confirmou o modo ACP {}. Reconecte ou escolha outro modo antes de enviar.",
-                    mode.acp_id()
+                    "{label} não confirmou o modo ACP {requested}. Reconecte ou escolha outro modo antes de enviar."
                 )));
             }
         }
@@ -802,9 +1189,11 @@ impl Connection {
                 self.check_mode(&state.info)?;
             }
             state.next_id += 1;
-            let design_only = params["prompt"][0]["text"]
-                .as_str()
-                .is_some_and(|text| text.starts_with(super::DESIGN_PREFIX));
+            state.last_rpc_error_code = None;
+            let design_only = self.area == Mode::Design
+                || params["prompt"][0]["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(super::DESIGN_PREFIX));
             self.send(&JsonRpcOutgoing {
                 jsonrpc: "2.0",
                 id: Some(state.next_id.into()),
@@ -838,11 +1227,17 @@ impl Connection {
         self.dismiss_permissions(state);
         let turn = state.turn.take();
         let response = if let Some(error) = msg.get("error") {
+            let code = error["code"].as_i64();
+            state.last_rpc_error_code = code;
             let message = error["message"].as_str().unwrap_or("Unknown ACP error");
-            let hint = if error["code"] == -32000 && message.to_lowercase().contains("auth") {
-                " Check Devin CLI authentication."
+            let hint = if is_auth_error(error, message) {
+                format!(
+                    " Verifique a autenticação de {} ({}).",
+                    display_name(self.provider),
+                    auth_login_hint(self.provider)
+                )
             } else {
-                ""
+                String::new()
             };
             Err(AppError::Acp(format!("{message}{hint}")))
         } else if msg["result"].is_object() {
@@ -909,10 +1304,7 @@ impl Connection {
             Some(input) => (
                 Some(input.description),
                 input.full_command,
-                input.full_function.filter(|_| {
-                    title.trim() == "evaluate_script"
-                        || (title.contains("evaluate_script") && title.contains("chrome-devtools"))
-                }),
+                input.full_function.filter(|_| is_devtools_evaluate_script(&title)),
             ),
             None => (None, None, None),
         };
@@ -957,9 +1349,42 @@ impl Connection {
                 return;
             };
             if !state.info.connected {
-                if state.early_updates.len() < 64 {
-                    if let Some(change) = Change::parse(update) {
+                if let Some(change) = Change::parse(update) {
+                    if state.early_updates.len() < 64 {
                         state.early_updates.push((session.to_owned(), change));
+                    }
+                } else if matches!(
+                    update["sessionUpdate"].as_str(),
+                    Some("tool_call" | "tool_call_update")
+                ) {
+                    let tool_id = update["toolCallId"].as_str().map(str::to_owned);
+                    let raw_title = update["title"].as_str().map(str::trim);
+                    let resolved_title = match raw_title {
+                        Some(title) if is_mcp_startup_title(title) => {
+                            if let Some(id) = tool_id.clone() {
+                                if state.early_tool_titles.len() < 64 {
+                                    state
+                                        .early_tool_titles
+                                        .insert((session.to_owned(), id), title.to_owned());
+                                }
+                            }
+                            Some(title.to_owned())
+                        }
+                        _ => tool_id
+                            .as_ref()
+                            .and_then(|id| {
+                                state
+                                    .early_tool_titles
+                                    .get(&(session.to_owned(), id.clone()))
+                            })
+                            .cloned(),
+                    };
+                    if update["status"].as_str() == Some("failed") {
+                        if let Some(title) = resolved_title {
+                            if state.early_mcp_failures.len() < 16 {
+                                state.early_mcp_failures.push((session.to_owned(), title));
+                            }
+                        }
                     }
                 }
             } else if valid_session {
@@ -1002,13 +1427,14 @@ impl Connection {
             "fs/read_text_file" => {
                 read_scoped_file(&self.cwd, params).map(|content| json!({"content":content}))
             }
-            "fs/write_text_file" if state.turn.as_ref().is_some_and(|turn| turn.design_only) => {
+            "fs/write_text_file"
+                if self.area == Mode::Design
+                    || state.turn.as_ref().is_some_and(|turn| turn.design_only) =>
+            {
                 Err("Design turns can only edit the canvas via MCP".into())
             }
             "fs/write_text_file" => match (params["path"].as_str(), params["content"].as_str()) {
-                (Some(path), Some(content))
-                    if self.permission_mode == Some(PermissionMode::Manual) =>
-                {
+                (Some(path), Some(content)) if self.manual_write_guard => {
                     match self.request_write(&mut state, &id, path, content) {
                         Ok(()) => return,
                         Err(message) => Err(message),
@@ -1226,14 +1652,13 @@ mod tests {
     fn permission_modes_apply_only_to_local_devin_and_bypass_does_not_follow_a_repo_switch() {
         let mut config = AcpHarnessConfig::default();
         assert_eq!(
-            local_permission_mode(&config).unwrap(),
-            Some(PermissionMode::Manual)
+            target_acp_mode(&config, Mode::Code).unwrap(),
+            Some("accept-edits")
         );
+        assert!(enforces_manual_write_guard(&config, Mode::Code));
         config.permission_mode = Some(PermissionMode::Bypass);
-        assert_eq!(
-            local_permission_mode(&config).unwrap().unwrap().acp_id(),
-            "bypass"
-        );
+        assert_eq!(target_acp_mode(&config, Mode::Code).unwrap(), Some("bypass"));
+        assert!(!enforces_manual_write_guard(&config, Mode::Code));
         config.reset_bypass();
         assert_eq!(config.permission_mode, Some(PermissionMode::Manual));
         config.permission_mode = Some(PermissionMode::Edit);
@@ -1241,16 +1666,16 @@ mod tests {
         assert_eq!(config.permission_mode, Some(PermissionMode::Edit));
         for flag in ["--cloud", "--sandbox", "--cloud=true"] {
             config.args.push(flag.into());
-            assert_eq!(local_permission_mode(&config).unwrap(), None);
+            assert_eq!(target_acp_mode(&config, Mode::Code).unwrap(), None);
             config.args.pop();
         }
         config.args.push("--permission-mode=dangerous".into());
-        assert!(local_permission_mode(&config).is_err());
+        assert!(target_acp_mode(&config, Mode::Code).is_err());
         config.use_mock_agent = true;
-        assert_eq!(local_permission_mode(&config).unwrap(), None);
+        assert_eq!(target_acp_mode(&config, Mode::Code).unwrap(), None);
         config.use_mock_agent = false;
         config.binary = "another-agent".into();
-        assert_eq!(local_permission_mode(&config).unwrap(), None);
+        assert_eq!(target_acp_mode(&config, Mode::Code).unwrap(), None);
     }
 
     #[test]
@@ -1264,7 +1689,10 @@ mod tests {
                 ..Default::default()
             }),
             cwd: root.path().canonicalize().unwrap(),
-            permission_mode: Some(PermissionMode::Manual),
+            provider: AgentProvider::Devin,
+            area: Mode::Code,
+            target_mode: Some("accept-edits"),
+            manual_write_guard: true,
             stdin_tx,
             emit: Arc::new(move |event| tx.send(event).unwrap()),
         };
@@ -1308,7 +1736,10 @@ mod tests {
         let conn = Connection {
             state: Mutex::default(),
             cwd: PathBuf::new(),
-            permission_mode: Some(PermissionMode::Bypass),
+            provider: AgentProvider::Devin,
+            area: Mode::Code,
+            target_mode: Some("bypass"),
+            manual_write_guard: false,
             stdin_tx: mpsc::unbounded_channel().0,
             emit: Arc::new(|_| {}),
         };
@@ -1324,7 +1755,10 @@ mod tests {
         let conn = Connection {
             state: Mutex::default(),
             cwd: PathBuf::new(),
-            permission_mode: None,
+            provider: AgentProvider::Devin,
+            area: Mode::Code,
+            target_mode: None,
+            manual_write_guard: false,
             stdin_tx: mpsc::unbounded_channel().0,
             emit: Arc::new(move |event| tx.send(event).unwrap()),
         };
@@ -1576,5 +2010,193 @@ mod tests {
             Some("Edit")
         );
         assert!(turn.permission_title(&json!({"toolCallId":"c"})).is_none());
+    }
+
+    #[test]
+    fn permission_input_formats_command_arrays_and_cmd_strings_with_redaction() {
+        let short_arr = permission_input(&json!({"command": ["npm", "test", "--", "a b"]})).unwrap();
+        assert!(short_arr.full_command.is_none());
+        let long_arg = "x".repeat(800);
+        let long_arr = permission_input(&json!({"command": ["echo", long_arg]})).unwrap();
+        assert_eq!(
+            long_arr.full_command.as_deref(),
+            Some(format!("echo {long_arg}").as_str())
+        );
+
+        let prefix = "x".repeat(770);
+        let cmd = permission_input(&json!({"cmd": format!("echo {prefix}")})).unwrap();
+        assert_eq!(
+            cmd.full_command.as_deref(),
+            Some(format!("echo {prefix}").as_str())
+        );
+        assert!(cmd.description.contains('…'));
+
+        for input in [
+            json!({"command": ["echo", prefix, "API_KEY=PRIVATE"]}),
+            json!({"cmd": format!("echo {prefix}\nAPI_KEY=PRIVATE build")}),
+            json!({"command": ["cat", prefix], "path": ".env.local"}),
+        ] {
+            let parsed = permission_input(&input).unwrap();
+            assert!(parsed.full_command.is_none());
+            assert!(parsed.description.contains("[oculto]"));
+            assert!(!parsed.description.contains("PRIVATE"));
+        }
+
+        let big_arr = permission_input(&json!({"command": ["echo", "x".repeat(COMMAND_LIMIT + 1)]}))
+            .unwrap();
+        assert!(big_arr.full_command.is_none());
+        assert!(big_arr.description.contains("acima de 256 KiB"));
+
+        let big_cmd = permission_input(&json!({"cmd": "x".repeat(COMMAND_LIMIT + 1)})).unwrap();
+        assert!(big_cmd.full_command.is_none());
+        assert!(big_cmd.description.contains("acima de 256 KiB"));
+    }
+
+    #[test]
+    fn devtools_evaluate_script_matches_all_provider_naming_patterns() {
+        let script = format!("() => {{ /* {} */ return document.title; }}", "x".repeat(900));
+        for title in [
+            "evaluate_script",
+            "Calling evaluate_script from chrome-devtools",
+            "mcp__chrome-devtools__evaluate_script",
+            "chrome-devtools/evaluate_script",
+            "chrome_devtools__evaluate_script",
+        ] {
+            let event = serde_json::to_value(permission_event(
+                Turn::default(),
+                json!({"toolCallId": "js", "title": title, "rawInput": {"function": script}}),
+            ))
+            .unwrap();
+            assert_eq!(event["full_function"], script, "title={title}");
+        }
+    }
+
+    #[test]
+    fn turn_record_counts_direct_completed_locations_without_marking_reads_as_edits() {
+        let mut turn = Turn::default();
+        turn.record(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "patch1",
+            "status": "completed",
+            "locations": [{"path": "src/App.tsx"}]
+        }));
+        assert_eq!(turn.summary()["completedTools"], 1);
+        assert_eq!(turn.summary()["changedFiles"], true);
+
+        let mut reads = Turn::default();
+        for kind in ["read", "search", "fetch"] {
+            reads.record(&json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": kind,
+                "kind": kind,
+                "status": "completed",
+                "locations": [{"path": "src/App.tsx"}]
+            }));
+        }
+        reads.record(&json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "read-later",
+            "kind": "read"
+        }));
+        reads.record(&json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "read-later",
+            "status": "completed",
+            "locations": [{"path": "src/App.tsx"}]
+        }));
+        assert_eq!(reads.summary()["completedTools"], 4);
+        assert_eq!(reads.summary()["changedFiles"], false);
+    }
+
+    #[test]
+    fn on_response_appends_provider_auth_hint_for_auth_errors() {
+        for (provider, expected_hint) in [
+            (AgentProvider::Devin, "devin auth login"),
+            (AgentProvider::ClaudeCode, "claude login"),
+            (AgentProvider::Codex, "codex login"),
+            (AgentProvider::Custom, "Verifique a CLI configurada"),
+        ] {
+            let conn = Connection {
+                state: Mutex::default(),
+                cwd: PathBuf::new(),
+                provider,
+                area: Mode::Code,
+                target_mode: None,
+                manual_write_guard: false,
+                stdin_tx: mpsc::unbounded_channel().0,
+                emit: Arc::new(|_| {}),
+            };
+            let (tx, mut rx) = oneshot::channel();
+            let mut state = State {
+                next_id: 7,
+                pending: Some(tx),
+                ..Default::default()
+            };
+            conn.on_response(
+                &mut state,
+                json!({"id": 7, "error": {"code": -32000, "message": "Authentication required"}}),
+            );
+            let err = rx.try_recv().unwrap().unwrap_err().to_string();
+            assert!(err.contains(expected_hint), "provider={provider:?} err={err}");
+            assert_eq!(state.last_rpc_error_code, Some(-32000));
+        }
+
+        // Structured authRequired flag and specific auth phrases receive hints;
+        // generic -32000 failures and non-auth words containing "auth" do not.
+        for error in [
+            json!({"code": -32000, "data": {"authRequired": true}, "message": "Sign in"}),
+            json!({"code": -32000, "authRequired": true, "message": "Error"}),
+            json!({"code": -32000, "message": "Not logged in"}),
+            json!({"code": -32000, "message": "Invalid api_key"}),
+            json!({"code": -32000, "message": "Auth required"}),
+        ] {
+            let conn = Connection {
+                state: Mutex::default(),
+                cwd: PathBuf::new(),
+                provider: AgentProvider::ClaudeCode,
+                area: Mode::Code,
+                target_mode: None,
+                manual_write_guard: false,
+                stdin_tx: mpsc::unbounded_channel().0,
+                emit: Arc::new(|_| {}),
+            };
+            let (tx, mut rx) = oneshot::channel();
+            let mut state = State {
+                next_id: 9,
+                pending: Some(tx),
+                ..Default::default()
+            };
+            conn.on_response(&mut state, json!({"id": 9, "error": error}));
+            let err = rx.try_recv().unwrap().unwrap_err().to_string();
+            assert!(err.contains("claude login"), "error={error} err={err}");
+        }
+
+        for error in [
+            json!({"code": -32000, "message": "scripted failure"}),
+            json!({"code": -32000, "message": "author not found"}),
+            json!({"code": -32000, "message": "authority mismatch"}),
+            json!({"code": -32000, "message": "rate limit exceeded"}),
+        ] {
+            let conn = Connection {
+                state: Mutex::default(),
+                cwd: PathBuf::new(),
+                provider: AgentProvider::ClaudeCode,
+                area: Mode::Code,
+                target_mode: None,
+                manual_write_guard: false,
+                stdin_tx: mpsc::unbounded_channel().0,
+                emit: Arc::new(|_| {}),
+            };
+            let (tx, mut rx) = oneshot::channel();
+            let mut state = State {
+                next_id: 11,
+                pending: Some(tx),
+                ..Default::default()
+            };
+            conn.on_response(&mut state, json!({"id": 11, "error": error}));
+            let err = rx.try_recv().unwrap().unwrap_err().to_string();
+            assert!(!err.contains("claude login"), "error={error} err={err}");
+            assert_eq!(state.last_rpc_error_code, Some(-32000));
+        }
     }
 }

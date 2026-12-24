@@ -191,7 +191,7 @@ export function TokensView({
     }
   }, [allTokens.length, observedTokens.length, filter]);
 
-  // Detect the latest valid Devin ACP token proposal across Code turns
+  // Detect the latest valid ACP token proposal across Code turns
   const latestProposal = useMemo(() => {
     for (let i = codeTurns.length - 1; i >= 0; i--) {
       const turn = codeTurns[i];
@@ -445,7 +445,7 @@ export function TokensView({
         triggerDevinConfigure(merged);
       }
     } catch (err) {
-      notify(`Falha ao aplicar proposta do Devin: ${String(err)}`);
+      notify(`Falha ao aplicar proposta do agente: ${String(err)}`);
     } finally {
       setSavingConfig(false);
     }
@@ -544,7 +544,7 @@ export function TokensView({
       aria-label="Design Tokens e integração com Design System"
       className="figmify-scroll flex min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-6"
     >
-      {/* Clean Header: 1 Primary Devin CTA + 1 Discrete Advanced Toggle */}
+      {/* Clean Header: 1 Primary Agent CTA + 1 Discrete Advanced Toggle */}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -595,8 +595,8 @@ export function TokensView({
               {!targetRepoPath
                 ? "Selecionar repositório"
                 : agentOpen
-                  ? "Ocultar Devin"
-                  : "Configurar com Devin"}
+                  ? "Ocultar agente"
+                  : "Configurar com agente"}
             </span>
           </button>
 
@@ -617,17 +617,17 @@ export function TokensView({
         </div>
       </div>
 
-      {/* Guided Devin ACP Card (shown cleanly until the active DS has token mappings configured) */}
+      {/* Guided ACP Card (shown cleanly until the active DS has token mappings configured) */}
       {needsSetupGuide && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/35 bg-selected/50 px-4 py-3 text-xs">
           <div className="min-w-0">
             <div className="font-semibold text-ink">
-              Deixe o Devin CLI configurar os tokens de {activeDesignSystem?.name ?? "seu Design System"}
+              Deixe o agente configurar os tokens de {activeDesignSystem?.name ?? "seu Design System"}
             </div>
             <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
               {formalTokens.length === 0 && observedTokens.length > 0
-                ? "Sem Figma Variables neste arquivo — o Devin cruza os valores observados nas camadas com os estilos do repositório e gera uma proposta revisável via ACP."
-                : "O Devin inspeciona os arquivos reais de estilo do repositório via ACP e sugere os vínculos antes de editar qualquer arquivo."}
+                ? "Sem Figma Variables neste arquivo — o agente cruza os valores observados nas camadas com os estilos do repositório e gera uma proposta revisável via ACP."
+                : "O agente inspeciona os arquivos reais de estilo do repositório via ACP e sugere os vínculos antes de editar qualquer arquivo."}
             </p>
           </div>
           <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -665,17 +665,17 @@ export function TokensView({
         </div>
       )}
 
-      {/* Devin ACP Proposal Review Banner */}
+      {/* ACP Proposal Review Banner */}
       {latestProposal && (
         <section
-          aria-label="Proposta de tokens do Devin"
+          aria-label="Proposta de tokens do agente"
           className="rounded-xl border border-accent/50 bg-selected/60 p-4 text-xs"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <h2 className="flex items-center gap-2 text-sm font-semibold text-ink">
                 <Sparkles className="size-4 text-accent" aria-hidden="true" />
-                <span>Proposta de configuração do Devin ACP</span>
+                <span>Proposta de configuração do agente ACP</span>
               </h2>
               {latestProposal.proposal.summary && (
                 <p className="mt-1 text-body">{latestProposal.proposal.summary}</p>
@@ -795,7 +795,7 @@ export function TokensView({
                   Configuração avançada · {activeDesignSystem?.name ?? "Design System"}
                 </h2>
                 <p className="text-[11px] text-muted">
-                  Ajuste manual opcional salvo em <code className="font-mono">.figmify/design-systems.json</code>. Normalmente o Devin ACP preenche estes campos automaticamente.
+                  Ajuste manual opcional salvo em <code className="font-mono">.figmify/design-systems.json</code>. Normalmente o agente ACP preenche estes campos automaticamente.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -904,7 +904,7 @@ export function TokensView({
 
               <div className="sm:col-span-12">
                 <label htmlFor="tok-notes" className="block text-[11px] font-medium text-body">
-                  Notas de convenção para o Devin ACP
+                  Notas de convenção para o agente ACP
                 </label>
                 <input
                   id="tok-notes"
@@ -1028,7 +1028,7 @@ export function TokensView({
                   onClick={triggerDevinSuggest}
                   className="font-medium text-accent hover:underline disabled:opacity-50"
                 >
-                  Inferir mapeamento com Devin
+                  Inferir mapeamento com o agente
                 </button>
               )}
             </div>
@@ -1278,7 +1278,7 @@ export function TokensView({
 
           {allTokens.length === 0 ? (
             <p className="mt-3 rounded-xl border border-line bg-workspace p-4 text-xs text-muted">
-              Nenhum token estruturado para exportar ainda. Use <strong>Configurar com Devin</strong> para mapear e gerar os tokens do projeto automaticamente.
+              Nenhum token estruturado para exportar ainda. Use <strong>Configurar com agente</strong> para mapear e gerar os tokens do projeto automaticamente.
             </p>
           ) : (
             <pre className="figmify-scroll mt-3 max-h-72 overflow-auto rounded-xl border border-line bg-workspace p-3 font-mono text-xs text-body">

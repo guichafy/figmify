@@ -216,7 +216,7 @@ pub fn simulate_token_proposal(
 
     let summary = if configure_mode {
         format!(
-            "Simulação local: proposta de configuração de {} token(s) para {} em {}. Conecte o Devin CLI para editar os arquivos do repositório automaticamente.",
+            "Simulação local: proposta de configuração de {} token(s) para {} em {}. Conecte um agente ACP para editar os arquivos do repositório automaticamente.",
             mappings.len(),
             ds.name,
             target_files.join(", ")
@@ -283,5 +283,9 @@ mod tests {
         assert!(output.contains("```figmify-token-proposal"));
         assert!(output.contains("\"inferredFromLayers\": true"));
         assert!(output.contains("#4F46E5"));
+
+        let configure_output = simulate_token_proposal(ds, &[], &observed, None, true);
+        assert!(configure_output.contains("Conecte um agente ACP"));
+        assert!(!configure_output.contains("Devin"));
     }
 }
