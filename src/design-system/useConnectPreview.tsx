@@ -34,7 +34,7 @@ export function useConnectPreview(
   const [rescan, setRescan] = useState(0);
   const [timedOut, setTimedOut] = useState(false);
 
-  // Only compare mapped appearance props. Keep labels and unrelated content out of the app.
+  // Selecting a link only looks up appearance props. Isolated rendering is report-only.
   const comparison = useMemo(() => local ? appearanceProps(props) : {}, [props, local]);
   const selection = JSON.stringify([local?.id, comparison]);
   useEffect(() => {

@@ -5,7 +5,7 @@ Descobre os componentes React/TypeScript do repositório local e oferece uma pr�
 ## Mapa do módulo
 
 - [mod.rs](mod.rs) — `ComponentCatalog`, `ScannedComponent`, scanner TSX e reconhecimento de entradas públicas de `package.json`.
-- [preview.rs](preview.rs) e [workbench_runner.mjs](workbench_runner.mjs) — `WorkbenchPreviewManager`, detecção estática de projetos React + Vite com `index.html`, aprovação persistida por hash SHA-256 (`dev.figmify.app/workbench-preview-trust-v1.json`) e servidor Vite temporário em `127.0.0.1` que executa o app real com inspetor visual da árvore React em Shadow DOM sem alterar arquivos do repositório.
+- [preview.rs](preview.rs) e [workbench_runner.mjs](workbench_runner.mjs) — `WorkbenchPreviewManager`, detecção estática de projetos React + Vite com `index.html`, aprovação persistida por hash SHA-256 (`dev.figmify.app/workbench-preview-trust-v1.json`) e servidor Vite temporário em `127.0.0.1` que executa o app real com inspetor visual da árvore React em Shadow DOM sem alterar arquivos do repositório. Em **Analisar todos**, o inspetor pode montar exports vinculados do manifesto em documentos temporários com as props do vínculo e o tema CSS da página.
 
 ## Invariantes críticos
 

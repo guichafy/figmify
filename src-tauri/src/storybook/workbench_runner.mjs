@@ -60,6 +60,9 @@ async function loadVite(rootDir) {
   }
 }
 
+const ISOLATED_HTML = "/__figmify_workbench/isolated.html";
+const ISOLATED_URL = "/@figmify-workbench/isolated.js";
+const ISOLATED_ID = "\0figmify-workbench:isolated.js";
 const INSPECTOR_URL = "/@figmify-workbench/inspector.js";
 const INSPECTOR_ID = "\0figmify-workbench:inspector.js";
 
@@ -304,8 +307,215 @@ function readComponentStyles(root, plan) {
   };
 }
 
+// These functions run in the disposable Vite document. Copy styles, never the
+// application DOM, React roots, event handlers or entry point.
+async function copyProjectTheme() {
+  const source = window.parent.document;
+  const pending = [];
+  for (const sheet of [...source.styleSheets, ...(source.adoptedStyleSheets || [])]) {
+    if (sheet.disabled) continue;
+    const node = document.createElement(sheet.href ? "link" : "style");
+    node.media = sheet.media.mediaText;
+    if (sheet.href) {
+      node.rel = "stylesheet";
+      node.href = sheet.href;
+      pending.push(new Promise((resolve, reject) => {
+        node.onload = resolve;
+        node.onerror = reject;
+      }));
+    } else {
+      // CSS-in-JS libraries may use insertRule without any text nodes.
+      node.textContent = Array.from(sheet.cssRules, (rule) => rule.cssText).join("\n");
+    }
+    document.head.append(node);
+  }
+  function theme(from, to) {
+    for (const attr of from.attributes) {
+      if (/^(class|id|dir|lang|data-.*(theme|mode|scheme).*|data-(dark|light))$/.test(attr.name)) {
+        to.setAttribute(attr.name, attr.value);
+      }
+    }
+    for (const name of from.style) {
+      if (/^(--|font|color|line-height|letter-spacing)/.test(name)) {
+        to.style.setProperty(name, from.style.getPropertyValue(name), from.style.getPropertyPriority(name));
+      }
+    }
+  }
+  theme(source.documentElement, document.documentElement);
+  theme(source.body, document.body);
+  const app = source.querySelector("#root, #app, #__next, [data-reactroot]");
+  let mount = document.body;
+  if (app) {
+    const shells = [app];
+    // A single theme wrapper around the app is common with CSS variable providers.
+    let child = app.firstElementChild;
+    while (child && !child.nextElementSibling && child.matches("div, main, section") && shells.length < 5) {
+      shells.push(child);
+      child = child.firstElementChild;
+    }
+    for (const wrapper of shells) {
+      const next = document.createElement(wrapper.localName);
+      theme(wrapper, next);
+      mount.append(next);
+      mount = next;
+    }
+  } else {
+    mount = document.body.appendChild(document.createElement("div"));
+  }
+  await Promise.all(pending);
+  return mount;
+}
+
+async function renderIsolated(job, React, createRoot) {
+  let mount, Component;
+  try {
+    mount = await copyProjectTheme();
+    const module = await import(/* @vite-ignore */ job.path);
+    Component = module[job.exportName];
+    if (!Component) return { issue: "load" };
+  } catch {
+    return { issue: "load" };
+  }
+  return new Promise((resolve) => {
+    const fail = () => resolve({ issue: "render" });
+    class Boundary extends React.Component {
+      state = { failed: false };
+      static getDerivedStateFromError() { return { failed: true }; }
+      componentDidCatch() { fail(); }
+      componentDidMount() {
+        // Offscreen documents may throttle animation frames. Wait for effects,
+        // layout and fonts after the React commit, including suspended imports.
+        setTimeout(async () => {
+          try {
+            mount.getBoundingClientRect();
+            await document.fonts.ready;
+            const roots = [...mount.children].filter((el) => !el.matches("style, link, script"));
+            const root = roots[0];
+            const rect = root?.getBoundingClientRect();
+            const extraText = [...mount.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
+            if (roots.length !== 1 || extraText || !rect.width || !rect.height || getComputedStyle(root).visibility !== "visible") {
+              resolve({ issue: "root" });
+            } else {
+              resolve(readComponentStyles(root, job.plan));
+            }
+          } catch {
+            fail();
+          }
+        }, 50);
+      }
+      render() { return this.state.failed ? null : React.createElement(Component, job.props); }
+    }
+    const root = createRoot(mount, { onCaughtError: fail, onUncaughtError: fail });
+    job.unmount = () => root.unmount();
+    root.render(React.createElement(Boundary));
+  });
+}
+
+function buildIsolatedSource() {
+  return `
+import React from "react";
+import { createRoot } from "react-dom/client";
+${readComponentColors.toString()}
+${readComponentMetrics.toString()}
+${readComponentStyles.toString()}
+${copyProjectTheme.toString()}
+${renderIsolated.toString()}
+const job = window.frameElement?.figmifyJob;
+if (job) renderIsolated(job, React, createRoot).then(job.finish, () => job.finish({ issue: "render" }));
+`;
+}
+
+// Runs in the inspected page. Only the authenticated manifest supplies module
+// paths. No props or project paths are interpolated into the HTML or JS source.
+function measureIsolated(shell, component, query, plan, signal) {
+  const path = CONFIG.basePrefix + component.modulePath.split("/").map(encodeURIComponent).join("/").replace("/%40fs/", "/@fs/");
+  return new Promise((resolve) => {
+    const frame = document.createElement("iframe");
+    frame.tabIndex = -1;
+    frame.inert = true;
+    frame.style.cssText = "position:fixed;inset:0;opacity:0;pointer-events:none;border:0";
+    frame.width = window.innerWidth;
+    frame.height = window.innerHeight;
+    const cancel = () => finish({ issue: "timeout" });
+    const timer = setTimeout(cancel, 5000);
+    signal.addEventListener("abort", cancel, { once: true });
+    function finish(result) {
+      if (!frame.figmifyJob) return;
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+      const { unmount } = frame.figmifyJob;
+      delete frame.figmifyJob;
+      try { unmount?.(); } catch { /* Discard the document even if an effect cleanup throws. */ }
+      frame.remove();
+      resolve(result);
+    }
+    frame.figmifyJob = {
+      path, exportName: component.exportType === "default" ? "default" : component.name,
+      props: query.props, plan, finish,
+    };
+    frame.srcdoc = shell;
+    overlayShadow.append(frame);
+  });
+}
+
+async function measureLinks(data) {
+  activeScan?.controller.abort();
+  const controller = new AbortController();
+  const { signal } = controller;
+  activeScan = { controller, requestId: data.requestId };
+  scanMountedComponents();
+  const components = new Map(state.components.map((item) => [item.id, item]));
+  const queue = [];
+  // Read mounted instances in one React commit before starting any imports.
+  const results = data.queries.map(({ componentId, comparison }, index) => {
+    const instances = state.instancesByCompId.get(componentId) || [];
+    for (const item of instances) {
+      if (!matchesAppearance(item, comparison)) continue;
+      const host = collectHostMetrics(item.fiber);
+      if (!host.rect) continue;
+      if (!host.singleRoot || !host.primaryEl) return { issue: "root" };
+      return readComponentStyles(host.primaryEl, data.plans[componentId]);
+    }
+    const comp = components.get(componentId);
+    if (!comp?.modulePath?.endsWith(".tsx")) return { issue: "missing" };
+    if (!data.queries[index].props) return { issue: "props" };
+    queue.push(index);
+    return { isolated: true, issue: "load" };
+  });
+  if (queue.length) {
+    let done = results.length - queue.length;
+    const progress = () => notifyParent({ type: "figmify:linked-progress", requestId: data.requestId, done });
+    progress();
+    try {
+      const response = await fetch(CONFIG.basePrefix + CONFIG.isolatedHtml, {
+        headers: { "X-Figmify-Token": TOKEN }, cache: "no-store", redirect: "error", signal,
+      });
+      if (!response.ok) throw new Error();
+      const shell = await response.text();
+      let cursor = 0;
+      async function worker() {
+        while (!signal.aborted && cursor < queue.length) {
+          const index = queue[cursor++];
+          const query = data.queries[index];
+          const component = components.get(query.componentId);
+          try {
+            const reading = await measureIsolated(shell, component, query, data.plans[component.id], signal);
+            results[index] = { ...reading, isolated: true };
+          } catch { /* Keep the individual load issue and continue. */ }
+          done++;
+          if (!signal.aborted && done < results.length) progress();
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(queue.length, 3) }, worker));
+    } catch { /* Retain mounted readings even when the shell is unavailable. */ }
+  }
+  if (signal.aborted) return;
+  activeScan = null;
+  notifyParent({ type: "figmify:linked-results", requestId: data.requestId, results });
+}
+
 function buildInspectorSource(basePrefix) {
-  const configJson = JSON.stringify({ basePrefix });
+  const configJson = JSON.stringify({ basePrefix, isolatedHtml: ISOLATED_HTML });
   return `// Figmify Live React Component Inspector (React DevTools-style Fiber overlay).
 // Runs inside the real application without mutating repository files or leaking styles.
 
@@ -770,24 +980,9 @@ function matchesAppearance(instance, props) {
   });
 }
 
-// Read a single React commit without moving the viewport or changing the inspected binding.
-function measureLinks(data) {
-  scanMountedComponents();
-  const results = data.queries.map(({ componentId, comparison }) => {
-    const instances = state.instancesByCompId.get(componentId) || [];
-    if (!instances.length) return { issue: "missing" };
-    const matching = instances.filter((instance) => matchesAppearance(instance, comparison));
-    if (!matching.length) return { issue: "variant" };
-    for (const item of matching) {
-      const host = collectHostMetrics(item.fiber);
-      if (!host.rect) continue;
-      if (!host.singleRoot || !host.primaryEl) return { issue: "root" };
-      return readComponentStyles(host.primaryEl, data.plans[componentId]);
-    }
-    return { issue: "hidden" };
-  });
-  notifyParent({ type: "figmify:linked-results", requestId: data.requestId, results });
-}
+${measureIsolated.toString()}
+let activeScan;
+${measureLinks.toString()}
 
 function renderOverlayAndNotify(shouldScroll) {
   if (!overlayShadow) overlayShadow = createOverlayRoot();
@@ -1004,7 +1199,9 @@ window.addEventListener("message", (event) => {
   if (!data || data.token !== TOKEN) return;
 
   if (data.type === "figmify:measure-links" && state.comparison && Array.isArray(data.queries)) {
-    measureLinks(data);
+    void measureLinks(data);
+  } else if (data.type === "figmify:cancel-links" && activeScan?.requestId === data.requestId) {
+    activeScan?.controller.abort();
   } else if (data.type === "figmify:inspector-update") {
     state.comparison = data.comparison || null;
     state.stylePlan = data.stylePlan || null;
@@ -1108,8 +1305,7 @@ function figmifyInspectorPlugin() {
       const raw = config.base || "/";
       basePrefix = raw === "/" ? "" : raw.replace(/\/+$/, "");
     },
-    // Register identities only for loaded, scanned exports. Never import a component
-    // just to inspect it: application providers and lazy routes remain in control.
+    // Register exact export identities for the main page without eagerly loading lazy routes.
     transform(code, id) {
       if (!id.endsWith(".tsx")) return null;
       const rel = path.relative(repoRoot, id).split(path.sep).join("/");
@@ -1125,18 +1321,21 @@ function figmifyInspectorPlugin() {
     },
     resolveId(id) {
       const clean = id.split("?")[0];
+      if (clean === ISOLATED_URL || clean === ISOLATED_ID) return ISOLATED_ID;
       if (clean === INSPECTOR_URL || clean === INSPECTOR_ID || clean.endsWith(INSPECTOR_URL)) {
         return INSPECTOR_ID;
       }
       return null;
     },
     load(id) {
+      if (id === ISOLATED_ID) return buildIsolatedSource();
       if (id === INSPECTOR_ID) {
         return buildInspectorSource(basePrefix);
       }
       return null;
     },
-    transformIndexHtml() {
+    transformIndexHtml(_html, ctx) {
+      if (ctx.path.endsWith(ISOLATED_HTML)) return [];
       return [
         {
           tag: "script",
@@ -1146,9 +1345,23 @@ function figmifyInspectorPlugin() {
       ];
     },
     configureServer(server) {
-      server.middlewares.use((req, res, next) => {
+      server.middlewares.use(async (req, res, next) => {
         try {
           const url = new URL(req.url || "/", "http://127.0.0.1");
+          if (url.pathname === basePrefix + ISOLATED_HTML) {
+            if (!tokenMatches(req.headers["x-figmify-token"])) {
+              res.statusCode = 403;
+              res.end("Forbidden");
+              return;
+            }
+            // Let the project's Vite plugins install their own React Refresh preamble.
+            const html = await server.transformIndexHtml(ISOLATED_HTML,
+              `<!doctype html><html><head></head><body><script type="module" src="${ISOLATED_URL}"></script></body></html>`);
+            res.setHeader("Content-Type", "text/html; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            res.end(html);
+            return;
+          }
           const manifestRoute = `${basePrefix}/__figmify_workbench/manifest.json`;
           if (url.pathname === manifestRoute) {
             if (!tokenMatches(url.searchParams.get("token"))) {

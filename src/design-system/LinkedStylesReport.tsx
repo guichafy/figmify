@@ -1,9 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ClipboardCheck, RefreshCw, Undo2, X } from "lucide-react";
 import type { CodeConnectEntry, ComponentStylePlan, DesignSystemProfile, DesignToken, FigNode, ParsedFigDocument, ScannedComponent } from "../types";
 import { findFigmaNodeForPreview } from "../editor/FigmaMiniPreview";
 import { mappedProps } from "../lib/componentSnippet";
-import { appearanceProps, isRepoScannedComponent, type LinkedReading } from "../lib/componentWorkbench";
+import { appearanceProps, isolatedProps, isRepoScannedComponent, type LinkedReading } from "../lib/componentWorkbench";
 import { analyzeLinks, confirmedFixes, linkedSelection, type LinkedReport, type ReportRow } from "../lib/linkedStyles";
 import { api } from "../lib/tauri";
 import type { useConnectPreview } from "./useConnectPreview";
@@ -49,7 +49,10 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
   const { changes } = live;
   const loading = !!busy || changes.busy;
 
-  async function scan(verify = false): Promise<Result> {
+  const scanController = useRef<AbortController | null>(null);
+  useEffect(() => () => scanController.current?.abort(), []);
+
+  async function scan(signal: AbortSignal, verify = false): Promise<Result> {
     const targets = entries.map((entry) => {
       const node = (selectionId === entry.id && selection) ||
         findFigmaNodeForPreview(documents, entry.figmaComponentKey, entry.figmaNamePattern)?.node;
@@ -58,21 +61,28 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
       const comp = candidates.length === 1 ? candidates[0] : undefined;
       const issue = !node ? "Camada não encontrada no Figma" : !comp ? candidates.length ? "Export ambíguo" : "TSX fora do catálogo"
         : !live.running ? "Inicie a prévia real" : undefined;
+      const props = mappedProps(entry.propMappings, node?.instanceRef?.overrides, node?.variantProperties);
       return { id: entry.id, label: entry.figmaNamePattern || entry.componentName, component: entry.componentName,
         componentId: comp?.id, path: comp?.filePath, node, issue,
-        comparison: appearanceProps(mappedProps(entry.propMappings, node?.instanceRef?.overrides, node?.variantProperties)) };
+        comparison: appearanceProps(props), props: comp ? isolatedProps(props, entry.propMappings, comp.props) : null };
     });
-    const queries = targets.flatMap(({ componentId, comparison, issue }) =>
-      componentId && !issue ? [{ componentId, comparison }] : []);
-    const plans = queries.length ? await api.planLinkedStyles([...new Set(queries.map((item) => item.componentId))]) : {};
-    const read = async () => {
-      const readings: (LinkedReading | undefined)[] = [];
-      if (queries.length) {
+    const ids = new Set(targets.flatMap(({ componentId, issue }) => componentId && !issue ? [componentId] : []));
+    const plans = ids.size ? await api.planLinkedStyles([...ids]) : {};
+    const readings: (LinkedReading | undefined)[] = [];
+    const read = async (retry = false) => {
+      signal.throwIfAborted();
+      // A disposable root imported the saved module afresh. Only live page
+      // instances need HMR polling, which must not repeat isolated effects.
+      const pending = targets.flatMap(({ componentId, comparison, props, issue }, index) =>
+        componentId && !issue && !(retry && readings[index]?.isolated)
+          ? [{ index, query: { componentId, comparison, props } }] : []);
+      if (pending.length) {
         const measure = live.measureRef.current;
         if (!measure) throw new Error("Aguarde a prévia real e analise novamente.");
-        const values = await measure(queries, plans);
-        let index = 0;
-        for (const target of targets) readings.push(target.issue ? undefined : values[index++]);
+        const values = await measure(pending.map((item) => item.query), plans, signal, (done) => {
+          setBusy(`Medindo vínculos no Vite · ${done} de ${pending.length}`);
+        });
+        pending.forEach(({ index }, i) => { readings[index] = values[i]; });
       }
       return analyzeLinks(targets, readings, plans, tokens, profile);
     };
@@ -81,10 +91,12 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
     if (verify && batch) {
       for (let attempt = 0; attempt < 6 && confirmedFixes(report, batch.selected) < batch.selected.length; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 300));
-        report = await read();
+        report = await read(true);
       }
       const confirmed = confirmedFixes(report, batch.selected);
-      setMessage(`Lote aplicado · ${confirmed} de ${batch.selected.length} correções confirmadas no React.`);
+      setMessage(batch.selected.length === 1
+        ? confirmed ? "Correção confirmada no React." : "Correção salva. A prévia ainda não confirmou a mudança."
+        : `Lote aplicado · ${confirmed} de ${batch.selected.length} correções confirmadas no React.`);
     }
     return { report, plans };
   }
@@ -100,13 +112,16 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
 
   async function run(mode: "scan" | "apply" | "undo") {
     if (loading) return;
+    scanController.current = new AbortController();
+    const { signal } = scanController.current;
     if (mode === "scan") { setReview(false); setResult(null); }
     setError("");
     setMessage("");
     setBusy(mode === "undo" ? "Restaurando arquivos…" : mode === "apply" ? "Conferindo a prévia…" : "Analisando vínculos…");
     try {
       if (mode === "apply" && result && batch && !batch.conflict && batch.inputs.length) {
-        const fresh = await scan();
+        const fresh = await scan(signal);
+        signal.throwIfAborted();
         if (JSON.stringify(fresh.report) !== JSON.stringify(result.report)) {
           show(fresh);
           setError("O código ou a prévia mudou. Confira o relatório atualizado antes de aplicar.");
@@ -128,8 +143,9 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
         // Vite may remount the iframe or refresh individual exports after the write.
         await new Promise((resolve) => setTimeout(resolve, 550));
       }
-      show(await scan(mode === "apply"));
+      show(await scan(signal, mode === "apply"));
     } catch (err) {
+      if (signal.aborted) return;
       setError(String(err).replace(/^(Error: |Invalid input: )+/, ""));
       setReview(false);
       setResult(null);
@@ -148,11 +164,13 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
   const fixByKey = new Map(batch?.items.map((item) => [item.key, item]));
   return <>
     <button type="button" className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-accent/35 bg-selected px-3 py-2 text-xs font-semibold text-accent hover:bg-accent/15 disabled:opacity-50"
+      title="Mede a página atual e executa os componentes ausentes com as props mapeadas no Vite"
       disabled={loading} onClick={() => { dialog.current?.showModal(); void run("scan"); }}>
       <ClipboardCheck size={15} /> Analisar todos ({entries.length})
     </button>
     <dialog className="figmify-dialog text-xs" style={{ maxWidth: "min(860px, calc(100vw - 32px))" }}
-      ref={dialog} aria-labelledby="linked-styles-title" onCancel={(e) => { if (!canClose) e.preventDefault(); }}>
+      ref={dialog} aria-labelledby="linked-styles-title" onClose={() => scanController.current?.abort()}
+      onCancel={(e) => { if (!canClose) e.preventDefault(); }}>
       <header className="shrink-0 space-y-3 border-b border-line px-5 py-4">
         <div className="flex items-center gap-3">
           <h2 id="linked-styles-title" className="mr-auto text-sm font-semibold">
@@ -162,7 +180,7 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
           <button type="button" aria-label="Fechar relatório" disabled={!canClose} className="rounded p-1 text-muted hover:bg-hover" onClick={close}><X size={16} /></button>
         </div>
         <p className="text-muted">{review ? "Confira cada troca. Uma declaração compartilhada altera todos os seus usos."
-          : "Vínculos salvos do perfil ativo · primeira instância visível com as props mapeadas na página atual do Vite."}</p>
+          : "O relatório prioriza a página atual. O Vite monta os demais componentes isoladamente com as props do vínculo e o tema CSS da página."}</p>
         {message && <p role="status" className="font-medium text-success">{message}</p>}
         {error && <p role="alert" className="text-warning">{error}</p>}
         {busy && <p role="status" className="text-accent">{busy}</p>}
@@ -187,6 +205,9 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
           <section key={row.id} aria-label={row.label} className="space-y-2 px-5 py-3.5">
             <div className="flex flex-wrap items-center gap-2">
               <strong>{row.label}</strong><code className="text-muted">&lt;{row.component} /&gt;</code>
+              {row.source && <span className={`rounded-full px-2 py-0.5 text-[11px] ${row.source === "isolated" ? "bg-selected text-accent" : "bg-surface text-muted"}`}>
+                {row.source === "isolated" ? "Isolado via Vite" : "Na página"}
+              </span>}
               <span className={`ml-auto font-medium ${group(row) === 1 ? "text-warning" : group(row) === 2 ? "text-success" : "text-muted"}`}>
                 {row.issue || (row.differences.length ? row.differences.length + (row.differences.length === 1 ? " diferença" : " diferenças")
                   : row.unknown.length ? "Comparação parcial" : "Sem diferenças")}

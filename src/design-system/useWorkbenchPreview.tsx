@@ -150,8 +150,9 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
             <p>
               A prévia real executa a aplicação completa (<code>{livePreview.plan.entryHtmlFile}</code>)
               com a configuração do Vite deste repositório em <code>127.0.0.1</code> e adiciona
-              apenas um inspetor visual da árvore React (estilo React DevTools), sem criar ou
-              alterar nenhum arquivo dentro do projeto. Confirme que você confia neste
+              um inspetor visual da árvore React. Em <strong>Analisar todos</strong>, o Vite também
+              executa componentes ausentes da página com as props mapeadas. A montagem temporária
+              pode executar efeitos do componente. Confirme que você confia neste
               repositório antes da primeira execução.
             </p>
 

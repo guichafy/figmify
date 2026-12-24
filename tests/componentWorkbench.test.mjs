@@ -6,8 +6,30 @@ import {
   computeInspectorTransform,
   groupWorkbenchComponents,
   hasSimulatedPreview,
+  isolatedProps,
   resolveWorkbenchPreviewKind,
 } from "../src/lib/componentWorkbench.ts";
+
+test("converts only mapped primitive values and leaves optional defaults to React", () => {
+  const specs = [
+    { name: "children", propType: "React.ReactNode", required: true },
+    { name: "disabled", propType: "boolean" }, { name: "size", propType: "number" },
+    { name: "variant", propType: "string", defaultValue: "primary" },
+  ];
+  assert.deepEqual(isolatedProps({ children: "<b>text</b>", disabled: "False", size: "1.5" }, [], specs),
+    { children: "<b>text</b>", disabled: false, size: 1.5 });
+  assert.equal(isolatedProps({}, [], specs), null);
+  assert.equal(isolatedProps({ children: "text", disabled: "yes" }, [], specs), null);
+  assert.equal(isolatedProps({ children: "text", size: "Infinity" }, [], specs), null);
+  const variant = { name: "variant", propType: "'a' | 'b'", required: true, options: ["a", "b"], defaultValue: "a" };
+  assert.equal(isolatedProps({}, [], [variant]), null);
+  assert.equal(isolatedProps({ variant: "c" }, [], [variant]), null);
+  assert.deepEqual(isolatedProps({ variant: "b" }, [], [variant]), { variant: "b" });
+  assert.equal(isolatedProps({ icon: "name" }, [{ codeProp: "icon", propType: "React.ReactElement" }], []), null);
+  for (const key of ["ref", "key", "onClick", "dangerouslySetInnerHTML", "__proto__", "constructor", "style"]) {
+    assert.equal(isolatedProps({ [key]: "x" }, [], []), null);
+  }
+});
 
 const acmeProfile = {
   id: "acme",

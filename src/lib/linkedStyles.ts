@@ -22,6 +22,7 @@ type Finding = {
 };
 
 export interface ReportRow {
+  source?: "isolated" | "page";
   id: string;
   label: string;
   component: string;
@@ -56,6 +57,10 @@ export interface LinkedFix {
 const issues: Record<string, string> = {
   missing: "Não montado nesta página", hidden: "Instância oculta",
   variant: "Variante não encontrada", root: "Sem uma raiz visível única",
+  props: "Confira as props obrigatórias e os tipos do vínculo",
+  render: "Falha ao renderizar. Confira as props ou abra a tela com os providers do projeto.",
+  timeout: "Tempo esgotado na montagem isolada",
+  load: "O Vite não conseguiu carregar o componente ou os estilos",
 };
 const colors = { background: "Fundo", text: "Texto", border: "Borda" };
 
@@ -68,6 +73,8 @@ export function analyzeLinks(targets: LinkTarget[], readings: (LinkedReading | u
     const row: ReportRow = { id, label, component, path, issue, compared: 0, matched: [], unknown: [], differences: [] };
     if (issue || !node || !componentId) return row;
     const reading = readings[index];
+    if (reading?.isolated) row.source = "isolated";
+    else if (reading && !reading.issue) row.source = "page";
     if (!reading || reading.issue) {
       row.issue = reading?.issue && Object.hasOwn(issues, reading.issue) ? issues[reading.issue] : "Prévia indisponível";
       return row;

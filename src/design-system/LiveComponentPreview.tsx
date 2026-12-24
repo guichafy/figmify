@@ -83,25 +83,46 @@ export function LiveComponentPreview({
     pickMode,
   };
 
-  useImperativeHandle(measureRef, () => (queries, plans) => new Promise((resolve, reject) => {
+  useImperativeHandle(measureRef, () => (queries, plans, signal, onProgress) => new Promise((resolve, reject) => {
+    signal.throwIfAborted();
     const win = iframeRef.current?.contentWindow;
     if (!readyRef.current || !win || !targetOrigin) {
       reject(new Error("Aguarde a prévia do Vite carregar e analise novamente."));
       return;
     }
     const id = crypto.randomUUID();
-    const timer = window.setTimeout(() => {
-      window.removeEventListener("message", receive);
-      reject(new Error("O inspetor não respondeu. Confira a prévia e analise novamente."));
-    }, 8000);
-    function receive(event: MessageEvent) {
-      if (event.origin !== targetOrigin || event.source !== win || event.data?.type !== "figmify:linked-results"
-          || event.data.requestId !== id || !Array.isArray(event.data.results) || event.data.results.length !== queries.length) return;
+    function cleanup() {
       window.clearTimeout(timer);
       window.removeEventListener("message", receive);
+      signal.removeEventListener("abort", cancel);
+    }
+    function cancel() {
+      cleanup();
+      win?.postMessage({ type: "figmify:cancel-links", requestId: id, token }, targetOrigin);
+      reject(signal.reason ?? new Error("O inspetor não respondeu. Confira a prévia e analise novamente."));
+    }
+    // Bound inactivity even for a large catalog if a navigation replaces the inspector.
+    let timer = window.setTimeout(cancel, 15000);
+    let completed = -1;
+    signal.addEventListener("abort", cancel, { once: true });
+    function receive(event: MessageEvent) {
+      if (event.origin !== targetOrigin || event.source !== win || event.data?.requestId !== id) return;
+      if (event.data.type === "figmify:linked-progress") {
+        const done = event.data.done;
+        if (!Number.isInteger(done) || done <= completed || done > queries.length) return;
+        completed = done;
+        window.clearTimeout(timer);
+        timer = window.setTimeout(cancel, 15000);
+        onProgress(done);
+        return;
+      }
+      if (event.data.type !== "figmify:linked-results" || !Array.isArray(event.data.results)
+          || event.data.results.length !== queries.length) return;
+      cleanup();
       resolve(event.data.results.map((result: Record<string, unknown>) => ({
         colors: readInspectorColors(result?.colors), metrics: readMetrics(result?.metrics),
         evidence: readEvidence(result?.evidence), issue: typeof result?.issue === "string" ? result.issue : undefined,
+        isolated: result?.isolated === true,
       })));
     }
     window.addEventListener("message", receive);

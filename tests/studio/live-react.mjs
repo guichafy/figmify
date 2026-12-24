@@ -13,21 +13,35 @@ export async function withReactPreview(page, catalog, run) {
   try {
     const token = randomUUID();
     const component = catalog.localComponents.find((item) => item.name === "Button");
-    const components = [component, { ...component, id: "repo-other", filePath: "Other.tsx" }]
-      .map(({ id, name, exportType, filePath }) => ({ id, name, exportType, filePath }));
+    const lazy = catalog.localComponents.filter((item) => item.filePath === "Lazy.tsx");
+    const components = [component, { ...component, id: "repo-other", filePath: "Other.tsx" }, ...lazy]
+      .map(({ id, name, exportType, filePath, props }) => ({ id, name, exportType, filePath, props, modulePath: "/" + filePath }));
     await mkdir(join(dir, dirname(component.filePath)), { recursive: true });
     const manifest = join(temp, "manifest.json");
     await writeFile(manifest, JSON.stringify({ repoRoot: dir, projectRoot: dir, token, components }));
     await writeFile(join(dir, "package.json"), '{"type":"module","private":true}');
     await writeFile(join(dir, "vite.config.mjs"), `
       import react from "@vitejs/plugin-react";
-      export default { plugins: [react()] };
+      export default { plugins: [react()], base: "${lazy.length ? "/studio/" : "/"}" };
     `);
     await writeFile(join(dir, "index.html"), `<!doctype html><div id="root"></div><script type="module" src="/main.tsx"></script>`);
     await writeFile(join(dir, "Other.tsx"), `
       import React from "react";
       export function Button() { return <button style={{ background: "#ff0000" }}>Other module</button>; }
     `);
+    if (lazy.length) {
+      await writeFile(join(dir, "lazy.css"), "button { border-radius: 17px } body { --isolated-only: yes }");
+      await writeFile(join(dir, "Lazy.tsx"), `
+        import React from "react";
+        import "./lazy.css";
+        export function WithProvider() { throw new Error("Missing provider"); }
+        export default function Lazy({ children, count, active, tone }) {
+          if (window.parent.holdLazyRender) throw new Promise(() => {});
+          if (children !== "Comprar" || count !== 3 || active !== false || tone !== "sale") throw new Error("Wrong props");
+          return <button style={{ background: "var(--sale)" }}>{children}</button>;
+        }
+      `);
+    }
     await writeFile(join(dir, component.filePath), `
       import React from "react";
       export function Button({variant}) {
@@ -56,15 +70,16 @@ export async function withReactPreview(page, catalog, run) {
     const lines = createInterface({ input: child.stdout });
     for await (const line of lines) {
       if (!line.startsWith("FIGMIFY_WORKBENCH_READY ")) continue;
-      const { port } = JSON.parse(line.slice(line.indexOf("{")));
-      const baseUrl = `http://127.0.0.1:${port}`;
+      const { port, base } = JSON.parse(line.slice(line.indexOf("{")));
+      const origin = `http://127.0.0.1:${port}`;
+      const baseUrl = origin + base.replace(/\/$/, "");
       await page.context().grantPermissions(["local-network-access"], { origin: new URL(page.url()).origin });
-      await page.route(baseUrl + "/**", (route) => route.continue());
+      await page.route(origin + "/**", (route) => route.continue());
       await page.evaluate(({ baseUrl, token }) => {
         window.workbenchPreviewBaseUrl = baseUrl;
         window.workbenchPreviewToken = token;
       }, { baseUrl, token });
-      await run(join(dir, component.filePath), join(dir, "Other.tsx"));
+      await run(join(dir, component.filePath), join(dir, "Other.tsx"), join(dir, "Lazy.tsx"));
       return;
     }
     throw new Error("Vite exited before becoming ready");

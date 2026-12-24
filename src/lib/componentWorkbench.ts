@@ -7,6 +7,7 @@ import type {
   ComponentStylePlan,
   DesignSystemProfile,
   MetricValues,
+  PropMapping,
   ScannedComponent,
   WorkbenchPreviewSnapshot,
 } from "../types/index.ts";
@@ -21,10 +22,41 @@ export function appearanceProps(props: Record<string, string>) {
     ["variant", "size", "tone", "color", "disabled", "severity"].includes(name) && value !== ""));
 }
 
-export type LinkedReading = Pick<InspectorStateSnapshot, "colors" | "metrics" | "evidence"> & { issue?: string };
+type RenderProps = Record<string, string | number | boolean>;
+
+// The isolated renderer receives data only. Leave optional defaults to React and
+// decline mappings that would need executable code, JSX or structured values.
+export function isolatedProps(values: Record<string, string>, mappings: PropMapping[], specs: ScannedComponent["props"]): RenderProps | null {
+  const props: RenderProps = {};
+  for (const [key, value] of Object.entries(values)) {
+    if (!/^[a-zA-Z_][\w-]*$/.test(key) || /^on[A-Z]/.test(key) ||
+        ["__proto__", "prototype", "constructor", "ref", "key", "dangerouslySetInnerHTML", "style"].includes(key)) return null;
+    const spec = specs.find((item) => item.name === key);
+    const mapped = mappings.find((item) => item.codeProp === key)?.propType;
+    const kind = (spec?.propType || mapped || "string").replace(/\s*\|\s*(undefined|null)\b/g, "").trim();
+    if (spec?.options?.length && !spec.options.includes(value)) return null;
+    if (kind === "boolean" || mapped === "boolean") {
+      if (!/^(true|false)$/i.test(value)) return null;
+      props[key] = value.toLowerCase() === "true";
+    } else if (kind === "number" || mapped === "number") {
+      if (!value.trim() || !Number.isFinite(Number(value))) return null;
+      props[key] = Number(value);
+    } else {
+      if (/=>|\[\]|\{|\b(object|function|ReactElement|Element)\b/i.test(kind) || value === "[object Object]") return null;
+      props[key] = value;
+    }
+  }
+  // Scanner defaults may be the first enum option, not a real React default.
+  if (specs.some((item) => item.required && !Object.hasOwn(props, item.name))) return null;
+  return props;
+}
+
+export type LinkedReading = Pick<InspectorStateSnapshot, "colors" | "metrics" | "evidence"> & { issue?: string; isolated?: boolean };
 export type MeasureLinks = (
-  queries: { componentId: string; comparison: Record<string, string> }[],
+  queries: { componentId: string; comparison: Record<string, string>; props: RenderProps | null }[],
   plans: Record<string, ComponentStylePlan>,
+  signal: AbortSignal,
+  onProgress: (done: number) => void,
 ) => Promise<LinkedReading[]>;
 
 export interface InspectorRect {

@@ -814,3 +814,92 @@ test("audits saved links in one Vite page and applies and undoes a reviewed mult
       .evaluate(() => location.pathname)).toBe("/active-theme");
   });
 });
+
+test("measures unmounted exports and variants in isolated Vite frames with mapped props and the active theme", async ({ page }) => {
+  await setupColorProject(page);
+  const catalog = sampleCatalog();
+  for (const name of ["Lazy", "WithProvider"]) {
+    catalog.localComponents.push({
+      id: "repo-" + name, name, filePath: "Lazy.tsx", importPath: "@/Lazy",
+      exportType: name === "Lazy" ? "default" : "named", props: [], description: null, sourcePreview: "",
+    });
+  }
+  await page.evaluate(({ catalog, plan }) => {
+    window.workbenchPreviewPlan = plan;
+    window.projectDocuments.componentCatalog = catalog;
+    const { codeConnect, documents } = window.projectDocuments;
+    const layers = documents[0].pages[0].children;
+    const fixed = (codeProp, fixedValue, propType = "string") => ({ codeProp, fixedValue, figmaProp: codeProp, propType });
+    codeConnect.entries[0].propMappings = [fixed("variant", "primary")];
+    for (const name of ["Lazy", "WithProvider", "Button"]) {
+      const item = catalog.localComponents.find((c) => c.name === name);
+      const label = name === "Button" ? "Button/Ghost" : name;
+      codeConnect.entries.push({ ...codeConnect.entries[0], id: label, figmaNamePattern: label, componentName: name,
+        importPath: item.importPath, exportType: item.exportType,
+        propMappings: name === "Lazy" ? [fixed("children", "Comprar"), fixed("count", "3", "number"),
+          fixed("active", "false", "boolean"), { codeProp: "tone", figmaProp: "Tone", propType: "enum" }]
+          : [fixed("variant", "ghost"), fixed("children", "Comprar")] });
+      layers.push({ ...layers[0], id: label, name: label, variantProperties: { Tone: "sale" },
+        ...(name === "Lazy" && { cornerRadius: 8 }) });
+    }
+    window.mockLinkedPlans = { "repo-Lazy": {
+      revision: "r1", filePath: "Lazy.tsx", tokens: ["--brand-action"], metricTokens: {},
+      edits: [{ channel: "background", tag: "button", property: "background", before: "var(--sale)", line: 7 }],
+    } };
+  }, { catalog, plan: samplePreviewPlan() });
+  await withReactPreview(page, catalog, async (_, __, file) => {
+    const before = await readFile(file, "utf8");
+    await page.exposeFunction("testLinkedChanges", async (inputs) => {
+      expect(inputs).toEqual([{ componentId: "repo-Lazy", revision: "r1", edits: [{ edit: 0, token: "--brand-action" }] }]);
+      await writeFile(file, before.replace("var(--sale)", "var(--brand-action)"));
+      return "lazy-undo";
+    });
+    await page.exposeFunction("testStyleUndo", async () => writeFile(file, before));
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    const dialog = page.getByRole("dialog");
+    await button(page, "Iniciar prévia real").first().click();
+    await button(dialog, "Confiar e iniciar").click();
+    await expect(page.getByRole("region", { name: "Cores medidas no React" })).toContainText("#6366F1", { timeout: 12000 });
+    const html = page.frameLocator('iframe[title="Prévia real do app: Button"]').locator("html");
+    await html.evaluate((el) => {
+      history.pushState(null, "", "/offers");
+      document.head.appendChild(document.createElement("style")).textContent =
+        '[data-theme="dark"] #root { --sale: #123456 } [data-theme="light"] #root { --sale: #654321 }';
+      el.dataset.theme = "dark";
+      el.style.setProperty("--brand-action", "#CC0000");
+    });
+    const analyze = button(page, "Analisar todos (4)");
+    const frames = page.frameLocator('iframe[title="Prévia real do app: Button"]').locator("#__figmify-inspector-host iframe");
+    // Keep one React commit suspended independently of Vite's module cache.
+    await html.evaluate(() => { window.holdLazyRender = true; });
+    await analyze.click();
+    await expect(frames.first()).toBeAttached();
+    await expect(dialog.getByRole("status")).toContainText("Medindo vínculos no Vite");
+    await button(dialog, "Fechar relatório").click();
+    await expect(frames).toHaveCount(0);
+    await html.evaluate(() => { window.holdLazyRender = false; });
+    await analyze.click();
+    const row = (name) => dialog.getByRole("region", { name, exact: true });
+    await expect(row("Button/Primary")).toContainText("Na página", { timeout: 12000 });
+    await expect(row("WithProvider")).toContainText("Falha ao renderizar");
+    await expect(row("Button/Ghost")).toContainText("Isolado via Vite");
+    await expect(row("Button/Ghost")).toContainText("#6366F1");
+    await expect(row("Lazy")).toContainText("Isolado via Vite");
+    await expect(row("Lazy")).toContainText("#123456");
+    await expect(row("Lazy")).toContainText("17px");
+    await html.evaluate((el) => el.dataset.theme = "light");
+    await button(dialog, "Analisar novamente").click();
+    await expect(row("Lazy")).toContainText("#654321");
+    await button(dialog, "Revisar lote completo (1)").click();
+    await dialog.getByRole("button", { name: /^Aplicar 1 corre/ }).click();
+    await expect(dialog).toContainText("Correção confirmada no React", { timeout: 12000 });
+    await button(dialog, "Desfazer tudo").click();
+    await expect(row("Lazy")).toContainText("#654321");
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect(await html.evaluate(() => [location.pathname, getComputedStyle(document.body).getPropertyValue("--isolated-only"),
+      document.querySelector("#__figmify-inspector-host").shadowRoot.querySelectorAll("iframe").length]))
+      .toEqual(["/offers", "", 0]);
+  });
+});
