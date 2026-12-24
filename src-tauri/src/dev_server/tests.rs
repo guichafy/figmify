@@ -269,9 +269,7 @@ async fn active_server_context_is_scoped_to_running_repository() {
     assert_eq!(ctx.script_name, "dev");
     assert!(manager.active_server_context(second.path()).await.is_none());
 
-    manager
-        .stop_for_repo_change(Some(second.path()), None)
-        .await;
+    manager.stop_for_repo_change(Some(second.path()), None).await;
     assert!(manager.active_server_context(first.path()).await.is_none());
 }
 
@@ -308,10 +306,7 @@ async fn terminate_child_kills_process_group_descendants() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    assert!(
-        !alive,
-        "grandchild process {grandchild_pid} leaked after terminate_child"
-    );
+    assert!(!alive, "grandchild process {grandchild_pid} leaked after terminate_child");
 }
 
 #[cfg(unix)]
@@ -366,19 +361,14 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
         let address = format!("http://127.0.0.1:{port}/");
         Hint::parse(&format!(
             "Found another Vite dev process for this project at {address} (PID {id})."
-        ))
-        .unwrap()
+        )).unwrap()
     };
     assert!(inspect(hint(pid + 1), &target).is_none());
     let busy = Hint::parse(&format!("Error: Port {port} is already in use")).unwrap();
     let mut strict = target.clone();
     strict.default_port = Some(port);
     assert_eq!(inspect(busy, &strict).unwrap().pid, pid);
-    let available = discover(&strict)
-        .await
-        .into_iter()
-        .next()
-        .expect("found by configured port");
+    let available = discover(&strict).await.into_iter().next().expect("found by configured port");
     let url = connect(&available, &strict).await.unwrap();
     assert_eq!(url, format!("http://127.0.0.1:{port}/"));
     let manager = super::DevServerManager::default();
@@ -411,9 +401,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     other.working_dir = root.join("other");
     assert!(inspect(hint(pid), &other).is_none());
     assert!(connect(&available, &other).await.is_err());
-    let conflict = from_hint(&target, hint(pid))
-        .await
-        .expect("verified Vite lock");
+    let conflict = from_hint(&target, hint(pid)).await.expect("verified Vite lock");
     assert_eq!(connect(&conflict, &target).await.unwrap(), url);
     assert_eq!(
         serde_json::to_value(&conflict).unwrap(),
@@ -440,11 +428,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
         .unwrap()
         .unwrap();
     let _replacement = TcpListener::bind(("127.0.0.1", port)).unwrap();
-    assert!(
-        !manager
-            .check_external(run - 1, &conflict, &target, None)
-            .await
-    );
+    assert!(!manager.check_external(run - 1, &conflict, &target, None).await);
     assert!(manager.inner.lock().await.external);
     assert!(!manager.check_external(run, &conflict, &target, None).await);
     assert!(manager.active_server_context(&root).await.is_none());
@@ -513,10 +497,7 @@ async fn discovers_only_vite_instances_in_the_selected_workspace_and_connects_by
     let (mut second, b) = temporary_vite(&root).await;
     let (mut unrelated, _) = temporary_vite(other.path()).await;
     let tickets = discover(&target).await;
-    assert_eq!(
-        tickets.iter().map(|t| t.port).collect::<Vec<_>>(),
-        [a.min(b), a.max(b)]
-    );
+    assert_eq!(tickets.iter().map(|t| t.port).collect::<Vec<_>>(), [a.min(b), a.max(b)]);
     target.default_port = Some(a.max(b));
     let mut state = super::InnerState::default();
     plan.targets[0].trusted = true;
@@ -529,10 +510,7 @@ async fn discovers_only_vite_instances_in_the_selected_workspace_and_connects_by
     assert!(state.take_candidate("unknown").is_err());
     let (_, selected) = state.take_candidate(&chosen).unwrap();
     assert!(state.take_candidate(&chosen).is_err());
-    assert_eq!(
-        connect(&selected, &target).await.unwrap(),
-        format!("http://127.0.0.1:{}/", a.min(b))
-    );
+    assert_eq!(connect(&selected, &target).await.unwrap(), format!("http://127.0.0.1:{}/", a.min(b)));
     assert!(first.try_wait().unwrap().is_none());
     assert!(second.try_wait().unwrap().is_none());
     assert!(unrelated.try_wait().unwrap().is_none());
