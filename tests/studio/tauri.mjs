@@ -50,7 +50,7 @@ export function installTauri() {
   };
   let browser;
   let devServer = {
-    repoPath: path, status: "stopped", activeTargetId: null, url: null, port: null, error: null, conflict: null, plan: null, logs: [],
+    repoPath: path, status: "stopped", external: false, activeTargetId: null, url: null, port: null, error: null, conflict: null, plan: null, logs: [],
   };
   let workbenchPreview = {
     repoPath: path, status: "stopped", baseUrl: null, port: null, token: null, error: null, unsupportedReason: null, plan: null, logs: [],
@@ -485,10 +485,19 @@ export function installTauri() {
           if (!target.trusted && !args.trust) throw new Error("Confirme o comando antes de iniciar.");
           if (args.trust) target.trusted = true;
           if (window.devServerStartError) throw new Error(window.devServerStartError);
+          if (window.existingVite && target.framework === "vite") {
+            devServer = {
+              repoPath: path, status: "available", external: false, activeTargetId: target.id,
+              url: null, port: null, error: null, conflict: window.existingVite, plan,
+              logs: [{ id: 1, stream: "system", text: `Vite disponível na porta ${window.existingVite.port}.` }],
+            };
+            return emitDevServer();
+          }
           const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
           const port = target.defaultPort ?? 5173;
           devServer = {
             repoPath: path,
+            external: false,
             status: window.devServerStayStarting ? "starting" : "running",
             activeTargetId: target.id,
             url: window.devServerStayStarting ? null : url,
@@ -508,12 +517,13 @@ export function installTauri() {
           devServer = {
             ...devServer,
             status: "stopped",
+            external: false,
             activeTargetId: null,
             url: null,
             port: null,
             error: null,
             conflict: null,
-            logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: "Servidor local encerrado." }],
+            logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: devServer.external ? "Desconectado." : "Servidor local encerrado." }],
           };
           return emitDevServer();
         case "resolve_dev_server_conflict":
@@ -521,12 +531,23 @@ export function installTauri() {
           window.devServerRequests.push({ command, ...args });
           if (command === "resolve_dev_server_conflict") {
             if (!devServer.conflict || args.conflictId !== devServer.conflict.id) throw new Error("O processo mudou.");
+            const ticket = devServer.conflict;
             devServer.conflict = null;
             if (window.devServerConflictError) {
+              devServer.status = "error";
               devServer.error = window.devServerConflictError;
               emitDevServer();
               throw new Error(devServer.error);
             }
+            if (args.action === "connect" && ticket.url) {
+              devServer = {
+                ...devServer, status: "running", external: true, url: ticket.url, port: ticket.port,
+                logs: [{ id: 1, stream: "system", text: `Conectado a ${ticket.url}` }], error: null,
+              };
+              return emitDevServer();
+            }
+            if (args.action !== "restart") throw new Error("Ação inválida.");
+            window.existingVite = null;
           }
           const plan = window.devServerPlan;
           const targetId = devServer.activeTargetId ?? plan?.recommendedId;
@@ -537,6 +558,7 @@ export function installTauri() {
           devServer = {
             repoPath: path,
             status: "running",
+            external: false,
             activeTargetId: target.id,
             url,
             port,

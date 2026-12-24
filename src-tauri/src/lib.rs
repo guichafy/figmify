@@ -1245,7 +1245,7 @@ async fn send_prompt(
     if !design {
         if let Some(server) = state.dev_server.active_server_context(&repo_path).await {
             enriched_prompt.push_str(&format!(
-                "\nO servidor de desenvolvimento local gerenciado pelo Figmify já está em execução em {} ({}, script `{}`). Não inicie outro servidor duplicado no terminal; reutilize este endereço.\n",
+                "\nO servidor de desenvolvimento local já está em execução em {} ({}, script `{}`). Reutilize este endereço e mantenha o processo ativo.\n",
                 server.url, server.framework_label, server.script_name
             ));
         }

@@ -1,7 +1,7 @@
 // Pure types and helpers for the local dev-server manager in Code.
 // Tested directly with `node --experimental-strip-types` (no JSX, no enum).
 
-export type DevServerStatus = "stopped" | "starting" | "running" | "stopping" | "error";
+export type DevServerStatus = "stopped" | "available" | "starting" | "running" | "stopping" | "error";
 
 export type DevServerPackageManager = "pnpm" | "npm" | "yarn" | "bun";
 
@@ -50,14 +50,17 @@ export interface DevServerLogLine {
   text: string;
 }
 
+export type ConflictAction = "connect" | "restart";
+
 export interface DevServerSnapshot {
   repoPath: string | null;
   status: DevServerStatus;
+  external: boolean;
   activeTargetId: string | null;
   url: string | null;
   port: number | null;
   error: string | null;
-  conflict: { id: string; port: number; pid: number } | null;
+  conflict: { id: string; port: number; pid: number; url: string | null } | null;
   plan: DevServerPlan | null;
   logs: DevServerLogLine[];
 }

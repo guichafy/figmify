@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, isTauriRuntime } from "../lib/tauri";
 import {
   resolveSelectedTarget,
+  type ConflictAction,
   type DevServerSnapshot,
   type DevServerTarget,
 } from "./devServer";
@@ -9,6 +10,7 @@ import {
 const EMPTY_SNAPSHOT: DevServerSnapshot = {
   repoPath: null,
   status: "stopped",
+  external: false,
   activeTargetId: null,
   url: null,
   port: null,
@@ -30,7 +32,7 @@ export interface DevServerController {
   dismissConfirm: () => void;
   requestStart: (target?: DevServerTarget) => void;
   confirmAndStart: () => Promise<void>;
-  resolveConflict: (id: string) => Promise<void>;
+  resolveConflict: (id: string, action: ConflictAction) => Promise<void>;
   stop: () => Promise<void>;
   restart: () => Promise<void>;
   clearLogs: () => Promise<void>;
@@ -88,6 +90,10 @@ export function useDevServer(
     prevError.current = snapshot.error;
   }, [snapshot.error]);
 
+  useEffect(() => {
+    if (snapshot.status === "available") setLogsOpen(true);
+  }, [snapshot.status, snapshot.conflict?.id]);
+
   const selectedTarget = useMemo(
     () => resolveSelectedTarget(snapshot.plan, preferredTargetId, snapshot.activeTargetId),
     [snapshot.plan, preferredTargetId, snapshot.activeTargetId],
@@ -137,7 +143,11 @@ export function useDevServer(
   const requestStart = useCallback(
     (target?: DevServerTarget) => {
       const chosen = target ?? selectedTarget;
-      if (!chosen || pending) return;
+      if (!chosen || pending || snapshot.external) return;
+      if (snapshot.status === "available" && snapshot.activeTargetId === chosen.id) {
+        setLogsOpen(true);
+        return;
+      }
       if (chosen.trusted) {
         void runStart(chosen, false);
       } else {
@@ -145,7 +155,7 @@ export function useDevServer(
         setConfirmTarget(chosen);
       }
     },
-    [selectedTarget, pending, runStart],
+    [selectedTarget, pending, runStart, snapshot.status, snapshot.activeTargetId, snapshot.external],
   );
 
   const confirmAndStart = useCallback(async () => {
@@ -153,11 +163,13 @@ export function useDevServer(
     await runStart(confirmTarget, true);
   }, [confirmTarget, runStart]);
 
-  const resolveConflict = useCallback(async (id: string) => {
+  const resolveConflict = useCallback(async (id: string, action: ConflictAction) => {
     if (pending || snapshot.conflict?.id !== id) return;
     setPending(true);
     try {
-      setSnapshot(await api.resolveDevServerConflict(id));
+      const next = await api.resolveDevServerConflict(id, action);
+      setSnapshot(next);
+      if (next.external) setLogsOpen(false);
     } catch (err) {
       const updated = await refresh();
       if (!updated?.error || updated.conflict) notify(String(err).replace(/^Invalid input:\s*/i, ""));

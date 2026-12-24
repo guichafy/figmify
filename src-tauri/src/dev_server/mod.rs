@@ -30,6 +30,7 @@ const DEV_SERVER_EVENT: &str = "dev-server:updated";
 #[serde(rename_all = "kebab-case")]
 pub enum DevServerStatus {
     Stopped,
+    Available,
     Starting,
     Running,
     Stopping,
@@ -49,6 +50,7 @@ pub struct DevServerLogLine {
 pub struct DevServerSnapshot {
     pub repo_path: Option<String>,
     pub status: DevServerStatus,
+    pub external: bool,
     pub active_target_id: Option<String>,
     pub url: Option<String>,
     pub port: Option<u16>,
@@ -91,6 +93,7 @@ struct InnerState {
     log_seq: u64,
     repo_path: Option<PathBuf>,
     status: DevServerStatus,
+    external: bool,
     active_target_id: Option<String>,
     active_framework_label: Option<String>,
     active_script_name: Option<String>,
@@ -111,6 +114,7 @@ impl Default for InnerState {
             log_seq: 0,
             repo_path: None,
             status: DevServerStatus::Stopped,
+            external: false,
             active_target_id: None,
             active_framework_label: None,
             active_script_name: None,
@@ -149,6 +153,7 @@ impl InnerState {
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             status: self.status,
+            external: self.external,
             active_target_id: self.active_target_id.clone(),
             url: self.url.clone(),
             port: self.port,
@@ -159,8 +164,34 @@ impl InnerState {
         }
     }
 
+    fn begin_target(&mut self, repo: PathBuf, plan: DevServerPlan, target: &DevServerTarget) {
+        self.run_seq += 1;
+        self.reset_runtime(true);
+        self.repo_path = Some(repo);
+        self.plan = Some(plan);
+        self.active_target_id = Some(target.id.clone());
+        self.active_framework_label = Some(target.framework_label.to_owned());
+        self.active_script_name = Some(target.script_name.clone());
+    }
+
+    fn offer_vite(&mut self, ticket: conflict::Conflict) {
+        self.status = DevServerStatus::Available;
+        self.error = None;
+        self.push_log("system", format!("Vite disponível na porta {}.", ticket.port));
+        self.conflict = Some(ticket);
+    }
+
+    fn attach_vite(&mut self, url: String, port: u16) {
+        self.status = DevServerStatus::Running;
+        self.external = true;
+        self.port = Some(port);
+        self.push_log("system", format!("Conectado a {url} · O terminal de origem mantém o controle do Vite."));
+        self.url = Some(url);
+    }
+
     fn reset_runtime(&mut self, clear_logs: bool) {
         self.status = DevServerStatus::Stopped;
+        self.external = false;
         self.active_target_id = None;
         self.active_framework_label = None;
         self.active_script_name = None;
@@ -206,7 +237,7 @@ impl DevServerManager {
 
     pub async fn stop_if_running(&self, emit_to: Option<&AppHandle>) {
         let _op = self.op_lock.lock().await;
-        self.stop_locked(emit_to, true).await;
+        self.stop_locked(emit_to).await;
     }
 
     pub async fn stop_for_repo_change(&self, next_repo: Option<&Path>, emit_to: Option<&AppHandle>) {
@@ -217,7 +248,7 @@ impl DevServerManager {
             state.repo_path.is_some() && state.repo_path == next_canonical
         };
         if !same_repo {
-            self.stop_locked(emit_to, true).await;
+            self.stop_locked(emit_to).await;
             let mut state = self.inner.lock().await;
             state.repo_path = next_canonical;
             state.plan = None;
@@ -230,7 +261,7 @@ impl DevServerManager {
         }
     }
 
-    async fn stop_locked(&self, emit_to: Option<&AppHandle>, clear_error: bool) -> DevServerSnapshot {
+    async fn stop_locked(&self, emit_to: Option<&AppHandle>) -> DevServerSnapshot {
         let taken = {
             let mut state = self.inner.lock().await;
             let process = state.process.take();
@@ -266,14 +297,11 @@ impl DevServerManager {
 
         let snap = {
             let mut state = self.inner.lock().await;
-            if clear_error {
-                state.reset_runtime(false);
-            } else {
-                state.status = DevServerStatus::Stopped;
-                state.url = None;
-                state.port = None;
-            }
-            if stopped_active {
+            let detached = state.external;
+            state.reset_runtime(false);
+            if detached {
+                state.push_log("system", "Desconectado. O Vite continua no terminal de origem.".into());
+            } else if stopped_active {
                 state.push_log("system", "Servidor local encerrado.".into());
             }
             state.snapshot()
@@ -323,6 +351,7 @@ impl DevServerManager {
                     .any(|t| t.revision == ticket.revision && t.trusted)
             }) {
                 state.conflict = None;
+                state.status = DevServerStatus::Error;
                 state.error = Some(conflict::STALE.to_owned());
             }
         }
@@ -335,15 +364,66 @@ impl DevServerManager {
         Ok(state.snapshot())
     }
 
+    async fn check_external(
+        &self,
+        run: u64,
+        ticket: &conflict::Conflict,
+        target: &DevServerTarget,
+        emit_to: Option<&AppHandle>,
+    ) -> bool {
+        {
+            let state = self.inner.lock().await;
+            if state.run_seq != run || !state.external {
+                return false;
+            }
+        }
+        if conflict::still_listening(ticket, target).await {
+            return true;
+        }
+        // The user may have disconnected or started a different server during inspection.
+        let mut state = self.inner.lock().await;
+        if state.run_seq == run && state.external {
+            state.reset_runtime(false);
+            let message = "A conexão com o Vite externo foi perdida. Inicie o servidor novamente.";
+            state.error = Some(message.into());
+            state.push_log("system", message.into());
+            if let Some(app) = emit_to {
+                let _ = app.emit(DEV_SERVER_EVENT, state.snapshot());
+            }
+        }
+        false
+    }
+
+    fn watch_external(
+        &self,
+        run: u64,
+        ticket: conflict::Conflict,
+        target: DevServerTarget,
+        app: AppHandle,
+    ) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                if !manager.check_external(run, &ticket, &target, Some(&app)).await {
+                    return;
+                }
+            }
+        });
+    }
+
     async fn start_target_locked(
         &self,
         repo: PathBuf,
         target_id: String,
         revision: Option<String>,
         trust: bool,
-        conflict: Option<conflict::Conflict>,
+        resolution: Option<(ConflictAction, conflict::Conflict)>,
         app: AppHandle,
     ) -> AppResult<DevServerSnapshot> {
+        if self.inner.lock().await.external {
+            return Err(AppError::InvalidInput("Desconecte o Vite externo antes de iniciar outro servidor.".into()));
+        }
         let repo_for_inspect = repo.clone();
         let (canonical, plan) = tokio::task::spawn_blocking(move || {
             let canonical = repo_for_inspect
@@ -398,7 +478,37 @@ impl DevServerManager {
             .map_err(|_| AppError::InvalidInput("Falha ao registrar confiança do projeto.".into()))??;
         }
 
-        if let Some(ticket) = conflict {
+        let mut updated_plan = plan;
+        for item in &mut updated_plan.targets {
+            if item.id == target.id {
+                item.trusted = true;
+            }
+        }
+
+        let had_process = self.inner.lock().await.process.is_some();
+        if resolution.is_none() && !had_process {
+            if let Some(ticket) = conflict::find(&target, None).await.filter(|t| t.url.is_some()) {
+                let mut state = self.inner.lock().await;
+                state.begin_target(canonical, updated_plan, &target);
+                state.offer_vite(ticket);
+                let snap = state.snapshot();
+                let _ = app.emit(DEV_SERVER_EVENT, snap.clone());
+                return Ok(snap);
+            }
+        }
+
+        if let Some((action, ticket)) = resolution {
+            if action == ConflictAction::Connect {
+                let url = conflict::connect(&ticket, &target).await
+                    .map_err(|message| AppError::InvalidInput(message.into()))?;
+                let mut state = self.inner.lock().await;
+                state.begin_target(canonical, updated_plan, &target);
+                state.attach_vite(url, ticket.port);
+                let snap = state.snapshot();
+                let _ = app.emit(DEV_SERVER_EVENT, snap.clone());
+                self.watch_external(state.run_seq, ticket, target, app);
+                return Ok(snap);
+            }
             let checked = target.clone();
             let root = canonical.clone();
             tokio::task::spawn_blocking(move || {
@@ -420,16 +530,8 @@ impl DevServerManager {
         }
 
         // Stop any existing server cleanly (and wait for its port to close) before starting.
-        let had_process = self.inner.lock().await.process.is_some();
         if had_process {
-            self.stop_locked(Some(&app), true).await;
-        }
-
-        let mut updated_plan = plan;
-        for item in &mut updated_plan.targets {
-            if item.id == target.id {
-                item.trusted = true;
-            }
+            self.stop_locked(Some(&app)).await;
         }
 
         let (mut child, pid) = spawn_dev_server(
@@ -447,20 +549,9 @@ impl DevServerManager {
         // an immediate child exit cannot race ahead of storing the process handle.
         let snap = {
             let mut state = self.inner.lock().await;
-            state.run_seq += 1;
+            state.begin_target(canonical, updated_plan, &target);
             let run_id = state.run_seq;
-            state.repo_path = Some(canonical);
-            state.plan = Some(updated_plan);
             state.status = DevServerStatus::Starting;
-            state.active_target_id = Some(target.id.clone());
-            state.active_framework_label = Some(target.framework_label.to_owned());
-            state.active_script_name = Some(target.script_name.clone());
-            state.url = None;
-            state.port = None;
-            state.error = None;
-            state.hint = None;
-            state.conflict = None;
-            state.logs.clear();
             state.push_log(
                 "system",
                 format!(
@@ -540,8 +631,7 @@ impl DevServerManager {
 
                         let hint = inner_for_wait.lock().await.hint;
                         let conflict = if let Some(hint) = hint {
-                            tokio::task::spawn_blocking(move || conflict::inspect(hint, &target))
-                                .await.ok().flatten()
+                            conflict::find(&target, Some(hint)).await
                         } else {
                             None
                         };
@@ -549,6 +639,9 @@ impl DevServerManager {
                             let mut state = inner_for_wait.lock().await;
                             if state.run_seq != run_id {
                                 None
+                            } else if let Some(ticket @ conflict::Conflict { url: Some(_), .. }) = conflict {
+                                state.offer_vite(ticket);
+                                Some(state.snapshot())
                             } else {
                                 let code_label = match status {
                                     Ok(exit) => exit
@@ -722,9 +815,17 @@ pub(crate) async fn start_dev_server(
         .await
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ConflictAction {
+    Connect,
+    Restart,
+}
+
 #[tauri::command]
 pub(crate) async fn resolve_dev_server_conflict(
     conflict_id: String,
+    action: ConflictAction,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
@@ -734,7 +835,7 @@ pub(crate) async fn resolve_dev_server_conflict(
     let (target_id, ticket) = {
         let mut inner = state.dev_server.inner.lock().await;
         let stale = || AppError::InvalidInput(conflict::STALE.into());
-        if inner.status != DevServerStatus::Error
+        if !matches!(inner.status, DevServerStatus::Error | DevServerStatus::Available)
             || !inner.conflict.as_ref().is_some_and(|c| c.id == conflict_id)
         {
             return Err(stale());
@@ -749,7 +850,7 @@ pub(crate) async fn resolve_dev_server_conflict(
             target_id,
             Some(ticket.revision.clone()),
             false,
-            Some(ticket),
+            Some((action, ticket)),
             app.clone(),
         )
         .await;
@@ -759,6 +860,7 @@ pub(crate) async fn resolve_dev_server_conflict(
             AppError::InvalidInput(text) => text.clone(),
             _ => "Não foi possível reiniciar o servidor.".to_owned(),
         };
+        inner.status = DevServerStatus::Error;
         inner.error = Some(message.clone());
         inner.push_log("system", message);
         let _ = app.emit(DEV_SERVER_EVENT, inner.snapshot());
@@ -772,7 +874,7 @@ pub(crate) async fn stop_dev_server(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
     let _op = state.dev_server.op_lock.lock().await;
-    Ok(state.dev_server.stop_locked(Some(&app), true).await)
+    Ok(state.dev_server.stop_locked(Some(&app)).await)
 }
 
 #[tauri::command]

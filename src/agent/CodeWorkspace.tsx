@@ -128,7 +128,7 @@ export function CodeWorkspace({
             visible={page === "files" || page === "browser"}
             busy={locked}
             canRestartServer={
-              devServer.snapshot.status === "running" ||
+              (devServer.snapshot.status === "running" && !devServer.snapshot.external) ||
               devServer.snapshot.status === "starting" ||
               devServer.snapshot.status === "error"
             }

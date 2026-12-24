@@ -571,7 +571,7 @@ export function CodeBrowser({
                     <div className="flex items-center gap-2 font-medium text-ink">
                       <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
                       <span className="truncate">
-                        {devServer.selectedTarget.frameworkLabel} pronto em{" "}
+                        {devServer.selectedTarget.frameworkLabel} {devServer.snapshot.external ? "externo conectado em" : "pronto em"}{" "}
                         <code className="font-mono">{devServer.snapshot.url}</code>
                       </span>
                     </div>
@@ -626,7 +626,7 @@ export function CodeBrowser({
                       onClick={() => devServer.requestStart()}
                     >
                       <Play size={13} fill="currentColor" aria-hidden="true" />
-                      {formatServerActionLabel(devServer.selectedTarget)}
+                      {devServer.snapshot.status === "available" ? "Escolher como usar o Vite" : formatServerActionLabel(devServer.selectedTarget)}
                     </button>
                     <span className="truncate font-mono text-[11px] text-muted">
                       {devServer.selectedTarget.displayCommand}

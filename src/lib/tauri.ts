@@ -1,5 +1,5 @@
 import type { BrowserAction, BrowserFrame, OpenBrowser } from "../agent/browser";
-import type { DevServerSnapshot } from "../agent/devServer";
+import type { ConflictAction, DevServerSnapshot } from "../agent/devServer";
 import type { VisualCapture, VisualReference } from "../agent/visualReview";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -224,8 +224,8 @@ export const api = {
   devServerState: () => invoke<DevServerSnapshot>("dev_server_state"),
   startDevServer: (targetId: string, revision: string, trust: boolean) =>
     invoke<DevServerSnapshot>("start_dev_server", { targetId, revision, trust }),
-  resolveDevServerConflict: (conflictId: string) =>
-    invoke<DevServerSnapshot>("resolve_dev_server_conflict", { conflictId }),
+  resolveDevServerConflict: (conflictId: string, action: ConflictAction) =>
+    invoke<DevServerSnapshot>("resolve_dev_server_conflict", { conflictId, action }),
   stopDevServer: () => invoke<DevServerSnapshot>("stop_dev_server"),
   restartDevServer: () => invoke<DevServerSnapshot>("restart_dev_server"),
   clearDevServerLogs: () => invoke<DevServerSnapshot>("clear_dev_server_logs"),

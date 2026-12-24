@@ -344,7 +344,7 @@ fn distinguishes_conflicts_from_ready_urls_and_port_fallbacks() {
 #[tokio::test]
 #[ignore = "requires loopback and local process inspection"]
 async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
-    use super::conflict::{inspect, release, Hint};
+    use super::conflict::{connect, find, inspect, release, Hint};
     use std::net::TcpListener;
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
@@ -404,28 +404,73 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     let mut strict = target.clone();
     strict.default_port = Some(port);
     assert_eq!(inspect(busy, &strict).unwrap().pid, pid);
+    let available = find(&strict, None).await.expect("found by configured port");
+    let url = connect(&available, &strict).await.unwrap();
+    assert_eq!(url, format!("http://127.0.0.1:{port}/"));
+    let manager = super::DevServerManager::default();
+    let plan = inspect_with_store(&root, None).unwrap().unwrap();
+    for changing_project in [false, true] {
+        {
+            let mut inner = manager.inner.lock().await;
+            inner.begin_target(root.clone(), plan.clone(), &strict);
+            inner.offer_vite(available.clone());
+            assert_eq!(inner.snapshot().status, super::DevServerStatus::Available);
+            assert!(inner.snapshot().url.is_none());
+            inner.begin_target(root.clone(), plan.clone(), &strict);
+            inner.attach_vite(url.clone(), port);
+            assert!(inner.snapshot().external);
+            assert!(inner.process.is_none());
+        }
+        assert_eq!(manager.active_server_context(&root).await.unwrap().url, url);
+        if changing_project {
+            manager.stop_for_repo_change(None, None).await;
+        } else {
+            manager.stop_if_running(None).await;
+        }
+        assert!(manager.active_server_context(&root).await.is_none());
+        assert!(child.try_wait().unwrap().is_none());
+        assert_eq!(connect(&available, &strict).await.unwrap(), url);
+    }
     strict.default_port = Some(1420);
     assert!(inspect(busy, &strict).is_none());
     let mut other = target.clone();
     other.working_dir = root.join("other");
     assert!(inspect(hint(pid), &other).is_none());
-    let conflict = inspect(hint(pid), &target).expect("verified temporary Vite listener");
+    assert!(connect(&available, &other).await.is_err());
+    let conflict = find(&target, Some(hint(pid))).await.expect("verified Vite lock");
+    assert_eq!(connect(&conflict, &target).await.unwrap(), url);
     assert_eq!(
         serde_json::to_value(&conflict).unwrap(),
         json!({
-            "id": conflict.id, "pid": pid, "port": port,
+            "id": conflict.id, "pid": pid, "port": port, "url": url,
         })
     );
     let mut stale = conflict.clone();
     stale.revision.push('x');
+    assert!(connect(&stale, &target).await.is_err());
     assert!(release(stale, &target).is_err());
     assert!(release(conflict.clone(), &other).is_err());
     assert!(child.try_wait().unwrap().is_none());
+    let run = {
+        let mut inner = manager.inner.lock().await;
+        inner.begin_target(root.clone(), plan, &target);
+        inner.attach_vite(url.clone(), port);
+        inner.run_seq
+    };
+    assert!(manager.check_external(run, &conflict, &target, None).await);
     release(conflict.clone(), &target).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
         .await
         .unwrap()
         .unwrap();
     let _replacement = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    assert!(!manager.check_external(run - 1, &conflict, &target, None).await);
+    assert!(manager.inner.lock().await.external);
+    assert!(!manager.check_external(run, &conflict, &target, None).await);
+    assert!(manager.active_server_context(&root).await.is_none());
+    let disconnected = manager.inner.lock().await.snapshot();
+    assert!(!disconnected.external);
+    assert!(disconnected.error.unwrap().contains("perdida"));
+    assert!(connect(&conflict, &target).await.is_err());
     assert!(release(conflict, &target).is_err());
 }

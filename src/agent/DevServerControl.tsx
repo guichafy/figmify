@@ -6,6 +6,8 @@ import {
   Globe,
   LoaderCircle,
   Play,
+  Plug,
+  Unplug,
   RotateCw,
   ShieldAlert,
   Square,
@@ -86,29 +88,53 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
                 className={`size-2 shrink-0 rounded-full ${error ? "bg-warning" : "bg-success"}`}
                 aria-hidden="true"
               />
-              <span className="whitespace-nowrap">{formatRunningLabel(snapshot, selectedTarget)}</span>
+              <span className="whitespace-nowrap">{formatRunningLabel(snapshot, selectedTarget)}{snapshot.external && " · externo"}</span>
             </button>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => void restart()}
-              title="Reiniciar servidor local"
-              aria-label="Reiniciar servidor local"
-              className="rounded p-1 text-body hover:bg-hover hover:text-ink"
-            >
-              <RotateCw size={13} aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => void stop()}
-              title="Parar servidor local"
-              aria-label="Parar servidor local"
-              className="rounded p-1 text-danger hover:bg-hover"
-            >
-              <Square size={12} fill="currentColor" aria-hidden="true" />
-            </button>
+            {snapshot.external ? (
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => void stop()}
+                title="Desconectar sem encerrar o Vite"
+                aria-label="Desconectar do Vite"
+                className="rounded p-1 text-body hover:bg-hover hover:text-ink"
+              >
+                <Unplug size={14} aria-hidden="true" />
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => void restart()}
+                  title="Reiniciar servidor local"
+                  aria-label="Reiniciar servidor local"
+                  className="rounded p-1 text-body hover:bg-hover hover:text-ink"
+                >
+                  <RotateCw size={13} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => void stop()}
+                  title="Parar servidor local"
+                  aria-label="Parar servidor local"
+                  className="rounded p-1 text-danger hover:bg-hover"
+                >
+                  <Square size={12} fill="currentColor" aria-hidden="true" />
+                </button>
+              </>
+            )}
           </>
+        ) : status === "available" ? (
+          <button
+            type="button"
+            onClick={() => setLogsOpen(true)}
+            className="flex items-center gap-1.5 rounded px-2 py-1 font-medium whitespace-nowrap text-accent hover:bg-hover"
+          >
+            <Plug size={14} aria-hidden="true" />
+            Vite disponível
+          </button>
         ) : isStarting ? (
           <>
             <span className="flex items-center gap-1.5 px-2 py-1 font-medium text-body">
@@ -373,7 +399,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
   const { snapshot, selectedTarget, logsOpen, setLogsOpen, clearLogs } = controller;
   const scrollRef = useRef<HTMLDivElement>(null);
   const releaseDialog = useRef<HTMLDialogElement>(null);
-  const conflict = snapshot.status === "error" ? snapshot.conflict : null;
+  const conflict = snapshot.conflict;
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -393,7 +419,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
         <span className="font-semibold text-ink">Saída do servidor</span>
         {selectedTarget && (
           <span className="truncate font-mono text-[11px] text-muted">
-            {selectedTarget.frameworkLabel} · {selectedTarget.displayCommand}
+            {selectedTarget.frameworkLabel} · {snapshot.external ? "servidor externo" : selectedTarget.displayCommand}
           </span>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1">
@@ -428,6 +454,46 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
           </button>
         </div>
       </div>
+
+      {snapshot.status === "available" && conflict?.url && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-selected/40 px-4 py-3">
+          <div className="flex items-center gap-3">
+            <Plug size={18} className="text-accent" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold text-ink">O Vite deste projeto já está em execução</p>
+              <p className="font-mono text-[11px] text-muted">{conflict.url} · PID {conflict.pid}</p>
+              <p className="text-body">Ao conectar, o terminal de origem mantém o controle do servidor.</p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 font-medium">
+            <button
+              type="button"
+              disabled={controller.pending}
+              onClick={() => void controller.stop()}
+              className="rounded-md px-3 py-2 text-muted hover:bg-hover"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={controller.pending}
+              className="rounded-md border border-line bg-panel px-3 py-2 text-body hover:bg-hover"
+              onClick={() => releaseDialog.current?.showModal()}
+            >
+              Encerrar e iniciar…
+            </button>
+            <button
+              type="button"
+              disabled={controller.pending}
+              onClick={() => void controller.resolveConflict(conflict.id, "connect")}
+              className="flex items-center gap-1.5 rounded-md bg-action px-3 py-2 text-white hover:bg-action-hover"
+            >
+              <Plug size={14} aria-hidden="true" />
+              Conectar ao servidor
+            </button>
+          </div>
+        </div>
+      )}
 
       {snapshot.error && (
         <div
@@ -484,7 +550,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
               type="button"
               className="flex items-center gap-2 rounded-lg border border-danger/40 bg-danger/10 px-4 py-2 text-danger hover:bg-danger/20"
               disabled={controller.pending}
-              onClick={() => void controller.resolveConflict(conflict.id)}
+              onClick={() => void controller.resolveConflict(conflict.id, "restart")}
             >
               {controller.pending && <LoaderCircle className="animate-spin" size={15} aria-hidden="true" />}
               {controller.pending ? "Liberando porta…" : "Encerrar e iniciar"}

@@ -1,5 +1,5 @@
 //! Log messages are hints only. A retry must identify the same local listener twice.
-use super::detect::DevServerTarget;
+use super::detect::{DevServerTarget, FrameworkKind};
 use regex::Regex;
 use serde::Serialize;
 use std::sync::LazyLock;
@@ -71,10 +71,85 @@ pub(super) struct Conflict {
     pub id: String,
     pub port: u16,
     pub pid: u32,
+    pub url: Option<String>,
+    #[serde(skip)]
+    host: &'static str,
     #[serde(skip)]
     pub revision: String,
     #[serde(skip)]
     started: String,
+}
+
+// Do not use addresses supplied by the script. Only contact the loopback socket
+// identified by the OS and allow a local Vite base-path redirect.
+async fn vite_url(ticket: &Conflict) -> Option<String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_millis(1500))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() == 1
+                && attempt.url().origin() == attempt.previous()[0].origin()
+                && attempt.url().username().is_empty()
+                && attempt.url().password().is_none()
+                && attempt.url().query().is_none()
+            {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .build()
+        .ok()?;
+    let url = format!("http://{}:{}/", ticket.host, ticket.port);
+    let response = client
+        .get(&url)
+        .header("Accept", "text/x-vite-ping")
+        .send()
+        .await
+        .ok()?;
+    (response.status() == reqwest::StatusCode::NO_CONTENT).then_some(url)
+}
+
+pub(super) async fn find(target: &DevServerTarget, hint: Option<Hint>) -> Option<Conflict> {
+    let hint = match hint {
+        Some(hint) => hint,
+        None if target.framework == FrameworkKind::Vite => Hint {
+            port: Some(target.default_port?),
+            vite_lock: false,
+            pid: None,
+        },
+        None => return None,
+    };
+    let checked = target.clone();
+    let mut ticket = tokio::task::spawn_blocking(move || inspect(hint, &checked))
+        .await
+        .ok()??;
+    if target.framework == FrameworkKind::Vite {
+        ticket.url = vite_url(&ticket).await;
+    }
+    Some(ticket)
+}
+
+pub(super) async fn still_listening(ticket: &Conflict, target: &DevServerTarget) -> bool {
+    let ticket = ticket.clone();
+    let target = target.clone();
+    tokio::task::spawn_blocking(move || matches_listener(&ticket, &target))
+        .await
+        .unwrap_or(false)
+}
+
+pub(super) async fn connect(
+    ticket: &Conflict,
+    target: &DevServerTarget,
+) -> Result<String, &'static str> {
+    let url = ticket.url.as_ref().ok_or(STALE)?;
+    if target.framework != FrameworkKind::Vite
+        || !still_listening(ticket, target).await
+        || vite_url(ticket).await.as_ref() != Some(url)
+    {
+        return Err(STALE);
+    }
+    Ok(url.clone())
 }
 
 pub(super) const STALE: &str =
@@ -83,7 +158,6 @@ pub(super) const STALE: &str =
 #[cfg(unix)]
 mod local {
     use super::*;
-    use crate::dev_server::detect::FrameworkKind;
     use std::process::Command;
     use std::time::{Duration, Instant};
 
@@ -108,7 +182,7 @@ mod local {
         String::from_utf8(result.stdout).ok()
     }
 
-    fn listener(port: u16, target: &DevServerTarget) -> Option<(u32, String)> {
+    fn listener(port: u16, target: &DevServerTarget) -> Option<(u32, String, &'static str)> {
         if port < 1024 || matches!(port, 1420 | 9222) {
             return None;
         }
@@ -131,14 +205,19 @@ mod local {
             || pid == std::process::id()
             || !listing.lines().any(|s| s == format!("u{uid}"))
             || !listing.lines().any(|s| s == "cnode")
-            || !listing.lines().any(|s| {
-                s == format!("n127.0.0.1:{port}")
-                    || s == format!("n[::1]:{port}")
-                    || s == format!("n*:{port}")
-            })
         {
             return None;
         }
+        let host = if listing
+            .lines()
+            .any(|s| s == format!("n127.0.0.1:{port}") || s == format!("n*:{port}"))
+        {
+            "127.0.0.1"
+        } else if listing.lines().any(|s| s == format!("n[::1]:{port}")) {
+            "[::1]"
+        } else {
+            return None;
+        };
         let id = pid.to_string();
         let cwd = read(LSOF, &["-nP", "-a", "-p", &id, "-d", "cwd", "-Fn"])?;
         if cwd.lines().find_map(|line| line.strip_prefix('n'))? != target.working_dir.to_str()? {
@@ -154,7 +233,7 @@ mod local {
             }
         }
         let started = read("/bin/ps", &["-p", &id, "-o", "lstart="])?;
-        (!started.trim().is_empty()).then_some((pid, started))
+        (!started.trim().is_empty()).then_some((pid, started, host))
     }
 
     pub(in crate::dev_server) fn inspect(hint: Hint, target: &DevServerTarget) -> Option<Conflict> {
@@ -166,7 +245,7 @@ mod local {
         } else if target.default_port != Some(port) {
             return None;
         }
-        let (pid, started) = listener(port, target)?;
+        let (pid, started, host) = listener(port, target)?;
         if hint.pid.is_some_and(|expected| expected != pid) {
             return None;
         }
@@ -175,17 +254,27 @@ mod local {
             port,
             pid,
             started,
+            host,
+            url: None,
             revision: target.revision.clone(),
         })
+    }
+
+    pub(in crate::dev_server) fn matches_listener(
+        ticket: &Conflict,
+        target: &DevServerTarget,
+    ) -> bool {
+        ticket.revision == target.revision
+            && listener(ticket.port, target).is_some_and(|(pid, started, host)| {
+                pid == ticket.pid && started == ticket.started && host == ticket.host
+            })
     }
 
     pub(in crate::dev_server) fn release(
         conflict: Conflict,
         target: &DevServerTarget,
     ) -> Result<(), &'static str> {
-        if conflict.revision != target.revision
-            || listener(conflict.port, target) != Some((conflict.pid, conflict.started))
-        {
+        if !matches_listener(&conflict, target) {
             return Err(STALE);
         }
         if !super::super::runner::terminate_listener(conflict.pid) {
@@ -215,7 +304,12 @@ mod local {
 }
 
 #[cfg(unix)]
-pub(super) use local::{inspect, release};
+pub(super) use local::{inspect, matches_listener, release};
+
+#[cfg(not(unix))]
+fn matches_listener(_: &Conflict, _: &DevServerTarget) -> bool {
+    false
+}
 
 #[cfg(not(unix))]
 pub(super) fn inspect(_: Hint, _: &DevServerTarget) -> Option<Conflict> {
