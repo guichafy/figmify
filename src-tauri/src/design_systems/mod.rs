@@ -99,7 +99,8 @@ impl DesignSystemTokenConfig {
                 format: "mui-theme".into(),
                 target_files: Vec::new(),
                 css_prefix: Some("--md-sys-".into()),
-                mode_strategy: "mui-color-schemes".into(),
+                // The apps have one color scheme, so there is no theme.colorSchemes to switch.
+                mode_strategy: "none".into(),
                 mappings: Vec::new(),
                 notes: None,
             },
@@ -177,7 +178,7 @@ impl DesignSystemProfile {
     pub fn build_acp_context_block(&self) -> String {
         let spec_note = match self.spec.as_str() {
             "shadcn-registry" => format!(
-                "Open-code shadcn Registry (`components.json`, local UI primitives under `{}`{})",
+                "Open-code components in the shadcn style (local source files under `{}`{})",
                 self.package_scope,
                 self.utils_import
                     .as_deref()
@@ -189,7 +190,7 @@ impl DesignSystemProfile {
                 self.package_scope
             ),
             "material-design" => format!(
-                "Google Material Design 3 (`{}`) — use official Material components, `ThemeProvider`, `sx` prop, and M3 color/shape/elevation tokens (DO NOT use Tailwind or shadcn).",
+                "Google Material Design 3 (`{}`) — use official Material components, `ThemeProvider`, `sx` prop, and M3 color/shape tokens (DO NOT use Tailwind or shadcn).",
                 self.package_scope
             ),
             "npm-package" => format!(
@@ -730,7 +731,7 @@ fn preset_acme_ds() -> DesignSystemProfile {
         primitives: "native".into(),
         framework: "react".into(),
         styling: "tailwind".into(),
-        prompt_guidelines: "- Reutilize os componentes de `@/components/ui/*` quando confirmar esses módulos no projeto. O catálogo Acme é uma demonstração.\n- Substitua cores hardcoded por CSS variables `--color-*` extraídas do `.fig`.\n- Marque componentes sem Code Connect com `TODO(code-connect)`.".into(),
+        prompt_guidelines: "- Reutilize os componentes de `@/components/ui/*` quando confirmar esses módulos no projeto. O catálogo Acme é uma demonstração.\n- `leftIcon` e `rightIcon` do `Button` são espaços do design, não props: coloque os ícones em `children`.\n- Substitua cores hardcoded por CSS variables `--color-*` extraídas do `.fig`.\n- Marque componentes sem Code Connect com `TODO(code-connect)`.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry::sample_acme_registry(),
         reference_tokens: vec![],
@@ -1016,13 +1017,13 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         description: "Design System padrão New York/Default construído na spec shadcn Registry com Radix UI + Tailwind v4.".into(),
         brand_color: "#E4E4E7".into(),
         spec: "shadcn-registry".into(),
-        registry_url: Some("https://ui.shadcn.com/r/registry.json".into()),
+        registry_url: None,
         package_scope: "@/components/ui".into(),
         utils_import: Some("@/lib/utils".into()),
         primitives: "radix-ui".into(),
         framework: "react".into(),
         styling: "tailwind".into(),
-        prompt_guidelines: "- Prefira tokens semânticos shadcn (`bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`).\n- Em `Card`, sempre decomponha com `CardHeader`, `CardTitle`/`CardDescription` e `CardContent`.\n- Em `Input`, associe sempre um `<Label htmlFor=\"...\">`.\n- Em `Alert`, use `AlertTitle` e `AlertDescription`.".into(),
+        prompt_guidelines: "- Prefira tokens semânticos shadcn (`bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`).\n- Em `Card`, sempre decomponha com `CardHeader`, `CardTitle`/`CardDescription` e `CardContent`.\n- Em `Input`, associe sempre um `<Label htmlFor=\"...\">` de `@/components/ui/label`.\n- Em `Alert`, use `AlertTitle` e `AlertDescription`.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tailwind".into(), entries },
         reference_tokens,
@@ -1120,13 +1121,13 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
             file_path: "src/components/ui/button.tsx".into(),
             import_path: "@/components/ui/button".into(),
             export_type: "named".into(),
-            description: Some("Cupertino UI macOS Button (shadcn registry + Base UI render prop).".into()),
+            description: Some("Cupertino UI macOS Button (Base UI `render` prop).".into()),
             props: vec![
                 ComponentPropSpec { name: "variant".into(), prop_type: "'primary' | 'secondary' | 'ghost' | 'destructive'".into(), required: false, options: vec!["primary".into(), "secondary".into(), "ghost".into(), "destructive".into()], default_value: Some("primary".into()) },
                 ComponentPropSpec { name: "size".into(), prop_type: "'sm' | 'md' | 'lg'".into(), required: false, options: vec!["sm".into(), "md".into(), "lg".into()], default_value: Some("md".into()) },
                 ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Continue".into()) },
             ],
-            source_preview: "import { Button } from '@/components/ui/button'; // Cupertino UI (shadcn + Base UI)".into(),
+            source_preview: "import { Button } from '@/components/ui/button'; // Cupertino UI (Base UI)".into(),
         },
         ScannedComponent {
             id: "cup-comp-badge".into(),
@@ -1186,7 +1187,7 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
     DesignSystemProfile {
         id: "cupertino-ui".into(),
         name: "Cupertino UI".into(),
-        description: "Design System inspirado no macOS/HIG construído sobre a especificação shadcn Registry + Base UI + Tailwind.".into(),
+        description: "Design System inspirado no macOS/HIG com componentes locais no estilo shadcn, Base UI e Tailwind.".into(),
         brand_color: "#007AFF".into(),
         spec: "shadcn-registry".into(),
         registry_url: Some("https://www.cupertino-ui.com/r/registry.json".into()),
@@ -1195,7 +1196,7 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
         primitives: "base-ui".into(),
         framework: "react".into(),
         styling: "tailwind".into(),
-        prompt_guidelines: "- Este Design System segue a estética macOS (Apple HIG) usando a arquitetura shadcn Registry com primitivos Base UI.\n- Use superfícies translúcidas (`backdrop-blur`), bordas hairline (`border-white/10`) e acento azul macOS (`#007AFF`).\n- Sempre use a prop `render` do Base UI para composição polimórfica (nunca `asChild` do Radix).\n- Componentes ausentes podem ser instalados do registry oficial Cupertino UI via shadcn CLI.".into(),
+        prompt_guidelines: "- Este Design System segue a estética macOS (Apple HIG) com componentes locais no estilo shadcn e primitivos Base UI.\n- Use superfícies translúcidas (`backdrop-blur`), bordas hairline (`border-white/10`) e acento azul macOS (`#007AFF`).\n- Sempre use a prop `render` do Base UI para composição polimórfica (nunca `asChild` do Radix).\n- Escreva os componentes que faltarem em `src/components/ui`, seguindo os existentes. Não instale os do registry nem use a CLI do shadcn: eles conflitam com os locais.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tailwind".into(), entries },
         reference_tokens,
@@ -1227,7 +1228,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
                 PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Continue".into()) },
             ],
             slots: vec!["startIcon".into(), "endIcon".into()],
-            notes: Some("Material Design 3 Filled/Contained button".into()),
+            notes: Some("Material Design 3 Filled/Contained button. Pass an inline SVG to startIcon/endIcon unless the project already has an icon package; apps created by Figmify have none".into()),
             source: "manual".into(),
         },
         CodeConnectEntry {
@@ -1291,7 +1292,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
                 PropMapping { figma_prop: "title".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Monthly Spend".into()) },
             ],
             slots: vec!["CardContent".into(), "Typography".into()],
-            notes: Some("Compose with <CardContent> and <Typography>".into()),
+            notes: Some("Inside <CardContent>, put the title and the value each in its own <Typography>".into()),
             source: "manual".into(),
         },
         CodeConnectEntry {
@@ -1334,7 +1335,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
         },
         ScannedComponent {
             id: "m3-comp-card".into(), name: "Card".into(), file_path: "node_modules/@mui/material/Card/index.d.ts".into(), import_path: "@mui/material/Card".into(), export_type: "default".into(),
-            description: Some("Material Design 3 Surface Card (elevated / filled / outlined).".into()),
+            description: Some("Material Design 3 Surface Card (elevation / outlined).".into()),
             props: vec![
                 ComponentPropSpec { name: "variant".into(), prop_type: "'elevation' | 'outlined'".into(), required: false, options: vec!["elevation".into(), "outlined".into()], default_value: Some("outlined".into()) },
                 ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Monthly Spend: $2,480".into()) },
@@ -1343,7 +1344,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
         },
         ScannedComponent {
             id: "m3-comp-textfield".into(), name: "TextField".into(), file_path: "node_modules/@mui/material/TextField/index.d.ts".into(), import_path: "@mui/material/TextField".into(), export_type: "default".into(),
-            description: Some("Material Design 3 TextField (outlined / filled).".into()),
+            description: Some("Material Design 3 TextField (outlined / filled / standard).".into()),
             props: vec![
                 ComponentPropSpec { name: "variant".into(), prop_type: "'outlined' | 'filled' | 'standard'".into(), required: false, options: vec!["outlined".into(), "filled".into(), "standard".into()], default_value: Some("outlined".into()) },
                 ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Billing Email".into()) },
@@ -1367,6 +1368,8 @@ fn preset_material_design_3() -> DesignSystemProfile {
         DesignToken::profile_token("m3-on-primary", "md/sys/color/on-primary", "--md-sys-color-on-primary", "Material Design 3", "color", "#062E6F", "Preset: Material Design 3"),
         DesignToken::profile_token("m3-surface", "md/sys/color/surface", "--md-sys-color-surface", "Material Design 3", "color", "#131314", "Preset: Material Design 3"),
         DesignToken::profile_token("m3-surface-container", "md/sys/color/surface-container", "--md-sys-color-surface-container", "Material Design 3", "color", "#1E1F20", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-on-surface", "md/sys/color/on-surface", "--md-sys-color-on-surface", "Material Design 3", "color", "#E3E3E3", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-on-surface-variant", "md/sys/color/on-surface-variant", "--md-sys-color-on-surface-variant", "Material Design 3", "color", "#C4C7C5", "Preset: Material Design 3"),
         DesignToken::profile_token("m3-outline", "md/sys/color/outline", "--md-sys-color-outline", "Material Design 3", "color", "#8E918F", "Preset: Material Design 3"),
         DesignToken::profile_token("m3-shape-md", "md/sys/shape/corner-medium", "--md-sys-shape-corner-medium", "Material Design 3", "dimension", "12px", "Preset: Material Design 3"),
     ];
@@ -1383,7 +1386,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
         primitives: "material-ui".into(),
         framework: "react".into(),
         styling: "mui_sx".into(),
-        prompt_guidelines: "- Stack Google Material Design 3 (MUI) 100% independente: NÃO use Tailwind CSS nem shadcn/ui.\n- Use componentes de layout `@mui/material/Stack`, `@mui/material/Box` e `@mui/material/Grid` com a prop `sx` baseada na grade de 8px (`gap: 3`, `p: 4`).\n- Use `Typography` com variantes M3 (`headlineSmall`, `titleMedium`, `bodyMedium`), `Chip` com prop `label`, `Button` com `variant=\"contained\" | \"outlined\"` e `Alert` com `severity`.\n- Respeite os tokens M3 (`--md-sys-color-*`, `theme.palette.*`).".into(),
+        prompt_guidelines: "- Stack Google Material Design 3 (MUI) 100% independente: NÃO use Tailwind CSS nem shadcn/ui.\n- Use componentes de layout `@mui/material/Stack`, `@mui/material/Box` e `@mui/material/Grid` com a prop `sx` baseada na grade de 8px (`gap: 3`, `p: 4`).\n- Use `Typography` com as variantes do MUI (`h5`, `h6`, `subtitle1`, `body1`, `body2`), `Chip` com prop `label`, `Button` com `variant=\"contained\" | \"outlined\"` e `Alert` com `severity`.\n- Para cores, use a paleta do tema (`primary.main`, `text.secondary`, `background.paper`), sem valores fixos.\n- Em apps criados pelo Figmify, a cor da marca fica em `src/project.ts` e preenche `Button`, `Chip` e `Fab`. `primary.main` é um tom dela, legível em textos e controles. Superfícies, textos, contorno e cantos vêm dos tokens `--md-sys-*` de `src/styles/theme.css`. `--md-sys-color-primary` e `--md-sys-color-on-primary` são só referência do Material e não alimentam o tema.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "mui_sx".into(), entries },
         reference_tokens,

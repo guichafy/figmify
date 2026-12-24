@@ -73,6 +73,7 @@ pub fn scan_repository_tokens(
     let mut has_data_theme = false;
     let mut has_media_dark = false;
     let mut has_mui_theme = false;
+    let mut has_mui_color_schemes = false;
     let mut has_dtcg_json = false;
 
     let shadcn = detect_shadcn_components_json(repo_dir);
@@ -183,6 +184,7 @@ pub fn scan_repository_tokens(
         } else if lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".js") {
             if content.contains("createTheme") || content.contains("palette:") {
                 has_mui_theme = true;
+                has_mui_color_schemes |= content.contains("colorSchemes");
                 let found = parse_theme_object_tokens(&content, &rel);
                 if (!found.is_empty() || content.contains("createTheme"))
                     && seen_targets.insert(rel.clone())
@@ -210,7 +212,7 @@ pub fn scan_repository_tokens(
         "css-vars".to_string()
     };
 
-    let detected_mode_strategy = if has_mui_theme && active_ds.spec == "material-design" {
+    let detected_mode_strategy = if has_mui_color_schemes && active_ds.spec == "material-design" {
         "mui-color-schemes".to_string()
     } else if has_dark_class {
         "class-dark".to_string()
@@ -750,5 +752,24 @@ mod tests {
         assert!(scan.repo_tokens.iter().any(|t| t.name == "--primary" && t.mode == "Dark"));
         assert_eq!(scan.suggested_mappings.len(), 1);
         assert_eq!(scan.suggested_mappings[0].code_token, "--color-primary");
+    }
+
+    #[test]
+    fn mui_modes_are_reported_only_for_themes_with_color_schemes() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        let mut store = DesignSystemStore::with_builtin_presets();
+        store.active_id = "material-design-3".into();
+        let modes = |theme: &str| {
+            fs::write(dir.path().join("src/theme.ts"), theme).unwrap();
+            let scan = scan_repository_tokens(dir.path(), store.active(), &[], &[]).unwrap();
+            assert_eq!(scan.detected_format, "mui-theme");
+            scan.detected_mode_strategy
+        };
+        assert_eq!(modes("export const theme = createTheme({ palette: { mode: \"dark\" } });"), "none");
+        assert_eq!(
+            modes("export const theme = createTheme({ colorSchemes: { dark: true } });"),
+            "mui-color-schemes"
+        );
     }
 }
