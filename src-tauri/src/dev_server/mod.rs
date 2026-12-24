@@ -2,6 +2,7 @@
 //! Tied to the active target repository path (never torn down by Design System or ACP config switches).
 
 mod conflict;
+mod dependencies;
 mod detect;
 pub(crate) mod runner;
 mod trust;
