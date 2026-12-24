@@ -731,7 +731,7 @@ fn preset_acme_ds() -> DesignSystemProfile {
         primitives: "native".into(),
         framework: "react".into(),
         styling: "tailwind".into(),
-        prompt_guidelines: "- Reutilize os componentes de `@/components/ui/*` quando confirmar esses módulos no projeto. O catálogo Acme é uma demonstração.\n- `leftIcon` e `rightIcon` do `Button` são espaços do design, não props: coloque os ícones em `children`.\n- Substitua cores hardcoded por CSS variables `--color-*` extraídas do `.fig`.\n- Marque componentes sem Code Connect com `TODO(code-connect)`.".into(),
+        prompt_guidelines: "- Reutilize os componentes de `@/components/ui/*` quando confirmar esses módulos no projeto. O catálogo Acme é uma demonstração.\n- `leftIcon` e `rightIcon` do `Button` são espaços do design, não props: coloque os ícones em `children`.\n- Substitua cores hardcoded por CSS variables `--color-*` extraídas do `.fig`. Declare no arquivo de tema do projeto (`src/styles/theme.css` em apps criados pelo Figmify) as que ainda não existirem.\n- Em apps criados pelo Figmify, a cor da marca já está em `bg-brand` e `text-brand-foreground`.\n- Marque componentes sem Code Connect com `TODO(code-connect)`.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry::sample_acme_registry(),
         reference_tokens: vec![],
