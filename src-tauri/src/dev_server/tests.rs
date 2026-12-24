@@ -852,3 +852,153 @@ fn listed_packages_are_capped_at_twenty() {
     assert_eq!(found.packages.len(), 20);
     assert_eq!(found.packages[0], "pkg-00");
 }
+
+#[test]
+fn any_version_specs_accept_whatever_is_installed() {
+    for spec in ["*", " * ", "^1.0.0 ||", "|| ^1.0.0", "^1.0.0 || *"] {
+        let dir = repo_with(json!({ "dependencies": { "pkg": spec } }));
+        installed(dir.path(), "pkg", "2.0.0");
+        assert_eq!(
+            inspect(dir.path(), "").state,
+            DependencyState::Ready,
+            "{spec:?}"
+        );
+    }
+    let dir = repo_with(json!({ "dependencies": { "pkg": "*" } }));
+    installed(dir.path(), "pkg", "0.0.0-dev");
+    assert_dependencies(dir.path(), "", DependencyState::Ready, &[]);
+}
+
+#[test]
+#[cfg(unix)]
+fn any_version_accepts_a_linked_package_without_version() {
+    let dir = repo_with(json!({ "dependencies": { "ui": "*" } }));
+    write_json(
+        dir.path(),
+        "packages/ui/package.json",
+        json!({ "name": "ui" }),
+    );
+    link(
+        &dir.path().join("packages/ui"),
+        &dir.path().join("node_modules/ui"),
+    );
+    assert_dependencies(dir.path(), "", DependencyState::Ready, &[]);
+}
+
+#[test]
+fn projects_without_dependencies_are_ready_without_node_modules() {
+    let dir = repo_with(json!({ "scripts": { "dev": "vite" }, "dependencies": {} }));
+    assert_dependencies(dir.path(), "", DependencyState::Ready, &[]);
+    write_json(
+        dir.path(),
+        "apps/web/package.json",
+        json!({ "name": "web" }),
+    );
+    assert_dependencies(dir.path(), "apps/web", DependencyState::Ready, &[]);
+
+    write_json(
+        dir.path(),
+        "apps/web/package.json",
+        json!({ "devDependencies": { "vite": "^6.0.0" } }),
+    );
+    assert_dependencies(dir.path(), "apps/web", DependencyState::Missing, &[]);
+
+    fs::write(dir.path().join("apps/web/package.json"), "{").unwrap();
+    assert_dependencies(dir.path(), "apps/web", DependencyState::Missing, &[]);
+}
+
+#[test]
+fn overrides_only_report_absent_packages() {
+    let sources = [
+        ("package.json", r#""overrides": { "react": "18.3.1" }"#),
+        ("package.json", r#""resolutions": { "react": "18.3.1" }"#),
+        (
+            "package.json",
+            r#""pnpm": { "overrides": { "react": "18.3.1" } }"#,
+        ),
+        (
+            "pnpm-workspace.yaml",
+            "overrides:\n  # pinned\n  react: 18.3.1\n",
+        ),
+        ("pnpm-workspace.yaml", "overrides: { react: 18.3.1 }\n"),
+    ];
+    for (file, source) in sources {
+        let dir = repo_with(json!({}));
+        let root = dir.path();
+        let extra = if file == "package.json" {
+            format!("{source},")
+        } else {
+            fs::write(root.join(file), source).unwrap();
+            String::new()
+        };
+        fs::write(
+            root.join("package.json"),
+            format!(r#"{{ {extra} "dependencies": {{ "react": "^19.0.0" }} }}"#),
+        )
+        .unwrap();
+        write_json(
+            root,
+            "apps/web/package.json",
+            json!({ "dependencies": { "vite": "^6.0.0", "ui": "^1.0.0" } }),
+        );
+        installed(root, "react", "18.3.1");
+        installed(root, "vite", "5.0.0");
+        write_json(root, "node_modules/ui/package.json", json!({}));
+        assert_eq!(
+            inspect(root, "apps/web").state,
+            DependencyState::Ready,
+            "{source}"
+        );
+        fs::remove_dir_all(root.join("node_modules/vite")).unwrap();
+        assert_dependencies(root, "apps/web", DependencyState::Outdated, &["vite"]);
+    }
+}
+
+#[test]
+fn empty_overrides_keep_version_checks() {
+    let dir = repo_with(json!({
+        "overrides": {},
+        "resolutions": {},
+        "pnpm": { "overrides": {} },
+        "dependencies": { "react": "^19.0.0" }
+    }));
+    installed(dir.path(), "react", "18.3.1");
+    for yaml in [
+        "overrides: {}\n",
+        "overrides:\npackages:\n  - apps/*\n",
+        "overrides: # none\n",
+        "settings:\n  overrides:\n    react: 1\n",
+    ] {
+        fs::write(dir.path().join("pnpm-workspace.yaml"), yaml).unwrap();
+        assert_eq!(
+            inspect(dir.path(), "").state,
+            DependencyState::Outdated,
+            "{yaml:?}"
+        );
+    }
+}
+
+#[test]
+fn wildcard_operands_never_reach_the_panicking_parser() {
+    let previous = std::panic::take_hook();
+    let panics = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen, current) = (panics.clone(), std::thread::current().id());
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == current {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            previous(info);
+        }
+    }));
+    let states: Vec<_> = ["~*", "~x", "=*", "=X", "~>x", "~ v*", "^1 || =x"]
+        .into_iter()
+        .map(|spec| {
+            let dir = repo_with(json!({ "dependencies": { "pkg": spec } }));
+            installed(dir.path(), "pkg", "2.1.5");
+            inspect(dir.path(), "").state
+        })
+        .collect();
+    drop(std::panic::take_hook());
+    assert_eq!(panics.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(states.iter().all(|state| *state == DependencyState::Ready));
+}

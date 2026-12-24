@@ -89,6 +89,18 @@ fn version_range(spec: &str) -> Option<Range> {
     if spec.contains([':', '/']) {
         return None;
     }
+    // npm takes `*` as any version, while node-semver reads `>=0.0.0` and rejects prereleases.
+    if spec.split("||").any(|part| matches!(part.trim(), "" | "*")) {
+        return None;
+    }
+    // node-semver 2.2 panics on `~*`, `~x` and `=*`, printing to stderr even when caught.
+    let wildcard_operand = spec.split(['~', '=']).skip(1).any(|rest| {
+        rest.trim_start_matches([' ', '>', 'v'])
+            .starts_with(['x', 'X', '*'])
+    });
+    if wildcard_operand {
+        return None;
+    }
     // node-semver 2.2 reads `<=2` as `<=2.0.0`, which would report a false mismatch.
     let partial_upper_bound = spec.split("<=").skip(1).any(|rest| {
         let version = rest
@@ -106,10 +118,54 @@ fn version_range(spec: &str) -> Option<Range> {
     if partial_upper_bound {
         return None;
     }
-    // node-semver 2.2 panics on some valid npm ranges, such as `~*`.
+    // Safety net for other inputs that could panic inside the parser.
     std::panic::catch_unwind(|| Range::parse(spec).ok())
         .ok()
         .flatten()
+}
+
+fn has_entries(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| !object.is_empty())
+}
+
+/// npm, Yarn and pnpm let these replace the declared range of any dependency.
+fn manifest_overrides(manifest: &Value) -> bool {
+    [
+        &manifest["overrides"],
+        &manifest["resolutions"],
+        &manifest["pnpm"]["overrides"],
+    ]
+    .into_iter()
+    .any(has_entries)
+}
+
+/// Line-based like the workspace patterns in `detect.rs`: only a top-level, non-empty key counts.
+fn workspace_overrides(root: &Path) -> bool {
+    let Ok(Some(path)) = safe_file(root, "pnpm-workspace.yaml") else {
+        return false;
+    };
+    let Ok(text) = read_limited(&path) else {
+        return false;
+    };
+    let mut lines = text
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+    let Some(inline) = lines.find_map(|line| line.strip_prefix("overrides:")) else {
+        return false;
+    };
+    let inline: String = inline
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    if inline.is_empty() {
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with([' ', '\t']))
+    } else {
+        inline != "{}"
+    }
 }
 
 /// Looks `name` up in each `node_modules`, nearest first; the first copy found decides.
@@ -117,7 +173,7 @@ fn find_installed(
     root: &Path,
     modules: &[&Result<Option<PathBuf>, Unverifiable>],
     name: &str,
-    spec: &str,
+    range: Option<&Range>,
 ) -> Result<Installed, Unverifiable> {
     for directory in modules {
         let Some(directory) = directory.as_ref().map_err(|_| Unverifiable)? else {
@@ -134,7 +190,7 @@ fn find_installed(
             return Err(Unverifiable);
         }
         let manifest = read_json(&manifest)?;
-        let Some(range) = version_range(spec) else {
+        let Some(range) = range else {
             return Ok(Installed::Satisfied);
         };
         let version = manifest["version"]
@@ -188,19 +244,38 @@ pub(crate) fn inspect(root: &Path, cwd_relative: &str) -> Dependencies {
         return unknown();
     }
 
+    let manifests: Vec<Result<Value, Unverifiable>> = prefixes
+        .iter()
+        .map(
+            |prefix| match safe_file(&root, &format!("{prefix}package.json")) {
+                Ok(Some(path)) => read_json(&path),
+                _ => Err(Unverifiable),
+            },
+        )
+        .collect();
+
     let root_modules = contained(&root, &root.join("node_modules"));
     let package_modules = contained(&root, &package_dir.join("node_modules"));
     if matches!(root_modules, Ok(None)) && matches!(package_modules, Ok(None)) {
-        return Dependencies::without_packages(DependencyState::Missing);
+        // With nothing to install, package managers create no `node_modules`.
+        let nothing_declared = manifests.iter().all(|manifest| {
+            manifest
+                .as_ref()
+                .is_ok_and(|manifest| declared(manifest).next().is_none())
+        });
+        return Dependencies::without_packages(if nothing_declared {
+            DependencyState::Ready
+        } else {
+            DependencyState::Missing
+        });
     }
 
+    // Overrides live at the repository root and reach every workspace package.
+    let overridden = workspace_overrides(&root)
+        || matches!(manifests.first(), Some(Ok(manifest)) if manifest_overrides(manifest));
     let mut unverified = false;
     let mut absent = BTreeSet::new();
-    for (index, prefix) in prefixes.iter().enumerate() {
-        let manifest = match safe_file(&root, &format!("{prefix}package.json")) {
-            Ok(Some(path)) => read_json(&path),
-            _ => Err(Unverifiable),
-        };
+    for (index, manifest) in manifests.iter().enumerate() {
         let Ok(manifest) = manifest else {
             unverified = true;
             continue;
@@ -211,12 +286,14 @@ pub(crate) fn inspect(root: &Path, cwd_relative: &str) -> Dependencies {
         } else {
             &[&package_modules, &root_modules]
         };
-        for (name, spec) in declared(&manifest) {
+        for (name, spec) in declared(manifest) {
             if !is_package_name(name) {
                 unverified = true;
                 continue;
             }
-            match find_installed(&root, modules, name, spec) {
+            // An overridden project can only be checked for presence.
+            let range = version_range(spec).filter(|_| !overridden);
+            match find_installed(&root, modules, name, range.as_ref()) {
                 Ok(Installed::Satisfied) => {}
                 Ok(Installed::Absent) => {
                     absent.insert(name.clone());
