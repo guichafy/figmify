@@ -16,7 +16,9 @@ async function fetchExampleItems(): Promise<ExampleItem[]> {
   // A relative address has nothing to resolve against when a component is previewed alone in an iframe.
   const response = await fetch(`${window.origin}/api/exemplo`);
   if (!response.ok) throw new Error(`GET /api/exemplo: ${response.status}`);
-  return response.json();
+  const items: unknown = await response.json();
+  if (!Array.isArray(items)) throw new Error("GET /api/exemplo: a resposta não é uma lista");
+  return items;
 }
 
 export function useExampleItems(): ExampleItems {

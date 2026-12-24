@@ -194,6 +194,40 @@ async function checkRealMode(page) {
   await home((route) => route.fulfill({ status: 500, json: {} }), failed);
   // Static servers answer unknown addresses with the page itself.
   await home((route) => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }), failed);
+  await home((route) => route.fulfill({ json: { items } }), failed);
+}
+
+// Opens the app with other contents in src/mocks/handlers.ts, without editing the file.
+async function openWithHandlers(url, body) {
+  const page = await openApp(url);
+  await page.route(/\/src\/mocks\/handlers\.ts(\?|$)/, (route) =>
+    route.fulfill({ contentType: "text/javascript", body }),
+  );
+  await page.goto(url.href);
+  await page.getByText("Não foi possível carregar os itens.", { exact: true }).waitFor();
+  return page;
+}
+
+// A mistake in the mocks must not let calls leave the page.
+async function checkBrokenMocks(url) {
+  const unloaded = await openWithHandlers(url, 'export const routes = []; throw new Error("quebrou");');
+  const { example, xhr, external } = await callApi(unloaded);
+  const missing = { status: 501, body: { error: missingExample("/api/exemplo") } };
+  assert.deepEqual({ example, xhr }, { example: missing, xhr: missing });
+  assert.equal(external.status, 501);
+  assert(unloaded.errors.some((error) => error.includes("quebrou")), unloaded.errors.join("\n"));
+  assert.deepEqual(unloaded.apiRequests, []);
+  await unloaded.close();
+
+  const throwing = await openWithHandlers(
+    url,
+    'export const routes = [{ method: "GET", path: "/api/exemplo", respond() { throw new Error("quebrou"); } }];',
+  );
+  assert.equal((await callApi(throwing)).example.status, 500);
+  const logged = (error) => error.includes("GET /api/exemplo") && error.includes("quebrou");
+  assert(throwing.errors.some(logged), throwing.errors.join("\n"));
+  assert.deepEqual(throwing.apiRequests, []);
+  await throwing.close();
 }
 
 async function checkBuild() {
@@ -204,6 +238,7 @@ async function checkBuild() {
   const dist = (await Promise.all(texts)).join("\n");
   assert(dist.includes("/api/exemplo"), "dist/ não contém o código da página inicial.");
   assert(!dist.includes(items[0].name), "dist/ contém as respostas de exemplo.");
+  assert(!dist.includes("Sem resposta de exemplo"), "dist/ contém o código que simula a API.");
 }
 
 const manifests = () =>
@@ -249,6 +284,7 @@ try {
   }
   await checkMocks(page);
   await page.close();
+  await checkBrokenMocks(url);
   // The two servers would share Vite's dependency cache.
   await stop(mocked);
 
