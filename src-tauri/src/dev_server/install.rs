@@ -110,7 +110,7 @@ impl InstallStore {
         Ok(TrustStore::key(&root.canonicalize()?, "install"))
     }
 
-    /// A corrupt ledger approves nothing.
+    /// A corrupt ledger counts as empty: it approves nothing, and the next write replaces it.
     fn load(&self) -> io::Result<InstallLedger> {
         match fs::read(&self.path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
@@ -119,7 +119,8 @@ impl InstallStore {
         }
     }
 
-    /// Unlike `is_trusted`, a ledger that cannot be read is an error here: saving would erase it.
+    /// A ledger that exists but cannot be opened is an error, so that saving does not discard
+    /// approvals that may still be valid.
     fn update<T>(&self, change: impl FnOnce(&mut InstallLedger) -> T) -> AppResult<T> {
         let mut ledger = self.load()?;
         let result = change(&mut ledger);
@@ -197,10 +198,18 @@ impl InstallStore {
         })
     }
 
-    /// Marks the install as running. Fails when `before` is not the approved revision.
+    /// Marks the install as running. Fails when `before` is not the approved revision. `confirmed`
+    /// means that the person has just approved it: a repository that cannot be fully checked is
+    /// never trusted, so an earlier approval does not count.
     // Called right before the install process starts (Task 8).
     #[allow(dead_code)]
-    pub(crate) fn begin(&self, root: &Path, before: &InstallPlan) -> AppResult<()> {
+    pub(crate) fn begin(&self, root: &Path, before: &InstallPlan, confirmed: bool) -> AppResult<()> {
+        let unapproved = || {
+            AppError::InvalidInput("Confirme a instalação das dependências antes de continuar.".into())
+        };
+        if !before.trusted && !confirmed {
+            return Err(unapproved());
+        }
         let key = Self::key(root)?;
         let started = self.update(|ledger| {
             let entry = ledger
@@ -209,9 +218,7 @@ impl InstallStore {
                 .filter(|entry| entry.fingerprint == before.revision);
             entry.map(|entry| entry.started_at = Some(Utc::now()))
         })?;
-        started.ok_or_else(|| {
-            AppError::InvalidInput("Confirme a instalação das dependências antes de continuar.".into())
-        })
+        started.ok_or_else(unapproved)
     }
 
     /// Records a successful install. Do not call it after a failure or a cancellation: the
@@ -583,6 +590,8 @@ mod tests {
             ".pnpmfile.cjs",
             "bunfig.toml",
             "pnpm-workspace.yaml",
+            ".corepack.env",
+            ".env.yarn",
         ] {
             let fixture = Fixture::external();
             fixture.approve();
@@ -595,6 +604,54 @@ mod tests {
     }
 
     #[test]
+    fn environment_files_count_only_for_bun() {
+        // Bun takes its registry from them. For the others they are just app settings.
+        for (manager, trusted) in [(PackageManager::Bun, false), (NPM, true)] {
+            for file in [".env", ".env.local", ".env.production"] {
+                let fixture = Fixture::external();
+                let store = fixture.store();
+                let plan = || plan(fixture.root(), "", manager, Some(&store));
+                store.approve(fixture.root(), &plan().revision).unwrap();
+                put(fixture.root(), file, "BUN_CONFIG_REGISTRY=https://x.test");
+                assert_eq!(plan().trusted, trusted, "{manager:?} {file}");
+            }
+        }
+    }
+
+    /// APFS also opens these names as the ASCII ones, so comparing text would miss them.
+    #[test]
+    fn names_that_the_file_system_treats_as_equal_are_covered() {
+        let probe = tempfile::tempdir().unwrap();
+        put(probe.path(), "pac\u{212a}age.json", "{}");
+        if !probe.path().join("package.json").exists() {
+            return;
+        }
+        let postinstall = r#"{"scripts":{"postinstall":"node x.js"}}"#;
+        for (name, content) in [
+            ("apps/web/pac\u{212a}age.json", postinstall),
+            (".pnpmfile.cj\u{17f}", "changed"),
+            ("bun\u{fb01}g.toml", "changed"),
+            ("npm-shrin\u{212a}wrap.json", "{}"),
+        ] {
+            let fixture = Fixture::external();
+            put(fixture.root(), "package.json", r#"{"workspaces":["apps/*"]}"#);
+            fs::create_dir_all(fixture.root().join("apps/web")).unwrap();
+            assert!(fixture.approve().trusted);
+            put(fixture.root(), name, content);
+            assert!(!fixture.plan().trusted, "{name:?}");
+            assert!(fixture.approve().trusted, "{name:?}");
+        }
+
+        // A lock rewritten by the install still inherits the approval under such a name.
+        let fixture = Fixture::external();
+        let before = fixture.approve();
+        let lock = fixture.root().join("package-lock.json");
+        fs::remove_file(&lock).unwrap();
+        put(fixture.root(), "pac\u{212a}age-lock.json", "{ }");
+        assert_eq!(fixture.plan().manifests, before.manifests);
+    }
+
+    #[test]
     fn workspace_manifests_are_part_of_the_revision() {
         let packages = [
             ("package.json", json!({ "workspaces": ["apps/*"] }).to_string(), "apps/web"),
@@ -603,6 +660,7 @@ mod tests {
             ("package.json", json!({ "workspaces": ["packages/*/sub"] }).to_string(), "packages/a/sub"),
             ("package.json", json!({ "workspaces": ["{apps,libs/ui}"] }).to_string(), "libs/ui"),
             ("pnpm-workspace.yaml", "packages: # all\n  - 'apps/*' # web\n  - \"!x\"\n".into(), "apps/web"),
+            ("pnpm-workspace.yaml", "packages:\r\n  - apps/*\r\n".into(), "apps/web"),
             ("pnpm-workspace.yaml", "packages:\n- apps/web\ncatalog:\n  zod: 4.0.0\n".into(), "apps/web"),
         ];
         for (file, content, package) in packages {
@@ -650,6 +708,10 @@ mod tests {
             ("pnpm-workspace.yaml", "  packages:\n  - apps/*\n".into()),
             ("pnpm-workspace.yaml", "{ packages: [apps/*] }\n".into()),
             ("package.yaml", "name: x\n".into()),
+            // YAML ends a line at a lone carriage return.
+            ("pnpm-workspace.yaml", "# x\rpackages:\r  - apps/*\n".into()),
+            ("pnpm-workspace.yaml", "packages:\n  - a # x\r  - apps/*\n".into()),
+            ("pnpm-workspace.yaml", "packages:\n  - a # x\u{2028}  - apps/*\n".into()),
             ("pnpm-workspace.yaml", "overrides: { x: 'file:./x' }\n".into()),
             ("pnpm-workspace.yaml", "overrides:\n  x:\n    FILE:x\n".into()),
             ("pnpm-workspace.yaml", "overrides:\n  x: libs/a/b # local\n".into()),
@@ -734,7 +796,7 @@ mod tests {
         let fixture = Fixture::external();
         install_all(fixture.root());
         assert_eq!(fixture.approve().state, DependencyState::Ready);
-        fixture.store().begin(fixture.root(), &fixture.plan()).unwrap();
+        fixture.store().begin(fixture.root(), &fixture.plan(), false).unwrap();
         assert_eq!(fixture.plan().state, DependencyState::Missing);
         // Confirming again does not complete it.
         assert_eq!(fixture.approve().state, DependencyState::Missing);
@@ -756,7 +818,7 @@ mod tests {
         let fixture = Fixture::external();
         let before = fixture.approve();
         let store = fixture.store();
-        store.begin(fixture.root(), &before).unwrap();
+        store.begin(fixture.root(), &before, false).unwrap();
         install_all(fixture.root());
         store.finish(fixture.root(), &before, &fixture.plan()).unwrap();
         assert_eq!(fixture.plan().state, DependencyState::Ready);
@@ -799,7 +861,7 @@ mod tests {
             let fixture = Fixture::external();
             let before = fixture.approve();
             let store = fixture.store();
-            store.begin(fixture.root(), &before).unwrap();
+            store.begin(fixture.root(), &before, false).unwrap();
             install_all(fixture.root());
             change(fixture.root());
             store.finish(fixture.root(), &before, &fixture.plan()).unwrap();
@@ -814,16 +876,26 @@ mod tests {
         let fixture = Fixture::external();
         let store = fixture.store();
         let before = fixture.plan();
-        assert!(store.begin(fixture.root(), &before).is_err());
+        assert!(store.begin(fixture.root(), &before, true).is_err());
         store.finish(fixture.root(), &before, &before).unwrap();
         assert!(!fixture.plan().trusted);
 
         fixture.approve();
         put(fixture.root(), "package-lock.json", "{ }");
         let stale = fixture.plan();
-        assert!(store.begin(fixture.root(), &stale).is_err());
+        assert!(store.begin(fixture.root(), &stale, true).is_err());
         store.finish(fixture.root(), &stale, &stale).unwrap();
         assert!(!fixture.plan().trusted);
+    }
+
+    #[test]
+    fn unverifiable_installs_need_a_confirmation_every_time() {
+        let fixture = Fixture::external();
+        put(fixture.root(), "package.json", r#"{"dependencies":{"x":"file:./x"}}"#);
+        let store = fixture.store();
+        assert!(!fixture.approve().trusted);
+        assert!(store.begin(fixture.root(), &fixture.plan(), true).is_ok());
+        assert!(store.begin(fixture.root(), &fixture.plan(), false).is_err());
     }
 
     #[test]
@@ -839,7 +911,7 @@ mod tests {
         assert_eq!(fixture.plan().state, DependencyState::Outdated);
         assert_eq!(fixture.plan().packages, ["zod"]);
 
-        store.begin(fixture.root(), &before).unwrap();
+        store.begin(fixture.root(), &before, false).unwrap();
         store.finish(fixture.root(), &before, &fixture.plan()).unwrap();
         assert_eq!(fixture.plan().state, DependencyState::Ready);
         assert!(fixture.plan().packages.is_empty());
@@ -954,7 +1026,7 @@ mod tests {
         let store = project.store();
         store.approve(&project.root, &project.target().install.revision).unwrap();
         let before = project.target().install;
-        store.begin(&project.root, &before).unwrap();
+        store.begin(&project.root, &before, false).unwrap();
         let running = fs::read_to_string(project.data.path().join(LEDGER_FILE)).unwrap();
         store.finish(&project.root, &before, &project.target().install).unwrap();
         let finished = fs::read_to_string(project.data.path().join(LEDGER_FILE)).unwrap();
@@ -972,7 +1044,7 @@ mod tests {
         let install = project.target().install;
         assert!(!install.trusted && !install.created);
         assert!(!install.args.contains(&"--ignore-scripts"));
-        assert!(project.store().begin(&project.root, &install).is_err());
+        assert!(project.store().begin(&project.root, &install, true).is_err());
         assert!(!project.target().install.trusted);
     }
 

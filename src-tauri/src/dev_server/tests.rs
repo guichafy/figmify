@@ -12,6 +12,15 @@ fn repo_with(manifest: serde_json::Value) -> TempDir {
     dir
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn package_managers_ignore_the_corepack_file_of_the_project() {
+    let env = std::path::Path::new("/usr/bin/env");
+    let output = super::runner::manager_command(env).output().await.unwrap();
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(output.lines().any(|line| line == "COREPACK_ENV_FILE=0"));
+}
+
 #[test]
 fn detects_vite_next_astro_and_package_managers() {
     let cases = [

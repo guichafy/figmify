@@ -271,6 +271,14 @@ pub(crate) fn resolve_manager(
     Ok((binary, joined_path))
 }
 
+/// Every package manager process must start from here. Corepack reads `.corepack.env` from the
+/// project, which could make the trusted `pnpm` or `yarn` run a program stored in the repository.
+pub(crate) fn manager_command(binary: &Path) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.env("COREPACK_ENV_FILE", "0");
+    cmd
+}
+
 pub(crate) fn spawn_dev_server(
     manager: PackageManager,
     script_name: &str,
@@ -278,7 +286,7 @@ pub(crate) fn spawn_dev_server(
     working_dir: &Path,
 ) -> Result<(Child, Option<u32>), String> {
     let (binary, path_env) = resolve_manager(manager, repo_root)?;
-    let mut cmd = Command::new(&binary);
+    let mut cmd = manager_command(&binary);
     cmd.args(manager.run_args(script_name))
         .current_dir(working_dir)
         .env("PATH", path_env)

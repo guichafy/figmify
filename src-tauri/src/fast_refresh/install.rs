@@ -1,10 +1,11 @@
 //! Only the native plan chooses an executable, flags and a compatible plugin.
 //! Do not pass a script, a version range from the project, or UI input to a shell.
 use super::{file, read, scoped_entry};
+use crate::dev_server::runner::manager_command;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{path::Path, process::Stdio, time::Duration};
-use tokio::{process::Command, time::timeout};
+use tokio::time::timeout;
 
 const MANUAL: &str = "Instale @vitejs/plugin-react com o gerenciador do projeto e verifique novamente para configurar o Vite.";
 const MANAGERS: &str = "Há indicações de gerenciadores diferentes no projeto. Confira o package.json e os arquivos de dependências.";
@@ -122,7 +123,7 @@ impl Install {
                     self.manager
                 )
             })?;
-        let mut cmd = Command::new(binary);
+        let mut cmd = manager_command(&binary);
         cmd.args(&self.args)
             .current_dir(root)
             .kill_on_drop(true)

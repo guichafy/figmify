@@ -11,7 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 /// Lockfiles are often larger than the manifest limit used by the server detection.
@@ -23,18 +23,33 @@ const PNPM_WORKSPACE: &str = "pnpm-workspace.yaml";
 /// pnpm also reads the last two, which are hashed but not parsed.
 const MANIFESTS: &[&str] = &["package.json", "package.yaml", "package.json5"];
 /// These change what an install executes without touching a manifest: registries, script shell and
-/// `ignore-scripts`, Yarn's own executable and plugins, overrides, hooks, and the implicit native
-/// build that npm runs when `binding.gyp` exists.
+/// `ignore-scripts`, Yarn's own executable, plugins and script variables, Corepack's source of
+/// package managers, overrides, hooks, and the implicit native build that npm runs when
+/// `binding.gyp` exists.
 const CONFIGS: &[&str] = &[
     ".npmrc",
     ".yarnrc",
     ".yarnrc.yml",
+    ".env.yarn",
+    ".corepack.env",
     ".pnpmfile.cjs",
     ".pnpmfile.mjs",
     "pnpmfile.js",
     PNPM_WORKSPACE,
     "bunfig.toml",
     "binding.gyp",
+];
+/// Bun loads these before installing and accepts its registry from them. They only count for Bun,
+/// because in other projects they hold app settings that change often.
+const BUN_ENV: &[&str] = &[
+    ".env",
+    ".env.local",
+    ".env.development",
+    ".env.development.local",
+    ".env.production",
+    ".env.production.local",
+    ".env.test",
+    ".env.test.local",
 ];
 const LOCKS: &[&str] = &[
     "package-lock.json",
@@ -65,6 +80,7 @@ impl Revision {
     pub(super) fn read(root: &Path, manager: PackageManager) -> Self {
         let mut inputs = Inputs {
             root,
+            manager,
             files: BTreeSet::new(),
             complete: !belongs_to_parent_workspace(root),
             listed: 0,
@@ -84,7 +100,7 @@ impl Revision {
             let record = [path.as_bytes(), digest.as_bytes()];
             all.extend(record);
             let name = path.rsplit('/').next().unwrap_or(path);
-            if !LOCKS.iter().any(|lock| lock.eq_ignore_ascii_case(name)) {
+            if !LOCKS.contains(&name) {
                 manifests.extend(record);
             }
         }
@@ -103,7 +119,7 @@ pub(super) fn files_digest(root: &Path, names: &[&str]) -> Option<String> {
         let path = scoped_entry(root, name).ok()?;
         let digest = match fs::symlink_metadata(&path) {
             Ok(_) => Some(digest(&path)?),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(_) => return None,
         };
         parts.push((*name).to_owned());
@@ -155,6 +171,7 @@ fn belongs_to_parent_workspace(root: &Path) -> bool {
 
 struct Inputs<'a> {
     root: &'a Path,
+    manager: PackageManager,
     /// Path relative to the root and content digest.
     files: BTreeSet<(String, String)>,
     complete: bool,
@@ -180,31 +197,22 @@ impl Inputs<'_> {
         let Some(path) = self.directory(dir) else {
             return Vec::new();
         };
-        let Ok(entries) = fs::read_dir(path) else {
-            self.complete = false;
-            return Vec::new();
+        // The file system decides whether a name exists: APFS and NTFS also open names that differ
+        // in case, and APFS even some that differ in Unicode letters.
+        let present = |name: &&str| {
+            let found = fs::symlink_metadata(path.join(name));
+            !matches!(found, Err(error) if error.kind() == ErrorKind::NotFound)
         };
-        // Compared without case because macOS and Windows open `Package.json` as `package.json`.
-        let known = |name: &str, list: &[&str]| list.iter().any(|k| k.eq_ignore_ascii_case(name));
-        let mut names = Vec::new();
-        for entry in entries {
-            match entry {
-                Ok(entry) => names.extend(entry.file_name().into_string().ok()),
-                Err(_) => self.complete = false,
-            }
-        }
         // A folder without a manifest is not a package. The root always counts.
-        if !dir.is_empty() && !names.iter().any(|name| known(name, MANIFESTS)) {
+        if !dir.is_empty() && !MANIFESTS.iter().any(|name| present(&name)) {
             return Vec::new();
         }
 
+        let bun_env = if self.manager == PackageManager::Bun { BUN_ENV } else { &[] };
+        let known = [MANIFESTS, CONFIGS, LOCKS, bun_env].into_iter().flatten().copied();
         let mut patterns = Vec::new();
-        for name in names {
-            let is_manifest = known(&name, MANIFESTS);
-            if !is_manifest && !known(&name, CONFIGS) && !known(&name, LOCKS) {
-                continue;
-            }
-            let relative = join(dir, &name);
+        for name in known.filter(present) {
+            let relative = join(dir, name);
             let path = scoped_entry(self.root, &relative).ok();
             let Some((path, digest)) = path.and_then(|path| digest(&path).map(|digest| (path, digest)))
             else {
@@ -213,9 +221,9 @@ impl Inputs<'_> {
             };
             self.files.insert((relative, digest));
 
-            let declared = if is_manifest {
-                manifest_patterns(&path, &name)
-            } else if dir.is_empty() && name.eq_ignore_ascii_case(PNPM_WORKSPACE) {
+            let declared = if MANIFESTS.contains(&name) {
+                manifest_patterns(&path, name)
+            } else if dir.is_empty() && name == PNPM_WORKSPACE {
                 pnpm_patterns(&path)
             } else {
                 Some(Vec::new())
@@ -365,7 +373,7 @@ fn has_local_spec(value: &Value) -> bool {
 
 /// Workspace patterns of a manifest, `None` when it may run something this module cannot see.
 fn manifest_patterns(path: &Path, name: &str) -> Option<Vec<String>> {
-    if !name.eq_ignore_ascii_case("package.json") {
+    if name != "package.json" {
         return None;
     }
     let manifest: Value = serde_json::from_str(&read_limited(path).ok()?).ok()?;
@@ -397,7 +405,11 @@ fn manifest_patterns(path: &Path, name: &str) -> Option<Vec<String>> {
 
 /// Reads only the plain block list that pnpm documents. Any other notation is `None`.
 fn pnpm_patterns(path: &Path) -> Option<Vec<String>> {
-    let text = read_limited(path).ok()?;
+    let text = read_limited(path).ok()?.replace("\r\n", "\n");
+    // YAML parsers end lines at characters that `str::lines` ignores, which could hide a key.
+    if text.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        return None;
+    }
     let unquoted = |value: &str| value.trim().trim_matches(['"', '\'']).to_owned();
     let lines: Vec<&str> = text
         .lines()
