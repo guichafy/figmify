@@ -73,12 +73,13 @@ export interface StyleEvidence {
   revision: string;
   variables: Record<string, string>;
   metrics: Record<string, string>;
+  fontRelative: string[];
   matches: number[];
 }
 
 export function readEvidence(input: unknown): StyleEvidence | null {
   if (!input || typeof input !== "object") return null;
-  const { revision, variables, metrics, matches } = input as Partial<StyleEvidence>;
+  const { revision, variables, metrics, fontRelative, matches } = input as Partial<StyleEvidence>;
   if (typeof revision !== "string" || !variables || typeof variables !== "object" || !Array.isArray(matches)) return null;
   return {
     revision,
@@ -86,6 +87,8 @@ export function readEvidence(input: unknown): StyleEvidence | null {
       /^--[\w-]{1,128}$/.test(name) && typeof value === "string" && /^#[A-F0-9]{6}$/.test(value))),
     metrics: Object.fromEntries(Object.entries(metrics ?? {}).filter(([name, value]) =>
       /^--[\w-]{1,128}$/.test(name) && typeof value === "string" && /^[\p{L}0-9 _.\-]{1,100}$/u.test(value))),
+    fontRelative: Array.isArray(fontRelative) ? fontRelative.filter((name) =>
+      typeof name === "string" && /^--[\w-]{1,128}$/.test(name)) : [],
     matches: matches.filter((index) => Number.isSafeInteger(index) && index >= 0),
   };
 }

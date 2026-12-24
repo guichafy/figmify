@@ -242,9 +242,17 @@ function readComponentMetrics(root, plan) {
   }
   if (!plan) return { values, tokens, matches };
 
+  // Changes to font size also rescale em lengths and proportional line heights in the same batch.
+  const fontRelative = [];
   for (const [name, kind] of Object.entries(plan.metricTokens || {})) {
-    const resolved = normalize(kind, style.getPropertyValue(name));
-    if (resolved) tokens[name] = resolved;
+    const raw = style.getPropertyValue(name).trim();
+    const resolved = normalize(kind, raw);
+    if (!resolved) continue;
+    tokens[name] = resolved;
+    if (kind !== "fontSize" && parseFloat(resolved) &&
+        (/\dem$/.test(raw) || (kind === "lineHeight" && /[\d%]$/.test(raw)))) {
+      fontRelative.push(name);
+    }
   }
   const props = root[Object.keys(root).find((key) => key.startsWith("__reactProps$"))];
   function classValue(metric, before) {
@@ -277,7 +285,7 @@ function readComponentMetrics(root, plan) {
       (values[key] === expected || (key.endsWith("Gap") && values[key] === undefined)) &&
       normalize(key, style[key]) === expected)) matches.push(index);
   });
-  return { values, tokens, matches };
+  return { values, tokens, matches, fontRelative };
 }
 
 function readComponentStyles(root, plan) {
@@ -290,6 +298,7 @@ function readComponentStyles(root, plan) {
       revision: plan.revision,
       variables: color?.evidence?.variables || {},
       metrics: metrics.tokens,
+      fontRelative: metrics.fontRelative,
       matches: [...(color?.evidence?.matches || []), ...metrics.matches],
     },
   };

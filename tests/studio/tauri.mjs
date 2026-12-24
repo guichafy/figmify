@@ -284,6 +284,7 @@ export function installTauri() {
         case "plan_component_styles":
           return window.mockComponentStylePlan ?? { revision: "empty", filePath: "", tokens: [], metricTokens: {}, edits: [] };
         case "apply_component_style":
+          if (!Array.isArray(args.input.edits) || !args.input.edits.length) throw new Error("Selecione uma correção.");
           if (!window.testStyleChange) throw new Error("Nenhum ajuste configurado.");
           return window.testStyleChange(args.input);
         case "undo_component_style":

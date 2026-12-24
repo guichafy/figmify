@@ -464,8 +464,7 @@ export interface ComponentStylePlan {
 export interface ComponentStyleChange {
   componentId: string;
   revision: string;
-  edit: number;
-  token: string;
+  edits: { edit: number; token: string }[];
 }
 
 export interface RepoTokenEntry {

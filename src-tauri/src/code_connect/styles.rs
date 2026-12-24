@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{
     fs,
     ops::Range,
@@ -418,6 +418,11 @@ fn read(repo: &Path, relative: &str) -> AppResult<String> {
 pub(crate) struct StyleChange {
     component_id: String,
     revision: String,
+    edits: Vec<Selection>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Selection {
     edit: usize,
     token: String,
 }
@@ -471,18 +476,54 @@ fn apply(
 ) -> AppResult<String> {
     let target = Target::new(&workspace.lock(), &input.component_id)?;
     let (plan, original) = target.plan()?;
-    let edit = plan.edits.get(input.edit).ok_or_else(|| invalid(CHANGED))?;
-    let compatible = match &edit.metric {
-        Some(metric) => plan.metric_tokens.get(&input.token) == Some(&metric.kind),
-        None => plan.tokens.contains(&input.token),
-    };
-    if plan.revision != input.revision || !compatible {
+    if plan.revision != input.revision
+        || input.edits.is_empty()
+        || input.edits.len() > plan.edits.len()
+    {
         return Err(invalid(CHANGED));
     }
+    let mut channels = BTreeSet::new();
+    let mut replacements = Vec::new();
+    for selection in input.edits {
+        let edit = plan
+            .edits
+            .get(selection.edit)
+            .ok_or_else(|| invalid(CHANGED))?;
+        let token = &selection.token;
+        let compatible = match &edit.metric {
+            Some(metric) => {
+                plan.metric_tokens.get(token) == Some(&metric.kind)
+                    && metric.affects.iter().all(|key| channels.insert(*key))
+            }
+            None => plan.tokens.contains(token) && channels.insert(edit.channel),
+        };
+        if !compatible {
+            return Err(invalid(
+                "As correções se sobrepõem ou usam tokens incompatíveis. Revise as sugestões.",
+            ));
+        }
+        let replacement = edit.replacement(token);
+        if replacement == edit.before {
+            return Err(invalid("O componente já usa esse token."));
+        }
+        replacements.push((edit.range.clone(), replacement));
+    }
+    // Offsets refer to the same immutable TSX. Commit once, after validating every selection.
+    replacements.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut applied = original.clone();
-    applied.replace_range(edit.range.clone(), &edit.replacement(&input.token));
-    if applied == original {
-        return Err(invalid("O componente já usa esse token."));
+    let mut boundary = original.len();
+    for (range, replacement) in replacements {
+        if range.end > boundary {
+            return Err(invalid(CHANGED));
+        }
+        boundary = range.start;
+        applied.replace_range(range, &replacement);
+    }
+    // The undo path must be able to read the resulting file.
+    if applied.len() > 1024 * 1024 {
+        return Err(invalid(
+            "As correções excedem o limite de 1 MiB do componente.",
+        ));
     }
     replace(
         &mut workspace.lock(),
@@ -606,10 +647,75 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
         let change = StyleChange {
             component_id,
             revision: plan.revision,
-            edit: 0,
-            token: "--action".into(),
+            edits: vec![Selection {
+                edit: 0,
+                token: "--action".into(),
+            }],
         };
         (dir, Mutex::new(ws), change)
+    }
+
+    #[test]
+    fn applies_unordered_styles_once_and_undoes_the_entire_batch() {
+        let (dir, ws, mut input) = fixture();
+        let file = dir.path().join("src/Button.tsx");
+        let source = r##"// café
+export const Button = () => <button style={{background: "#123456", fontSize: 14, padding: '4px 8px', borderRadius: 6}} />;"##;
+        fs::write(&file, source).unwrap();
+        fs::write(dir.path().join("src/index.css"), ":root { --action: #cf0000; --font-size-body: 1rem; --space-md: 16px; --space-sm: 8px; --radius-lg: 12px; }").unwrap();
+        input.revision = Target::new(&ws.lock(), &input.component_id)
+            .unwrap()
+            .plan()
+            .unwrap()
+            .0
+            .revision;
+        input.edits = [
+            (1, "--font-size-body"),
+            (3, "--space-md"),
+            (4, "--radius-lg"),
+            (0, "--action"),
+            (2, "--space-sm"),
+        ]
+        .into_iter()
+        .map(|(edit, token)| Selection {
+            edit,
+            token: token.into(),
+        })
+        .collect();
+        let history = StyleHistory::default();
+        let id = apply(&ws, &history, input.clone()).unwrap();
+        let expected = r##"// café
+export const Button = () => <button style={{background: "var(--action)", fontSize: "var(--font-size-body)", padding: 'var(--space-sm) var(--space-md)', borderRadius: "var(--radius-lg)"}} />;"##;
+        assert_eq!(fs::read_to_string(&file).unwrap(), expected);
+        assert!(apply(&ws, &history, input).is_err());
+        undo(&ws, &history, &id).unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), source);
+        assert!(undo(&ws, &history, &id).is_err());
+    }
+
+    #[test]
+    fn fails_closed_on_empty_duplicate_conflicting_or_invalid_selections() {
+        let (dir, ws, mut input) = fixture();
+        let file = dir.path().join("src/Button.tsx");
+        let history = StyleHistory::default();
+        for (edit, token) in [
+            (0, "--action"),
+            (1, "--line"),
+            (2, "--missing"),
+            (99, "--action"),
+            (3, "--line"),
+        ] {
+            input.edits.truncate(1);
+            input.edits.push(Selection {
+                edit,
+                token: token.into(),
+            });
+            assert!(apply(&ws, &history, input.clone()).is_err());
+            assert_eq!(fs::read_to_string(&file).unwrap(), SOURCE);
+        }
+        input.edits.clear();
+        assert!(apply(&ws, &history, input).is_err());
+        assert!(history.0.lock().is_none());
     }
 
     #[test]
@@ -635,7 +741,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
             (3, "1px solid var(--line)", "1px solid var(--action)"),
         ] {
             let (dir, ws, mut input) = fixture();
-            input.edit = index;
+            input.edits[0].edit = index;
             apply(&ws, &StyleHistory::default(), input).unwrap();
             assert_eq!(
                 fs::read_to_string(dir.path().join("src/Button.tsx")).unwrap(),
@@ -657,7 +763,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
         assert!(apply(&ws, &history, input.clone()).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "// changed");
         fs::write(&path, SOURCE).unwrap();
-        input.token = "--missing".into();
+        input.edits[0].token = "--missing".into();
         assert!(apply(&ws, &history, input).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), SOURCE);
     }
@@ -721,7 +827,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
             .plan()
             .unwrap();
         input.revision = plan.revision;
-        input.token = "--radius-lg".into();
+        input.edits[0].token = "--radius-lg".into();
         let history = StyleHistory::default();
         assert!(apply(&ws, &history, input.clone()).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
@@ -760,8 +866,8 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
                 "4px 6px var(--radius-lg) 10px",
             ),
         ] {
-            input.edit = index;
-            input.token = token.into();
+            input.edits[0].edit = index;
+            input.edits[0].token = token.into();
             let id = apply(&ws, &history, input.clone()).unwrap();
             assert_eq!(
                 fs::read_to_string(&file).unwrap(),
@@ -795,7 +901,7 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
             .unwrap();
         assert_eq!(plan.metric_tokens["--unit-md"], "spacing");
         input.revision = plan.revision;
-        input.token = "--unit-md".into();
+        input.edits[0].token = "--unit-md".into();
         ws.lock().active_ds_mut().token_config.mappings[0].figma_token_name =
             "Spacing/Large".into();
         assert!(apply(&ws, &StyleHistory::default(), input).is_err());

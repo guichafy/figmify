@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { ChevronDown, Radius, Space, Type } from "lucide-react";
-import type { ComponentStylePlan, DesignSystemProfile, DesignToken, MetricKey, MetricValues } from "../types";
-import { metricLabels, paddingKeys, radiusKeys, sameValue, textKeys, type figmaMetrics } from "../lib/connectMetrics";
+import type { ComponentStylePlan, MetricKey, MetricValues } from "../types";
+import { metricLabels, paddingKeys, radiusKeys, sameValue, textKeys } from "../lib/connectMetrics";
 import type { StyleEvidence } from "../lib/connectColor";
-import { ComponentStyleFix, type StyleChanges } from "./ComponentStyleFix";
+import { ComponentStyleFix, type StyleChanges, type StyleFixes } from "./ComponentStyleFix";
 
 const groups = [
   { title: "Tipografia", Icon: Type, keys: textKeys },
@@ -60,22 +60,12 @@ export function metricRows(targets: MetricValues, measured: MetricValues, plan: 
 
 interface Props {
   rows: Row[];
-  design: ReturnType<typeof figmaMetrics>;
   changes: StyleChanges;
-  evidence: StyleEvidence | null;
-  tokens: DesignToken[];
-  profile: DesignSystemProfile | null;
+  fixes: StyleFixes;
 }
 
-export function MetricComparison({ rows, design, changes, evidence, tokens, profile }: Props) {
+export function MetricComparison({ rows, changes, fixes }: Props) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  function preferred(keys: MetricKey[]) {
-    const names = keys.map((key) => design.bindings[key]);
-    if (!names[0] || new Set(names).size !== 1) return null;
-    const token = tokens.find((t) => [t.id, t.name, t.cssVar].includes(names[0]!));
-    return profile?.tokenConfig?.mappings.find((item) => item.figmaTokenName === (token?.name ?? names[0]))?.codeToken
-      ?? token?.mappedCodeToken ?? token?.cssVar;
-  }
   return (
     <section aria-label="Medidas do componente" className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel text-xs text-body">
       {groups.map(({ title, Icon }) => {
@@ -95,7 +85,7 @@ export function MetricComparison({ rows, design, changes, evidence, tokens, prof
                 : !unknown && <span className="text-success">Tudo igual</span>}
               <ChevronDown size={14} className={open ? "rotate-180" : ""} />
             </button>
-            {open && entries.map(({ key, label, target, actual, different, keys }) => (
+            {open && entries.map(({ key, label, target, actual, different }) => (
               <div key={key}>
                 <div className="grid grid-cols-[1.25fr_1fr_1fr_1fr] items-center gap-2 px-4 py-2">
                   <span>{label}</span>
@@ -105,11 +95,7 @@ export function MetricComparison({ rows, design, changes, evidence, tokens, prof
                     {!target || !actual ? "Sem comparação" : different ? "Diferente" : "Igual"}
                   </strong>
                 </div>
-                {different && target && (
-                  <ComponentStyleFix key={JSON.stringify([changes.plan?.revision, changes.instance, actual, target])}
-                    changes={changes} evidence={evidence} channel={key} label={label} target={target} targets={design.values}
-                    preferred={preferred(keys)} />
-                )}
+                {different && <ComponentStyleFix changes={changes} fix={fixes.rows.get(key)} />}
               </div>
             ))}
           </section>

@@ -4,7 +4,8 @@ import { figmaMetrics } from "../lib/connectMetrics";
 import { MetricComparison, metricRows } from "./MetricComparison";
 import type { MetricValues, DesignSystemProfile, DesignToken, FigNode, RepoTokenEntry, UpdateDsTokenConfigInput } from "../types";
 import { figmaColors, matchingColorToken, resolveRepoColor, solidBackground, type ComponentColors, type StyleEvidence } from "../lib/connectColor";
-import { ComponentStyleFix, type StyleChanges } from "./ComponentStyleFix";
+import { StyleBatchReview } from "./StyleBatchReview";
+import { ComponentStyleFix, useStyleFixes, type Difference, type StyleChanges } from "./ComponentStyleFix";
 import { api } from "../lib/tauri";
 
 export interface ColorActions {
@@ -126,14 +127,32 @@ export function useConnectColor({ measured, metrics, changes, evidence, node, pr
   const rows = design && metrics ? metricRows(design.values, metrics, changes.plan, evidence) : [];
   const channels = [["background", "Fundo"], ["text", "Texto"], ["border", "Borda"]] as const;
   const readings = channels.filter(([key]) => figma?.[key] || measured?.[key]);
-  const differences = readings.filter(([key]) => figma?.[key] && measured?.[key] && figma[key] !== measured[key])
-    .map(([key, label]) => label + " no Figma " + figma?.[key] + " e no React " + measured?.[key]);
-
-  for (const row of rows) {
-    if (row.different) differences.push(row.label + " no Figma " + row.target + " e no React " + row.actual);
+  const differences: Difference[] = [];
+  for (const [channel, label] of readings) {
+    const target = figma?.[channel];
+    const actual = measured?.[channel];
+    if (!target || !actual || target === actual) continue;
+    const reference = channel !== "background" ? matchingColorToken(tokens, target) : null;
+    const preferred = channel === "background" ? selected?.name ?? code : config?.mappings.find(
+      (m) => m.figmaTokenName === reference?.name)?.codeToken ?? reference?.mappedCodeToken;
+    differences.push({ channel, label, target, actual, preferred });
   }
+  for (const { key, label, target, actual, different } of rows) {
+    if (!design || !different || !target || !actual) continue;
+    const affected = evidence?.matches.map((index) => changes.plan?.edits[index]?.metric)
+      .find((metric) => metric?.affects.includes(key))?.affects ?? [key];
+    const names = affected.filter((k) => design.values[k] != null).map((k) => design.bindings[k]);
+    const name = new Set(names).size === 1 ? names[0] : undefined;
+    const match = name && tokens.find((t) => [t.id, t.name, t.cssVar].includes(name));
+    const preferred = name && (config?.mappings.find((m) => m.figmaTokenName === (match ? match.name : name))?.codeToken
+      ?? (match ? match.mappedCodeToken ?? match.cssVar : null));
+    differences.push({ channel: key, label, target, actual, preferred });
+  }
+  const layer = JSON.stringify([node?.docId, node?.id, profile?.id]);
+  const fixes = useStyleFixes(changes, evidence, differences, design?.values ?? {}, layer);
   return (
     <div className="space-y-2">
+      {active && <StyleBatchReview key={layer} changes={changes} fixes={fixes} component={component} />}
       {figma && measured && (
         <section aria-label="Cores medidas no React" className="overflow-hidden rounded-xl border border-line bg-panel text-xs text-body">
           <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5">
@@ -144,9 +163,6 @@ export function useConnectColor({ measured, metrics, changes, evidence, node, pr
             const target = figma[key];
             const actual = measured[key];
             const comparable = !!target && !!actual;
-            const reference = target && key !== "background" ? matchingColorToken(tokens, target) : null;
-            const preferred = key === "background" ? selected?.name ?? code : config?.mappings.find(
-              (m) => m.figmaTokenName === reference?.name)?.codeToken ?? reference?.mappedCodeToken;
             return (
               <Fragment key={key}>
                 <div className="grid grid-cols-[1fr_2fr_2fr_1.5fr] items-center gap-2 px-4 py-2">
@@ -158,8 +174,7 @@ export function useConnectColor({ measured, metrics, changes, evidence, node, pr
                   </strong>
                 </div>
                 {target && actual && target !== actual && (
-                  <ComponentStyleFix key={JSON.stringify([changes.plan?.revision, changes.instance, actual, target, preferred])}
-                    changes={changes} evidence={evidence} channel={key} label={label} target={target} preferred={preferred} />
+                  <ComponentStyleFix changes={changes} fix={fixes.rows.get(key)} />
                 )}
               </Fragment>
             );
@@ -168,7 +183,7 @@ export function useConnectColor({ measured, metrics, changes, evidence, node, pr
         </section>
       )}
       {design && rows.length > 0 && (
-        <MetricComparison rows={rows} design={design} changes={changes} evidence={evidence} tokens={tokens} profile={profile} />
+        <MetricComparison rows={rows} changes={changes} fixes={fixes} />
       )}
       <section aria-label="Token de fundo" className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-panel px-4 py-3 text-xs text-muted">
         {fill ? <>
@@ -200,7 +215,7 @@ export function useConnectColor({ measured, metrics, changes, evidence, node, pr
         {(fill || differences.length > 0) && <button className={button} onClick={() => onAdjustColor(
           [
             `Confira os estilos de ${component} em ${importPath} para “${node?.name}”.`,
-            ...differences,
+            ...differences.map(({ label, target, actual }) => label + " no Figma " + target + " e no React " + actual),
             fill && `Fundo no Figma ${fill.hex}${matched ? " (" + matched.name + ")" : ""}.`,
             selected && `Verifique ${selected.name} em ${selected.filePath} no modo ${selected.mode} (${selected.value}).`,
             "Use os tokens do Design System, preserve outras variantes e modos e valide os estilos renderizados.",

@@ -528,7 +528,7 @@ test("applies a suggested DS token to the real Vite component and undoes the cha
     await apply.click();
     await expect(readings.getByText("Igual")).toBeVisible();
     await expect(page.getByText("Cor conferida no React.")).toBeVisible();
-    expect(edits).toEqual([{ componentId: "repo-button-1", revision: "a", edit: 0, token: "--brand-action" }]);
+    expect(edits).toEqual([{ componentId: "repo-button-1", revision: "a", edits: [{ edit: 0, token: "--brand-action" }] }]);
     expect(await readFile(file, "utf8")).toContain("var(--brand-action)");
     await button(page, "Desfazer").click();
     await expect(readings.getByText("Diferente")).toBeVisible();
@@ -542,7 +542,7 @@ test("applies a suggested DS token to the real Vite component and undoes the cha
   });
 });
 
-test("compares live typography, spacing and radii and verifies each applied token in Vite", async ({ page }) => {
+async function withStyleProject(page, run) {
   await setupColorProject(page);
   await page.evaluate((plan) => {
     window.workbenchPreviewPlan = plan;
@@ -560,13 +560,14 @@ test("compares live typography, spacing and radii and verifies each applied toke
       metric: { kind, affects, numeric, slot, prefix: null, template: numeric ? '"var(--token)"' : "var(--token)" },
     });
     window.mockComponentStylePlan = {
-      revision: "s1", filePath: "src/components/ui/Button.tsx", tokens: [],
+      revision: "s1", filePath: "src/components/ui/Button.tsx", tokens: ["--brand-action", "--other"],
       metricTokens: { "--font-size-body": "fontSize", "--space-md": "spacing", "--space-sm": "spacing", "--radius-lg": "radius" },
       edits: [
         edit("fontSize", "14", "fontSize", ["fontSize"]),
         edit("padding", "10px", "spacing", ["paddingRight", "paddingLeft"], false, 1),
         edit("gap", "4", "spacing", ["rowGap", "columnGap"]),
         edit("borderRadius", "6", "radius", ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"]),
+        { channel: "background", tag: "button", property: "background", before: "var(--action)", line: 4 },
       ],
     };
   }, samplePreviewPlan());
@@ -578,15 +579,31 @@ test("compares live typography, spacing and radii and verifies each applied toke
       ["Espaçamentos", "distância horizontal", "--space-sm", "gap: 4", 'gap: "var(--space-sm)"'],
       ["Raio dos cantos", "raio", "--radius-lg", "borderRadius: 6", 'borderRadius: "var(--radius-lg)"'],
     ];
-    let previous;
+    const history = { previous: source, requests: [], undos: 0 };
     await page.exposeFunction("testStyleChange", async (input) => {
-      const [, , token, before, after] = cases[input.edit];
-      expect(input).toEqual({ componentId: "repo-button-1", edit: input.edit, revision: "s1", token });
-      previous = await readFile(file, "utf8");
-      await writeFile(file, previous.replace(before, after));
+      history.requests.push(input);
+      expect(input.componentId).toBe("repo-button-1");
+      expect(input.revision).toBe("s1");
+      history.previous = await readFile(file, "utf8");
+      let next = history.previous;
+      for (const { edit, token } of input.edits) {
+        if (edit === 4) {
+          expect(token).toBe("--brand-action");
+          next = next.replace("var(--action)", "var(--brand-action)");
+        } else {
+          const [, , expected, before, after] = cases[edit];
+          expect(token).toBe(expected);
+          next = next.replace(before, after);
+        }
+      }
+      await writeFile(file, next);
       return "undo-style";
     });
-    await page.exposeFunction("testStyleUndo", async () => writeFile(file, previous));
+    await page.exposeFunction("testStyleUndo", async (id) => {
+      expect(id).toBe("undo-style");
+      history.undos++;
+      await writeFile(file, history.previous);
+    });
     await button(page, "Abrir projeto").click();
     await button(areas(page), "Code").click();
     await button(tools(page), "Code Connect").click();
@@ -604,6 +621,12 @@ test("compares live typography, spacing and radii and verifies each applied toke
     for (const [, label, token] of cases) {
       await expect(panel.getByLabel("Token para " + label)).toHaveValue(token);
     }
+    await run({ app, panel, file, source, cases, history });
+  });
+}
+
+test("compares live typography, spacing and radii and verifies each applied token in Vite", async ({ page }) => {
+  await withStyleProject(page, async ({ app, panel, file, source, cases, history }) => {
     const icons = app.locator("button i");
     await icons.evaluateAll((items) => items.forEach((item) => item.hidden = true));
     await expect(panel.getByLabel("Token para distância horizontal")).toHaveCount(0);
@@ -622,6 +645,62 @@ test("compares live typography, spacing and radii and verifies each applied toke
     await expect(panel.getByText("Tudo igual")).toHaveCount(3);
     await button(page, "Desfazer").click();
     await expect(button(panel, "Aplicar token de raio")).toBeVisible();
-    expect(await readFile(file, "utf8")).toBe(previous);
+    expect(await readFile(file, "utf8")).toBe(history.previous);
+  });
+});
+
+test("reviews selected style changes and restores the whole batch in one undo", async ({ page }) => {
+  await withStyleProject(page, async ({ app, file, source, cases, history }) => {
+    const theme = app.locator("html");
+    await theme.evaluate((el) => {
+      el.style.setProperty("--brand-action", "#CC0000");
+      el.style.setProperty("--other", "#CC0000");
+    });
+    const token = page.getByLabel("Token para fundo");
+    await expect(token).toHaveValue("");
+    const review = button(page, "Revisar lote");
+    const dialog = page.getByRole("dialog", { name: /Revisar correções/ });
+    await review.click();
+    await expect(dialog.getByRole("checkbox")).toHaveCount(4);
+    await expect(dialog).toContainText("Fundo");
+    await button(dialog, "Cancelar").click();
+    await token.selectOption("--brand-action");
+    await review.click();
+    await expect(dialog).toContainText("src/components/ui/Button.tsx");
+    await expect(dialog).toContainText("var(--brand-action)");
+    await expect(dialog).toContainText("var(--space-md)");
+    await expect(dialog).toContainText("5 de 5 selecionadas");
+    await button(dialog, "Limpar seleção").click();
+    await expect(button(dialog, "Aplicar 0 correções")).toBeDisabled();
+    await button(dialog, "Selecionar todas").click();
+    await theme.evaluate((el) => el.style.setProperty("--space-md", "28px"));
+    await expect(dialog.getByRole("alert")).toContainText("A prévia mudou");
+    await expect(button(dialog, "Aplicar 5 correções")).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    expect(history.requests).toHaveLength(0);
+    expect(await readFile(file, "utf8")).toEqual(source);
+    await theme.evaluate((el) => {
+      el.style.setProperty("--space-md", "16px");
+      el.style.setProperty("--space-sm", "0.57142857em");
+    });
+    await expect(page.getByLabel("Token para padding horizontal")).toHaveValue("--space-md");
+    await review.click();
+    await expect(dialog.getByRole("alert")).toContainText("--space-sm");
+    await expect(button(dialog, "Aplicar 5 correções")).toBeDisabled();
+    await dialog.getByRole("checkbox", { name: "Distância horizontal" }).uncheck();
+    await button(dialog, "Aplicar 4 correções").click();
+    await expect(page.getByText("4 de 4 conferidas no React.")).toBeVisible();
+    expect(history.requests).toHaveLength(1);
+    expect(history.requests[0].edits.map(({ edit }) => edit)).toEqual([4, 0, 1, 3]);
+    const applied = await readFile(file, "utf8");
+    expect(applied).toContain("var(--brand-action)");
+    expect(applied).toContain("gap: 4");
+    for (const i of [0, 1, 3]) expect(applied).toContain(cases[i][4]);
+    await button(page, "Desfazer tudo").click();
+    await expect(page.getByLabel("Token para tamanho da fonte")).toHaveValue("--font-size-body");
+    expect(history.undos).toBe(1);
+    expect(await readFile(file, "utf8")).toEqual(source);
+    await expect(button(page, "Desfazer tudo")).toHaveCount(0);
   });
 });
