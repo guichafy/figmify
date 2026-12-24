@@ -28,6 +28,7 @@ function start(...args) {
 }
 
 function signal(child, name) {
+  if (!child.pid) return; // npm never started
   try {
     process.kill(-child.pid, name);
   } catch (error) {
@@ -38,17 +39,17 @@ function signal(child, name) {
 async function stop(child) {
   signal(child, "SIGTERM");
   const force = setTimeout(() => signal(child, "SIGKILL"), 5_000);
-  await child.closed;
-  clearTimeout(force);
+  await child.closed.finally(() => clearTimeout(force));
   running.delete(child);
 }
 
 async function run(seconds, ...args) {
   const child = start(...args);
   const timer = setTimeout(() => signal(child, "SIGKILL"), seconds * 1_000);
-  const [code] = await child.closed;
-  clearTimeout(timer);
-  running.delete(child);
+  const [code] = await child.closed.finally(() => {
+    clearTimeout(timer);
+    running.delete(child);
+  });
   assert.equal(code, 0, `npm ${args.join(" ")} falhou ou passou de ${seconds} s:\n${child.log}`);
 }
 
@@ -121,6 +122,15 @@ try {
   await title.waitFor().catch((error) => {
     throw new Error(`O app não mostrou o nome do projeto. Console: ${errors.join("\n")}`, { cause: error });
   });
+  // Profile tokens must not change what Tailwind's utilities mean.
+  if (JSON.parse(before[0]).devDependencies.tailwindcss) {
+    const style = (selector, name) =>
+      page.locator(selector).evaluate((node, key) => getComputedStyle(node)[key], name);
+    assert.deepEqual(
+      { "px-6": await style("main.px-6", "paddingLeft"), "font-bold": await style("h1.font-bold", "fontWeight") },
+      { "px-6": "24px", "font-bold": "700" },
+    );
+  }
   assert.deepEqual(errors, []);
   console.log(`App aberto em ${url.href}`);
 } finally {

@@ -14,7 +14,7 @@ export function MetricCard({ label, value, delta, className = "", ...props }: Me
     >
       <p className="text-sm text-slate-600">{label}</p>
       <p className="mt-2 text-2xl font-bold">{value}</p>
-      {delta && <p className="mt-1 text-sm text-emerald-700">{delta}</p>}
+      {delta && <p className="mt-1 text-sm text-slate-600">{delta}</p>}
     </article>
   );
 }

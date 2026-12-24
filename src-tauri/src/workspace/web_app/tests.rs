@@ -310,6 +310,8 @@ export const usage = (
 export const badge = <StatusBadge><b>Ativo</b></StatusBadge>;
 // @ts-expect-error the catalog defines the variants
 export const button = <Button variant="link">Abrir</Button>;
+// @ts-expect-error browser code has no Node.js globals
+export const node = process;
 "#;
 
 // Opt-in only. Installs, builds and opens each app like a person would, in a
@@ -326,6 +328,11 @@ fn generated_apps_install_build_and_run() {
     let temp = tempfile::tempdir().unwrap();
     let mut plain = custom("npm-package", "tokens_css");
     plain.id = "personalizado".into();
+    // Synced Figma variables can have the names of Tailwind's own ones.
+    plain.reference_tokens = vec![
+        token("--spacing", "dimension", "16px"),
+        token("--font-weight-bold", "dimension", "700px"),
+    ];
     let runs: Vec<_> = [builtin("acme-ds"), plain]
         .into_iter()
         .map(|ds| {

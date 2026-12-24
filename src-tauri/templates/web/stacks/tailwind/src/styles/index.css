@@ -1,5 +1,8 @@
-/* Only src/ is scanned: other files in the project would otherwise trigger style updates. */
-@import "tailwindcss" source("..");
+/*
+ * source: only src/ is scanned, so other files in the project do not trigger style updates.
+ * theme(inline): a token in theme.css named like a Tailwind variable cannot change its utilities.
+ */
+@import "tailwindcss" source("..") theme(inline);
 @import "./theme.css";
 
 @theme inline {
