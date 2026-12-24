@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Play, RefreshCw, Square } from "lucide-react";
 import type { ScannedComponent } from "../types";
 import { isLivePreviewRunning, isRepoScannedComponent, type InspectorStateSnapshot } from "../lib/componentWorkbench";
+import { useColorChanges } from "./ComponentColorFix";
 import { LiveComponentPreview } from "./LiveComponentPreview";
 import { useWorkbenchPreview } from "./useWorkbenchPreview";
 
@@ -12,6 +13,7 @@ export function useConnectPreview(
   component: ScannedComponent | null,
   props: Record<string, string>,
   overlay: boolean,
+  onCodeChanged: () => void,
 ) {
   const local = component && isRepoScannedComponent(component) ? component : null;
   // Tokens hides this view while the user adjusts colors. Preserve the app's route and theme,
@@ -41,6 +43,8 @@ export function useConnectPreview(
     setContext(false);
   }, [selection, running?.token]);
   const current = running && snapshot?.componentId === local?.id ? snapshot : null;
+  const instance = JSON.stringify([selection, current?.instanceIndex, current?.currentPath]);
+  const changes = useColorChanges(running && active ? local?.id : undefined, instance, onCodeChanged);
   const count = current?.instanceCount ?? 0;
   const mismatch = count > 0 && !current?.propsMatch;
   const canMeasure = !!current?.rect && count > 0 && !mismatch;
@@ -71,6 +75,7 @@ export function useConnectPreview(
       )}
       <button className={control} title="Reinspecionar componente" aria-label="Reinspecionar componente" onClick={() => {
         setSnapshot(null);
+        changes.refresh();
         setRescan((v) => v + 1);
       }}><RefreshCw size={13} /></button>
       <button className={control} title="Parar prévia" aria-label="Parar prévia" disabled={liveBusy} onClick={handleStopLivePreview}>
@@ -86,6 +91,7 @@ export function useConnectPreview(
       token={running.token}
       component={local}
       comparison={comparison}
+      colorPlan={changes.plan}
       instanceIndex={index}
       viewport="desktop"
       viewMode={context && !overlay ? "context" : "focus"}
@@ -121,5 +127,6 @@ export function useConnectPreview(
       : canMeasure && !current.colors ? "Não foi possível identificar um único elemento opaco para medir." : null)
   );
 
-  return { stage, controls, notice, trustDialog, canMeasure, colors: canMeasure ? current.colors : null };
+  return { stage, controls, notice, trustDialog, canMeasure, changes, colors: canMeasure ? current.colors : null,
+    evidence: canMeasure ? current.evidence : null };
 }

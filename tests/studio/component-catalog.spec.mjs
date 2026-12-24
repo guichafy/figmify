@@ -1,3 +1,4 @@
+import { readFile, writeFile } from "node:fs/promises";
 import { withReactPreview } from "./live-react.mjs";
 import { test, expect, origin, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
@@ -374,7 +375,7 @@ test("keeps token checks separate when Vite is unavailable and preserves drafts 
   await button(tools(page), "Code Connect").click();
   await expect(page.getByLabel("Notas de uso para o agente")).toHaveValue("Manter este rascunho");
   await expect(page.getByText("Token igual ao Figma")).toBeVisible();
-  await button(page, "Ajustar no código").click();
+  await button(page, "Pedir ajuste ao agente").click();
   await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/#CC0000.*--action/s);
 });
 
@@ -437,7 +438,7 @@ test("measures the exact Vite export, tracks theme changes and invalidates stale
     await expect(readings).toBeVisible();
     const app = page.frameLocator('iframe[title="Prévia real do app: Button"]');
     await app.locator("html").evaluate(() => history.pushState(null, "", "/checkout"));
-    await button(page, "Ajustar no código").click();
+    await button(page, "Pedir ajuste ao agente").click();
     await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/Fundo no Figma #CC0000 e no React #6366F1/);
     await button(tools(page), "Code Connect").click();
     await expect(readings).toContainText("#6366F1");
@@ -470,5 +471,72 @@ test("measures the exact Vite export, tracks theme changes and invalidates stale
     await button(page, "Parar prévia").click();
     await expect(readings).toHaveCount(0);
     await expect(button(page, "Iniciar prévia real")).toBeVisible();
+  });
+});
+
+test("applies a suggested DS token to the real Vite component and undoes the change", async ({ page }) => {
+  await setupColorProject(page);
+  await page.evaluate((plan) => {
+    window.workbenchPreviewPlan = plan;
+    window.projectDocuments.codeConnect.entries[0].propMappings = [{
+      figmaProp: "variant", codeProp: "variant", fixedValue: "primary", propType: "enum", defaultValue: null,
+    }];
+    window.mockComponentColorPlan = {
+      filePath: "src/components/ui/Button.tsx", revision: "a",
+      tokens: ["--brand-action", "--other", "--action"],
+      edits: [{ channel: "background", tag: "button", property: "background", before: "var(--action)", line: 4 }],
+    };
+  }, samplePreviewPlan());
+  await withReactPreview(page, sampleCatalog(), async (file) => {
+    const source = await readFile(file, "utf8");
+    const edits = [];
+    await page.exposeFunction("testColorChange", async (input) => {
+      edits.push(input);
+      if (edits.length > 1) throw new Error("O arquivo mudou. Releia as sugestões antes de aplicar.");
+      await writeFile(file, source.replace("var(--action)", "var(--brand-action)"));
+      return "undo-first";
+    });
+    await page.exposeFunction("testColorUndo", async (id) => {
+      if (id !== "undo-first") throw new Error("Unexpected undo id");
+      await writeFile(file, source);
+    });
+
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    await button(page, "Iniciar prévia real").click();
+    await button(page.getByRole("dialog"), "Confiar e iniciar").click();
+    const readings = page.getByRole("region", { name: "Cores medidas no React" });
+    await expect(readings).toContainText("#6366F1", { timeout: 12000 });
+    await expect(readings).toContainText("Nenhum token CSS");
+    const apply = button(page, "Aplicar token de fundo");
+    await expect(apply).toHaveCount(0);
+    const app = page.frameLocator('iframe[title="Prévia real do app: Button"]');
+    await app.locator("html").evaluate((root) => {
+      root.style.setProperty("--brand-action", "#CC0000");
+      root.style.setProperty("--other", "#CC0000");
+    });
+    const selector = page.getByLabel("Token para fundo");
+    await expect(selector).toHaveValue("");
+    await expect(apply).toHaveCount(0);
+    await app.locator("html").evaluate((root) => root.style.removeProperty("--other"));
+    await expect(selector).toHaveValue("--brand-action");
+    await expect(readings).toContainText("src/components/ui/Button.tsx:4");
+    await expect(readings).toContainText("var(--brand-action)");
+    expect(edits).toHaveLength(0);
+    await apply.click();
+    await expect(readings.getByText("Igual")).toBeVisible();
+    await expect(page.getByText("Cor conferida no React.")).toBeVisible();
+    expect(edits).toEqual([{ componentId: "repo-button-1", revision: "a", edit: 0, token: "--brand-action" }]);
+    expect(await readFile(file, "utf8")).toContain("var(--brand-action)");
+    await button(page, "Desfazer").click();
+    await expect(readings.getByText("Diferente")).toBeVisible();
+    expect(await readFile(file, "utf8")).toEqual(source);
+    await apply.click();
+    await expect(page.getByRole("alert")).toContainText("O arquivo mudou");
+    await expect(apply).toHaveCount(0);
+    await button(page, "Reler sugestões").click();
+    await expect(apply).toBeVisible();
+    expect(await readFile(file, "utf8")).toEqual(source);
   });
 });

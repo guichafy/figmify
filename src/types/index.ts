@@ -431,6 +431,26 @@ export interface TokenProposal {
   warnings: string[];
 }
 
+export interface ComponentColorPlan {
+  revision: string;
+  filePath: string;
+  tokens: string[];
+  edits: {
+    channel: "background" | "text" | "border";
+    property: string;
+    tag: string;
+    before: string;
+    line: number;
+  }[];
+}
+
+export interface ComponentColorChange {
+  componentId: string;
+  revision: string;
+  edit: number;
+  token: string;
+}
+
 export interface RepoTokenEntry {
   name: string;
   value: string;

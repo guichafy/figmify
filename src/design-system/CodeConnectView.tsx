@@ -21,6 +21,7 @@ import {
 import { componentJsx, mappedProps, withImport } from "../lib/componentSnippet";
 import { findCodeConnectEntry } from "../lib/figmaGeometry";
 import { useConnectColor, type ColorActions } from "./ConnectColor";
+import { ColorChangeStatus } from "./ComponentColorFix";
 import { useConnectPreview } from "./useConnectPreview";
 import {
   FigmaMiniPreview,
@@ -59,6 +60,7 @@ interface CodeConnectViewProps extends ColorActions {
   notify: (message: string) => void;
   onOpenLibrary: () => void;
   onSelectRepo: () => void;
+  onCodeChanged: () => void;
 }
 
 const EMPTY_ENTRY: CodeConnectEntry = {
@@ -108,6 +110,7 @@ export function CodeConnectView({
   notify,
   onOpenLibrary,
   onSelectRepo,
+  onCodeChanged,
   ...colorActions
 }: CodeConnectViewProps) {
   const [filterMode, setFilterMode] = useState<"all" | "mapped" | "unmapped">("all");
@@ -409,9 +412,9 @@ export function CodeConnectView({
   const unmappedCount = catalogItems.filter((i) => i.kind !== "mapped").length;
 
   const canCompare = Boolean(resolvedFigma && existsInCatalog);
-  const live = useConnectPreview(colorActions.active, matchedScannedComp, previewProps, compareMode === "overlay");
+  const live = useConnectPreview(colorActions.active, matchedScannedComp, previewProps, compareMode === "overlay", onCodeChanged);
   const panel = useConnectColor({
-    measured: live.colors,
+    measured: live.colors, changes: live.changes, evidence: live.evidence,
     ...colorActions, node: resolvedFigma?.node, profile: activeDesignSystem,
     component: editing.componentName, importPath: editing.importPath, notify,
   });
@@ -817,6 +820,7 @@ export function CodeConnectView({
             </div>
           </div>
 
+          <ColorChangeStatus changes={live.changes} measured={live.colors} />
           {canCompare && panel}
 
           {/* STREAMLINED CODE CONNECT BINDING & PROP MAPPING EDITOR */}

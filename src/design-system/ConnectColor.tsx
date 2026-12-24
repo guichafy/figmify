@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { DesignSystemProfile, DesignToken, FigNode, RepoTokenEntry, UpdateDsTokenConfigInput } from "../types";
-import { figmaColors, matchingColorToken, resolveRepoColor, solidBackground, type ComponentColors } from "../lib/connectColor";
+import { figmaColors, matchingColorToken, resolveRepoColor, solidBackground, type ComponentColors, type ColorEvidence } from "../lib/connectColor";
+import { ComponentColorFix, type ColorChanges } from "./ComponentColorFix";
 import { api } from "../lib/tauri";
 
 export interface ColorActions {
@@ -30,8 +31,10 @@ function swatch(color: string) {
   </span>;
 }
 
-export function useConnectColor({ measured, node, profile, component, importPath, tokens, active, onAdjustColor, onOpenTokens, onSaveTokenConfig, notify }: ColorActions & {
+export function useConnectColor({ measured, changes, evidence, node, profile, component, importPath, tokens, active, onAdjustColor, onOpenTokens, onSaveTokenConfig, notify }: ColorActions & {
   measured: ComponentColors | null;
+  evidence: ColorEvidence | null;
+  changes: ColorChanges;
   node?: FigNode;
   profile: DesignSystemProfile | null;
   component: string;
@@ -133,15 +136,24 @@ export function useConnectColor({ measured, node, profile, component, importPath
             const target = figma[key];
             const actual = measured[key];
             const comparable = !!target && !!actual;
+            const reference = target && key !== "background" ? matchingColorToken(tokens, target) : null;
+            const preferred = key === "background" ? selected?.name ?? code : config?.mappings.find(
+              (m) => m.figmaTokenName === reference?.name)?.codeToken ?? reference?.mappedCodeToken;
             return (
-              <div key={key} className="grid grid-cols-[1fr_2fr_2fr_1.5fr] items-center gap-2 px-4 py-2">
-                <span className="font-medium">{label}</span>
-                <span className="flex items-center gap-2">Figma {target ? swatch(target) : "—"}</span>
-                <span className="flex items-center gap-2">React {actual ? swatch(actual) : "—"}</span>
-                <strong className={!comparable ? "text-muted" : target === actual ? "text-success" : "text-warning"}>
-                  {!comparable ? "Sem comparação" : target === actual ? "Igual" : "Diferente"}
-                </strong>
-              </div>
+              <Fragment key={key}>
+                <div className="grid grid-cols-[1fr_2fr_2fr_1.5fr] items-center gap-2 px-4 py-2">
+                  <span className="font-medium">{label}</span>
+                  <span className="flex items-center gap-2">Figma {target ? swatch(target) : "—"}</span>
+                  <span className="flex items-center gap-2">React {actual ? swatch(actual) : "—"}</span>
+                  <strong className={!comparable ? "text-muted" : target === actual ? "text-success" : "text-warning"}>
+                    {!comparable ? "Sem comparação" : target === actual ? "Igual" : "Diferente"}
+                  </strong>
+                </div>
+                {target && actual && target !== actual && (
+                  <ComponentColorFix key={JSON.stringify([changes.plan?.revision, changes.instance, actual, target, preferred])}
+                    changes={changes} evidence={evidence} channel={key} label={label} target={target} preferred={preferred} />
+                )}
+              </Fragment>
             );
           })}
           {!readings.length && <p className="px-4 py-2">Nenhuma cor sólida opaca para comparar.</p>}
@@ -161,7 +173,7 @@ export function useConnectColor({ measured, node, profile, component, importPath
               <option value="">{status || (mapped ? `${mapped} · verificar modo ou origem` : "Escolher token do código")}</option>
               {colors.map((item, i) => <option key={i} value={i}>{item.name} · {item.mode} · {item.value} · {item.filePath}</option>)}
             </select>
-            <button aria-label="Reler cores do repositório" onClick={() => setRevision((v) => v + 1)}><RefreshCw size={14} /></button>
+            <button aria-label="Reler cores do repositório" onClick={() => { changes.refresh(); setRevision((v) => v + 1); }}><RefreshCw size={14} /></button>
             {!selected && suggested && <button className={button} onClick={() => {
               setChoice(String(colors.indexOf(suggested)));
             }}>Usar {suggested.name} · mesma cor</button>}
@@ -182,7 +194,7 @@ export function useConnectColor({ measured, node, profile, component, importPath
             selected && `Verifique ${selected.name} em ${selected.filePath} no modo ${selected.mode} (${selected.value}).`,
             "Use os tokens do Design System, preserve outras variantes e modos e valide as cores renderizadas.",
           ].filter(Boolean).join("\n")
-        )}>Ajustar no código</button>}
+        )}>Pedir ajuste ao agente</button>}
         <button className="ml-auto font-medium text-accent" onClick={() => onOpenTokens(matched?.name ?? fill?.hex)}>Ver em Tokens</button>
       </section>
     </div>

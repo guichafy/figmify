@@ -2,7 +2,7 @@
 // for the component catalog view.
 // Tested directly with `node --experimental-strip-types` (no JSX, no enum).
 
-import type { ComponentColors } from "./connectColor.ts";
+import type { ComponentColors, ColorEvidence } from "./connectColor.ts";
 import type {
   DesignSystemProfile,
   ScannedComponent,
@@ -35,6 +35,7 @@ export interface InspectorStateSnapshot {
   viewportHeight: number;
   runtimeProps: InspectorRuntimeProp[];
   colors: ComponentColors | null;
+  evidence: ColorEvidence | null;
   propsMatch: boolean;
   mountedCounts: Record<string, number>;
   currentPath: string;

@@ -3,6 +3,8 @@
 //! Maps Figma `componentKey`s and canonical names to React/TypeScript Design System components,
 //! props and slots, with automatic repository component discovery.
 
+pub(crate) mod colors;
+
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{ComponentCatalogEntry, FigNode};
 use crate::storybook::ScannedComponent;

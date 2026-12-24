@@ -119,6 +119,7 @@ export default function App() {
   const [codeAttached, setCodeAttached] = useState(true);
   const [codeBrowserShared, setCodeBrowserShared] = useState(false);
   const [tokensChatOpen, setTokensChatOpen] = useState(false);
+  const [colorRevision, setColorRevision] = useState(0);
   const [requestedCodeFile, setRequestedCodeFile] = useState<RequestedRepositoryFile | null>(null);
   const [designSystemsOpen, setDesignSystemsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1175,6 +1176,7 @@ export default function App() {
           onInspectSite={handleInspectSite}
           onReportIssue={(issue) => void handleReportVisualIssue(issue)}
           notify={notify}
+          colorRevision={colorRevision}
           requestedFile={requestedCodeFile}
         >
           {(codePage === "connect" || codePage === "tokens") && (
@@ -1183,6 +1185,7 @@ export default function App() {
                 key={catalogKey}
                 tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
                 active={codePage === "connect"}
+                onCodeChanged={() => setColorRevision((n) => n + 1)}
                 onOpenTokens={openTokens}
                 onSaveTokenConfig={handleSaveTokenConfig}
                 onAdjustColor={(text) => prepareCodePrompt(text, { attach: false, taskKind: "tokens_configure", stayInTokens: true })}

@@ -7,8 +7,8 @@ import {
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
 } from "../lib/componentWorkbench";
-import { readInspectorColors } from "../lib/connectColor";
-import type { ScannedComponent } from "../types";
+import { readInspectorColors, readEvidence } from "../lib/connectColor";
+import type { ComponentColorPlan, ScannedComponent } from "../types";
 
 interface LiveComponentPreviewProps {
   baseUrl: string;
@@ -21,6 +21,7 @@ interface LiveComponentPreviewProps {
   pickMode: boolean;
   rescanNonce: number;
   comparison?: Record<string, string>;
+  colorPlan?: ComponentColorPlan | null;
   onReset?: () => void;
   inspectorState: InspectorStateSnapshot | null;
   onInspectorState: (state: InspectorStateSnapshot) => void;
@@ -38,6 +39,7 @@ export function LiveComponentPreview({
   pickMode,
   rescanNonce,
   comparison,
+  colorPlan,
   onReset,
   inspectorState,
   onInspectorState,
@@ -70,6 +72,7 @@ export function LiveComponentPreview({
   latestCmdRef.current = {
     componentId: component.id,
     comparison,
+    colorPlan,
     instanceIndex,
     highlight,
     spotlight: viewMode === "context" && highlight,
@@ -129,6 +132,7 @@ export function LiveComponentPreview({
             (data.requestId !== requestId.current || data.componentId !== latestCmdRef.current.componentId)) return;
         callbacks.current.onInspectorState({
           colors: readInspectorColors(data.colors),
+          evidence: readEvidence(data.evidence),
           propsMatch: data.propsMatch === true,
           componentId: String(data.componentId ?? ""),
           instanceIndex: Number(data.instanceIndex ?? 0),
@@ -162,7 +166,7 @@ export function LiveComponentPreview({
     if (!readyRef.current) return;
     sendUpdate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison]);
+  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison, colorPlan]);
 
   useEffect(() => {
     if (rescanNonce === 0) return;

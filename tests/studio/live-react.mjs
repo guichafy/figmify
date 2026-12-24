@@ -61,7 +61,7 @@ export async function withReactPreview(page, catalog, run) {
         window.workbenchPreviewBaseUrl = baseUrl;
         window.workbenchPreviewToken = token;
       }, { baseUrl, token });
-      await run();
+      await run(join(dir, component.filePath));
       return;
     }
     throw new Error("Vite exited before becoming ready");

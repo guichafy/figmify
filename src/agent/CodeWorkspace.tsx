@@ -37,6 +37,7 @@ interface Props {
   onInspectSite: () => void;
   onReportIssue: (issue: VisualIssue) => void;
   notify: (message: string) => void;
+  colorRevision: number;
   requestedFile?: RequestedRepositoryFile | null;
   children: ReactNode;
 }
@@ -58,6 +59,7 @@ export function CodeWorkspace({
   onReportIssue,
   notify,
   requestedFile,
+  colorRevision,
   children,
 }: Props) {
   const { turns, busy, session } = agent;
@@ -146,7 +148,7 @@ export function CodeWorkspace({
                 repoPath={workspace.targetRepoPath}
                 onSelectRepo={onSelectRepo}
                 busy={locked}
-                revision={lastTurn + "/" + configRevision}
+                revision={lastTurn + "/" + configRevision + "/" + colorRevision}
                 requestedFile={requestedFile}
                 onAsk={(path) =>
                   onPrepare(`Revise o arquivo ${JSON.stringify(path)} no repositório selecionado. `)

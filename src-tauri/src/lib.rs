@@ -1517,6 +1517,7 @@ pub fn run() {
             Ok(())
         })
         .manage(managed)
+        .manage(code_connect::colors::ColorHistory::default())
         .manage(workspace::template_studio::Studio::default())
         .invoke_handler(tauri::generate_handler![
             get_workspace_state,
@@ -1548,6 +1549,9 @@ pub fn run() {
             get_frame_ir,
             get_design_tokens,
             scan_repo_tokens,
+            code_connect::colors::plan_component_colors,
+            code_connect::colors::apply_component_color,
+            code_connect::colors::undo_component_color,
             update_ds_token_config,
             sync_figma_tokens_to_ds,
             set_active_design_system,

@@ -64,18 +64,26 @@ const INSPECTOR_URL = "/@figmify-workbench/inspector.js";
 const INSPECTOR_ID = "\0figmify-workbench:inspector.js";
 
 // Serialized into the inspector module. Only return unambiguous opaque sRGB colors.
-function readComponentColors(root) {
+function readComponentColors(root, plan) {
   if (!root) return null;
   const ctx = readComponentColors.ctx ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
+  // The inspector polls for theme changes. Cache literal conversions, never the variable
+  // lookup itself, so large palettes do not cause hundreds of canvas readbacks per poll.
+  const cache = readComponentColors.cache ??= new Map();
   function hex(value) {
-    if (!CSS.supports("color", value)) return null;
+    if (cache.has(value)) return cache.get(value);
+    if (!value || !CSS.supports("color", value) ||
+        /^(?:currentcolor|inherit|initial|unset|revert|var\()/i.test(value)) return null;
     ctx.clearRect(0, 0, 1, 1);
     ctx.fillStyle = value;
     ctx.fillRect(0, 0, 1, 1);
     const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
     if (a !== 255) return null;
-    return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const result = "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
+    if (cache.size >= 512) cache.clear();
+    if (!/light-dark|currentcolor/i.test(value)) cache.set(value, result);
+    return result;
   }
   function composited(style) {
     return style.opacity !== "1" || style.filter !== "none" || style.mixBlendMode !== "normal";
@@ -103,11 +111,43 @@ function readComponentColors(root) {
     textColors.add(opaque ? hex(textStyle.webkitTextFillColor || textStyle.color) : null);
     if (textColors.size > 1) break;
   }
-  return {
+  const colors = {
     background: style.backgroundImage === "none" ? hex(style.backgroundColor) : null,
     text: textColors.size === 1 ? [...textColors][0] : null,
     border: new Set(borders).size === 1 ? hex(borders[0]) : null,
   };
+  if (!plan) return { colors };
+
+  // Only report validated colors and indexes into the host's plan. Do not expose
+  // arbitrary component props, CSS values or the page's stylesheet contents.
+  const variables = {};
+  for (const name of plan.tokens) {
+    const value = hex(style.getPropertyValue(name).trim());
+    if (value) variables[name] = value;
+  }
+  const props = root[Object.keys(root).find((key) => key.startsWith("__reactProps$"))];
+  const resolve = (value) => {
+    const ref = /^var\((--[\w-]+)\)$/.exec(value);
+    return ref ? hex(style.getPropertyValue(ref[1]).trim()) : hex(value);
+  };
+  const matches = [];
+  plan.edits.forEach(({ property, channel, tag, before }, index) => {
+    const current = colors[channel];
+    if (!current || !props || tag !== root.localName) return;
+    if (channel === "text" && hex(style.color) !== current) return;
+    if (property === "className") {
+      if (!root.classList.contains(before) || !String(props.className || "").split(/\s+/).includes(before)) return;
+      const utility = before.slice(before.indexOf("-") + 1);
+      const value = utility.startsWith("[") ? resolve(utility.slice(1, -1).replace(/^color:/, ""))
+        : hex(style.getPropertyValue("--color-" + utility).trim());
+      if (value === current) matches.push(index);
+    } else {
+      const raw = props.style?.[property];
+      const literal = property === "border" ? raw?.split?.(" ").at(-1) : raw;
+      if (literal === before && resolve(before) === current) matches.push(index);
+    }
+  });
+  return { colors, evidence: { revision: plan.revision, variables, matches } };
 }
 
 function buildInspectorSource(basePrefix) {
@@ -660,6 +700,8 @@ function renderOverlayAndNotify(shouldScroll) {
     );
   }
 
+  const measured = state.comparison && activeMetrics?.singleRoot
+    ? readComponentColors(activeMetrics.primaryEl, state.colorPlan) : null;
   notifyParent({
     type: "figmify:inspector-state",
     componentId: compId,
@@ -670,7 +712,8 @@ function renderOverlayAndNotify(shouldScroll) {
     viewportHeight: window.innerHeight,
     requestId: state.requestId,
     propsMatch: !!active && matches(active),
-    colors: state.comparison && activeMetrics?.singleRoot ? readComponentColors(activeMetrics.primaryEl) : null,
+    colors: measured?.colors,
+    evidence: measured?.evidence,
     runtimeProps: active && !state.comparison ? serializeRuntimeProps(active.fiber) : [],
     mountedCounts: state.mountedCounts,
     currentPath: window.location.pathname + window.location.search + window.location.hash,
@@ -785,6 +828,7 @@ window.addEventListener("message", (event) => {
 
   if (data.type === "figmify:inspector-update") {
     state.comparison = data.comparison || null;
+    state.colorPlan = data.colorPlan || null;
     state.requestId = data.requestId;
     const changedSelection =
       (typeof data.componentId === "string" && data.componentId !== state.selectedComponentId) ||
@@ -836,7 +880,7 @@ function boot() {
     if (!instances?.length) return;
     const entry = instances[lastActiveIndex];
     const metrics = entry && collectHostMetrics(entry.fiber);
-    const colors = metrics?.singleRoot ? readComponentColors(metrics.primaryEl) : null;
+    const colors = metrics?.singleRoot ? readComponentColors(metrics.primaryEl, state.colorPlan) : null;
     const signature = JSON.stringify([colors, metrics?.rect]);
     if (signature !== lastColors) {
       lastColors = signature;
