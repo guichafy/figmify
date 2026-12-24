@@ -1,18 +1,21 @@
 //! Renders the runnable React app written next to the design of a new project.
 //! The files come from `templates/web`, embedded in the binary. Later layers
 //! replace earlier ones: common, stack, profile.
+mod imports;
 mod theme;
 
 #[cfg(test)]
 mod tests;
 
 use crate::design_systems::DesignSystemProfile;
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use include_dir::{include_dir, Dir};
 use std::collections::BTreeMap;
 use std::path::Path;
 use theme::{brand, package_name, readable_on, theme_css};
 
+#[allow(unused_imports)] // Like the function itself, waits for its consumer.
+pub(crate) use imports::unresolved_imports;
 pub(crate) use theme::THEME_FILE;
 
 static TEMPLATES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/web");
@@ -45,15 +48,17 @@ pub(crate) fn stack_for(ds: &DesignSystemProfile) -> Stack {
 
 #[allow(dead_code)] // Consumed by `project::create` once it writes the app with the design.
 pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebFile>> {
-    let Stack::Tailwind = stack_for(ds) else {
-        return Err(AppError::InvalidInput(format!(
-            "Ainda não é possível criar um app com {}.",
-            ds.name
-        )));
-    };
     let mut files = Files::new();
     add_layer(&mut files, "common");
-    add_layer(&mut files, "stacks/tailwind");
+    add_layer(
+        &mut files,
+        match stack_for(ds) {
+            Stack::Tailwind => "stacks/tailwind",
+            Stack::Shadcn => "stacks/shadcn",
+            Stack::Cupertino => "stacks/cupertino",
+            Stack::Mui => "stacks/mui",
+        },
+    );
     if ds.id == "acme-ds" {
         add_layer(&mut files, "profiles/acme-ds");
     }

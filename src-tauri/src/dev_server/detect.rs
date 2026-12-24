@@ -150,7 +150,7 @@ pub(crate) struct DevServerPlan {
     pub warnings: Vec<String>,
 }
 
-pub(super) fn safe_file(root: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn safe_file(root: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
     let path = scoped_entry(root, relative)
         .map_err(|_| format!("Links ou caminhos especiais impedem inspecionar {relative}."))?;
     if !path.try_exists().unwrap_or(false) {
@@ -168,7 +168,7 @@ fn safe_dir_exists(root: &Path, relative: &str) -> bool {
         .is_some_and(|path| path.try_exists().unwrap_or(false) && path.is_dir())
 }
 
-pub(super) fn read_limited(path: &Path) -> Result<String, String> {
+pub(crate) fn read_limited(path: &Path) -> Result<String, String> {
     let mut text = String::new();
     fs::File::open(path)
         .and_then(|file| file.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text))

@@ -1,0 +1,45 @@
+/*
+ * source: only src/ is scanned, so other files in the project do not trigger style updates.
+ * theme(inline): a token in theme.css named like a Tailwind variable cannot change its utilities.
+ */
+@import "tailwindcss" source("..") theme(inline);
+@import "./theme.css";
+
+/* The utilities have the names used by shadcn. The value after a comma replaces a token missing in theme.css. */
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-background: var(--cupertino-window, #1c1c1e);
+  --color-foreground: #f5f5f7;
+  --color-card: var(--cupertino-material, #2c2c2e);
+  --color-card-foreground: #f5f5f7;
+  --color-primary: var(--brand);
+  --color-primary-foreground: var(--brand-foreground);
+  --color-secondary: #48484a;
+  --color-secondary-foreground: #f5f5f7;
+  --color-muted: #3a3a3c;
+  --color-muted-foreground: #aeaeb2;
+  --color-accent: #3a3a3c;
+  --color-accent-foreground: #f5f5f7;
+  --color-destructive: #d70015;
+  --color-destructive-foreground: #ffffff;
+  --color-border: rgb(255 255 255 / 0.12);
+  --color-input: rgb(255 255 255 / 0.4);
+  --color-ring: var(--cupertino-accent, #007aff);
+  --radius-sm: calc(var(--cupertino-radius, 10px) - 4px);
+  --radius-md: calc(var(--cupertino-radius, 10px) - 2px);
+  --radius-lg: var(--cupertino-radius, 10px);
+  --radius-xl: calc(var(--cupertino-radius, 10px) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}

@@ -32,6 +32,10 @@ fn custom(spec: &str, styling: &str) -> DesignSystemProfile {
         .unwrap()
 }
 
+fn builtins() -> Vec<DesignSystemProfile> {
+    DesignSystemStore::with_builtin_presets().profiles
+}
+
 fn token(css_var: &str, token_type: &str, value: &str) -> DesignToken {
     DesignToken::profile_token(
         css_var, css_var, css_var, "Teste", token_type, value, "Teste",
@@ -207,6 +211,15 @@ fn only_the_acme_profile_ships_acme_components() {
     assert!(!text(&plain, "src/components/Examples.tsx").contains("import"));
 }
 
+type PropSummary = (String, bool, Vec<String>);
+
+fn prop_summaries(component: &ScannedComponent) -> Vec<PropSummary> {
+    let props = component.props.iter();
+    props
+        .map(|prop| (prop.name.clone(), prop.required, prop.options.clone()))
+        .collect()
+}
+
 // The components also accept native attributes, which must not reach the catalog.
 #[test]
 fn acme_components_are_scanned_with_the_catalog_props() {
@@ -214,14 +227,10 @@ fn acme_components_are_scanned_with_the_catalog_props() {
     write_all(dir.path(), &render("Loja", &builtin("acme-ds")).unwrap());
     let scanned = scan_repository_components(dir.path()).unwrap();
     let summary = |component: &ScannedComponent| {
-        let props = component.props.iter();
-        let props: Vec<_> = props
-            .map(|prop| (prop.name.clone(), prop.required, prop.options.clone()))
-            .collect();
         (
             component.import_path.clone(),
             component.export_type.clone(),
-            props,
+            prop_summaries(component),
         )
     };
     for expected in ComponentCatalog::sample_workbench_catalog().local_components {
@@ -231,9 +240,212 @@ fn acme_components_are_scanned_with_the_catalog_props() {
     }
 }
 
+// These may have more props than the catalog lists, such as `asChild`.
+#[test]
+fn shadcn_and_cupertino_components_are_scanned_with_the_catalog_props() {
+    for id in ["shadcn-ui", "cupertino-ui"] {
+        let ds = builtin(id);
+        let dir = tempfile::tempdir().unwrap();
+        write_all(dir.path(), &render("Loja", &ds).unwrap());
+        let scanned = scan_repository_components(dir.path()).unwrap();
+        for expected in &ds.catalog_components {
+            let found = scanned.iter().find(|c| c.name == expected.name);
+            let found = found.unwrap_or_else(|| panic!("{id} lacks {}", expected.name));
+            assert_eq!(found.file_path, expected.file_path);
+            assert_eq!(found.import_path, expected.import_path);
+            assert_eq!(found.export_type, expected.export_type);
+            let props = prop_summaries(found);
+            for prop in prop_summaries(expected) {
+                assert!(props.contains(&prop), "{id} {}: {prop:?}", expected.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_builtin_import_exists_in_its_own_app() {
+    for ds in builtins() {
+        let dir = tempfile::tempdir().unwrap();
+        write_all(dir.path(), &render("Loja", &ds).unwrap());
+        let missing = unresolved_imports(&ds, dir.path());
+        assert_eq!(missing, Vec::<String>::new(), "{}", ds.id);
+    }
+}
+
+#[test]
+fn another_profile_reports_what_the_app_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    write_all(dir.path(), &render("Loja", &builtin("shadcn-ui")).unwrap());
+    let missing = unresolved_imports(&builtin("material-design-3"), dir.path());
+    assert!(missing.contains(&"@mui/material/Button".to_owned()));
+    // The app has `button.tsx`. Only case-insensitive disks would find `Button.tsx`.
+    let missing = unresolved_imports(&builtin("acme-ds"), dir.path());
+    assert!(missing.contains(&"@/components/ui/Button".to_owned()));
+}
+
+fn importing(paths: &[&str]) -> DesignSystemProfile {
+    let mut ds = builtin("acme-ds");
+    let component = ds.catalog_components[0].clone();
+    ds.code_connect.entries.clear();
+    ds.catalog_components = paths
+        .iter()
+        .map(|path| ScannedComponent {
+            import_path: (*path).into(),
+            ..component.clone()
+        })
+        .collect();
+    ds
+}
+
+#[test]
+fn imports_resolve_to_modules_and_declared_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["a.tsx", "b.ts", "c/index.tsx", "d/index.ts", "e/other.tsx"] {
+        let path = root.join("src").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+    std::fs::create_dir_all(root.join("src/folder.tsx")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"dependencies":{"@studio/ui":"1.0.0","solo":"1.0.0"},
+            "devDependencies":{"tool":"1.0.0"},"peerDependencies":{"peer":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let found = [
+        "@/a",
+        "@/b",
+        "@/c",
+        "@/d",
+        "@studio/ui",
+        "@studio/ui/x/Button",
+        "solo/x",
+        "tool",
+    ];
+    let missing = [
+        "@/e",
+        "@/folder",
+        "@/nada",
+        "@studio",
+        "@studio/other",
+        "peer",
+        "solo2",
+    ];
+
+    let mut ds = importing(&[&found[..], &missing[..], &missing[..]].concat());
+    let mut entry = builtin("acme-ds").code_connect.entries.remove(0);
+    entry.import_path = "Aaa".into();
+    ds.code_connect.entries = vec![entry.clone(), entry];
+    let expected = [
+        &[
+            "@/e",
+            "@/folder",
+            "@/nada",
+            "@studio",
+            "@studio/other",
+            "Aaa",
+        ][..],
+        &missing[5..],
+    ];
+    assert_eq!(unresolved_imports(&ds, root), expected.concat());
+
+    for manifest in ["{", "[]", r#"{"dependencies":["solo"]}"#] {
+        std::fs::write(root.join("package.json"), manifest).unwrap();
+        assert_eq!(unresolved_imports(&importing(&["solo"]), root), ["solo"]);
+    }
+}
+
+// Profiles are edited by hand and travel with repositories.
+#[test]
+fn hostile_imports_are_unresolved_and_never_leave_the_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("app");
+    std::fs::create_dir_all(root.join("src/ui")).unwrap();
+    for file in ["outside.tsx", "app/outside.tsx", "app/src/ui/a.tsx"] {
+        std::fs::write(dir.path().join(file), "").unwrap();
+    }
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"dependencies":{"solo":"1.0.0","..":"1.0.0","a\\b":"1.0.0","":"1.0.0","@/x":"1.0.0"}}"#,
+    )
+    .unwrap();
+    let absolute = dir.path().join("outside").display().to_string();
+    let inside = root.join("src/ui/a").display().to_string();
+    let mut hostile = vec![
+        "",
+        "@/",
+        "@",
+        "/",
+        ".",
+        "..",
+        "./src/ui/a",
+        "../outside",
+        "@/../outside",
+        "@/../../outside",
+        "@/ui/../ui/a",
+        "@/./ui/a",
+        "@/ui//a",
+        "@//ui/a",
+        "@/ui/a/",
+        "@/ui\\a",
+        "@/..\\..\\outside",
+        "@/ui/a\0",
+        "a\\b",
+        "solo/../../outside",
+        "solo/..\\x",
+        "solo//x",
+        "solo/",
+        " solo",
+        "file:solo",
+        absolute.as_str(),
+        inside.as_str(),
+    ];
+    let absolute_module = format!("@/{absolute}");
+    hostile.push(&absolute_module);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(dir.path(), root.join("src/link")).unwrap();
+        std::os::unix::fs::symlink(root.join("src/ui/a.tsx"), root.join("src/b.tsx")).unwrap();
+        hostile.extend(["@/link/outside", "@/b"]);
+    }
+    hostile.sort();
+    assert_eq!(
+        unresolved_imports(&importing(&["@/ui/a", "solo"]), &root),
+        Vec::<String>::new()
+    );
+    assert_eq!(unresolved_imports(&importing(&hostile), &root), hostile);
+}
+
+// A profile may lack any token, and an undefined variable would leave the page without that color.
+#[test]
+fn tokens_used_by_the_styles_have_a_fallback() {
+    let variable = regex::Regex::new(r"var\(\s*(--[\w-]+)\s*\)").unwrap();
+    for (ds, file) in [
+        ("acme-ds", "src/styles/index.css"),
+        ("shadcn-ui", "src/styles/index.css"),
+        ("cupertino-ui", "src/styles/index.css"),
+        ("material-design-3", "src/theme.ts"),
+    ] {
+        let source = text(&render("Loja", &builtin(ds)).unwrap(), file);
+        for found in variable.captures_iter(&source) {
+            assert!(found[1].starts_with("--brand"), "{ds}: {}", &found[0]);
+        }
+    }
+}
+
+#[test]
+fn material_apps_use_no_tailwind() {
+    let files = render("Loja", &custom("material-design", "mui_sx")).unwrap();
+    for file in &files {
+        let source = String::from_utf8_lossy(&file.bytes);
+        assert!(!source.contains("tailwind"), "{}", file.path);
+    }
+}
+
 #[test]
 fn fast_refresh_is_already_configured() {
-    for ds in [builtin("acme-ds"), custom("local-custom", "tailwind")] {
+    for ds in [builtins(), vec![custom("local-custom", "tailwind")]].concat() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         write_all(&root, &render("Loja", &ds).unwrap());
@@ -244,7 +456,12 @@ fn fast_refresh_is_already_configured() {
 
 #[test]
 fn each_file_is_written_once_with_its_final_name() {
-    let files = render("Loja", &builtin("acme-ds")).unwrap();
+    for ds in builtins() {
+        check_file_names(&render("Loja", &ds).unwrap());
+    }
+}
+
+fn check_file_names(files: &[WebFile]) {
     let mut paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
     for path in [
         ".env.example",
@@ -262,7 +479,7 @@ fn each_file_is_written_once_with_its_final_name() {
     paths.sort();
     paths.dedup();
     assert_eq!(paths.len(), files.len());
-    for file in &files {
+    for file in files {
         let content = String::from_utf8_lossy(&file.bytes);
         assert!(!content.contains("{{name}}"), "{}", file.path);
     }
@@ -271,16 +488,46 @@ fn each_file_is_written_once_with_its_final_name() {
 // npm rewrites a lock whose keys were reordered, so only the name may differ.
 #[test]
 fn manifests_only_differ_from_the_template_in_the_name() {
-    let files = render("Portal da Ação", &builtin("acme-ds")).unwrap();
-    for (file, names) in [("package.json", 1), ("package-lock.json", 2)] {
-        let source = TEMPLATES
-            .get_file(format!("stacks/tailwind/{file}"))
-            .and_then(|file| file.contents_utf8())
-            .unwrap();
-        let rendered = text(&files, file);
-        let name = r#""name": "portal-da-acao""#;
-        assert_eq!(rendered.matches(name).count(), names, "{file}");
-        assert_eq!(rendered.replace(name, r#""name": "projeto-web""#), source);
+    for (id, stack) in [
+        ("acme-ds", "tailwind"),
+        ("shadcn-ui", "shadcn"),
+        ("cupertino-ui", "cupertino"),
+        ("material-design-3", "mui"),
+    ] {
+        let files = render("Portal da Ação", &builtin(id)).unwrap();
+        for (file, names) in [("package.json", 1), ("package-lock.json", 2)] {
+            let source = TEMPLATES
+                .get_file(format!("stacks/{stack}/{file}"))
+                .and_then(|file| file.contents_utf8())
+                .unwrap();
+            let rendered = text(&files, file);
+            let name = r#""name": "portal-da-acao""#;
+            assert_eq!(rendered.matches(name).count(), names, "{stack}/{file}");
+            assert_eq!(rendered.replace(name, r#""name": "projeto-web""#), source);
+        }
+    }
+}
+
+#[test]
+fn stacks_pin_the_same_shared_versions() {
+    let manifest = |stack: &str| -> Value {
+        let file = TEMPLATES.get_file(format!("stacks/{stack}/package.json"));
+        serde_json::from_slice(file.unwrap().contents()).unwrap()
+    };
+    let base = manifest("tailwind");
+    for stack in ["tailwind", "shadcn", "cupertino", "mui"] {
+        let manifest = manifest(stack);
+        assert_eq!(manifest["scripts"], base["scripts"], "{stack}");
+        assert_eq!(manifest["engines"], base["engines"], "{stack}");
+        for group in ["dependencies", "devDependencies"] {
+            for (name, version) in manifest[group].as_object().unwrap() {
+                let exact = node_semver::Version::parse(version.as_str().unwrap());
+                assert!(exact.is_ok(), "{stack}: {name} {version}");
+                if let Some(shared) = base[group].get(name) {
+                    assert_eq!(version, shared, "{stack}: {name}");
+                }
+            }
+        }
     }
 }
 
@@ -306,7 +553,7 @@ fn templates_never_ship_build_output() {
 
 // Type-checked by the build of the generated app.
 #[cfg(feature = "integration-inputs")]
-const NATIVE_ATTRIBUTES: &str = r#"
+const ACME_USAGE: &str = r#"
 import { Button } from "@/components/ui/Button";
 import { MetricCard } from "@/components/ui/MetricCard";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -328,12 +575,157 @@ export const button = <Button variant="link">Abrir</Button>;
 export const node = process;
 "#;
 
+#[cfg(feature = "integration-inputs")]
+const SHADCN_USAGE: &str = r#"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+
+export const usage = (
+  <form>
+    <Input name="email" type="email" value="" onChange={(e) => e.target.value} required />
+    <Button type="submit" className="w-full" onClick={(e) => e.preventDefault()}>Enviar</Button>
+    <Button asChild><a href="/">x</a></Button>
+    <Badge title="Plano">Ativo</Badge>
+    <Card id="orders" label="Pedidos" value="10"><CardContent>Hoje</CardContent></Card>
+    <Card><CardHeader><CardTitle>Pedidos</CardTitle><CardDescription>Hoje</CardDescription></CardHeader></Card>
+    <Alert id="notice"><AlertTitle>Aviso</AlertTitle><AlertDescription>Texto</AlertDescription></Alert>
+  </form>
+);
+// @ts-expect-error the catalog defines the variants
+export const button = <Button variant="primary">Abrir</Button>;
+// @ts-expect-error Radix composes with asChild
+export const link = <Button render={<a href="/" />}>x</Button>;
+"#;
+
+#[cfg(feature = "integration-inputs")]
+const CUPERTINO_USAGE: &str = r#"
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+
+export const usage = (
+  <form>
+    <Input name="search" type="search" value="" onChange={(e) => e.target.value} required />
+    <Button type="submit" className="w-full" onClick={(e) => e.preventDefault()}>Enviar</Button>
+    <Button render={<a href="/" />}>x</Button>
+    <Badge title="Plano">Ativo</Badge>
+    <Card id="orders" label="Pedidos" value="10">Hoje</Card>
+    <SegmentedControl id="period" aria-label="Intervalo" value="day" onValueChange={(value) => value === "month"} />
+  </form>
+);
+// @ts-expect-error the catalog defines the variants
+export const button = <Button variant="outline">Abrir</Button>;
+// @ts-expect-error Base UI composes with render
+export const link = <Button asChild><a href="/">x</a></Button>;
+// @ts-expect-error the catalog defines the values
+export const period = <SegmentedControl value="year" />;
+"#;
+
+/// A module that renders every component of the profile: with the default props, with each option of
+/// each prop, and as Code Connect describes. The build checks its types and the script opens it.
+#[cfg(feature = "integration-inputs")]
+fn catalog_check(ds: &DesignSystemProfile) -> String {
+    type Props = Vec<(String, serde_json::Value)>;
+    fn value(prop_type: &str, value: &str) -> serde_json::Value {
+        match prop_type {
+            "boolean" => serde_json::Value::Bool(value == "true"),
+            _ => value.into(),
+        }
+    }
+    let mut imports = String::new();
+    let mut usages = String::new();
+    let mut add = |name: &str, path: &str, export_type: &str, variations: Vec<Props>| {
+        let id = format!("C{}", imports.lines().count());
+        imports += &match export_type {
+            "default" => format!("import {id} from {path:?};\n"),
+            _ => format!("import {{ {name} as {id} }} from {path:?};\n"),
+        };
+        for props in variations {
+            let (children, props): (Vec<_>, Vec<_>) =
+                props.into_iter().partition(|(name, _)| name == "children");
+            let props: String = props
+                .iter()
+                .map(|(name, v)| format!(" {name}={{{v}}}"))
+                .collect();
+            let children: String = children.iter().map(|(_, v)| format!("{{{v}}}")).collect();
+            usages += &format!("    <{id}{props}>{children}</{id}>\n");
+        }
+    };
+    for component in &ds.catalog_components {
+        let defaults: Props = component
+            .props
+            .iter()
+            .filter_map(|p| {
+                Some((
+                    p.name.clone(),
+                    value(&p.prop_type, p.default_value.as_ref()?),
+                ))
+            })
+            .collect();
+        let mut variations = vec![defaults.clone()];
+        for (index, prop) in component.props.iter().enumerate() {
+            assert_eq!(defaults[index].0, prop.name, "{} has no example", prop.name);
+            for option in &prop.options {
+                let mut props = defaults.clone();
+                props[index].1 = value(&prop.prop_type, option);
+                variations.push(props);
+            }
+        }
+        let c = component;
+        add(&c.name, &c.import_path, &c.export_type, variations);
+    }
+    for entry in &ds.code_connect.entries {
+        let mapped = entry.prop_mappings.iter().filter_map(|p| {
+            let example = p.fixed_value.as_ref().or(p.default_value.as_ref())?;
+            Some((p.code_prop.clone(), value(&p.prop_type, example)))
+        });
+        let mut props: Props = mapped.collect();
+        // A layer may have nothing to map to a required prop, such as the label of a field.
+        let component = ds
+            .catalog_components
+            .iter()
+            .find(|c| c.name == entry.component_name);
+        for prop in component.iter().flat_map(|c| &c.props) {
+            if prop.required && !props.iter().any(|(name, _)| *name == prop.name) {
+                let example = prop.default_value.as_ref().unwrap();
+                props.push((prop.name.clone(), value(&prop.prop_type, example)));
+            }
+        }
+        add(
+            &entry.component_name,
+            &entry.import_path,
+            &entry.export_type,
+            vec![props],
+        );
+    }
+    format!(
+        r#"import {{ createRoot }} from "react-dom/client";
+{imports}
+export const usage = (
+  <div id="catalog">
+{usages}  </div>
+);
+export const mount = () => createRoot(document.body).render(usage);
+"#
+    )
+}
+
 // Opt-in only. Installs, builds and opens each app like a person would, in a
 // folder whose name has spaces and accents and with Vite's default port taken.
 #[cfg(feature = "integration-inputs")]
 #[test]
 #[ignore = "requires npm, package registry and Playwright Chromium"]
 fn generated_apps_install_build_and_run() {
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    // Each app runs npm, a build, Vite and Chromium. More at once would only compete for the CPU.
+    const AT_ONCE: usize = 2;
     // Held for the whole test, so an app that finishes first cannot free the port for the other.
     let _ports =
         ["127.0.0.1:5173", "[::1]:5173"].map(|host| std::net::TcpListener::bind(host).ok());
@@ -347,35 +739,50 @@ fn generated_apps_install_build_and_run() {
         token("--spacing", "dimension", "16px"),
         token("--font-weight-bold", "dimension", "700px"),
     ];
-    let runs: Vec<_> = [builtin("acme-ds"), plain]
+    let pending: Vec<_> = [builtins(), vec![plain]]
+        .concat()
         .into_iter()
         .map(|ds| {
             let name = format!("Portal da Ação {}", ds.id);
             let root = temp.path().join(&name);
             write_all(&root, &render(&name, &ds).unwrap());
-            if ds.id == "acme-ds" {
-                std::fs::write(root.join("src/native.check.tsx"), NATIVE_ATTRIBUTES).unwrap();
-            }
-            let script = script.clone();
-            std::thread::spawn(move || {
-                let output = std::process::Command::new("node")
-                    .arg(script)
-                    .arg(&root)
-                    .output();
-                (name, output.unwrap())
-            })
+            let usage = match ds.id.as_str() {
+                "acme-ds" => ACME_USAGE,
+                "shadcn-ui" => SHADCN_USAGE,
+                "cupertino-ui" => CUPERTINO_USAGE,
+                _ => "export {};",
+            };
+            std::fs::write(root.join("src/native.check.tsx"), usage).unwrap();
+            std::fs::write(root.join("src/catalog.check.tsx"), catalog_check(&ds)).unwrap();
+            (name, root)
         })
         .collect();
-    // Join every thread before asserting: a failure must not leave the others running.
-    let results: Vec<_> = runs.into_iter().map(|run| run.join().unwrap()).collect();
-    for (name, output) in &results {
-        println!(
-            "== {name}\n{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    for (name, output) in results {
-        assert!(output.status.success(), "{name}");
+    let total = pending.len();
+    let pending = Mutex::new(pending);
+    let results = Mutex::new(Vec::new());
+    // The scope joins every thread before asserting: a failure must not leave the others running.
+    std::thread::scope(|scope| {
+        for _ in 0..AT_ONCE {
+            scope.spawn(|| loop {
+                let next = pending.lock().unwrap().pop();
+                let Some((name, root)) = next else { break };
+                let start = Instant::now();
+                let mut node = std::process::Command::new("node");
+                let output = node.arg(&script).arg(&root).output().unwrap();
+                println!(
+                    "== {name} ({:.0?})\n{}{}",
+                    start.elapsed(),
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let result = (name, output.status.success());
+                results.lock().unwrap().push(result);
+            });
+        }
+    });
+    let results = results.into_inner().unwrap();
+    assert_eq!(results.len(), total);
+    for (name, success) in results {
+        assert!(success, "{name}");
     }
 }

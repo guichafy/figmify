@@ -1,0 +1,45 @@
+/*
+ * source: only src/ is scanned, so other files in the project do not trigger style updates.
+ * theme(inline): a token in theme.css named like a Tailwind variable cannot change its utilities.
+ */
+@import "tailwindcss" source("..") theme(inline);
+@import "./theme.css";
+
+/* Each utility uses the token of the same name in theme.css, or the value after the comma. */
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-background: var(--background, #09090b);
+  --color-foreground: var(--foreground, #fafafa);
+  --color-card: var(--card, #18181b);
+  --color-card-foreground: var(--card-foreground, #fafafa);
+  --color-primary: var(--primary, #fafafa);
+  --color-primary-foreground: var(--primary-foreground, #18181b);
+  --color-secondary: var(--secondary, #27272a);
+  --color-secondary-foreground: var(--secondary-foreground, #fafafa);
+  --color-muted: var(--muted, #27272a);
+  --color-muted-foreground: var(--muted-foreground, #a1a1aa);
+  --color-accent: var(--accent, #27272a);
+  --color-accent-foreground: var(--accent-foreground, #fafafa);
+  --color-destructive: var(--destructive, #b91c1c);
+  --color-destructive-foreground: var(--destructive-foreground, #fafafa);
+  --color-border: var(--border, #27272a);
+  --color-input: var(--input, #71717a);
+  --color-ring: var(--ring, #d4d4d8);
+  --radius-sm: calc(var(--radius, 8px) - 4px);
+  --radius-md: calc(var(--radius, 8px) - 2px);
+  --radius-lg: var(--radius, 8px);
+  --radius-xl: calc(var(--radius, 8px) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}

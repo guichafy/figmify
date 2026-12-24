@@ -10,6 +10,7 @@ mod trust;
 use crate::error::{AppError, AppResult};
 use crate::ManagedAppState;
 use detect::{DevServerPlan, DevServerTarget};
+pub(crate) use detect::{read_limited, safe_file};
 use runner::{
     detect_server_signal, sanitize_log_line, signal_process_group, spawn_dev_server,
     terminate_child, ServerSignal,

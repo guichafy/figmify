@@ -1,5 +1,5 @@
 // Installs, builds and opens an app rendered from src-tauri/templates/web.
-// The project name is the folder name.
+// The project name is the folder name. The Rust test that runs this script adds src/catalog.check.tsx.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -230,6 +230,17 @@ async function checkBrokenMocks(url) {
   await throwing.close();
 }
 
+// Rendering finds what the types do not, such as a component that throws or warns in the console.
+async function checkCatalog(url) {
+  const page = await openApp(url);
+  await page.goto(url.href);
+  await page.getByRole("listitem").nth(2).waitFor();
+  await page.evaluate(async () => (await import("/src/catalog.check.tsx")).mount());
+  await page.locator("#catalog").waitFor({ state: "attached" });
+  assert.deepEqual(page.errors, []);
+  await page.close();
+}
+
 async function checkBuild() {
   const files = await readdir(join(root, "dist"), { recursive: true, withFileTypes: true });
   const texts = files
@@ -284,6 +295,7 @@ try {
   }
   await checkMocks(page);
   await page.close();
+  await checkCatalog(url);
   await checkBrokenMocks(url);
   // The two servers would share Vite's dependency cache.
   await stop(mocked);

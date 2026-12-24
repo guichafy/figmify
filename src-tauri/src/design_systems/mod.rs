@@ -205,7 +205,7 @@ impl DesignSystemProfile {
         let primitives_note = match self.primitives.as_str() {
             "proprietary" => "Proprietary Design System primitives: follow strictly the component props documented in Code Connect and the component catalog; do NOT assume Radix `asChild`, Base UI `render`, or MUI `sx`.",
             "material-ui" => "Material UI / M3 primitives (`@mui/material`): use `variant` (`contained`/`outlined`/`text`), `slotProps`, `sx` prop (8px spacing grid), and M3 theme palette tokens.",
-            "base-ui" => "Base UI (`@base-ui-components/react`): use the `render` prop for polymorphic composition (DO NOT use Radix `asChild`), and style states with `data-open`, `data-checked`, `data-disabled`.",
+            "base-ui" => "Base UI (`@base-ui/react`): use the `render` prop for polymorphic composition (DO NOT use Radix `asChild`), and style states with `data-open`, `data-checked`, `data-disabled`.",
             "radix-ui" => "Radix UI: use `asChild` for polymorphic composition and `data-[state=...]` attributes for state styling.",
             "react-aria" => "React Aria Components: prefer `onPress` over `onClick`, render props for state, and `data-hovered`/`data-pressed`/`data-focus-visible` selectors.",
             _ => "Native semantic HTML5 / Web Components primitives (`<button>`, `<dialog>`, `<details>`, `popover`) with standard accessibility attributes.",
@@ -1288,8 +1288,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
             storybook_id: None,
             prop_mappings: vec![
                 PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outlined".into()), default_value: Some("outlined".into()) },
-                PropMapping { figma_prop: "title".into(), code_prop: "label".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Monthly Spend".into()) },
-                PropMapping { figma_prop: "value".into(), code_prop: "value".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("$2,480".into()) },
+                PropMapping { figma_prop: "title".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Monthly Spend".into()) },
             ],
             slots: vec!["CardContent".into(), "Typography".into()],
             notes: Some("Compose with <CardContent> and <Typography>".into()),
@@ -1338,8 +1337,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
             description: Some("Material Design 3 Surface Card (elevated / filled / outlined).".into()),
             props: vec![
                 ComponentPropSpec { name: "variant".into(), prop_type: "'elevation' | 'outlined'".into(), required: false, options: vec!["elevation".into(), "outlined".into()], default_value: Some("outlined".into()) },
-                ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Monthly Spend".into()) },
-                ComponentPropSpec { name: "value".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("$2,480".into()) },
+                ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Monthly Spend: $2,480".into()) },
             ],
             source_preview: "import Card from '@mui/material/Card';\nimport CardContent from '@mui/material/CardContent';".into(),
         },
