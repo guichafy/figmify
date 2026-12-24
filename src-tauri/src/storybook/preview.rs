@@ -115,6 +115,8 @@ struct TrustLedger {
     entries: BTreeMap<String, TrustedEntry>,
 }
 
+const LEDGER_FILE: &str = "workbench-preview-trust-v1.json";
+
 struct WorkbenchTrustStore {
     path: PathBuf,
 }
@@ -124,14 +126,9 @@ impl WorkbenchTrustStore {
         let base = dirs::data_local_dir().ok_or_else(|| {
             AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
         })?;
-        Ok(Self {
-            path: base
-                .join("dev.figmify.app")
-                .join("workbench-preview-trust-v1.json"),
-        })
+        Ok(Self::at(base.join("dev.figmify.app").join(LEDGER_FILE)))
     }
 
-    #[cfg(test)]
     fn at(path: PathBuf) -> Self {
         Self { path }
     }
@@ -1012,6 +1009,30 @@ fn inspect_workbench_preview_with_store(
 pub(crate) fn inspect_workbench_preview(repo_root: &Path) -> Result<WorkbenchPreviewPlan, String> {
     let store = WorkbenchTrustStore::local().ok();
     inspect_workbench_preview_with_store(repo_root, store.as_ref())
+}
+
+/// Approves the preview of the app at the repository root as it is now. `data_dir` holds the
+/// approval ledgers. The caller must know that the Vite configuration is the one Figmify wrote.
+pub(crate) fn approve_root_preview(repo_root: &Path, data_dir: &Path) -> AppResult<()> {
+    let plan =
+        inspect_workbench_preview_with_store(repo_root, None).map_err(AppError::InvalidInput)?;
+    // Detection falls back to workspace packages, whose configuration nobody has checked.
+    if !plan.project_root_relative.is_empty() {
+        return Err(AppError::InvalidInput(
+            "O app da raiz do projeto não foi encontrado.".into(),
+        ));
+    }
+    WorkbenchTrustStore::at(data_dir.join(LEDGER_FILE)).record_trust(
+        repo_root,
+        "",
+        &plan.trust_fingerprint,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn root_preview_trusted(repo_root: &Path, data_dir: &Path) -> bool {
+    let store = WorkbenchTrustStore::at(data_dir.join(LEDGER_FILE));
+    inspect_workbench_preview_with_store(repo_root, Some(&store)).unwrap().trusted
 }
 
 fn build_manifest(

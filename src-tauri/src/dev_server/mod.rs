@@ -4,13 +4,17 @@
 mod conflict;
 mod dependencies;
 mod detect;
+mod install;
+mod revision;
 pub(crate) mod runner;
 mod trust;
 
 use crate::error::{AppError, AppResult};
+use crate::storybook::preview::approve_root_preview;
 use crate::ManagedAppState;
 use detect::{DevServerPlan, DevServerTarget};
 pub(crate) use detect::{read_limited, safe_file};
+use install::InstallStore;
 use runner::{
     detect_server_signal, sanitize_log_line, signal_process_group, spawn_dev_server,
     terminate_child, ServerSignal,
@@ -24,6 +28,31 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::{oneshot, Mutex};
 use tokio::task::JoinHandle;
 use trust::TrustStore;
+
+/// Script that every generated app starts with.
+const CREATED_TARGET: &str = "root:dev";
+
+/// Approves what Figmify itself just wrote: the `dev` script, the install and the preview in
+/// Componentes. Only for a folder created in this same request.
+pub(crate) fn trust_created_project(root: &Path) -> AppResult<()> {
+    trust_created_project_in(root, &trust::data_dir()?)
+}
+
+fn trust_created_project_in(root: &Path, data_dir: &Path) -> AppResult<()> {
+    let root = root.canonicalize()?;
+    let target = detect::inspect_with_stores(&root, None, None)
+        .map_err(AppError::InvalidInput)?
+        .and_then(|plan| plan.targets.into_iter().find(|t| t.id == CREATED_TARGET))
+        .ok_or_else(|| AppError::InvalidInput("O projeto criado não tem o script dev.".into()))?;
+    TrustStore::at(data_dir.join(trust::LEDGER_FILE)).record_trust(
+        &root,
+        &target.id,
+        &target.trust_fingerprint,
+    )?;
+    InstallStore::at(data_dir.join(install::LEDGER_FILE))
+        .approve_created(&root, &target.install.revision)?;
+    approve_root_preview(&root, data_dir)
+}
 
 const MAX_LOG_LINES: usize = 300;
 const DEV_SERVER_EVENT: &str = "dev-server:updated";

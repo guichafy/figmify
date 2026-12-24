@@ -133,9 +133,17 @@ async fn start_project(
         AppError::InvalidInput("Aguarde o agente antes de trocar de projeto.".into())
     })?;
     let profiles = state.workspace.lock().design_systems.clone();
-    let mut workspace = tokio::task::spawn_blocking(move || request.load(&profiles))
-        .await
-        .map_err(|error| AppError::InvalidInput(error.to_string()))??;
+    let creating = matches!(request, project::ProjectRequest::Create { .. });
+    let mut workspace = tokio::task::spawn_blocking(move || {
+        let workspace = request.load(&profiles)?;
+        if let Some(root) = workspace.target_repo_path.as_deref().filter(|_| creating) {
+            // On failure the project still works: running it asks for confirmation.
+            let _ = dev_server::trust_created_project(root);
+        }
+        AppResult::Ok(workspace)
+    })
+    .await
+    .map_err(|error| AppError::InvalidInput(error.to_string()))??;
     state.reset_sessions().await;
     state
         .dev_server

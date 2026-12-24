@@ -2,8 +2,10 @@
 //! Stage the next workspace in isolation so failed switches leave the editor intact.
 use super::{
     library::{self, Library},
+    web_app,
     Repository, WorkspaceState,
 };
+use crate::acp::files::scoped_entry;
 use crate::design_systems::{DesignSystemProfile, DesignSystemStore};
 use crate::editor::{
     compose::{frame_ops, Layer},
@@ -20,6 +22,7 @@ use crate::figma::{
 };
 use serde::Deserialize;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -170,44 +173,90 @@ fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<Workspace
         ));
     }
     let parent = directory(parent)?;
-    let target = parent.join(name);
-    // Never replace an existing project or follow a link at the destination.
-    fs::create_dir(&target).map_err(|err| match err.kind() {
+    let ProjectFiles {
+        mut ds,
+        screen,
+        library,
+    } = files;
+    let app = web_app::render(name, &ds)?;
+    ds.token_config.target_files = vec![web_app::THEME_FILE.into()];
+    let mut profiles = DesignSystemStore::with_builtin_presets();
+    profiles.profiles.retain(|p| p.id != ds.id);
+    profiles.active_id = ds.id.clone();
+    profiles.profiles.push(ds);
+
+    let mut contents = vec![("Telas.fig".to_owned(), screen)];
+    contents.extend(library.map(|bytes| ("Biblioteca.ds.fig".to_owned(), bytes)));
+    contents.push((
+        ".figmify/design-systems.json".into(),
+        serde_json::to_vec_pretty(&profiles)?,
+    ));
+    contents.extend(app.into_iter().map(|file| (file.path, file.bytes)));
+    write_project(&parent.join(name), contents)
+}
+
+/// Writes a new project folder and opens it. On failure nothing it wrote is left behind.
+fn write_project(
+    target: &Path,
+    files: impl IntoIterator<Item = (String, Vec<u8>)>,
+) -> AppResult<WorkspaceState> {
+    let mut created = Created::folder(target).map_err(|err| match err.kind() {
         std::io::ErrorKind::AlreadyExists => {
             invalid("Essa pasta já existe. Escolha outro nome ou abra o projeto existente.")
         }
         _ => invalid(format!("Não foi possível criar a pasta do projeto. {err}")),
     })?;
-    let result = (|| {
-        let ProjectFiles {
-            ds,
-            screen,
-            library,
-        } = files;
-        let mut profiles = DesignSystemStore::with_builtin_presets();
-        profiles.profiles.retain(|p| p.id != ds.id);
-        profiles.active_id = ds.id.clone();
-        profiles.profiles.push(ds);
-        fs::write(target.join("Telas.fig"), screen)?;
-        if let Some(bytes) = library {
-            fs::write(target.join("Biblioteca.ds.fig"), bytes)?;
-        }
-        profiles.save_to_path(&target)?;
-        open(&target)
-    })();
+    let result = files
+        .into_iter()
+        .try_for_each(|(path, bytes)| created.write(&path, &bytes))
+        .and_then(|()| open(target));
     if result.is_err() {
-        // Only remove files created above, never recursively delete the user's directory.
-        for file in [
-            "Telas.fig",
-            "Biblioteca.ds.fig",
-            ".figmify/design-systems.json",
-        ] {
-            let _ = fs::remove_file(target.join(file));
-        }
-        let _ = fs::remove_dir(target.join(".figmify"));
-        let _ = fs::remove_dir(&target);
+        created.remove();
     }
     result
+}
+
+/// Every file and folder that one creation wrote, in order.
+struct Created {
+    root: PathBuf,
+    paths: Vec<PathBuf>,
+}
+
+impl Created {
+    /// Never reuses an existing folder or follows a link at the destination.
+    fn folder(root: &Path) -> std::io::Result<Self> {
+        fs::create_dir(root)?;
+        Ok(Self {
+            root: root.to_owned(),
+            paths: vec![root.to_owned()],
+        })
+    }
+
+    /// Fails when the file exists. `write_atomic` would replace it, and a partial file needs no
+    /// protection here because `remove` deletes it.
+    fn write(&mut self, relative: &str, bytes: &[u8]) -> AppResult<()> {
+        let path = scoped_entry(&self.root, relative).map_err(invalid)?;
+        let missing: Vec<&Path> = path
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| !dir.exists())
+            .collect();
+        for dir in missing.into_iter().rev() {
+            fs::create_dir(dir)?;
+            self.paths.push(dir.to_owned());
+        }
+        let mut file = fs::File::create_new(&path)?;
+        self.paths.push(path);
+        file.write_all(bytes)?;
+        Ok(())
+    }
+
+    /// Folders are only removed when empty, so files added by someone else stay.
+    fn remove(self) {
+        for path in self.paths.iter().rev() {
+            let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
+        }
+    }
 }
 
 pub(crate) fn read_fig(path: &Path) -> AppResult<Vec<u8>> {
@@ -462,5 +511,82 @@ mod tests {
         assert!(create(parent.path(), "Projeto", source()).is_err());
         assert_eq!(fs::read(destination).unwrap(), b"edited");
         assert_eq!(fs::read(path).unwrap(), original);
+    }
+
+    #[test]
+    fn created_projects_include_a_runnable_app() {
+        let parent = tempfile::tempdir().unwrap();
+        let fig = parent.path().join("origem.fig");
+        fs::write(&fig, generate_sample_screen_fig().unwrap()).unwrap();
+        for (name, source) in [
+            ("Em branco", json!({"mode":"blank", "preset":"desktop"})),
+            ("Modelo", json!({"mode":"template", "template":"example"})),
+            ("Do Figma", json!({"mode":"figma", "path":fig})),
+        ] {
+            let request: ProjectRequest = serde_json::from_value(json!({
+                "kind":"create", "parent":parent.path(), "name":name, "profileId":"acme-ds",
+                "source":source
+            }))
+            .unwrap();
+            let ws = request.load(&DesignSystemStore::default()).unwrap();
+            let root = ws.target_repo_path.as_deref().unwrap();
+            for file in ["package.json", "package-lock.json", "src/App.tsx", ".gitignore", "Telas.fig"] {
+                assert!(root.join(file).is_file(), "{name}: {file}");
+            }
+            assert!(ws
+                .repo_scanned_components
+                .iter()
+                .any(|c| c.name == "Button" && c.id.starts_with("repo-")));
+            // Read back from disk by `open`, so agents are pointed at a stylesheet that exists.
+            let targets = &ws.active_ds().token_config.target_files;
+            assert_eq!(targets, &[crate::workspace::web_app::THEME_FILE]);
+            assert!(root.join(&targets[0]).is_file());
+        }
+    }
+
+    #[test]
+    fn failed_creation_removes_only_its_own_files() {
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("Projeto");
+        let foreign = target.clone();
+        let files = [
+            ("Telas.fig", generate_sample_screen_fig().unwrap()),
+            ("src/lib/a.ts", b"a".to_vec()),
+            ("src/App.tsx", b"gerado".to_vec()),
+            ("src/main.tsx", b"main".to_vec()),
+        ];
+        // Another program writes in the new folder right before `src/App.tsx` is created.
+        let files = files.into_iter().map(move |(path, bytes)| {
+            if path == "src/App.tsx" {
+                fs::write(foreign.join(path), "de outra pessoa").unwrap();
+                fs::write(foreign.join("notas.txt"), "notas").unwrap();
+            }
+            (path.to_owned(), bytes)
+        });
+
+        assert!(write_project(&target, files).is_err());
+
+        let mut left: Vec<_> = walkdir::WalkDir::new(&target)
+            .min_depth(1)
+            .into_iter()
+            .map(|entry| entry.unwrap().path().strip_prefix(&target).unwrap().to_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["notas.txt", "src", "src/App.tsx"].map(PathBuf::from));
+        let app = fs::read_to_string(target.join("src/App.tsx")).unwrap();
+        assert_eq!(app, "de outra pessoa");
+    }
+
+    #[test]
+    fn failed_creation_leaves_nothing_behind() {
+        let parent = tempfile::tempdir().unwrap();
+        // Everything is written before the invalid design is found.
+        let files = ProjectFiles {
+            ds: profile(&DesignSystemStore::default(), "shadcn-ui").unwrap(),
+            screen: b"broken".to_vec(),
+            library: None,
+        };
+        assert!(create(parent.path(), "Projeto", files).is_err());
+        assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
     }
 }

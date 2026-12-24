@@ -26,26 +26,33 @@ struct TrustLedger {
     entries: BTreeMap<String, TrustedEntry>,
 }
 
+pub(super) const LEDGER_FILE: &str = "dev-server-trust-v1.json";
+
+/// Keeps ledgers bounded, so disposable folders do not make them grow forever.
+pub(super) const MAX_ENTRIES: usize = 256;
+
+/// Folder shared by every approval ledger.
+pub(super) fn data_dir() -> AppResult<PathBuf> {
+    let base = dirs::data_local_dir().ok_or_else(|| {
+        AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
+    })?;
+    Ok(base.join("dev.figmify.app"))
+}
+
 pub(crate) struct TrustStore {
     path: PathBuf,
 }
 
 impl TrustStore {
     pub(crate) fn local() -> AppResult<Self> {
-        let base = dirs::data_local_dir().ok_or_else(|| {
-            AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
-        })?;
-        Ok(Self {
-            path: base.join("dev.figmify.app").join("dev-server-trust-v1.json"),
-        })
+        Ok(Self::at(data_dir()?.join(LEDGER_FILE)))
     }
 
-    #[cfg(test)]
     pub(crate) fn at(path: PathBuf) -> Self {
         Self { path }
     }
 
-    fn key(repo_root: &Path, target_id: &str) -> String {
+    pub(super) fn key(repo_root: &Path, target_id: &str) -> String {
         let mut hash = Sha256::new();
         let root_bytes = repo_root.as_os_str().as_encoded_bytes();
         hash.update((root_bytes.len() as u64).to_le_bytes());
@@ -86,8 +93,6 @@ impl TrustStore {
                 approved_at: Utc::now(),
             },
         );
-        // Keep the ledger bounded to avoid unbounded growth across disposable folders.
-        const MAX_ENTRIES: usize = 256;
         while ledger.entries.len() > MAX_ENTRIES {
             let oldest = ledger
                 .entries

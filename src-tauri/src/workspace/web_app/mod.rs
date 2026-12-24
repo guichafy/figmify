@@ -22,7 +22,6 @@ static TEMPLATES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/web");
 
 type Files = BTreeMap<String, Vec<u8>>;
 
-#[allow(dead_code)] // Read by `project::create`, like `render`.
 pub(crate) struct WebFile {
     /// Relative to the project root, separated by `/`.
     pub path: String,
@@ -46,7 +45,6 @@ pub(crate) fn stack_for(ds: &DesignSystemProfile) -> Stack {
     }
 }
 
-#[allow(dead_code)] // Consumed by `project::create` once it writes the app with the design.
 pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebFile>> {
     let mut files = Files::new();
     add_layer(&mut files, "common");

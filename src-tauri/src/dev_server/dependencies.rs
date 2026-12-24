@@ -24,13 +24,13 @@ pub(crate) enum DependencyState {
     Unknown,
 }
 
-// Consumed by the install plan (Task 6).
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct Dependencies {
     pub state: DependencyState,
     /// Absent or out-of-range packages, only filled for `Outdated`.
     pub packages: Vec<String>,
+    /// Whether some declared package has no installed copy at all, only set for `Outdated`.
+    pub any_absent: bool,
 }
 
 impl Dependencies {
@@ -38,20 +38,22 @@ impl Dependencies {
         Self {
             state,
             packages: Vec::new(),
+            any_absent: false,
         }
     }
 }
 
 /// The path leads outside the repository or cannot be verified.
-struct Unverifiable;
+pub(super) struct Unverifiable;
 
 enum Installed {
     Satisfied,
+    WrongVersion,
     Absent,
 }
 
 /// Canonical form of `path`, `None` when nothing is there (including dangling links).
-fn contained(root: &Path, path: &Path) -> Result<Option<PathBuf>, Unverifiable> {
+pub(super) fn contained(root: &Path, path: &Path) -> Result<Option<PathBuf>, Unverifiable> {
     match path.canonicalize() {
         Ok(canonical) if canonical.starts_with(root) => Ok(Some(canonical)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -200,7 +202,7 @@ fn find_installed(
         return Ok(if range.satisfies(&version) {
             Installed::Satisfied
         } else {
-            Installed::Absent
+            Installed::WrongVersion
         });
     }
     Ok(Installed::Absent)
@@ -218,8 +220,6 @@ fn declared(manifest: &Value) -> impl Iterator<Item = (&String, &str)> {
 }
 
 /// Compares what the root and the script's package declare with what is installed.
-// Consumed by the install plan (Task 6).
-#[allow(dead_code)]
 pub(crate) fn inspect(root: &Path, cwd_relative: &str) -> Dependencies {
     let unknown = || Dependencies::without_packages(DependencyState::Unknown);
     let Ok(root) = root.canonicalize() else {
@@ -274,7 +274,8 @@ pub(crate) fn inspect(root: &Path, cwd_relative: &str) -> Dependencies {
     let overridden = workspace_overrides(&root)
         || matches!(manifests.first(), Some(Ok(manifest)) if manifest_overrides(manifest));
     let mut unverified = false;
-    let mut absent = BTreeSet::new();
+    let mut any_absent = false;
+    let mut pending = BTreeSet::new();
     for (index, manifest) in manifests.iter().enumerate() {
         let Ok(manifest) = manifest else {
             unverified = true;
@@ -295,18 +296,23 @@ pub(crate) fn inspect(root: &Path, cwd_relative: &str) -> Dependencies {
             let range = version_range(spec).filter(|_| !overridden);
             match find_installed(&root, modules, name, range.as_ref()) {
                 Ok(Installed::Satisfied) => {}
+                Ok(Installed::WrongVersion) => {
+                    pending.insert(name.clone());
+                }
                 Ok(Installed::Absent) => {
-                    absent.insert(name.clone());
+                    any_absent = true;
+                    pending.insert(name.clone());
                 }
                 Err(Unverifiable) => unverified = true,
             }
         }
     }
 
-    if !absent.is_empty() {
+    if !pending.is_empty() {
         Dependencies {
             state: DependencyState::Outdated,
-            packages: absent.into_iter().take(MAX_LISTED_PACKAGES).collect(),
+            any_absent,
+            packages: pending.into_iter().take(MAX_LISTED_PACKAGES).collect(),
         }
     } else if unverified {
         unknown()
