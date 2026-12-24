@@ -19,7 +19,7 @@ export function installTauri() {
       primitives: "radix-ui", framework: "react", styling: "tailwind", isBuiltin: true,
       referenceTokens: [], tokenConfig: structuredClone(defaultTokenConfig), catalogComponents: [], packageScope: "@/components/ui", codeConnect,
     }],
-    storybook: { mode: "local", connectedUrl: null, localComponents: [], externalStories: [] },
+    componentCatalog: { localComponents: [] },
     acpConfig: { binary: "devin", args: ["acp"], useMockAgent: false, attachMcpServer: true, env: {} },
   };
   const listeners = new Map();
@@ -184,7 +184,7 @@ export function installTauri() {
           workspace.designSystems = workspace.designSystems.map((ds) =>
             ds.id === id ? { ...ds, catalogComponents } : ds
           );
-          workspace.storybook = { ...workspace.storybook, localComponents: catalogComponents };
+          workspace.componentCatalog = { ...workspace.componentCatalog, localComponents: catalogComponents };
           return { ...workspace, targetRepoPath: path };
         }
         case "dispatch_editor_ops": {
@@ -570,32 +570,6 @@ export function installTauri() {
             logs: [...workbenchPreview.logs, { id: workbenchPreview.logs.length + 1, stream: "system", text: "Prévia real encerrada." }],
           };
           return emitWorkbenchPreview();
-        case "connect_storybook": {
-          const stories = window.externalStories ?? [];
-          const localComponents = workspace.storybook.localComponents.map((comp) => {
-            const match = stories.find((s) => s.title.toLowerCase().endsWith(comp.name.toLowerCase()));
-            return match ? { ...comp, storybookId: match.id } : comp;
-          });
-          workspace.storybook = {
-            mode: "hybrid",
-            connectedUrl: args.url,
-            externalStories: stories,
-            localComponents,
-          };
-          return structuredClone(workspace.storybook);
-        }
-        case "disconnect_storybook":
-          workspace.storybook = {
-            ...workspace.storybook,
-            mode: "workbench",
-            connectedUrl: null,
-            externalStories: [],
-            localComponents: workspace.storybook.localComponents.map((comp) => ({
-              ...comp,
-              storybookId: null,
-            })),
-          };
-          return structuredClone(workspace.storybook);
         case "list_repository_directory":
           if (relativePath === "") {
             const entries = [{ name: "src", directory: true }];

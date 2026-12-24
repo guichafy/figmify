@@ -1,6 +1,6 @@
 # Testes, análise estática e compatibilidade
 
-Guia completo das suítes automatizadas, manutenção de fixtures e snapshots, Semgrep e testes de compatibilidade com arquivos reais do Figma e Storybooks externos.
+Guia completo das suítes automatizadas, manutenção de fixtures e snapshots, Semgrep e testes de compatibilidade com arquivos reais do Figma.
 
 ## Suíte automatizada de CI
 
@@ -12,7 +12,7 @@ pnpm exec playwright install --only-shell chromium
 pnpm test:ci
 ```
 
-A suíte roda sem Figma Desktop, arquivos privados, credenciais do Devin ou um Storybook já em execução. Os testes de integração usam somente conexões locais. O fluxo do GitHub Actions roda em pull requests, em pushes para `main` e por acionamento manual.
+A suíte roda sem Figma Desktop, arquivos privados ou credenciais do Devin. Os testes de integração usam somente conexões locais. O fluxo do GitHub Actions roda em pull requests, em pushes para `main` e por acionamento manual.
 
 | Comando | Cobertura |
 | --- | --- |
@@ -21,10 +21,9 @@ A suíte roda sem Figma Desktop, arquivos privados, credenciais do Devin ou um S
 | `pnpm test:agent` | Testes da conversa, da sessão ACP e do preview (Node.js 22.6+) |
 | `pnpm test:rust` | Rust e integrações com os arquivos de referência |
 | `pnpm test:figma` | Apenas o ciclo de salvar e reabrir, a recuperação de imagens e a importação do HTML da seleção |
-| `pnpm test:storybook` | Compilação do Storybook, associação de componentes no Rust e comparação visual no Chromium |
 | `pnpm test:studio` | Build do frontend, navegação e protótipos no Chromium em 1100 × 700 e 1440 × 900, com IPC do Tauri simulado |
 | `pnpm test:fast-refresh` | Teste opcional com npm, pnpm, registro de pacotes e Chromium. Configura projetos temporários com Vite 8 e 6, edita um componente React e verifica o DOM, a rolagem, a animação e o estado do componente |
-| `pnpm test:ci` | `check:harness`, `test`, `test:studio`, `test:rust`, testes locais da ponte MCP e `test:storybook` |
+| `pnpm test:ci` | `check:harness`, `test`, `test:studio`, `test:rust` e testes locais da ponte MCP |
 | `pnpm test:browser` | Testes opcionais com Chrome, servidor local temporário e DevTools MCP reais. Verificam navegação, comparação na origem com animações estabilizadas, restauração da página ao cancelar, suspensão de medições instáveis, prévias após edição pelo terminal, limpeza do perfil, recarga lenta e isolamento da referência 1× |
 
 ### Comandos Rust opcionais
@@ -42,7 +41,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --test devin_acp -- --ignored --
 
 Os [arquivos de referência](../src-tauri/tests/fixtures/figma) são sintéticos e ficam no repositório. O arquivo LaranjaPay tem três páginas, 117 camadas e uma imagem. A seleção `.fig` conserva apenas a referência à imagem. O HTML contém os três frames e a imagem incorporada. Os testes gravam cópias em uma pasta temporária e mantêm os originais intactos.
 
-O [Storybook de testes](../tests/storybook) roda em `127.0.0.1` com porta dinâmica. O navegador abre as URLs identificadas pelo catálogo do Figmify, verifica os elementos e compara o botão Acme e o cartão de indicadores Banco Laranja com as [imagens aprovadas](../tests/storybook/snapshots). Falhas visuais ficam em `test-results/storybook/` e são disponibilizadas por sete dias nos artefatos do fluxo. A referência usa Chromium no macOS com a fonte Inter incluída no projeto.
+O [teste do catálogo](../tests/studio/component-catalog.spec.mjs) cobre a prévia Vite com IPC simulado, a montagem e a reabertura de templates, o vínculo de cores e a navegação entre Code Connect e Tokens.
 
 Somente para uma mudança intencional nos exemplos, regenere as referências correspondentes e revise as diferenças antes de versionar. A execução normal nunca atualiza as referências.
 
@@ -50,11 +49,6 @@ Somente para uma mudança intencional nos exemplos, regenere as referências cor
 # Recriar arquivos sintéticos com metadados fixos
 pnpm fixtures:figma
 pnpm test:figma
-
-# Atualizar e conferir capturas do Storybook
-pnpm build:storybook
-pnpm exec playwright test --config tests/storybook/playwright.config.mjs --update-snapshots
-pnpm test:storybook
 ```
 
 ## Análise estática com Semgrep
@@ -71,7 +65,7 @@ pnpm lint:semgrep   # regras do projeto que bloqueiam o CI
 pnpm test:semgrep   # casos de teste das regras, em tests/semgrep/
 ```
 
-## Compatibilidade com arquivos reais do Figma e o Primer React
+## Compatibilidade com arquivos reais do Figma
 
 Com os arquivos nas pastas indicadas abaixo, basta um comando na raiz do projeto:
 
@@ -79,19 +73,17 @@ Com os arquivos nas pastas indicadas abaixo, basta um comando na raiz do projeto
 pnpm test:compat
 ```
 
-O comando executa os três testes do Figma e o teste do [Storybook do Primer React](https://primer.github.io/react/storybook/). O Cargo continua após falhas em qualquer grupo e devolve um código de saída diferente de zero se algum teste falhar. Essa execução é opcional e fica fora de `pnpm test:ci` e do GitHub Actions.
+O comando executa os três testes do Figma. O Cargo continua após falhas em qualquer grupo e devolve um código de saída diferente de zero se algum teste falhar. Essa execução é opcional e fica fora de `pnpm test:ci` e do GitHub Actions.
 
 | Entrada | Valor padrão |
 | --- | --- |
 | Projeto original e fonte das imagens | `~/Figmify-Compat-Figma/Travel Website Landing Page (Community).fig` |
 | Seleção do mesmo projeto com referências a imagens ausentes | `~/Figmify-Compat-Figma/selecao.fig` |
 | HTML nativo da seleção | `~/Figmify-Compat-Figma/selecao.clipboard.html` |
-| Código do [Primer React](https://github.com/primer/react/tree/dbfcfef30f410455fb689f9b5d9359fa9f03007e/packages/react) | `~/Figmify-Compat-Storybook/primer-react/packages/react` |
-| Storybook publicado | `https://primer.github.io/react/storybook` |
 
-Na tabela, `~` representa a pasta pessoal do usuário. O script reutiliza os arquivos locais sem modificá-los. O teste do Storybook requer internet e consulta a publicação atual, que pode mudar independentemente da cópia local. O Figma pode ficar fechado.
+Na tabela, `~` representa a pasta pessoal do usuário. O script reutiliza os arquivos locais sem modificá-los. O Figma pode ficar fechado.
 
-Para repetir os quatro testes durante o desenvolvimento, use `pnpm test:compat:watch`. O [modo de monitoramento do Node.js 24](https://nodejs.org/download/release/latest-v24.x/docs/api/cli.html#--watch-path) funciona no macOS e no Windows. Ele executa a suíte ao iniciar e a repete após mudanças em `src-tauri/src`, `src-tauri/tests` ou `scripts/compat.mjs`. Encerre com `Ctrl+C`.
+Para repetir os três testes durante o desenvolvimento, use `pnpm test:compat:watch`. O [modo de monitoramento do Node.js 24](https://nodejs.org/download/release/latest-v24.x/docs/api/cli.html#--watch-path) funciona no macOS e no Windows. Ele executa a suíte ao iniciar e a repete após mudanças em `src-tauri/src`, `src-tauri/tests` ou `scripts/compat.mjs`. Encerre com `Ctrl+C`.
 
 As variáveis de ambiente abaixo têm prioridade sobre os padrões, inclusive nos comandos individuais. Ao trocar `FIGMIFY_FIG`, esse arquivo também fornece as imagens, a menos que você defina `FIGMIFY_SOURCE_FIG` separadamente.
 
@@ -118,13 +110,3 @@ pnpm test:compat:figma
 ```
 
 A execução explícita falha com uma mensagem indicando qualquer entrada obrigatória ausente. Os exemplos sintéticos nunca são usados como substitutos. Cada teste lê os arquivos locais e cria os arquivos de saída em uma pasta temporária.
-
-### Executar somente a compatibilidade com um Storybook externo
-
-Use o projeto React que gerou o Storybook e mantenha o servidor acessível. O teste verifica se o catálogo associa um componente exportado de um arquivo `.tsx` a uma story e se o HTML correspondente contém a raiz do Storybook. A comparação visual automática usa apenas os componentes controlados do projeto.
-
-```bash
-export FIGMIFY_REPO="/caminho/para/projeto-react"
-export FIGMIFY_STORYBOOK="http://localhost:6006"
-pnpm test:compat:storybook
-```

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { compatibilityInputs } from "../scripts/compat.mjs";
 
-test("the local compatibility run pairs the Travel export and selection with Primer React", () => {
+test("the local compatibility run uses the Travel export and selection", () => {
   const figma = join(homedir(), "Figmify-Compat-Figma");
   const original = join(figma, "Travel Website Landing Page (Community).fig");
   assert.deepEqual(compatibilityInputs({}), {
@@ -12,8 +12,6 @@ test("the local compatibility run pairs the Travel export and selection with Pri
     FIGMIFY_SOURCE_FIG: original,
     FIGMIFY_SELECTION_FIG: join(figma, "selecao.fig"),
     FIGMIFY_CLIPBOARD: join(figma, "selecao.clipboard.html"),
-    FIGMIFY_REPO: join(homedir(), "Figmify-Compat-Storybook", "primer-react", "packages", "react"),
-    FIGMIFY_STORYBOOK: "https://primer.github.io/react/storybook",
   });
 });
 
@@ -25,8 +23,6 @@ test("a different export also supplies the images unless a separate source was s
     FIGMIFY_SOURCE_FIG: join(homedir(), "images.fig"),
     FIGMIFY_SELECTION_FIG: join(homedir(), "selection.fig"),
     FIGMIFY_CLIPBOARD: join(homedir(), "clipboard.html"),
-    FIGMIFY_REPO: join(homedir(), "my-library"),
-    FIGMIFY_STORYBOOK: "http://127.0.0.1:6006",
   };
   assert.deepEqual(compatibilityInputs(overrides), overrides);
 });

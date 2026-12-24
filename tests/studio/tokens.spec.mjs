@@ -80,7 +80,7 @@ test("scans repository tokens, requests Devin ACP suggestion side-by-side in Tok
   await expect(dsDialog).toContainText("Tokens do Design System");
   await button(dsDialog, "Gerenciar tokens com Devin").click();
   await expect(dsDialog).toBeHidden();
-  await expect(button(areas(page), "Tokens")).toHaveAttribute("aria-current", "page");
+  await expect(button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Tokens")).toHaveAttribute("aria-current", "page");
 
   // Advanced manual configuration starts hidden for a cleaner experience
   await expect(page.getByRole("region", { name: "Configuração avançada de tokens" })).toBeHidden();
@@ -96,7 +96,7 @@ test("scans repository tokens, requests Devin ACP suggestion side-by-side in Tok
   await expect(chat).toBeVisible();
   await expect(chat).toContainText("Configure tokens com o Devin");
   await expect(chat).toContainText("Modo Tokens · Sugestão somente leitura");
-  await expect(button(areas(page), "Tokens")).toHaveAttribute("aria-current", "page");
+  await expect(button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Tokens")).toHaveAttribute("aria-current", "page");
   await chat.getByRole("button", { name: "Enviar pedido" }).click();
 
   expect(await page.evaluate(() => window.prompts.at(-1))).toMatchObject({
@@ -172,7 +172,8 @@ test("supports observed-layer fallback when .fig has no Variables or Styles", as
   });
   await button(page, "Abrir projeto").click();
 
-  await button(areas(page), "Tokens").click();
+  await button(areas(page), "Code").click();
+  await button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Tokens").click();
   // Automatically focuses observed values when no formal Variables/Styles exist
   await expect(page.getByText("#0F172A")).toBeVisible();
 

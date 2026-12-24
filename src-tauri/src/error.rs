@@ -24,8 +24,6 @@ pub enum AppError {
     #[error("ACP protocol error: {0}")]
     Acp(String),
 
-    #[error("Storybook error: {0}")]
-    Storybook(String),
 
     #[error("Not found: {0}")]
     NotFound(String),

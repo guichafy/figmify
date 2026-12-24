@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  BookOpen,
   ChevronLeft,
   ChevronRight,
   Code2,
@@ -11,16 +10,14 @@ import {
   FileCode2,
   LoaderCircle,
   Play,
-  Plug,
   RotateCw,
   ShieldAlert,
   Sliders,
   Square,
   Terminal,
-  Unplug,
   X,
 } from "lucide-react";
-import { OpenStory, StoryPreview } from "./StoryPreview";
+import { ComponentTemplates, type Part } from "./ComponentTemplates";
 import { DesignSystemPreview } from "./DesignSystemPreview";
 import { LiveComponentPreview } from "./LiveComponentPreview";
 import { componentJsx, withImport } from "../lib/componentSnippet";
@@ -34,23 +31,22 @@ import {
   type InspectorStateSnapshot,
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
-} from "../lib/storybookWorkbench";
+} from "../lib/componentWorkbench";
 import { api, isTauriRuntime } from "../lib/tauri";
 import type {
   DesignSystemProfile,
   ScannedComponent,
-  StorybookCatalog,
+  ComponentCatalog,
   WorkbenchPreviewSnapshot,
 } from "../types";
 
-interface StorybookViewProps {
+interface ComponentCatalogViewProps {
   onUseInAgent: (text: string) => void;
   onOpenComponentCode?: (comp: ScannedComponent) => void | Promise<void>;
   activeDesignSystem: DesignSystemProfile | null;
-  catalog: StorybookCatalog;
+  catalog: ComponentCatalog;
+  storageKey: string;
   onSelectRepo: () => void;
-  onConnectStorybook: (url: string) => Promise<StorybookCatalog>;
-  onDisconnectStorybook: () => Promise<void>;
 }
 
 const VIEWPORT_OPTIONS: { id: WorkbenchViewportPreset; label: string }[] = [
@@ -59,24 +55,18 @@ const VIEWPORT_OPTIONS: { id: WorkbenchViewportPreset; label: string }[] = [
   { id: "mobile", label: "390" },
 ];
 
-export function StorybookView({
+export function ComponentCatalogView({
   onUseInAgent,
   onOpenComponentCode,
   activeDesignSystem,
   catalog,
+  storageKey,
   onSelectRepo,
-  onConnectStorybook,
-  onDisconnectStorybook,
-}: StorybookViewProps) {
-  const [urlInput, setUrlInput] = useState(
-    catalog.connectedUrl ?? "http://localhost:6006"
-  );
-  const [pending, setPending] = useState<"connect" | "disconnect" | null>(null);
+}: ComponentCatalogViewProps) {
+  const [templates, setTemplates] = useState(false);
+  const [parts, setParts] = useState<Part[]>([]);
+  const [query, setQuery] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [activeMode, setActiveMode] = useState<"workbench" | "external">(
-    catalog.connectedUrl ? "external" : "workbench"
-  );
-
   const grouped = useMemo(
     () => groupWorkbenchComponents(catalog.localComponents, activeDesignSystem),
     [catalog.localComponents, activeDesignSystem]
@@ -89,13 +79,8 @@ export function StorybookView({
   const [selectedCompId, setSelectedCompId] = useState<string | null>(
     orderedComponents[0]?.id ?? null
   );
-  const [selectedStoryId, setSelectedStoryId] = useState<string | null>(null);
-  const selectedStory =
-    catalog.externalStories.find((story) => story.id === selectedStoryId) ??
-    catalog.externalStories[0];
   const [propValues, setPropValues] = useState<Record<string, string>>({});
   const [copiedJsx, setCopiedJsx] = useState(false);
-  const [preferStorybook, setPreferStorybook] = useState(true);
   const [preferLiveForDs, setPreferLiveForDs] = useState(false);
 
   const [livePreview, setLivePreview] = useState<WorkbenchPreviewSnapshot | null>(null);
@@ -190,10 +175,6 @@ export function StorybookView({
     }
   }, [propsModalOpen]);
 
-  const linkedStory = catalog.externalStories.find(
-    (story) => story.id === selectedComp?.storybookId
-  );
-
   const effectiveProps = useMemo(() => {
     const out: Record<string, string> = {};
     if (!selectedComp) return out;
@@ -221,35 +202,6 @@ export function StorybookView({
     if (comp) {
       // User explicitly clicked this component inside the live app: keep live inspection active.
       handleSelectComp(comp, pickedInstanceIndex, true);
-    }
-  };
-
-  const changeConnection = async (action: "connect" | "disconnect") => {
-    if (pending) return;
-    setPending(action);
-    setErrorMsg(null);
-    try {
-      if (action === "connect") {
-        const url = new URL(urlInput.trim());
-        const previousUrl = catalog.connectedUrl;
-        const connected = await onConnectStorybook(urlInput.trim());
-        const storyId =
-          url.searchParams.get("id") ??
-          url.searchParams.get("path")?.match(/^\/(?:story|docs)\/([^/]+)/)?.[1];
-        setSelectedStoryId(
-          storyId ?? (connected.connectedUrl === previousUrl ? selectedStoryId : null)
-        );
-        setUrlInput(connected.connectedUrl ?? urlInput);
-        setActiveMode("external");
-      } else {
-        await onDisconnectStorybook();
-        setSelectedStoryId(null);
-        setActiveMode("workbench");
-      }
-    } catch (err) {
-      setErrorMsg(String(err));
-    } finally {
-      setPending(null);
     }
   };
 
@@ -334,8 +286,6 @@ export function StorybookView({
         componentName: selectedComp.name,
         componentGroup: selectedGroup,
         isRepoComponent: selectedIsRepo,
-        hasLinkedStory: Boolean(linkedStory),
-        preferStorybook,
         livePreviewReady: liveRunning,
         preferLiveForDesignSystem: preferLiveForDs,
       })
@@ -346,8 +296,7 @@ export function StorybookView({
       selectedGroup === "design-system" &&
       selectedIsRepo &&
       liveRunning &&
-      hasSimulatedPreview(selectedComp.name) &&
-      previewKind !== "storybook"
+      hasSimulatedPreview(selectedComp.name)
   );
 
   const activeInspector =
@@ -364,16 +313,18 @@ export function StorybookView({
 
   const unavailableHint = selectedIsRepo
     ? livePreview?.plan
-      ? "O Workbench estático não executa o app. Inicie a prévia real para rodar a aplicação e destacar este componente no DOM (estilo React DevTools) ou conecte um Storybook."
+      ? "O catálogo não executa o app. Inicie a prévia real para rodar a aplicação e destacar este componente no DOM (estilo React DevTools)."
       : livePreview?.unsupportedReason ??
-        "O Workbench estático não executa o código TSX/CSS deste componente. Conecte um Storybook externo para prévia real."
-    : "Este item do perfil não possui renderização simulada no Workbench estático.";
+        "O catálogo não executa o código TSX/CSS deste componente."
+    : "Este item do perfil não possui renderização simulada no catálogo.";
 
   const renderSidebarGroup = (
     id: string,
     title: string,
     items: ScannedComponent[]
   ) => {
+    const term = query.trim().toLowerCase();
+    items = items.filter((comp) => (comp.name + " " + comp.importPath).toLowerCase().includes(term));
     if (items.length === 0) return null;
     return (
       <div className="mb-4 last:mb-0">
@@ -388,9 +339,6 @@ export function StorybookView({
           {items.map((comp) => {
             const active = selectedComp?.id === comp.id;
             const isProfileOnly = !isRepoScannedComponent(comp);
-            const hasStory = catalog.externalStories.some(
-              (story) => story.id === comp.storybookId
-            );
             const domCount = liveRunning ? mountedCounts[comp.id] ?? 0 : 0;
             return (
               <li key={comp.id}>
@@ -417,11 +365,6 @@ export function StorybookView({
                           ×{domCount}
                         </span>
                       )}
-                      {hasStory && (
-                        <span className="rounded bg-accent/12 px-1.5 py-0.5 text-[9px] font-medium text-accent">
-                          Story
-                        </span>
-                      )}
                       {isProfileOnly && (
                         <span className="text-[10px] text-muted">Perfil</span>
                       )}
@@ -441,41 +384,21 @@ export function StorybookView({
 
   return (
     <section
-      aria-label="Storybook híbrido e Component Workbench"
+      aria-label="Catálogo de componentes"
       className="flex flex-1 flex-col overflow-hidden"
     >
-      {/* Hybrid Storybook Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-panel px-5 py-3">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-sm font-semibold text-ink">Storybook</h1>
-          <div className="flex rounded-lg bg-surface p-1 text-xs">
-            <button
-              type="button"
-              aria-pressed={activeMode === "workbench"}
-              onClick={() => setActiveMode("workbench")}
-              className={`rounded-md px-2.5 py-1 font-medium ${
-                activeMode === "workbench"
-                  ? "bg-panel text-ink shadow-control"
-                  : "text-muted hover:text-body"
-              }`}
-            >
-              Componentes ({catalog.localComponents.length})
-            </button>
-            <button
-              type="button"
-              aria-pressed={activeMode === "external"}
-              onClick={() => setActiveMode("external")}
-              className={`rounded-md px-2.5 py-1 font-medium ${
-                activeMode === "external"
-                  ? "bg-panel text-ink shadow-control"
-                  : "text-muted hover:text-body"
-              }`}
-            >
-              Stories ({catalog.externalStories.length})
-            </button>
+          <h1 className="text-sm font-semibold text-ink">Catálogo</h1>
+          <div className="flex rounded-lg bg-workspace p-1 text-xs">
+            {["Componentes", "Templates"].map((label, i) => (
+              <button key={label} aria-pressed={templates === (i === 1)} onClick={() => setTemplates(i === 1)}
+                className="rounded-md px-3 py-1.5 font-medium text-muted aria-pressed:bg-selected aria-pressed:text-accent">
+                {label}
+              </button>
+            ))}
           </div>
-
-          {activeMode === "workbench" && livePreview?.plan && (
+          {livePreview?.plan && (
             <div className="flex items-center gap-1.5">
               {liveRunning ? (
                 <>
@@ -528,53 +451,6 @@ export function StorybookView({
           )}
         </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void changeConnection("connect");
-          }}
-          className="flex items-center gap-2"
-        >
-          <label htmlFor="sb-url-input" className="visually-hidden">
-            URL do servidor Storybook
-          </label>
-          <input
-            id="sb-url-input"
-            required
-            disabled={!!pending}
-            type="url"
-            value={urlInput}
-            onChange={(e) => setUrlInput(e.target.value)}
-            placeholder="http://localhost:6006"
-            className="w-56 rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs text-body"
-          />
-          <button
-            type="submit"
-            disabled={!!pending || !urlInput.trim()}
-            className="flex min-h-8 items-center gap-1.5 rounded-lg bg-action px-3 py-1.5 text-xs font-semibold text-white hover:bg-action-hover disabled:opacity-50"
-          >
-            <Plug className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {pending === "connect"
-                ? "Conectando…"
-                : catalog.connectedUrl === urlInput.trim()
-                  ? "Atualizar"
-                  : "Conectar"}
-            </span>
-          </button>
-          {catalog.connectedUrl && (
-            <button
-              type="button"
-              onClick={() => void changeConnection("disconnect")}
-              disabled={!!pending}
-              title="Desconectar"
-              aria-label="Desconectar Storybook externo"
-              className="flex min-h-8 items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-xs text-body hover:bg-surface"
-            >
-              <Unplug className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
-        </form>
       </div>
 
       {errorMsg && (
@@ -586,7 +462,7 @@ export function StorybookView({
         </div>
       )}
 
-      {activeMode === "workbench" && livePreview?.status === "error" && livePreview.error && (
+      {livePreview?.status === "error" && livePreview.error && (
         <div
           role="alert"
           className="flex flex-wrap items-center justify-between gap-2 border-b border-danger/30 bg-danger/8 px-5 py-2 text-xs text-danger"
@@ -604,7 +480,7 @@ export function StorybookView({
         </div>
       )}
 
-      {activeMode === "workbench" && logsOpen && livePreview && (
+      {logsOpen && livePreview && (
         <div
           role="region"
           aria-label="Saída da prévia real"
@@ -628,92 +504,18 @@ export function StorybookView({
         </div>
       )}
 
-      {/* Mode A: External Storybook Live Iframe + Index Tree */}
-      {activeMode === "external" ? (
-        <div className="flex flex-1 overflow-hidden">
-          <aside className="figmify-scroll w-72 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
-            <h2 className="mb-2 text-[11px] font-semibold text-muted">
-              Stories externas
-            </h2>
-            {catalog.externalStories.length === 0 ? (
-              <p className="text-xs text-muted">Nenhuma story disponível.</p>
-            ) : (
-              <ul className="space-y-1">
-                {catalog.externalStories.map((story) => {
-                  const active = selectedStory?.id === story.id;
-                  return (
-                    <li key={story.id}>
-                      <button
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => setSelectedStoryId(story.id)}
-                        className={`flex w-full flex-col rounded-lg px-2.5 py-2 text-left text-xs ${
-                          active
-                            ? "bg-selected text-accent"
-                            : "text-body hover:bg-surface"
-                        }`}
-                      >
-                        <span className="text-[10px] text-muted">{story.title}</span>
-                        <span className="font-medium">{story.name}</span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </aside>
-
-          <div className="flex min-w-0 flex-1 flex-col bg-workspace">
-            {selectedStory ? (
-              <>
-                <div className="flex items-center gap-3 border-b border-line px-4 py-2 text-xs">
-                  <span
-                    className="flex-1 truncate font-medium text-body"
-                    title={selectedStory.id}
-                  >
-                    {selectedStory.title} / {selectedStory.name}
-                  </span>
-                  <button
-                    type="button"
-                    className="rounded-lg bg-selected px-3 py-2 text-xs text-accent"
-                    onClick={() =>
-                      onUseInAgent(
-                        `Implemente a seleção usando a story “${selectedStory.title} / ${selectedStory.name}” (ID ${selectedStory.id}) como referência. Valide as props no projeto.`
-                      )
-                    }
-                  >
-                    Usar em Code
-                  </button>
-                  {!selectedStory.externalPreviewOnly && (
-                    <OpenStory key={selectedStory.iframeUrl} story={selectedStory} />
-                  )}
-                </div>
-                <StoryPreview
-                  story={selectedStory}
-                  className="h-full w-full flex-1 border-0 bg-white"
-                />
-              </>
-            ) : (
-              <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-                <BookOpen className="h-10 w-10 text-muted" aria-hidden="true" />
-                <p className="mt-3 text-sm font-medium text-body">
-                  {catalog.connectedUrl
-                    ? "O Storybook está vazio"
-                    : "Conecte seu Storybook"}
-                </p>
-                <p className="mt-1 max-w-md text-xs text-muted">
-                  {catalog.connectedUrl
-                    ? "Confira a publicação das stories e atualize o catálogo."
-                    : "Informe o endereço do servidor acima ou explore os componentes locais."}
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
-      ) : (
-        /* Mode B: Simplified full-canvas Workbench + Live React DOM Inspector */
+      <div className={templates ? "flex min-h-0 flex-1" : "hidden"}>
+        <ComponentTemplates storageKey={storageKey} components={orderedComponents} profile={activeDesignSystem}
+          parts={parts} setParts={setParts} onUseInAgent={onUseInAgent} onAdd={() => setTemplates(false)} />
+      </div>
+      {!templates && (
         <div className="flex flex-1 overflow-hidden">
           <aside className="figmify-scroll w-68 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
+            <input type="search" aria-label="Buscar componente" placeholder="Buscar componente ou import…"
+              className="mb-4 w-full rounded-lg border border-line bg-workspace px-3 py-2 text-xs text-ink"
+              value={query} onChange={(e) => setQuery(e.target.value)} />
+            {query && !orderedComponents.some((c) => (c.name + " " + c.importPath).toLowerCase().includes(query.trim().toLowerCase())) &&
+              <p className="text-xs text-muted">Nenhum componente encontrado.</p>}
             {renderSidebarGroup(
               "wb-group-ds",
               "Design System",
@@ -780,6 +582,14 @@ export function StorybookView({
                     )}
                   </button>
 
+                  <button className="rounded-lg border border-line px-3 py-1.5 text-xs text-body hover:border-accent"
+                    onClick={() => {
+                      const { name, importPath, exportType } = selectedComp;
+                      setParts([...parts, { name, importPath, exportType, props: effectiveProps }]);
+                      setTemplates(true);
+                    }}>
+                    Adicionar ao template
+                  </button>
                   {onOpenComponentCode && (
                     <button
                       type="button"
@@ -792,25 +602,12 @@ export function StorybookView({
                     </button>
                   )}
 
-                  {linkedStory && (
-                    <button
-                      type="button"
-                      className="rounded-lg px-2.5 py-1.5 text-xs text-accent hover:bg-selected"
-                      onClick={() => {
-                        setSelectedStoryId(linkedStory.id);
-                        setActiveMode("external");
-                      }}
-                    >
-                      Ver story
-                    </button>
-                  )}
-
                   <button
                     type="button"
                     className="rounded-lg bg-selected px-3 py-1.5 text-xs font-medium text-accent hover:brightness-95"
                     onClick={() =>
                       onUseInAgent(
-                        `Implemente a seleção com o componente de ${selectedComp.importPath}. Confira a API local e utilize esta configuração do Workbench como referência.\n${generatedJsx}`
+                        `Implemente a seleção com o componente de ${selectedComp.importPath}. Confira a API local e utilize esta configuração do catálogo como referência.\n${generatedJsx}`
                       )
                     }
                   >
@@ -881,15 +678,6 @@ export function StorybookView({
                         )}
                       </>
                     )}
-                    {previewKind === "storybook" && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-success/12 px-2.5 py-0.5 text-[11px] font-medium text-success">
-                        <span
-                          className="h-1.5 w-1.5 rounded-full bg-success"
-                          aria-hidden="true"
-                        />
-                        Prévia real (Storybook)
-                      </span>
-                    )}
                     {previewKind === "simulated" && (
                       <>
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-warning/12 px-2.5 py-0.5 text-[11px] font-medium text-warning">
@@ -910,39 +698,6 @@ export function StorybookView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {linkedStory && (
-                      <div
-                        role="group"
-                        aria-label="Origem da prévia"
-                        className="flex rounded-md border border-line bg-workspace p-0.5 text-[11px]"
-                      >
-                        <button
-                          type="button"
-                          aria-pressed={preferStorybook}
-                          onClick={() => setPreferStorybook(true)}
-                          className={`rounded px-2 py-0.5 ${
-                            preferStorybook
-                              ? "bg-panel font-medium text-ink shadow-xs"
-                              : "text-muted hover:text-body"
-                          }`}
-                        >
-                          Storybook
-                        </button>
-                        <button
-                          type="button"
-                          aria-pressed={!preferStorybook}
-                          onClick={() => setPreferStorybook(false)}
-                          className={`rounded px-2 py-0.5 ${
-                            !preferStorybook
-                              ? "bg-panel font-medium text-ink shadow-xs"
-                              : "text-muted hover:text-body"
-                          }`}
-                        >
-                          Workbench
-                        </button>
-                      </div>
-                    )}
-
                     {canToggleDsLive && (
                       <div
                         role="group"
@@ -1080,12 +835,7 @@ export function StorybookView({
                   </div>
                 </div>
 
-                {previewKind === "storybook" && linkedStory ? (
-                  <StoryPreview
-                    story={linkedStory}
-                    className="min-h-0 w-full flex-1 border-0 bg-white"
-                  />
-                ) : previewKind === "live" && liveRunning ? (
+                {previewKind === "live" && liveRunning ? (
                   <LiveComponentPreview
                     baseUrl={livePreview.baseUrl}
                     token={livePreview.token}
@@ -1106,7 +856,6 @@ export function StorybookView({
                       componentName={selectedComp.name}
                       props={effectiveProps}
                       profile={activeDesignSystem}
-                      preferStorybookIframe={false}
                       unavailableHint={unavailableHint}
                       onStartLivePreview={
                         selectedIsRepo && livePreview?.plan
@@ -1121,6 +870,7 @@ export function StorybookView({
             </div>
           )}
         </div>
+
       )}
 
       {/* Props Modal triggered from header icon */}

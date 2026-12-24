@@ -264,7 +264,7 @@ export interface CodeConnectEntry {
   componentName: string;
   importPath: string;
   exportType: "named" | "default" | string;
-  storybookId: string | null;
+  storybookId?: string | null;
   propMappings: PropMapping[];
   slots: string[];
   notes: string | null;
@@ -455,18 +455,6 @@ export interface UpdateDsTokenConfigInput {
   referenceTokens?: DesignToken[] | null;
 }
 
-export interface StorybookStoryEntry {
-  id: string;
-  title: string;
-  name: string;
-  entryType: string;
-  importPath: string | null;
-  tags: string[];
-  iframeUrl: string;
-  externalPreviewOnly?: boolean;
-  componentPath?: string | null;
-}
-
 export interface ComponentPropSpec {
   name: string;
   propType: string;
@@ -483,15 +471,10 @@ export interface ScannedComponent {
   exportType: string;
   description: string | null;
   props: ComponentPropSpec[];
-  storyFile: string | null;
-  storybookId: string | null;
   sourcePreview: string;
 }
 
-export interface StorybookCatalog {
-  mode: string;
-  connectedUrl: string | null;
-  externalStories: StorybookStoryEntry[];
+export interface ComponentCatalog {
   localComponents: ScannedComponent[];
 }
 
@@ -888,13 +871,13 @@ export interface WorkspaceSnapshot {
   designSystems: DesignSystemProfile[];
   detectedShadcn: DetectedShadcnConfig | null;
   codeConnect: CodeConnectRegistry;
-  storybook: StorybookCatalog;
+  componentCatalog: ComponentCatalog;
   acpConfig: AcpHarnessConfig;
   devinDetected: boolean;
   devinPath: string | null;
 }
 
-export type StudioTab = "canvas" | "code" | "storybook" | "tokens";
+export type StudioTab = "canvas" | "code";
 
 export interface ProjectSkill {
   id: string;

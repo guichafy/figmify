@@ -30,16 +30,17 @@ test.afterEach(async ({ page }) => {
   expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
 });
 
-test("opens an empty project on Canvas with the design chat and four project areas", async ({ page }) => {
-  await expect(areas(page).getByRole("button")).toHaveText(["Canvas & IR", "Code", "Storybook", "Tokens"]);
+test("opens an empty project on Canvas with the design chat and two project areas", async ({ page }) => {
+  await expect(areas(page).getByRole("button")).toHaveText(["Canvas & IR", "Code"]);
   await expect(button(page, "Criar tela em branco")).toBeInViewport();
   await expect(page.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("region", { name: "Chat do Canvas" })).toBeVisible();
   await expect(prompt(page)).toBeInViewport({ ratio: 1 });
   await review(page, "canvas");
-  await button(areas(page), "Storybook").click();
-  await expect(page.getByRole("heading", { name: "Storybook", exact: true })).toBeVisible();
-  await button(areas(page), "Tokens").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Componentes").click();
+  await expect(page.getByRole("heading", { name: "Catálogo", exact: true })).toBeVisible();
+  await button(tools(page), "Tokens").click();
   await expect(page.getByRole("heading", { name: "Design tokens" })).toBeVisible();
   await button(areas(page), "Canvas & IR").click();
   await expect(prompt(page)).toBeEditable();

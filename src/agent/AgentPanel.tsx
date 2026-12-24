@@ -89,8 +89,8 @@ const suggestions = [
   ],
   [
     Box,
-    "Criar componente e story",
-    "Crie um componente reutilizável a partir da seleção e uma story com as variações do Design System. Valide a renderização.",
+    "Criar componente",
+    "Crie um componente reutilizável a partir da seleção com as variações do Design System. Valide a renderização.",
   ],
 ] as const;
 

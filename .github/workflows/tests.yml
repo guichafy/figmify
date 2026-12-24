@@ -30,13 +30,13 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           pnpm exec playwright install --only-shell chromium
-      - name: Validar aplicação, arquivos de referência e Storybook local
+      - name: Validar aplicação e arquivos de referência
         run: pnpm test:ci
       - name: Guardar evidências de falhas visuais
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: storybook-diagnostico
-          path: test-results/storybook/
+          name: studio-diagnostico
+          path: test-results/studio/
           if-no-files-found: ignore
           retention-days: 7

@@ -1,5 +1,5 @@
 //! Workspace state managing loaded `.fig` documents (DS + Screens + Clipboard),
-//! target React/TypeScript repository path, Design System profiles, Storybook
+//! target React/TypeScript repository path, Design System profiles, components
 //! catalog, and ACP harness config.
 
 pub(crate) mod library;
@@ -22,7 +22,7 @@ use crate::figma::parser::{
 use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
 use crate::mcp_server::persist_read_only_snapshot;
 use crate::storybook::{
-    match_story, scan_repository_components, ScannedComponent, StorybookCatalog,
+    scan_repository_components, ScannedComponent, ComponentCatalog,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -40,7 +40,7 @@ pub struct WorkspaceSnapshot {
     pub design_systems: Vec<DesignSystemProfile>,
     pub detected_shadcn: Option<DetectedShadcnConfig>,
     pub code_connect: CodeConnectRegistry,
-    pub storybook: StorybookCatalog,
+    pub component_catalog: ComponentCatalog,
     pub acp_config: AcpHarnessConfig,
     pub devin_detected: bool,
     pub devin_path: Option<String>,
@@ -58,9 +58,6 @@ pub struct WorkspaceState {
     pub design_systems: DesignSystemStore,
     pub detected_shadcn: Option<DetectedShadcnConfig>,
     pub repo_scanned_components: Vec<ScannedComponent>,
-    pub storybook_mode: String,
-    pub storybook_url: Option<String>,
-    pub external_stories: Vec<crate::storybook::StorybookStoryEntry>,
     pub acp_config: AcpHarnessConfig,
     pub devin_detected: bool,
     pub devin_path: Option<String>,
@@ -111,7 +108,6 @@ impl Repository {
             // Preserve the chosen built-in preset, never its project-specific contents.
             let _ = fresh.set_active(&ws.active_ds().id);
             ws.design_systems = fresh;
-            ws.clear_storybook();
         }
         ws.target_repo_path = Some(self.path);
         ws.detected_shadcn = self.shadcn;
@@ -183,19 +179,10 @@ impl WorkspaceState {
             design_systems: DesignSystemStore::with_builtin_presets(),
             detected_shadcn: None,
             repo_scanned_components: vec![],
-            storybook_mode: "workbench".into(),
-            storybook_url: None,
-            external_stories: vec![],
             acp_config,
             devin_detected,
             devin_path,
         }
-    }
-
-    pub(crate) fn clear_storybook(&mut self) {
-        self.storybook_mode = "workbench".into();
-        self.storybook_url = None;
-        self.external_stories.clear();
     }
 
     pub fn active_ds(&self) -> &DesignSystemProfile {
@@ -207,7 +194,7 @@ impl WorkspaceState {
     }
 
     /// Prefer a scanned definition only when it is the same export of the same module.
-    pub fn merged_storybook_catalog(&self) -> StorybookCatalog {
+    pub fn component_catalog(&self) -> ComponentCatalog {
         let mut merged: Vec<ScannedComponent> = self.repo_scanned_components.clone();
         for profile_comp in &self.active_ds().catalog_components {
             if !merged.iter().any(|c| {
@@ -218,17 +205,7 @@ impl WorkspaceState {
                 merged.push(profile_comp.clone());
             }
         }
-        if !self.external_stories.is_empty() {
-            for component in &mut merged {
-                if let Some(story) = match_story(component, &self.external_stories) {
-                    component.storybook_id = Some(story.id.clone());
-                }
-            }
-        }
-        StorybookCatalog {
-            mode: self.storybook_mode.clone(),
-            connected_url: self.storybook_url.clone(),
-            external_stories: self.external_stories.clone(),
+        ComponentCatalog {
             local_components: merged,
         }
     }
@@ -262,7 +239,7 @@ impl WorkspaceState {
             design_systems: self.design_systems.profiles.clone(),
             detected_shadcn: self.detected_shadcn.clone(),
             code_connect: active.code_connect.clone(),
-            storybook: self.merged_storybook_catalog(),
+            component_catalog: self.component_catalog(),
             acp_config: self.acp_config.clone(),
             devin_detected: self.devin_detected,
             devin_path: self.devin_path.clone(),
@@ -378,7 +355,7 @@ mod tests {
         ws.active_ds_mut().catalog_components = vec![button.clone(), package, default];
         button.id = "local".into();
         ws.repo_scanned_components.push(button);
-        let catalog = ws.merged_storybook_catalog();
+        let catalog = ws.component_catalog();
         let ids: Vec<_> = catalog
             .local_components
             .iter()
@@ -388,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_repositories_isolates_profiles_mappings_and_storybook() {
+    fn switching_repositories_isolates_profiles_mappings() {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         let mut ws = WorkspaceState::initialize_with_sample();
@@ -398,21 +375,12 @@ mod tests {
         ws.active_ds_mut().name = "First project".into();
         ws.active_ds_mut().code_connect.version = "first-only".into();
         ws.design_systems.save_to_path(first.path()).unwrap();
-        ws.storybook_url = Some("http://localhost:6006".into());
-        ws.storybook_mode = "hybrid".into();
-        ws.external_stories = crate::storybook::parse_storybook_index_json(
-            &serde_json::json!({"entries":{"first":{}}}),
-            "http://localhost:6006",
-        )
-        .unwrap();
 
         Repository::load(second.path().into())
             .unwrap()
             .apply(&mut ws);
         assert_ne!(ws.active_ds().name, "First project");
         assert_ne!(ws.active_ds().code_connect.version, "first-only");
-        assert!(ws.storybook_url.is_none() && ws.external_stories.is_empty());
-        assert_eq!(ws.storybook_mode, "workbench");
 
         Repository::load(first.path().into())
             .unwrap()

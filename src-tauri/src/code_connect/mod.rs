@@ -1,7 +1,7 @@
 //! Local Code Connect Registry (`figmify.connect.json`) — 100% independent of Figma Dev Mode.
 //!
 //! Maps Figma `componentKey`s and canonical names to React/TypeScript Design System components,
-//! props, slots, and Storybook IDs, with automatic repository component discovery.
+//! props and slots, with automatic repository component discovery.
 
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{ComponentCatalogEntry, FigNode};
@@ -31,6 +31,8 @@ pub struct CodeConnectEntry {
     pub import_path: String,
     /// "named" | "default"
     pub export_type: String,
+    // Preserve legacy metadata when an existing binding is edited or exported.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub storybook_id: Option<String>,
     pub prop_mappings: Vec<PropMapping>,
     pub slots: Vec<String>,
@@ -140,7 +142,7 @@ impl CodeConnectRegistry {
                     component_name: "Button".into(),
                     import_path: "@/components/ui/Button".into(),
                     export_type: "named".into(),
-                    storybook_id: Some("components-button--primary".into()),
+                    storybook_id: None,
                     prop_mappings: vec![
                         PropMapping {
                             figma_prop: "variant".into(),
@@ -168,7 +170,7 @@ impl CodeConnectRegistry {
                     component_name: "Button".into(),
                     import_path: "@/components/ui/Button".into(),
                     export_type: "named".into(),
-                    storybook_id: Some("components-button--secondary".into()),
+                    storybook_id: None,
                     prop_mappings: vec![
                         PropMapping {
                             figma_prop: "variant".into(),
@@ -196,7 +198,7 @@ impl CodeConnectRegistry {
                     component_name: "StatusBadge".into(),
                     import_path: "@/components/ui/StatusBadge".into(),
                     export_type: "named".into(),
-                    storybook_id: Some("components-statusbadge--success".into()),
+                    storybook_id: None,
                     prop_mappings: vec![
                         PropMapping {
                             figma_prop: "tone".into(),
@@ -224,7 +226,7 @@ impl CodeConnectRegistry {
                     component_name: "TextField".into(),
                     import_path: "@/components/ui/TextField".into(),
                     export_type: "named".into(),
-                    storybook_id: Some("components-textfield--default".into()),
+                    storybook_id: None,
                     prop_mappings: vec![PropMapping {
                         figma_prop: "placeholder".into(),
                         code_prop: "placeholder".into(),
@@ -243,7 +245,7 @@ impl CodeConnectRegistry {
                     component_name: "MetricCard".into(),
                     import_path: "@/components/ui/MetricCard".into(),
                     export_type: "named".into(),
-                    storybook_id: Some("components-metriccard--default".into()),
+                    storybook_id: None,
                     prop_mappings: vec![
                         PropMapping {
                             figma_prop: "title".into(),
@@ -421,7 +423,7 @@ impl CodeConnectRegistry {
                     component_name: rc.name.clone(),
                     import_path: rc.import_path.clone(),
                     export_type: rc.export_type.clone(),
-                    storybook_id: rc.storybook_id.clone(),
+                    storybook_id: None,
                     prop_mappings,
                     slots: vec![],
                     notes: Some(format!(

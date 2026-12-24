@@ -1,12 +1,12 @@
 # tests — Suítes Automatizadas e Contratos de Teste
 
-Concentra os testes unitários TypeScript/Node, os testes E2E da interface (Playwright + IPC simulado), o Storybook de referência e os testes das regras do Semgrep.
+Concentra os testes unitários TypeScript/Node, os testes E2E da interface (Playwright + IPC simulado), o catálogo de componentes e os testes das regras do Semgrep.
 
 ## Mapa do diretório
 
 - `tests/*.test.mjs` — testes unitários executados por `pnpm test` via `node --experimental-strip-types --test`, importando módulos `.ts` diretamente de `src/lib/` e `src/agent/`.
 - `tests/studio/` — suíte Playwright (`pnpm test:studio`) contra `dist/` nos viewports `1100 × 700` e `1440 × 900`, servida com a CSP de `src-tauri/tauri.conf.json` via [studio/app.mjs](studio/app.mjs) (validada por [studio/csp.spec.mjs](studio/csp.spec.mjs)) e com o mock de IPC em [studio/tauri.mjs](studio/tauri.mjs).
-- `tests/storybook/` — Storybook sintético + `render.spec.mjs` + snapshots aprovados em `tests/storybook/snapshots/` (`pnpm test:storybook`).
+- [studio/component-catalog.spec.mjs](studio/component-catalog.spec.mjs) — componentes, templates, inspetor Vite e vínculos de cor.
 - `tests/semgrep/` — casos positivos (`// ruleid:`) e negativos (`// ok:`) para `.semgrep/project.yml` (`pnpm test:semgrep`).
 
 ## Regras obrigatórias

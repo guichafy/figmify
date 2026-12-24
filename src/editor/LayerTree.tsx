@@ -29,7 +29,7 @@ import type {
   FigNode,
   HistoryStatus,
   ParsedFigDocument,
-  StorybookCatalog,
+  ComponentCatalog,
 } from "../types";
 
 interface LayerTreeProps {
@@ -37,7 +37,7 @@ interface LayerTreeProps {
   historyByDoc: Record<string, HistoryStatus>;
   codeConnect: CodeConnectRegistry;
   activeDesignSystem: DesignSystemProfile | null;
-  storybook: StorybookCatalog;
+  componentCatalog: ComponentCatalog;
   selectedDocId: string | null;
   selectedFrameId: string | null;
   selectedNodeId: string | null;
@@ -93,7 +93,7 @@ export function LayerTree({
   historyByDoc,
   codeConnect,
   activeDesignSystem,
-  storybook,
+  componentCatalog,
   selectedDocId,
   selectedFrameId,
   selectedNodeId,
@@ -139,7 +139,7 @@ export function LayerTree({
         connected: true,
       });
     }
-    for (const comp of storybook.localComponents) {
+    for (const comp of componentCatalog.localComponents) {
       if (!seen.has(comp.name.toLowerCase())) {
         seen.add(comp.name.toLowerCase());
         items.push({

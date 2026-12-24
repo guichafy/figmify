@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { componentJsx, mappedProps, withImport } from "../lib/componentSnippet";
 import { findCodeConnectEntry } from "../lib/figmaGeometry";
+import { useConnectColor, type ColorActions } from "./ConnectColor";
 import { DesignSystemPreview } from "./DesignSystemPreview";
 import {
   FigmaMiniPreview,
@@ -34,14 +35,14 @@ import type {
   ParsedFigDocument,
   PropMapping,
   ScannedComponent,
-  StorybookCatalog,
+  ComponentCatalog,
 } from "../types";
 
-interface CodeConnectViewProps {
+interface CodeConnectViewProps extends ColorActions {
   activeDesignSystem: DesignSystemProfile | null;
   documents: ParsedFigDocument[];
   registry: CodeConnectRegistry;
-  storybook: StorybookCatalog;
+  componentCatalog: ComponentCatalog;
   frameIr: DesignIRDocument | null;
   selection?: FigNode | null;
   draftEntry: CodeConnectEntry | null;
@@ -93,7 +94,7 @@ export function CodeConnectView({
   activeDesignSystem,
   documents,
   registry,
-  storybook,
+  componentCatalog,
   frameIr,
   selection = null,
   draftEntry,
@@ -107,12 +108,12 @@ export function CodeConnectView({
   notify,
   onOpenLibrary,
   onSelectRepo,
+  ...colorActions
 }: CodeConnectViewProps) {
   const [filterMode, setFilterMode] = useState<"all" | "mapped" | "unmapped">("all");
   const [searchText, setSearchText] = useState("");
   const [compareMode, setCompareMode] = useState<"split" | "overlay">("split");
   const [overlayOpacity, setOverlayOpacity] = useState(60);
-  const [preferStorybook, setPreferStorybook] = useState(true);
   const [suggestions, setSuggestions] = useState<CodeConnectEntry[]>([]);
   const [pending, setPending] = useState(false);
   const [copiedJsx, setCopiedJsx] = useState(false);
@@ -219,43 +220,18 @@ export function CodeConnectView({
 
   const matchedScannedComp: ScannedComponent | null = useMemo(
     () =>
-      storybook.localComponents.find(
+      componentCatalog.localComponents.find(
         (c) =>
           c.name === editing.componentName.trim() && c.importPath === editing.importPath.trim() &&
           c.exportType === editing.exportType
       ) ?? null,
-    [storybook.localComponents, editing.componentName, editing.importPath, editing.exportType]
+    [componentCatalog.localComponents, editing.componentName, editing.importPath, editing.exportType]
   );
-
-  const matchedStory = useMemo(() => {
-    if (storybook.externalStories.length === 0) return null;
-    if (editing.storybookId) {
-      const exact = storybook.externalStories.find(
-        (s) => s.id === editing.storybookId
-      );
-      if (exact) return exact;
-      // Older scans stored a guessed ID even when the story had a custom title.
-      if (editing.storybookId !== `components-${editing.componentName.toLowerCase()}--default`) return null;
-    }
-    if (matchedScannedComp?.storybookId) {
-      const linked = storybook.externalStories.find((story) => story.id === matchedScannedComp.storybookId);
-      if (linked) return linked;
-    }
-    const lowerComp = editing.componentName.trim().toLowerCase();
-    if (!lowerComp) return null;
-    return (
-      storybook.externalStories.find(
-        (s) =>
-          s.entryType !== "docs" && (s.title.split("/").at(-1)?.trim().toLowerCase() === lowerComp ||
-          s.id.split("--")[0] === lowerComp)
-      ) ?? null
-    );
-  }, [storybook.externalStories, editing.storybookId, editing.componentName, matchedScannedComp]);
 
   const isCurrentlyMapped = Boolean(
     editing.id && registry.entries.some((e) => e.id === editing.id)
   );
-  const existsInCatalog = Boolean(matchedScannedComp || matchedStory);
+  const existsInCatalog = Boolean(matchedScannedComp);
 
   const bindingHealth: BindingHealth = useMemo(() => {
     if (isCurrentlyMapped) {
@@ -303,7 +279,7 @@ export function CodeConnectView({
   };
 
   const applyScannedComponent = (compId: string) => {
-    const comp = storybook.localComponents.find((c) => c.id === compId);
+    const comp = componentCatalog.localComponents.find((c) => c.id === compId);
     if (!comp) return;
     const figmaVariantHint = editing.figmaNamePattern
       .split("/")[1]
@@ -328,7 +304,7 @@ export function CodeConnectView({
       componentName: comp.name,
       importPath: comp.importPath,
       exportType: comp.exportType,
-      storybookId: comp.storybookId,
+      storybookId: null,
       propMappings: nextMappings,
     }));
   };
@@ -433,6 +409,10 @@ export function CodeConnectView({
   const unmappedCount = catalogItems.filter((i) => i.kind !== "mapped").length;
 
   const canCompare = Boolean(resolvedFigma && existsInCatalog);
+  const { previewColor, panel } = useConnectColor({
+    ...colorActions, node: resolvedFigma?.node, profile: activeDesignSystem,
+    component: editing.componentName, importPath: editing.importPath, notify,
+  });
   const showOverlay = canCompare && compareMode === "overlay";
 
   return (
@@ -740,7 +720,7 @@ export function CodeConnectView({
 
                   {/* Quick DS Component Picker directly inside Preview Header */}
                   <div className="flex items-center gap-1.5">
-                    {storybook.localComponents.length > 0 && (
+                    {componentCatalog.localComponents.length > 0 && (
                       <>
                         <label htmlFor="quick-ds-picker" className="visually-hidden">
                           Selecionar componente do Design System
@@ -752,7 +732,7 @@ export function CodeConnectView({
                           className="max-w-44 rounded-md border border-line bg-workspace px-2 py-1 font-mono text-[11px] text-body"
                         >
                           <option value="">Escolher do DS...</option>
-                          {storybook.localComponents.map((c) => (
+                          {componentCatalog.localComponents.map((c) => (
                             <option key={c.id} value={c.id}>
                               {c.name} · {c.importPath} ({c.exportType})
                             </option>
@@ -761,16 +741,6 @@ export function CodeConnectView({
                       </>
                     )}
 
-                    {matchedStory && (
-                      <button
-                        type="button"
-                        title={preferStorybook ? "Usar prévia local" : "Usar Storybook"}
-                        onClick={() => setPreferStorybook((v) => !v)}
-                        className="rounded-md border border-edge bg-workspace px-2 py-1 text-[10px] text-accent hover:border-accent"
-                      >
-                        {preferStorybook ? "Storybook" : "Workbench"}
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -779,15 +749,14 @@ export function CodeConnectView({
                     componentName={editing.componentName}
                     props={previewProps}
                     profile={activeDesignSystem}
-                    storybookStory={matchedStory}
-                    preferStorybookIframe={preferStorybook}
+                    backgroundColor={previewColor}
                     existsInCatalog={existsInCatalog}
                   />
 
                   {/* Actionable shortcuts right inside the empty/missing DS card! */}
                   {!existsInCatalog && (
                     <div className="flex flex-col items-center gap-2.5">
-                      {!storybook.localComponents.length && (
+                      {!componentCatalog.localComponents.length && (
                         <button type="button" onClick={onSelectRepo}
                           className="rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-accent hover:border-accent">
                           Selecionar repositório
@@ -898,8 +867,7 @@ export function CodeConnectView({
                       componentName={editing.componentName}
                       props={previewProps}
                       profile={activeDesignSystem}
-                      storybookStory={matchedStory}
-                      preferStorybookIframe={false}
+                      backgroundColor={previewColor}
                       existsInCatalog={existsInCatalog}
                     />
                   </div>
@@ -907,6 +875,8 @@ export function CodeConnectView({
               </div>
             </div>
           )}
+
+          {canCompare && panel}
 
           {/* STREAMLINED CODE CONNECT BINDING & PROP MAPPING EDITOR */}
           <form
@@ -1031,33 +1001,6 @@ export function CodeConnectView({
                 </select>
               </div>
 
-              <div className="md:col-span-2">
-                <label
-                  htmlFor="cc-story-id"
-                  className="block text-[11px] font-medium text-body"
-                >
-                  ID da story (opcional)
-                </label>
-                <input
-                  id="cc-story-id"
-                  list="cc-storybook-stories"
-                  placeholder="ex: components-button--primary"
-                  value={editing.storybookId ?? ""}
-                  onChange={(e) =>
-                    setEditing({ ...editing, storybookId: e.target.value })
-                  }
-                  className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-xs text-ink"
-                />
-                {storybook.externalStories.length > 0 && (
-                  <datalist id="cc-storybook-stories">
-                    {storybook.externalStories.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.title} / {s.name}
-                      </option>
-                    ))}
-                  </datalist>
-                )}
-              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">

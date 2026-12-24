@@ -25,7 +25,7 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 - **`.fig` offline e clipboard do Figma:** decodificador e gravador Kiwi em Rust puro (Zstd/DEFLATE/Zlib), suporte a múltiplos arquivos abertos com propagação de componentes (`.ds.fig`), recuperação local de imagens e copiar/colar bidirecional no macOS (`⌘C`/`⌘V`).
 - **Canvas & IR + Protótipos:** canvas infinito 2D com redlines, réguas e inspetor (`Chat`, `Design`, `Protótipo`, `Inspect`, `IR & Audit`), edição visual com desfazer/refazer, gravação atômica e reprodução de protótipos navegáveis com troca de variantes.
 - **Multi-Design System e Tokens:** perfis em 3 camadas (marca, arquitetura/spec e primitivos headless), templates reutilizáveis, importação `shadcn` e exportação de tokens em **W3C DTCG**, CSS e Tailwind v4 `@theme` com detecção de drift.
-- **Code Connect e Storybook híbrido:** vinculação de instâncias Figma a componentes TSX reais (lado a lado ou onion-skin), conexão com Storybooks externos e **Workbench** embutido para repositórios sem Storybook.
+- **Componentes e Code Connect** permitem explorar os componentes TSX do projeto e do perfil ativo, montar templates com JSX, comparar a simulação ao Figma e conferir cores em **Code → Tokens**.
 - **Agente ACP com servidor MCP próprio:** integração com `devin acp` (ou outro agente ACP v1 via stdio) mantendo sessões, histórico e permissões isolados entre **Canvas & IR** (24 ferramentas MCP, edição local) e **Code** (11 ferramentas de leitura).
 - **Navegador compartilhado, Fast Refresh e comparação 1×:** aba controlada do Chrome com Chrome DevTools MCP, detecção e setup assistido de Fast Refresh (React + Vite), salvamento automático de prévias e comparação visual pixel a pixel com o Figma.
 
@@ -60,7 +60,7 @@ pnpm tauri:dev
 # Validar tipos e build do frontend
 pnpm build
 
-# Rodar a suíte completa de CI (sem Figma Desktop, Devin ou Storybook externo)
+# Rodar a suíte completa de CI (sem Figma Desktop ou Devin)
 pnpm test:ci
 
 # Gerar o build desktop nativo
@@ -72,7 +72,6 @@ pnpm tauri:build
 | `pnpm test` / `pnpm test:agent` | Testes unitários Node.js do frontend e do cliente de conversa/preview |
 | `pnpm test:studio` | Build + testes Playwright da interface com IPC Tauri simulado |
 | `pnpm test:rust` / `pnpm test:figma` | Suíte Rust completa / apenas round-trip, imagens e clipboard `.fig` |
-| `pnpm test:storybook` | Build do Storybook de testes e comparação visual no Chromium |
 | `pnpm check:harness` | Integridade de `AGENTS.md`, skills e paridade de comandos IPC |
 | `pnpm icons` | Recria os ícones do app após editar `src/assets/figmify.svg` |
 
@@ -82,7 +81,7 @@ Suítes opcionais (`pnpm test:browser`, `pnpm test:fast-refresh`, `pnpm test:com
 
 | Documento | Conteúdo |
 | --- | --- |
-| [docs/guia-de-uso.md](docs/guia-de-uso.md) | Projetos, templates, aparência, Canvas & IR, protótipos, copiar/colar com o Figma, imagens/instâncias, Design Systems, Code Connect e Storybook |
+| [docs/guia-de-uso.md](docs/guia-de-uso.md) | Projetos, templates, aparência, Canvas & IR, protótipos, copiar/colar com o Figma, imagens/instâncias, Design Systems, Code Connect e Componentes |
 | [docs/code-e-agente.md](docs/code-e-agente.md) | Fluxo em Code, navegador Chrome compartilhado, recuperação de capturas, Fast Refresh, comparação visual 1×, skills, sessão ACP, permissões do Devin e limites |
 | [docs/testes-e-qualidade.md](docs/testes-e-qualidade.md) | Suítes automatizadas, manutenção de fixtures e snapshots, Semgrep e compatibilidade com arquivos reais do Figma e Primer React |
 | [docs/product-decisions.md](docs/product-decisions.md) | Decisões permanentes de produto e contratos comportamentais |

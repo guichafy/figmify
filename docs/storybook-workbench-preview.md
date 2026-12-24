@@ -2,6 +2,8 @@
 
 Registro de contexto, erros evitados e direção arquitetural adotada em dezembro de 2026 para o Workbench da aba **Storybook**.
 
+> Registro histórico. A integração externa foi removida. Consulte o [guia atual do catálogo em Code](guia-de-uso.md#componentes-e-templates).
+
 ## A confusão original
 
 Ao abrir um repositório React sem Storybook conectado (`Stories (0)`), a aba **Storybook → Componentes** listava todos os `.tsx` exportados do projeto (como `App`, `BenefitsSection`, `ChristmasScene`, `StatsSection`, `TextLayer`, `Button` e `StatusBadge`) junto com os itens padrão do perfil ativo (`MetricCard`, `TextField`) sob o único título **“Componentes do Design System”**.

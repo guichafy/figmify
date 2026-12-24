@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 import logo from "../assets/figmify.svg";
 import {
-  BookOpen,
   CodeXml,
   Check,
   ChevronDown,
@@ -12,7 +11,6 @@ import {
   Library,
   Plus,
   Settings,
-  SwatchBook,
   type LucideIcon,
 } from "lucide-react";
 import { ThemeSwitch } from "./ThemeSwitch";
@@ -40,8 +38,6 @@ interface TopBarProps {
 const NAV_ITEMS: { id: StudioTab; label: string; icon: LucideIcon }[] = [
   { id: "canvas", label: "Canvas & IR", icon: Frame },
   { id: "code", label: "Code", icon: CodeXml },
-  { id: "storybook", label: "Storybook", icon: BookOpen },
-  { id: "tokens", label: "Tokens", icon: SwatchBook },
 ];
 
 export function FigmifyBrand() {

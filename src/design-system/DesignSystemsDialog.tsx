@@ -37,7 +37,7 @@ interface DesignSystemsDialogProps {
 }
 
 const PRIMITIVE_HINT: Record<string, string> = {
-  proprietary: "Use a API do Design System documentada no Code Connect e no Storybook.",
+  proprietary: "Use a API do Design System documentada no Code Connect e no catálogo de componentes.",
   "material-ui": "Use variant, slotProps, sx e as cores de theme.palette.",
   "radix-ui": "Use asChild para composição e data-state para os estados.",
   "base-ui": "Use a prop render para composição e data-open ou data-checked para os estados.",
@@ -314,8 +314,6 @@ export function DesignSystemsDialog({
         options: variants,
         defaultValue: null,
       }] : [],
-      storyFile: null,
-      storybookId: null,
       sourcePreview: componentImport(target),
     });
     setNewCompName("");

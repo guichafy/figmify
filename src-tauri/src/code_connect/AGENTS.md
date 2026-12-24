@@ -1,6 +1,6 @@
 # src-tauri/src/code_connect — Vínculos Locais Code Connect
 
-Mapeia `componentKey` e nomes canônicos do Figma para componentes reais do repositório (imports, props, variantes, slots, notas de uso e IDs de Storybook), sem depender do Figma Dev Mode.
+Mapeia `componentKey` e nomes canônicos do Figma para componentes reais do repositório (imports, props, variantes, slots e notas de uso), sem depender do Figma Dev Mode.
 
 ## Mapa do módulo
 

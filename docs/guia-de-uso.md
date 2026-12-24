@@ -1,6 +1,6 @@
 # Guia de uso e design
 
-Referência detalhada dos fluxos de projetos, templates, Canvas & IR, protótipos navegáveis, integração offline com o Figma, Design Systems, Code Connect e Storybook.
+Referência detalhada dos fluxos de projetos, templates, Canvas & IR, protótipos navegáveis, integração offline com o Figma, Design Systems, Code Connect e Componentes.
 
 ## Abrir ou criar um projeto
 
@@ -45,7 +45,7 @@ O Figmify abre em modo claro no primeiro uso. Use o sol ou a lua na barra superi
 - **Canvas infinito 2D (`src/editor/CanvasViewport.tsx`, `InspectorPanel.tsx`, `LayerTree.tsx`):** cursores dedicados (`V` Select, `H`/Espaço Hand Pan, `M`/Alt Redlines de distância em `#FF3366`, `Z` Zoom no cursor), réguas de pixels (`Shift+R`), alças de seleção nítidas, breadcrumb clicável e sincronia bidirecional de hover com a árvore de camadas.
 - **Sobreposição de mapeamentos:** o Canvas abre com os mapeamentos ocultos. Para exibir os vínculos do Code Connect sobre o design, clique na porcentagem de cobertura do DS, use o ícone de olho ou pressione `Shift+O`.
 - **Inspetor lateral:** reúne as abas **Chat**, **Design**, **Protótipo**, **Inspect** e **IR & Audit**, com Box Model visual do Auto Layout, swatches de cores/tokens e snippets adaptados à stack (`CSS`, `TSX` ou `Tailwind`).
-- **Design Tokens (W3C DTCG), integração ao Design System e Devin ACP (`src-tauri/src/figma/tokens.rs`, `src-tauri/src/design_systems/tokens_scanner.rs`):** extrai tokens em 3 níveis — **Variables** (com resolução de `VARIABLE_ALIAS` e múltiplos modos `Light`/`Dark`), **Styles locais** (`FILL` e `TEXT`) e **fallback de valores observados nas camadas** (inclusive em colagens `⌘V`). Na aba **Tokens**, a detecção local lê os arquivos reais de estilo/tema do repositório (`components.json`, `:root`/`@theme`/`.dark`, `createTheme`, JSON DTCG) e o agente **Devin ACP** pode atuar lado a lado em modo **Sugerir** (somente leitura, com proposta revisável para salvar em `.figmify/design-systems.json`) ou **Configurar** (atualizando os arquivos reais do projeto sob as permissões ACP). Os vínculos alimentam o MCP, a IR, a exportação (**W3C DTCG JSON**, **CSS Custom Properties** e **Tailwind v4 `@theme`**) e o detector de drift.
+- **Design Tokens (W3C DTCG), integração ao Design System e Devin ACP (`src-tauri/src/figma/tokens.rs`, `src-tauri/src/design_systems/tokens_scanner.rs`):** extrai tokens em 3 níveis — **Variables** (com resolução de `VARIABLE_ALIAS` e múltiplos modos `Light`/`Dark`), **Styles locais** (`FILL` e `TEXT`) e **fallback de valores observados nas camadas** (inclusive em colagens `⌘V`). Em **Code → Tokens**, a detecção local lê os arquivos reais de estilo/tema do repositório (`components.json`, `:root`/`@theme`/`.dark`, `createTheme`, JSON DTCG) e o agente **Devin ACP** pode atuar lado a lado em modo **Sugerir** (somente leitura, com proposta revisável para salvar em `.figmify/design-systems.json`) ou **Configurar** (atualizando os arquivos reais do projeto sob as permissões ACP). Os vínculos alimentam o MCP, a IR, a exportação (**W3C DTCG JSON**, **CSS Custom Properties** e **Tailwind v4 `@theme`**) e o detector de drift.
 
 ## Protótipos navegáveis
 
@@ -111,7 +111,7 @@ Camadas duplicadas ou desvinculadas ainda perdem o que o Figmify não representa
 
 O Figmify mantém os textos editáveis e reaproveita os glifos originais quando o texto e suas métricas são preservados. Quando precisa recalculá-los, usa a [Inter 3.19](https://github.com/rsms/inter/releases/tag/v3.19) incluída no aplicativo sob a [licença SIL Open Font License](../src-tauri/fonts/Inter-LICENSE.txt). Outras fontes e quebras automáticas de linha podem ter diferenças visuais.
 
-## Design Systems, Code Connect e Storybook
+## Design Systems, Code Connect e Componentes
 
 ### Multi-Design System em 3 camadas
 
@@ -134,18 +134,21 @@ Os perfis ficam em `.figmify/design-systems.json`. Esse arquivo tem prioridade s
 
 ### Code Connect visual lado a lado
 
-Em **Code → Code Connect** (`src/design-system/CodeConnectView.tsx`), o aplicativo oferece comparação visual **Figma (`.fig`) vs. Design System (React / Storybook)** em modo **Lado a Lado** ou **Sobreposição (Onion-Skin)**, diagnóstico claro de pendências/ausências no repositório, auto-descoberta e atalho direto para criar componentes ausentes via Devin (ACP).
+Em **Code → Code Connect**, escolha uma instância e confira o export e as props. Compare a camada à simulação do perfil lado a lado ou por sobreposição. A cor inicial do botão pode vir da marca do perfil.
 
-### Conectar o projeto ao Storybook e Workbench
+1. Confira o fundo sólido opaco da camada e escolha um token do repositório. Se houver um vínculo salvo e o valor for identificável, ele aparece automaticamente. Confira o modo e o arquivo. **Cores iguais** compara os valores em sRGB. Um componente pode aplicar outro estilo em execução.
+2. Use **Simular cor do Figma** para testar a aparência sem alterar arquivos. O diagnóstico continua comparando a camada ao token escolhido.
+3. Use **Vincular cor** para salvar o mapeamento no perfil. Para uma cor sem variável, **Criar referência e vincular** registra a cor no perfil. **Ver em Tokens** abre a lista filtrada. Volte ao **Code Connect** para continuar o rascunho.
+4. Se o código precisar mudar, **Ajustar no código** prepara um pedido para revisar no chat de Tokens. Depois da alteração, releia as cores e confira o componente na prévia real. Gradientes, transparências e combinações de preenchimentos exigem revisão visual.
 
-O módulo híbrido (`src-tauri/src/storybook/`) conecta em Storybooks existentes (`index.json`/`stories.json` + iframe), oferece um **Workbench** estático que escaneia `.tsx` e interfaces `*Props`, e permite iniciar uma **prévia real local** em projetos React + Vite sem alterar arquivos do repositório.
+### Componentes e templates
 
-Na aba **Storybook → Componentes**, a barra lateral separa os componentes do **Design System** (arquivos dentro do escopo do perfil ativo e itens do perfil) dos demais **Componentes do projeto** (como `App` e seções de página). O palco de prévia ocupa a área principal e indica explicitamente se está exibindo **Prévia real (App + Inspetor React)**, **Prévia real (Storybook)**, **Prévia simulada** do perfil ou o estado sem prévia estática. No cabeçalho do componente, os atalhos de ícone abrem o **modal de Props** (incluindo props em execução no DOM) e levam diretamente ao código em **Code → Arquivos** (inclusive arquivos de dependências instaladas em `node_modules`, em modo somente leitura).
+Em **Code → Componentes**, busque pelo nome ou pela importação. A leitura local identifica exports e props em arquivos `.tsx`. Não é preciso manter um servidor de catálogo.
 
-Para inspecionar componentes reais de um projeto React + Vite sem configurar Storybook, clique em **Iniciar prévia real** e confirme a execução local. O Figmify executa a aplicação completa (`index.html`) com a configuração Vite do repositório em `127.0.0.1` sem alterar arquivos do projeto e sobrepõe um inspetor visual da árvore React (estilo React DevTools): rola e destaca o componente selecionado no DOM, navega entre múltiplas instâncias (`1 / N`), mostra as props em execução no modal de Props, permite clicar em qualquer elemento da tela no modo **Inspecionar**, alterna entre **Na página** e **Focar** (zoom no componente) e ajusta o viewport real (`1440`, `768`, `390`). Iniciar a prévia real para componentes do projeto mantém a prévia de Design System dos primitivos (ex.: `Button`) inalterada por padrão, com alternador explícito **Design System / No app**. A aprovação fica salva enquanto `package.json` e `vite.config.*` não mudarem, e o processo é encerrado automaticamente ao trocar de projeto/repositório ou fechar o app.
+Em **Props**, configure os valores e clique em **Adicionar ao template**. Na seção **Templates**, inclua mais componentes, ajuste os valores e a ordem, dê um nome e salve. O template fica neste dispositivo, separado por repositório e perfil. Salve antes de sair da subaba. Para reutilizá-lo, copie o JSX com imports ou prepare uma mensagem em **Usar no agente**. Confira as propriedades obrigatórias. Se um export sair do catálogo, substitua ou remova o item ausente antes de reutilizar a composição. Os templates de código são independentes dos modelos de projeto da tela inicial.
 
-Se o projeto já tiver Storybook, inicie o servidor, cole a URL (ou o link de uma story) na aba **Storybook** e clique em **Conectar**. Na aba **Componentes**, componentes com story correspondente exibem a prévia do Storybook diretamente no palco (com opção para alternar entre Storybook e Workbench) e oferecem o atalho **Ver story**. O **Code Connect** usa o ID da story encontrada no catálogo.
+Em **Code → Componentes**, a barra lateral separa os componentes do **Design System** (arquivos dentro do escopo do perfil ativo e itens do perfil) dos demais **Componentes do projeto** (como `App` e seções de página). O palco de prévia ocupa a área principal e indica explicitamente se está exibindo **Prévia real (App + Inspetor React)**, **Prévia simulada** do perfil ou o estado sem prévia estática. No cabeçalho do componente, os atalhos de ícone abrem o **modal de Props** (incluindo props em execução no DOM) e levam diretamente ao código em **Code → Arquivos** (inclusive arquivos de dependências instaladas em `node_modules`, em modo somente leitura).
 
-Se o Storybook restringir a exibição dentro do aplicativo, clique em **Abrir no navegador**. Para comparar lado a lado no app, use o **Workbench** ou conecte a publicação estática do Storybook servida por HTTP com permissão para incorporar a prévia.
+Para inspecionar componentes reais de um projeto React + Vite, clique em **Iniciar prévia real** e confirme a execução local. O Figmify executa a aplicação completa (`index.html`) com a configuração Vite do repositório em `127.0.0.1` sem alterar arquivos do projeto e sobrepõe um inspetor visual da árvore React (estilo React DevTools): rola e destaca o componente selecionado no DOM, navega entre múltiplas instâncias (`1 / N`), mostra as props em execução no modal de Props, permite clicar em qualquer elemento da tela no modo **Inspecionar**, alterna entre **Na página** e **Focar** (zoom no componente) e ajusta o viewport real (`1440`, `768`, `390`). Iniciar a prévia real para componentes do projeto mantém a prévia de Design System dos primitivos (ex.: `Button`) inalterada por padrão, com alternador explícito **Design System / No app**. A aprovação fica salva enquanto `package.json` e `vite.config.*` não mudarem, e o processo é encerrado automaticamente ao trocar de projeto/repositório ou fechar o app.
 
-Ao trocar de repositório, o Figmify desconecta o Storybook anterior, encerra eventual prévia real em execução e carrega os perfis e vínculos do novo projeto. Arquivos de design abertos continuam no espaço de trabalho.
+Ao trocar de repositório, o Figmify encerra eventual prévia real em execução e carrega os perfis e vínculos do novo projeto. Arquivos de design abertos continuam no espaço de trabalho.

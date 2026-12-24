@@ -5,7 +5,7 @@
 ## Referências ativas
 
 - [README.md](../README.md) — visão geral compacta do produto, fluxo principal e comandos essenciais.
-- [guia-de-uso.md](guia-de-uso.md) — comportamento detalhado de projetos, templates, Canvas & IR, protótipos, copiar/colar com o Figma, Design Systems, Code Connect e Storybook.
+- [guia-de-uso.md](guia-de-uso.md) — comportamento detalhado de projetos, templates, Canvas & IR, protótipos, copiar/colar com o Figma, Design Systems, Code Connect e Componentes.
 - [code-e-agente.md](code-e-agente.md) — fluxo em Code, navegador Chrome compartilhado, Fast Refresh, comparação visual 1×, skills, sessão ACP, permissões do Devin e limites.
 - [testes-e-qualidade.md](testes-e-qualidade.md) — suítes automatizadas, manutenção de fixtures/snapshots, Semgrep e testes de compatibilidade local.
 - [AGENTS.md](../AGENTS.md) — índice do harness de engenharia, regras globais, mapa de `AGENTS.md` por módulo e catálogo de skills em `.agents/skills/`.

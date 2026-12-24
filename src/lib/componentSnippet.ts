@@ -1,6 +1,6 @@
 import type { PropMapping } from "../types";
 
-// Keep the code copied from Code Connect and Storybook consistent with their controls.
+// Keep the code copied from Code Connect and the component catalog consistent with their controls.
 export function componentJsx(
   name: string,
   props: Record<string, string>,

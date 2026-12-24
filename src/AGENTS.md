@@ -9,7 +9,7 @@ Regras transversais da interface do Figmify. Leia também o `AGENTS.md` específ
 - `src/canvas/` — motores DOM/SVG e Skia/CanvasKit, exportação e índice espacial ([canvas/AGENTS.md](canvas/AGENTS.md)).
 - `src/editor/` — `CanvasViewport`, inspetor, árvore de camadas, propriedades e imagens ([editor/AGENTS.md](editor/AGENTS.md)).
 - `src/prototype/` — editor e reprodutor de protótipos navegáveis ([prototype/AGENTS.md](prototype/AGENTS.md)).
-- `src/design-system/` — Code Connect, perfis DS, Storybook e Tokens ([design-system/AGENTS.md](design-system/AGENTS.md)).
+- `src/design-system/` — Code Connect, perfis DS, componentes e tokens ([design-system/AGENTS.md](design-system/AGENTS.md)).
 - `src/projects/` — tela inicial de projetos e construtor de templates ([projects/AGENTS.md](projects/AGENTS.md)).
 - `src/shell/` — casca da janela e diálogos globais (`TopBar`, `ThemeSwitch`, `SettingsDialog`, `ClipboardDialog`).
 - `src/lib/` — camada IPC (`tauri.ts`) e funções puras testadas diretamente no Node (`componentSnippet.ts`, `figmaClipboard.ts`, `figmaGeometry.ts`, `interactive.ts`, `projects.ts`, `prototype.ts`).

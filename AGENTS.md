@@ -41,7 +41,7 @@ Leia o `AGENTS.md` do diretório antes de alterar arquivos daquele domínio.
 | `src-tauri/src/workspace/` | Projetos, templates (`template_studio.rs`), `repository_files.rs` | [workspace/AGENTS.md](src-tauri/src/workspace/AGENTS.md) |
 | `src-tauri/src/design_systems/` | Perfis multi-DS em 3 camadas e importação shadcn | [design_systems/AGENTS.md](src-tauri/src/design_systems/AGENTS.md) |
 | `src-tauri/src/code_connect/` | Vínculos locais (`figmify.connect.json`) e descoberta | [code_connect/AGENTS.md](src-tauri/src/code_connect/AGENTS.md) |
-| `src-tauri/src/storybook/` | Storybook híbrido e Component Workbench | [storybook/AGENTS.md](src-tauri/src/storybook/AGENTS.md) |
+| `src-tauri/src/storybook/` | Catálogo de componentes e prévia Vite | [storybook/AGENTS.md](src-tauri/src/storybook/AGENTS.md) |
 
 ### Frontend (`src/`) e Testes (`tests/`)
 
@@ -52,9 +52,9 @@ Leia o `AGENTS.md` do diretório antes de alterar arquivos daquele domínio.
 | `src/canvas/` | Motores DOM/SVG e Skia/CanvasKit, exportação, guias e índice espacial | [src/canvas/AGENTS.md](src/canvas/AGENTS.md) |
 | `src/editor/` | `CanvasViewport`, inspetor, árvore de camadas, propriedades e imagens | [src/editor/AGENTS.md](src/editor/AGENTS.md) |
 | `src/prototype/` | Painel e reprodutor de protótipos navegáveis e entrada de gestos | [src/prototype/AGENTS.md](src/prototype/AGENTS.md) |
-| `src/design-system/` | Code Connect visual, perfis DS, Storybook e Tokens | [src/design-system/AGENTS.md](src/design-system/AGENTS.md) |
+| `src/design-system/` | Code Connect visual, perfis DS, componentes e tokens | [src/design-system/AGENTS.md](src/design-system/AGENTS.md) |
 | `src/projects/` | Tela inicial de projetos e construtor de templates pessoais | [src/projects/AGENTS.md](src/projects/AGENTS.md) |
-| `tests/` | Suítes Node, Playwright Studio/Storybook e casos Semgrep | [tests/AGENTS.md](tests/AGENTS.md) |
+| `tests/` | Suítes Node, Playwright Studio e casos Semgrep | [tests/AGENTS.md](tests/AGENTS.md) |
 
 ## Skills de engenharia (`.agents/skills/`)
 
@@ -79,12 +79,12 @@ Rode o que corresponde à área alterada e, antes de concluir uma mudança ampla
 | Rust | `pnpm test:rust` |
 | Leitura, gravação ou clipboard do `.fig` | `pnpm test:figma` |
 | ACP ou ponte MCP | `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- --ignored` |
-| Storybook ou descoberta de componentes | `pnpm test:storybook` |
+| Catálogo e descoberta de componentes | `pnpm test:studio` e `pnpm test:rust` |
 | Navegador, CDP ou comparação visual | `pnpm test:browser` (requer Google Chrome) |
 | Fast Refresh | `pnpm test:fast-refresh` (requer npm, pnpm e internet) |
 | Regras do Semgrep em `.semgrep/` | `pnpm test:semgrep` e `pnpm lint:semgrep` (requer `uv`) |
 
-`pnpm test:ci` **não** inclui `test:browser`, `test:fast-refresh` nem `test:compat`. Rode os dois primeiros à parte ao mexer nessas áreas; `test:compat` usa arquivos locais e Storybook externo e só deve rodar quando pedido.
+`pnpm test:ci` **não** inclui `test:browser`, `test:fast-refresh` nem `test:compat`. Rode os dois primeiros à parte ao mexer nessas áreas; `test:compat` usa arquivos locais e só deve rodar quando pedido.
 
 Para rodar um único teste:
 

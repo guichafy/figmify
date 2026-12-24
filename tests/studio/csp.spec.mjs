@@ -14,7 +14,7 @@ function installDocument() {
       variableCollections: [], variables: [], nodeCount: 2,
       pages: [{ ...frame, id: "1:0", nodeType: "CANVAS", name: "Telas", children: [frame] }],
     }],
-    history: {},
+    hiapp: {},
   };
 }
 
@@ -44,22 +44,22 @@ test("draws the Canvas with CanvasKit", async ({ page }) => {
   await expect(page.getByTitle(/Engine: skia-webgl/)).toBeAttached({ timeout: 15000 });
 });
 
-test("shows previews, embedded images and a local Storybook", async ({ page }) => {
+test("shows previews, embedded images and a local Vite app", async ({ page }) => {
   await page.goto(origin);
   await page.route("http://localhost:6006/**", (route) =>
-    route.fulfill({ contentType: "text/html", body: "<p>Story carregada</p>" }));
+    route.fulfill({ contentType: "text/html; charset=utf-8", body: "<p>Aplicação carregada</p>" }));
   await page.evaluate((image) => {
     const add = (tag, attributes) => document.body.appendChild(Object.assign(document.createElement(tag), attributes));
     // The same shape as the Code preview: a sandboxed document with inline styles and data URIs.
     add("iframe", { title: "preview", srcdoc: `<style>p{color:rgb(1, 2, 3)}</style><p style="margin-left:7px">Prévia</p><img src="${image}">` })
       .setAttribute("sandbox", "");
-    add("iframe", { title: "story", src: "http://localhost:6006/iframe.html" });
+    add("iframe", { title: "app", src: "http://localhost:6006/" });
     add("img", { id: "data", src: image });
     add("img", { id: "blob", src: URL.createObjectURL(new Blob([Uint8Array.from(atob(image.split(",")[1]), (c) => c.charCodeAt(0))], { type: "image/png" })) });
   }, pixel);
   const preview = page.frameLocator('iframe[title="preview"]');
   await expect(preview.locator("p")).toHaveCSS("color", "rgb(1, 2, 3)");
   await expect(preview.locator("p")).toHaveCSS("margin-left", "7px");
-  await expect(page.frameLocator('iframe[title="story"]').getByText("Story carregada")).toBeVisible();
+  await expect(page.frameLocator('iframe[title="app"]').getByText("Aplicação carregada")).toBeVisible();
   for (const id of ["#data", "#blob"]) await expect.poll(() => page.locator(id).evaluate((i) => i.naturalWidth)).toBeGreaterThan(0);
 });

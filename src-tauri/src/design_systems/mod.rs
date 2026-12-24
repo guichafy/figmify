@@ -203,7 +203,7 @@ impl DesignSystemProfile {
         };
 
         let primitives_note = match self.primitives.as_str() {
-            "proprietary" => "Proprietary Design System primitives: follow strictly the component props documented in Code Connect & Storybook; do NOT assume Radix `asChild`, Base UI `render`, or MUI `sx`.",
+            "proprietary" => "Proprietary Design System primitives: follow strictly the component props documented in Code Connect and the component catalog; do NOT assume Radix `asChild`, Base UI `render`, or MUI `sx`.",
             "material-ui" => "Material UI / M3 primitives (`@mui/material`): use `variant` (`contained`/`outlined`/`text`), `slotProps`, `sx` prop (8px spacing grid), and M3 theme palette tokens.",
             "base-ui" => "Base UI (`@base-ui-components/react`): use the `render` prop for polymorphic composition (DO NOT use Radix `asChild`), and style states with `data-open`, `data-checked`, `data-disabled`.",
             "radix-ui" => "Radix UI: use `asChild` for polymorphic composition and `data-[state=...]` attributes for state styling.",
@@ -735,7 +735,7 @@ fn preset_acme_ds() -> DesignSystemProfile {
         code_connect: CodeConnectRegistry::sample_acme_registry(),
         reference_tokens: vec![],
         token_config: DesignSystemTokenConfig::default_for_stack("local-custom", "tailwind"),
-        catalog_components: crate::storybook::StorybookCatalog::sample_workbench_catalog().local_components,
+        catalog_components: crate::storybook::ComponentCatalog::sample_workbench_catalog().local_components,
     }
 }
 
@@ -749,7 +749,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             component_name: "Button".into(),
             import_path: "@/components/ui/button".into(),
             export_type: "named".into(),
-            storybook_id: Some("ui-button--default".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping {
                     figma_prop: "variant".into(),
@@ -777,7 +777,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             component_name: "Button".into(),
             import_path: "@/components/ui/button".into(),
             export_type: "named".into(),
-            storybook_id: Some("ui-button--outline".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping {
                     figma_prop: "variant".into(),
@@ -805,7 +805,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             component_name: "Badge".into(),
             import_path: "@/components/ui/badge".into(),
             export_type: "named".into(),
-            storybook_id: Some("ui-badge--secondary".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping {
                     figma_prop: "tone".into(),
@@ -833,7 +833,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             component_name: "Input".into(),
             import_path: "@/components/ui/input".into(),
             export_type: "named".into(),
-            storybook_id: Some("ui-input--default".into()),
+            storybook_id: None,
             prop_mappings: vec![PropMapping {
                 figma_prop: "placeholder".into(),
                 code_prop: "placeholder".into(),
@@ -852,7 +852,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             component_name: "Card".into(),
             import_path: "@/components/ui/card".into(),
             export_type: "named".into(),
-            storybook_id: Some("ui-card--default".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping {
                     figma_prop: "title".into(),
@@ -880,7 +880,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             component_name: "Alert".into(),
             import_path: "@/components/ui/alert".into(),
             export_type: "named".into(),
-            storybook_id: Some("ui-alert--default".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping {
                     figma_prop: "variant".into(),
@@ -934,8 +934,6 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
                     default_value: Some("Upgrade Plan".into()),
                 },
             ],
-            story_file: None,
-            storybook_id: Some("ui-button--default".into()),
             source_preview: "import { Button } from '@/components/ui/button';\n\n<Button variant=\"default\">Upgrade Plan</Button>".into(),
         },
         ScannedComponent {
@@ -961,8 +959,6 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
                     default_value: Some("Pro Active".into()),
                 },
             ],
-            story_file: None,
-            storybook_id: Some("ui-badge--secondary".into()),
             source_preview: "import { Badge } from '@/components/ui/badge';".into(),
         },
         ScannedComponent {
@@ -976,8 +972,6 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
                 ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Monthly Spend".into()) },
                 ComponentPropSpec { name: "value".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("$2,480".into()) },
             ],
-            story_file: None,
-            storybook_id: Some("ui-card--default".into()),
             source_preview: "import { Card, CardHeader, CardDescription, CardContent } from '@/components/ui/card';".into(),
         },
         ScannedComponent {
@@ -990,8 +984,6 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             props: vec![
                 ComponentPropSpec { name: "placeholder".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("billing@acme.dev".into()) },
             ],
-            story_file: None,
-            storybook_id: Some("ui-input--default".into()),
             source_preview: "import { Input } from '@/components/ui/input';".into(),
         },
         ScannedComponent {
@@ -1005,8 +997,6 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
                 ComponentPropSpec { name: "variant".into(), prop_type: "'default' | 'destructive'".into(), required: false, options: vec!["default".into(), "destructive".into()], default_value: Some("default".into()) },
                 ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Save 20% by switching to annual enterprise billing.".into()) },
             ],
-            story_file: None,
-            storybook_id: Some("ui-alert--default".into()),
             source_preview: "import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';".into(),
         },
     ];
@@ -1136,8 +1126,6 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
                 ComponentPropSpec { name: "size".into(), prop_type: "'sm' | 'md' | 'lg'".into(), required: false, options: vec!["sm".into(), "md".into(), "lg".into()], default_value: Some("md".into()) },
                 ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Continue".into()) },
             ],
-            story_file: None,
-            storybook_id: None,
             source_preview: "import { Button } from '@/components/ui/button'; // Cupertino UI (shadcn + Base UI)".into(),
         },
         ScannedComponent {
@@ -1151,8 +1139,6 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
                 ComponentPropSpec { name: "variant".into(), prop_type: "'tinted' | 'solid' | 'outline'".into(), required: false, options: vec!["tinted".into(), "solid".into(), "outline".into()], default_value: Some("tinted".into()) },
                 ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Pro Active".into()) },
             ],
-            story_file: None,
-            storybook_id: None,
             source_preview: "import { Badge } from '@/components/ui/badge';".into(),
         },
         ScannedComponent {
@@ -1166,8 +1152,6 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
                 ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Monthly Spend".into()) },
                 ComponentPropSpec { name: "value".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("$2,480".into()) },
             ],
-            story_file: None,
-            storybook_id: None,
             source_preview: "import { Card } from '@/components/ui/card';".into(),
         },
         ScannedComponent {
@@ -1178,8 +1162,6 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
             export_type: "named".into(),
             description: Some("Cupertino UI macOS inset text field.".into()),
             props: vec![ComponentPropSpec { name: "placeholder".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Search...".into()) }],
-            story_file: None,
-            storybook_id: None,
             source_preview: "import { Input } from '@/components/ui/input';".into(),
         },
         ScannedComponent {
@@ -1190,8 +1172,6 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
             export_type: "named".into(),
             description: Some("Cupertino UI macOS segmented tab control powered by Base UI.".into()),
             props: vec![ComponentPropSpec { name: "value".into(), prop_type: "'day' | 'week' | 'month'".into(), required: false, options: vec!["day".into(), "week".into(), "month".into()], default_value: Some("week".into()) }],
-            story_file: None,
-            storybook_id: None,
             source_preview: "import { SegmentedControl } from '@/components/ui/segmented-control';".into(),
         },
     ];
@@ -1241,7 +1221,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
             component_name: "Button".into(),
             import_path: "@mui/material/Button".into(),
             export_type: "default".into(),
-            storybook_id: Some("material-button--contained".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("contained".into()), default_value: Some("contained".into()) },
                 PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Continue".into()) },
@@ -1257,7 +1237,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
             component_name: "Button".into(),
             import_path: "@mui/material/Button".into(),
             export_type: "default".into(),
-            storybook_id: Some("material-button--outlined".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outlined".into()), default_value: Some("outlined".into()) },
                 PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Export PDF".into()) },
@@ -1273,7 +1253,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
             component_name: "Chip".into(),
             import_path: "@mui/material/Chip".into(),
             export_type: "default".into(),
-            storybook_id: Some("material-chip--success".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping { figma_prop: "tone".into(), code_prop: "color".into(), prop_type: "enum".into(), fixed_value: Some("success".into()), default_value: Some("success".into()) },
                 PropMapping { figma_prop: "label".into(), code_prop: "label".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Pro Active".into()) },
@@ -1289,7 +1269,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
             component_name: "TextField".into(),
             import_path: "@mui/material/TextField".into(),
             export_type: "default".into(),
-            storybook_id: Some("material-textfield--outlined".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outlined".into()), default_value: Some("outlined".into()) },
                 PropMapping { figma_prop: "placeholder".into(), code_prop: "placeholder".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("billing@acme.dev".into()) },
@@ -1305,7 +1285,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
             component_name: "Card".into(),
             import_path: "@mui/material/Card".into(),
             export_type: "default".into(),
-            storybook_id: Some("material-card--outlined".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outlined".into()), default_value: Some("outlined".into()) },
                 PropMapping { figma_prop: "title".into(), code_prop: "label".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Monthly Spend".into()) },
@@ -1322,7 +1302,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
             component_name: "Alert".into(),
             import_path: "@mui/material/Alert".into(),
             export_type: "default".into(),
-            storybook_id: Some("material-alert--warning".into()),
+            storybook_id: None,
             prop_mappings: vec![
                 PropMapping { figma_prop: "severity".into(), code_prop: "severity".into(), prop_type: "enum".into(), fixed_value: Some("warning".into()), default_value: Some("warning".into()) },
                 PropMapping { figma_prop: "message".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Save 20% by switching to annual enterprise billing.".into()) },
@@ -1342,7 +1322,6 @@ fn preset_material_design_3() -> DesignSystemProfile {
                 ComponentPropSpec { name: "color".into(), prop_type: "'primary' | 'secondary' | 'error'".into(), required: false, options: vec!["primary".into(), "secondary".into(), "error".into()], default_value: Some("primary".into()) },
                 ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Upgrade Plan".into()) },
             ],
-            story_file: None, storybook_id: Some("material-button--contained".into()),
             source_preview: "import Button from '@mui/material/Button';\n\n<Button variant=\"contained\">Upgrade Plan</Button>".into(),
         },
         ScannedComponent {
@@ -1352,7 +1331,6 @@ fn preset_material_design_3() -> DesignSystemProfile {
                 ComponentPropSpec { name: "color".into(), prop_type: "'primary' | 'success' | 'warning' | 'default'".into(), required: false, options: vec!["primary".into(), "success".into(), "warning".into(), "default".into()], default_value: Some("success".into()) },
                 ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Pro Active".into()) },
             ],
-            story_file: None, storybook_id: Some("material-chip--success".into()),
             source_preview: "import Chip from '@mui/material/Chip';\n\n<Chip color=\"success\" label=\"Pro Active\" />".into(),
         },
         ScannedComponent {
@@ -1363,7 +1341,6 @@ fn preset_material_design_3() -> DesignSystemProfile {
                 ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Monthly Spend".into()) },
                 ComponentPropSpec { name: "value".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("$2,480".into()) },
             ],
-            story_file: None, storybook_id: Some("material-card--outlined".into()),
             source_preview: "import Card from '@mui/material/Card';\nimport CardContent from '@mui/material/CardContent';".into(),
         },
         ScannedComponent {
@@ -1374,7 +1351,6 @@ fn preset_material_design_3() -> DesignSystemProfile {
                 ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Billing Email".into()) },
                 ComponentPropSpec { name: "placeholder".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("billing@acme.dev".into()) },
             ],
-            story_file: None, storybook_id: Some("material-textfield--outlined".into()),
             source_preview: "import TextField from '@mui/material/TextField';".into(),
         },
         ScannedComponent {
@@ -1384,7 +1360,6 @@ fn preset_material_design_3() -> DesignSystemProfile {
                 ComponentPropSpec { name: "severity".into(), prop_type: "'info' | 'success' | 'warning' | 'error'".into(), required: false, options: vec!["info".into(), "success".into(), "warning".into(), "error".into()], default_value: Some("warning".into()) },
                 ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Save 20% by switching to annual enterprise billing.".into()) },
             ],
-            story_file: None, storybook_id: Some("material-alert--warning".into()),
             source_preview: "import Alert from '@mui/material/Alert';".into(),
         },
     ];
@@ -1502,8 +1477,6 @@ mod tests {
             export_type: "named".into(),
             description: None,
             props: vec![],
-            story_file: None,
-            storybook_id: None,
             source_preview: "export function Action() { return <button />; }".into(),
         };
         store.add_component_to_active(component).unwrap();

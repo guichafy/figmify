@@ -267,7 +267,7 @@ impl Page<'_> {
                     && c.export_type == entry.export_type);
             json!({
                 "componentName":entry.component_name,"importPath":entry.import_path,"exportType":entry.export_type,
-                "source":entry.source,"storybookId":entry.storybook_id,"propMappings":entry.prop_mappings,
+                "source":entry.source,"propMappings":entry.prop_mappings,
                 "slots":entry.slots,"notes":entry.notes,"catalogProps":catalog.map(|c| &c.props),
             })
         });

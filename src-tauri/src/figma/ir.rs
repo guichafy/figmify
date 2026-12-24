@@ -621,8 +621,8 @@ mod tests {
         assert_eq!(ir.audit.total_instances, 0);
         assert_eq!(ir.audit.mapped_instances, 0);
         assert_eq!(ir.used_imports.len(), 1);
-        assert_eq!(ir.llm_markdown.matches("components-button--primary").count(), 1);
-        assert!(!ir.llm_markdown.contains("components-button--secondary"));
+        assert_eq!(ir.llm_markdown.matches("acme-ds:button-primary").count(), 1);
+        assert!(!ir.llm_markdown.contains("acme-ds:button-secondary"));
     }
 
     #[test]

@@ -48,7 +48,7 @@ use crate::figma::roundtrip::{
 };
 use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle};
 use crate::mcp_server::{start_guarded_mcp_bridge, LiveBridgeEndpoint};
-use crate::storybook::{fetch_storybook_catalog, ScannedComponent, StorybookCatalog};
+use crate::storybook::ScannedComponent;
 use crate::workspace::{project, Repository, WorkspaceSnapshot, WorkspaceState};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -945,39 +945,11 @@ fn auto_discover_code_connect(
         .iter()
         .flat_map(|d| d.components.clone())
         .collect();
-    let catalog = ws.merged_storybook_catalog();
+    let catalog = ws.component_catalog();
     Ok(ws
         .active_ds()
         .code_connect
         .auto_discover(&all_fig_components, &catalog.local_components))
-}
-
-#[tauri::command]
-async fn connect_storybook(
-    url: String,
-    window: tauri::WebviewWindow,
-    state: State<'_, ManagedAppState>,
-) -> AppResult<StorybookCatalog> {
-    let repo = state.workspace.lock().target_repo_path.clone();
-    let app_url = window.url().ok();
-    let (base_url, stories) = fetch_storybook_catalog(&url, app_url.as_ref()).await?;
-    let mut ws = state.workspace.lock();
-    if repo != ws.target_repo_path {
-        return Err(AppError::InvalidInput(
-            "O projeto mudou. Reconecte o Storybook.".into(),
-        ));
-    }
-    ws.storybook_mode = "hybrid".into();
-    ws.storybook_url = Some(base_url);
-    ws.external_stories = stories;
-    Ok(ws.merged_storybook_catalog())
-}
-
-#[tauri::command]
-fn disconnect_storybook(state: State<'_, ManagedAppState>) -> AppResult<StorybookCatalog> {
-    let mut ws = state.workspace.lock();
-    ws.clear_storybook();
-    Ok(ws.merged_storybook_catalog())
 }
 
 #[derive(Serialize)]
@@ -1600,8 +1572,6 @@ pub fn run() {
             delete_code_connect,
             save_code_connect_to_repo,
             auto_discover_code_connect,
-            connect_storybook,
-            disconnect_storybook,
             storybook::preview::workbench_preview_state,
             storybook::preview::start_workbench_preview,
             storybook::preview::stop_workbench_preview,

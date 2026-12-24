@@ -1,5 +1,5 @@
 // Pure classification, preview-mode, and React DevTools-style viewport helpers
-// for the Storybook / Workbench view.
+// for the component catalog view.
 // Tested directly with `node --experimental-strip-types` (no JSX, no enum).
 
 import type {
@@ -11,7 +11,7 @@ import type {
 export type WorkbenchComponentGroup = "design-system" | "project";
 export type WorkbenchViewportPreset = "desktop" | "tablet" | "mobile";
 export type WorkbenchInspectViewMode = "context" | "focus";
-export type WorkbenchPreviewKind = "storybook" | "live" | "simulated" | "unavailable";
+export type WorkbenchPreviewKind = "live" | "simulated" | "unavailable";
 
 export interface InspectorRect {
   left: number;
@@ -182,14 +182,9 @@ export function resolveWorkbenchPreviewKind(params: {
   componentName: string;
   componentGroup: WorkbenchComponentGroup;
   isRepoComponent: boolean;
-  hasLinkedStory: boolean;
-  preferStorybook: boolean;
   livePreviewReady: boolean;
   preferLiveForDesignSystem?: boolean;
 }): WorkbenchPreviewKind {
-  if (params.hasLinkedStory && params.preferStorybook) {
-    return "storybook";
-  }
   const simulated = hasSimulatedPreview(params.componentName);
   if (params.isRepoComponent && params.livePreviewReady) {
     if (params.componentGroup === "project") {

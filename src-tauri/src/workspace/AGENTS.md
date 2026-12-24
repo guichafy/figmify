@@ -1,6 +1,6 @@
 # src-tauri/src/workspace — Projetos, Templates e Arquivos do Repositório
 
-Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.ds.fig`, repositório alvo, Design Systems, Storybook e configuração ACP), os templates pessoais e o leitor somente leitura do repositório.
+Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.ds.fig`, repositório alvo, Design Systems, catálogo de componentes e configuração ACP), os templates pessoais e o leitor somente leitura do repositório.
 
 ## Mapa do módulo
 
@@ -16,7 +16,7 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 - **Templates como snapshots independentes (`library.rs`, `template_studio.rs`):** cada template pessoal guarda cópia própria do `.fig` e do perfil de Design System; nunca mantenha referência ao arquivo original, a uma sessão do editor nem à configuração de agente do projeto. O construtor usa sessão ACP, canal de eventos e workspace separados — só entra na biblioteca após salvamento explícito, e em modo `Bypass` a geração em pasta temporária deve voltar para `Manual`.
 - **Limites do leitor de repositório (`repository_files.rs`):** todo acesso passa por `crate::acp::files::scoped_entry` (rejeita links simbólicos e travessia), aceita apenas texto UTF-8 até 1 MiB e 20.000 linhas, exibe até 1.000 entradas por pasta e omite ocultos, symlinks e pastas de dependências/build.
 - **Limites do digest (`implementation_digest`):** ignora ocultos (`.figmify`), symlinks, `node_modules`, `dist`, `build`, `coverage`, e aborta com erro claro acima de 50.000 entradas ou 256 MiB para não travar o fim do turno.
-- **Preservação de documentos ao trocar repositório:** trocar apenas a pasta do repositório desconecta o Storybook anterior e recarrega perfis/vínculos do novo repo, mas mantém os arquivos `.fig` abertos no workspace.
+- **Preservação de documentos ao trocar repositório:** trocar apenas a pasta do repositório recarrega o catálogo e os perfis/vínculos do novo repo, mas mantém os arquivos `.fig` abertos no workspace.
 
 ## Validação
 

@@ -5,9 +5,6 @@ const button = (container, name) => container.getByRole("button", { name, exact:
 const areas = (page) => page.getByRole("navigation", { name: "Áreas do projeto" });
 
 const sampleCatalog = () => ({
-  mode: "workbench",
-  connectedUrl: null,
-  externalStories: [],
   localComponents: [
     {
       id: "repo-app-0",
@@ -17,8 +14,6 @@ const sampleCatalog = () => ({
       exportType: "default",
       description: null,
       props: [],
-      storyFile: null,
-      storybookId: null,
       sourcePreview: "export default function App() { return <main />; }",
     },
     {
@@ -31,8 +26,6 @@ const sampleCatalog = () => ({
       props: [
         { name: "children", propType: "string", required: true, options: [], defaultValue: "Continuar" },
       ],
-      storyFile: null,
-      storybookId: null,
       sourcePreview: "export function Button() { return <button />; }",
     },
     {
@@ -43,8 +36,6 @@ const sampleCatalog = () => ({
       exportType: "named",
       description: null,
       props: [],
-      storyFile: null,
-      storybookId: null,
       sourcePreview: "const ornaments = [{ x: 1048, y: 207 }];",
     },
     {
@@ -55,8 +46,6 @@ const sampleCatalog = () => ({
       exportType: "named",
       description: null,
       props: [],
-      storyFile: null,
-      storybookId: null,
       sourcePreview: "export function TextLayer({ text }) { return <span>{text}</span>; }",
     },
     {
@@ -67,8 +56,6 @@ const sampleCatalog = () => ({
       exportType: "named",
       description: null,
       props: [],
-      storyFile: null,
-      storybookId: null,
       sourcePreview: "export function MetricCard() { return <article />; }",
     },
     {
@@ -79,8 +66,6 @@ const sampleCatalog = () => ({
       exportType: "named",
       description: null,
       props: [],
-      storyFile: null,
-      storybookId: null,
       sourcePreview: "",
     },
   ],
@@ -177,12 +162,6 @@ test.beforeEach(async ({ page }) => {
       body: MOCK_INSPECTOR_APP_HTML,
     }),
   );
-  await page.route("http://localhost:6006/iframe.html**", (route) =>
-    route.fulfill({
-      contentType: "text/html; charset=utf-8",
-      body: "<!doctype html><html><body><p>Story real do Button</p></body></html>",
-    }),
-  );
   await page.goto(origin);
 });
 
@@ -193,12 +172,13 @@ test.afterEach(async ({ page }) => {
 
 test("keeps Design System button preview unchanged after starting live preview, opens Props in a modal, and uses real-app React inspector for project components", async ({ page }) => {
   await page.evaluate(({ catalog, plan }) => {
-    window.projectDocuments = { storybook: catalog };
+    window.projectDocuments = { componentCatalog: catalog };
     window.workbenchPreviewPlan = plan;
   }, { catalog: sampleCatalog(), plan: samplePreviewPlan() });
 
   await button(page, "Abrir projeto").click();
-  await button(areas(page), "Storybook").click();
+  await button(areas(page), "Code").click();
+  await button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Componentes").click();
 
   // Simplified screen removes bottom Props and JSX/source cards.
   await expect(page.getByText("JSX e código-fonte")).toHaveCount(0);
@@ -214,7 +194,7 @@ test("keeps Design System button preview unchanged after starting live preview, 
   await expect(projectList).toContainText("TextLayer");
 
   // Repo Button shows its Design System preview initially.
-  await expect(page.getByText("Prévia simulada")).toBeVisible();
+  await expect(page.getByText("Prévia simulada", { exact: true })).toBeVisible();
 
   // Start real preview on ChristmasScene (project component).
   await projectList.getByRole("button", { name: /ChristmasScene/ }).click();
@@ -239,14 +219,14 @@ test("keeps Design System button preview unchanged after starting live preview, 
 
   // Selecting Button under Design System MUST preserve its Design System preview (not switch to full app)!
   await dsList.getByRole("button", { name: /Button/ }).click();
-  await expect(page.getByText("Prévia simulada")).toBeVisible();
+  await expect(page.getByText("Prévia simulada", { exact: true })).toBeVisible();
   // Opt-in toggle lets user inspect Button in the running app only if requested.
   const dsToggle = page.getByRole("group", { name: "Prévia do Design System" });
   await expect(button(dsToggle, "Design System")).toHaveAttribute("aria-pressed", "true");
   await button(dsToggle, "No app").click();
   await expect(page.getByText("Prévia real (App + Inspetor React)")).toBeVisible();
   await button(dsToggle, "Design System").click();
-  await expect(page.getByText("Prévia simulada")).toBeVisible();
+  await expect(page.getByText("Prévia simulada", { exact: true })).toBeVisible();
 
   // Multi-instance TextLayer shows live DOM props inside the Props modal!
   await projectList.getByRole("button", { name: /TextLayer/ }).click();
@@ -286,11 +266,12 @@ test("keeps Design System button preview unchanged after starting live preview, 
 
 test("opens repository component code and node_modules dependency code directly in Code → Arquivos", async ({ page }) => {
   await page.evaluate((catalog) => {
-    window.projectDocuments = { storybook: catalog };
+    window.projectDocuments = { componentCatalog: catalog };
   }, sampleCatalog());
 
   await button(page, "Abrir projeto").click();
-  await button(areas(page), "Storybook").click();
+  await button(areas(page), "Code").click();
+  await button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Componentes").click();
 
   // 1. Repository component jumps to Code → Arquivos and displays the file.
   const projectList = page.getByRole("list", { name: /Componentes do projeto/ });
@@ -303,7 +284,8 @@ test("opens repository component code and node_modules dependency code directly 
   );
 
   // 2. Dependency component (@mui/material Chip) jumps to Code → Arquivos and shows node_modules code!
-  await button(areas(page), "Storybook").click();
+  await button(areas(page), "Code").click();
+  await button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Componentes").click();
   const dsList = page.getByRole("list", { name: /Design System/ });
   await dsList.getByRole("button", { name: /Chip/ }).click();
   await button(page, "Abrir código em Code").click();
@@ -314,34 +296,104 @@ test("opens repository component code and node_modules dependency code directly 
   );
 });
 
-test("renders connected Storybook story inside the Componentes tab and toggles with Workbench", async ({ page }) => {
+const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Code" });
+
+test("saves a composition with edited props and restores its imports from the catalog", async ({ page }) => {
   await page.evaluate((catalog) => {
-    window.projectDocuments = { storybook: catalog };
-    window.externalStories = [
-      {
-        id: "components-button--primary",
-        title: "Components/Button",
-        name: "Primary",
-        entryType: "story",
-        importPath: "./src/components/ui/Button.stories.tsx",
-        tags: [],
-        iframeUrl: "http://localhost:6006/iframe.html?id=components-button--primary&viewMode=story",
-      },
-    ];
+    window.projectDocuments = { componentCatalog: catalog };
   }, sampleCatalog());
-
   await button(page, "Abrir projeto").click();
-  await button(areas(page), "Storybook").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Componentes").click();
+  await button(page, "Adicionar ao template").click();
+  await page.getByLabel("Nome do template").fill("Ofertas");
+  await page.getByLabel("children", { exact: true }).fill("Ver ofertas");
+  await page.getByLabel("Componente do template").selectOption("sample-metric-card");
+  await button(page, "Adicionar").click();
+  await button(page, "Subir MetricCard").click();
+  await button(page, "Salvar template").click();
+  await expect(page.getByText("Template salvo.")).toBeVisible();
+  await button(tools(page), "Arquivos").click();
+  await button(tools(page), "Componentes").click();
+  await button(page, "Templates").click();
+  await page.getByRole("button", { name: /^Ofertas/ }).click();
+  const composition = page.getByRole("region", { name: "Composição do template" });
+  await expect(composition.locator("pre")).toContainText('import { Button } from "@/components/ui/Button";');
+  await expect(composition.locator("pre")).toContainText(/<MetricCard \/>\s+<Button>Ver ofertas<\/Button>/);
+});
 
-  await button(page, "Conectar").click();
-  await button(page, "Componentes (6)").click();
+async function setupColorProject(page) {
+  await page.evaluate((catalog) => {
+    const layer = {
+      docId: "a", id: "1:1", nodeType: "SYMBOL", name: "Button/Primary", width: 136, height: 42, x: 0, y: 0, rotation: 0,
+      opacity: 1, visible: true, strokes: [], effects: [], children: [], boundVariables: {}, variantProperties: {},
+      fills: [{ paintType: "SOLID", visible: true, opacity: 1, color: { r: 0.8, g: 0, b: 0, a: 1 }, boundVariable: "Brand/Primary" }],
+    };
+    window.projectDocuments = {
+      componentCatalog: catalog,
+      codeConnect: { version: "1.0", framework: "react", styling: "tailwind", entries: [{
+        id: "button", figmaNamePattern: "Button/Primary", componentName: "Button", importPath: "@/components/ui/Button",
+        exportType: "named", slots: [], propMappings: [], notes: "", source: "manual",
+      }] },
+      documents: [{
+        id: "a", name: "Telas.fig", role: "screen", images: {}, components: [], variableCollections: [], variables: [], nodeCount: 2,
+        pages: [{ ...layer, id: "1:0", nodeType: "CANVAS", name: "Telas", children: [layer] }],
+      }],
+    };
+    window.mockTokensBundle = {
+      tokens: [{ id: "p", name: "Brand/Primary", cssVar: "--brand-primary", collection: "Brand", tokenType: "color",
+        sourceKind: "figma_variable", sourceDoc: "Telas.fig", value: "#CC0000", modeValues: { Light: "#CC0000" } }],
+      observedTokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "",
+    };
+    window.mockRepoTokensScan = { repoTokens: [
+      { name: "--primary", value: "#6366F1", tokenType: "color", filePath: "src/index.css", mode: "Light" },
+      { name: "--action", value: "#c00", tokenType: "color", filePath: "src/index.css", mode: "Light" },
+    ] };
+  }, sampleCatalog());
+}
 
-  await expect(page.getByText("Prévia real (Storybook)")).toBeVisible();
-  await expect(
-    page.frameLocator('iframe[title="Storybook preview: Components/Button - Primary"]').getByText("Story real do Button"),
-  ).toBeVisible();
+test("compares the actual token value, simulates separately and keeps the binding draft across Tokens", async ({ page }) => {
+  await setupColorProject(page);
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Code Connect").click();
+  const picker = page.getByLabel("Token de cor no código");
+  await picker.selectOption("0");
+  await expect(page.getByText("Cores diferentes")).toBeVisible();
+  const preview = button(page, "Continue");
+  await expect(preview).toHaveCSS("background-color", "rgb(99, 102, 241)");
+  await button(page, "Simular cor do Figma").click();
+  await expect(preview).toHaveCSS("background-color", "rgb(204, 0, 0)");
+  await expect(page.getByText("Cores diferentes")).toBeVisible();
+  await picker.selectOption("1");
+  await expect(page.getByText("Cores iguais")).toBeVisible();
+  await button(page, "Vincular cor").click();
+  await expect.poll(() => page.evaluate(() => window.tokenConfigRequests.at(-1)?.input.tokenConfig.mappings[0].codeToken)).toBe("--action");
+  await page.getByLabel("Notas de uso para o agente").fill("Manter este rascunho");
+  await button(page, "Ver em Tokens").click();
+  await expect(page.getByLabel("Filtrar tokens")).toHaveValue("Brand/Primary");
+  await button(tools(page), "Code Connect").click();
+  await expect(page.getByLabel("Notas de uso para o agente")).toHaveValue("Manter este rascunho");
+  await expect(page.getByText("Cores iguais")).toBeVisible();
+  await button(page, "Ajustar no código").click();
+  await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/#CC0000.*--action/);
+});
 
-  const sourceGroup = page.getByRole("group", { name: "Origem da prévia" });
-  await button(sourceGroup, "Workbench").click();
-  await expect(page.getByText("Prévia simulada")).toBeVisible();
+test("creates a local reference for a raw fill only after confirming its matching token", async ({ page }) => {
+  await setupColorProject(page);
+  await page.evaluate(() => {
+    window.projectDocuments.documents[0].pages[0].children[0].fills[0].boundVariable = null;
+    window.mockTokensBundle.tokens = [];
+    window.mockRepoTokensScan.repoTokens[1].value = "#cc0000";
+  });
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Code Connect").click();
+  await button(page, "Usar --action · mesma cor").click();
+  expect(await page.evaluate(() => window.tokenConfigRequests)).toEqual([]);
+  await button(page, "Criar referência e vincular").click();
+  await expect.poll(() => page.evaluate(() => window.tokenConfigRequests[0]?.input)).toMatchObject({
+    referenceTokens: [{ value: "#CC0000", sourceKind: "profile", name: "Observed/cc0000" }],
+    tokenConfig: { mappings: [{ codeToken: "--action", figmaTokenName: "Observed/cc0000" }] },
+  });
 });

@@ -71,7 +71,7 @@ const RULES: &[Rule] = &[
         id: "unmapped",
         title: "Resolver lacunas do catálogo",
         trigger: Trigger::Audit("Instâncias sem mapeamento", |a| a.unmapped_instances),
-        instruction: "Procure equivalentes no Storybook e no repositório antes de criar componentes. Informe as lacunas sem inventar imports.",
+        instruction: "Procure equivalentes no catálogo de componentes e no repositório antes de criar componentes. Informe as lacunas sem inventar imports.",
         repeated_check: "Confira as variantes e os tipos das props antes de propor um novo vínculo no Code Connect.",
     },
     Rule {
@@ -439,7 +439,7 @@ mod tests {
         assert!(store(&dir).prepare(&audit(0)).unwrap().context.is_empty());
 
         let second = store(&dir).prepare(&audit(1)).unwrap();
-        assert!(second.context.contains("Storybook"));
+        assert!(second.context.contains("catálogo de componentes"));
         assert_eq!(second.titles, ["Resolver lacunas do catálogo"]);
         assert!(!second.context.contains("variantes"));
         second.finish(&completed(), false).unwrap();

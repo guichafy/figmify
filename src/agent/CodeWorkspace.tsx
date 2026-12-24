@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Files, Globe, Link2 } from "lucide-react";
+import { Component, Files, Globe, Link2, SwatchBook } from "lucide-react";
 import type { FigNode, VisualIssue, WorkspaceSnapshot } from "../types";
 import type { AgentController } from "./useAgent";
 import { CodeBrowser } from "./CodeBrowser";
@@ -15,7 +15,9 @@ import { useDevServer } from "./useDevServer";
 const pages = [
   ["files", "Arquivos", Files],
   ["browser", "Navegador", Globe],
+  ["components", "Componentes", Component],
   ["connect", "Code Connect", Link2],
+  ["tokens", "Tokens", SwatchBook],
 ] as const;
 export type CodePage = (typeof pages)[number][0];
 
@@ -84,14 +86,14 @@ export function CodeWorkspace({
     >
       <nav
         aria-label="Ferramentas de Code"
-        className="flex h-11 shrink-0 items-center gap-1 border-b border-line bg-panel px-3"
+        className="@container flex h-11 overflow-x-auto shrink-0 items-center gap-1 border-b border-line bg-panel px-3"
       >
         {pages.map(([id, name, Icon]) => (
           <button
             key={id}
             aria-current={page === id ? "page" : undefined}
             onClick={() => onPage(id)}
-            className="flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs font-medium text-muted hover:bg-hover aria-[current=page]:bg-selected aria-[current=page]:text-accent"
+            className="flex shrink-0 items-center gap-1.5 rounded-md px-2 @min-[850px]:px-3 py-1.5 text-xs font-medium text-muted hover:bg-hover aria-[current=page]:bg-selected aria-[current=page]:text-accent"
           >
             <Icon size={15} />
             {name}
@@ -100,13 +102,13 @@ export function CodeWorkspace({
             )}
           </button>
         ))}
-        <div className="ml-auto flex min-w-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           <DevServerToolbar
             controller={devServer}
             onOpenBrowser={() => onPage("browser")}
           />
           <button
-            className="flex min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
+            className="hidden @min-[970px]:flex max-w-60 min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
             title="Revisar os vínculos do Design System"
             onClick={() => onPage("connect")}
           >
@@ -135,8 +137,8 @@ export function CodeWorkspace({
           <DevServerTrustDialog controller={devServer} repoPath={workspace.targetRepoPath} />
         </>
       )}
-      {visible && page === "connect" && children}
-      <div className={page === "connect" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+      {visible && children}
+      <div className={page !== "files" && page !== "browser" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
         <div className="flex min-h-0 min-w-0 flex-1">
           {filesVisited && (
             <div className={page === "files" ? "flex min-w-0 flex-1" : "hidden"}>

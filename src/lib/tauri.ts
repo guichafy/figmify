@@ -29,7 +29,6 @@ import type {
   RepoTokensScan,
   SaveFigResponse,
   ScannedComponent,
-  StorybookCatalog,
   TokenExportBundle,
   TransactionRequest,
   UpdateDesignSystemInput,
@@ -237,8 +236,6 @@ export const api = {
     invoke<WorkspaceSnapshot>("delete_code_connect", { entryId }),
   saveCodeConnectToRepo: () => invoke<string>("save_code_connect_to_repo"),
   autoDiscoverCodeConnect: () => invoke<CodeConnectEntry[]>("auto_discover_code_connect"),
-  connectStorybook: (url: string) => invoke<StorybookCatalog>("connect_storybook", { url }),
-  disconnectStorybook: () => invoke<StorybookCatalog>("disconnect_storybook"),
   workbenchPreviewState: () => invoke<WorkbenchPreviewSnapshot>("workbench_preview_state"),
   startWorkbenchPreview: (revision: string, trust: boolean) =>
     invoke<WorkbenchPreviewSnapshot>("start_workbench_preview", { revision, trust }),

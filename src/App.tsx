@@ -7,7 +7,7 @@ import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
 import { DesignSystemsDialog } from "./design-system/DesignSystemsDialog";
-import { StorybookView } from "./design-system/StorybookView";
+import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
 import { TokensView } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
 import { findFigmaNodeForPreview } from "./editor/FigmaMiniPreview";
@@ -146,12 +146,21 @@ export default function App() {
   const canvas = useAgent("design", projectScope, sessionScope, workspace?.targetRepoPath ?? null, notify);
   const code = useAgent("code", projectScope, sessionScope, workspace?.targetRepoPath ?? null, notify);
   const agentBusy = canvas.busy || code.busy;
-  const activeAgent = activeTab === "code" || activeTab === "tokens" ? code : canvas;
+  const activeAgent = activeTab === "code" ? code : canvas;
+
+  const inTokens = activeTab === "code" && codePage === "tokens";
+  const showCodeChat = activeTab === "code" && (codePage === "files" || codePage === "browser" || (inTokens && tokensChatOpen));
+  const [tokenFilter, setTokenFilter] = useState("");
+  function openTokens(filter = "") {
+    setTokenFilter(filter);
+    setCodePage("tokens");
+    setActiveTab("code");
+  }
 
   function openArea(tab: StudioTab) {
     if (tab === "canvas" && canvas.permissions.length) setInspector("chat");
-    if (tab === "code" && code.permissions.length && codePage === "connect") setCodePage("files");
-    if (tab === "tokens" && code.permissions.length) setTokensChatOpen(true);
+    if (tab === "code" && code.permissions.length && (codePage === "connect" || codePage === "components")) setCodePage("files");
+    if (tab === "code" && codePage === "tokens" && code.permissions.length) setTokensChatOpen(true);
     setActiveTab(tab);
   }
 
@@ -164,10 +173,10 @@ export default function App() {
   }, [canvas.permissions.length]);
   useEffect(() => {
     if (code.permissions.length) {
-      setCodePage((page) => (page === "connect" ? "files" : page));
-      if (activeTab === "tokens") setTokensChatOpen(true);
+      setCodePage((page) => (page === "connect" || page === "components" ? "files" : page));
+      if (inTokens) setTokensChatOpen(true);
     }
-  }, [code.permissions.length, activeTab]);
+  }, [code.permissions.length, inTokens]);
 
   const refreshTokens = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -745,7 +754,7 @@ export default function App() {
       setSelectedCodeConnectId(null);
       setRequestedCodeFile(null);
       setWorkspace(snap);
-      const count = snap.storybook.localComponents.filter((comp) => comp.id.startsWith("repo-")).length;
+      const count = snap.componentCatalog.localComponents.filter((comp) => comp.id.startsWith("repo-")).length;
       notify(`Repositório conectado · ${count} ${count === 1 ? "componente encontrado" : "componentes encontrados"} no código.`);
     } catch (err) {
       notify(`Erro ao escanear repositório: ${String(err)}`);
@@ -802,7 +811,7 @@ export default function App() {
     });
     if (options?.stayInTokens) {
       setTokensChatOpen(true);
-      setActiveTab("tokens");
+      openTokens();
       return;
     }
     setCodePage(options?.page ?? (codeBrowserShared ? "browser" : "files"));
@@ -922,7 +931,7 @@ export default function App() {
       ? `${ds.name} (${ds.spec}, ${ds.packageScope}, ${ds.primitives}, ${ds.styling})`
       : "o Design System ativo";
     requestImplementation(
-      `Confira no projeto se existe um componente para "${figmaName}"${componentKey ? ` (key: ${componentKey})` : ""} em ${stackDesc}. Use o export real se já existir. Caso contrário, crie <${suggestedComp} /> em React e TypeScript com os tokens do projeto e uma story de exemplo. Sugira o vínculo no Code Connect com o caminho de importação e as propriedades verificadas.`
+      `Confira no projeto se existe um componente para "${figmaName}"${componentKey ? ` (key: ${componentKey})` : ""} em ${stackDesc}. Use o export real se já existir. Caso contrário, crie <${suggestedComp} /> em React e TypeScript com os tokens do projeto. Sugira o vínculo no Code Connect com o caminho de importação e as propriedades verificadas.`
     );
   };
 
@@ -1054,7 +1063,7 @@ export default function App() {
               historyByDoc={workspace.history ?? {}}
               codeConnect={workspace.codeConnect}
               activeDesignSystem={activeDesignSystem}
-              storybook={workspace.storybook}
+              componentCatalog={workspace.componentCatalog}
               selectedDocId={selectedDocId}
               selectedFrameId={selectedFrameId}
               selectedNodeId={selectedNodeId}
@@ -1154,7 +1163,10 @@ export default function App() {
           page={codePage}
           shared={codeBrowserShared}
           onShared={setCodeBrowserShared}
-          onPage={setCodePage}
+          onPage={(page) => {
+            setTokenFilter("");
+            setCodePage(page);
+          }}
           onPrepare={(text) => {
             setAgentPrefillOptions({ attach: true, taskKind: "general" });
             setAgentPrefillPrompt(text);
@@ -1165,104 +1177,100 @@ export default function App() {
           notify={notify}
           requestedFile={requestedCodeFile}
         >
-          <CodeConnectView
-            key={catalogKey}
-            selection={selectedNode}
-            onSelectRepo={handleSelectRepo}
-            onOpenLibrary={() => handleOpenFig("design_system")}
-            notify={notify}
-            activeDesignSystem={activeDesignSystem}
-            documents={workspace.documents}
-            registry={workspace.codeConnect}
-            storybook={workspace.storybook}
-            frameIr={frameIr}
-            draftEntry={draftCodeConnect}
-            selectedEntryId={selectedCodeConnectId}
-            onClearDraft={() => {
-              setDraftCodeConnect(null);
-              setSelectedCodeConnectId(null);
-            }}
-            onUpsert={async (entry) => {
-              const [snap, saved] = await api.upsertCodeConnect(entry);
-              setWorkspace(snap);
-              setDraftCodeConnect(null);
-              setSelectedCodeConnectId(saved.id);
-              return saved;
-            }}
-            onDelete={async (id) => {
-              const snap = await api.deleteCodeConnect(id);
-              setWorkspace(snap);
-            }}
-            onSaveToRepo={async () => {
-              const savedPath = await api.saveCodeConnectToRepo();
-              notify(`Salvo em ${savedPath}`);
-            }}
-            onAutoDiscover={() => api.autoDiscoverCodeConnect()}
-            onAskDevinToCreateComponent={handleAskDevinToCreateComponent}
-          />
+          {(codePage === "connect" || codePage === "tokens") && (
+            <div className={codePage === "connect" ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
+              <CodeConnectView
+                key={catalogKey}
+                tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
+                active={codePage === "connect"}
+                onOpenTokens={openTokens}
+                onSaveTokenConfig={handleSaveTokenConfig}
+                onAdjustColor={(text) => prepareCodePrompt(text, { attach: false, taskKind: "tokens_configure", stayInTokens: true })}
+                selection={selectedNode}
+                onSelectRepo={handleSelectRepo}
+                onOpenLibrary={() => handleOpenFig("design_system")}
+                notify={notify}
+                activeDesignSystem={activeDesignSystem}
+                documents={workspace.documents}
+                registry={workspace.codeConnect}
+                componentCatalog={workspace.componentCatalog}
+                frameIr={frameIr}
+                draftEntry={draftCodeConnect}
+                selectedEntryId={selectedCodeConnectId}
+                onClearDraft={() => {
+                  setDraftCodeConnect(null);
+                  setSelectedCodeConnectId(null);
+                }}
+                onUpsert={async (entry) => {
+                  const [snap, saved] = await api.upsertCodeConnect(entry);
+                  setWorkspace(snap);
+                  setDraftCodeConnect(null);
+                  setSelectedCodeConnectId(saved.id);
+                  return saved;
+                }}
+                onDelete={async (id) => {
+                  const snap = await api.deleteCodeConnect(id);
+                  setWorkspace(snap);
+                }}
+                onSaveToRepo={async () => {
+                  const savedPath = await api.saveCodeConnectToRepo();
+                  notify(`Salvo em ${savedPath}`);
+                }}
+                onAutoDiscover={() => api.autoDiscoverCodeConnect()}
+                onAskDevinToCreateComponent={handleAskDevinToCreateComponent}
+              />
+            </div>
+          )}
+          {codePage === "components" && (
+            <ComponentCatalogView
+              key={catalogKey}
+              onSelectRepo={handleSelectRepo}
+              onUseInAgent={requestImplementation}
+              onOpenComponentCode={handleOpenComponentCode}
+              activeDesignSystem={activeDesignSystem}
+              catalog={workspace.componentCatalog}
+              storageKey={`figmify.componentTemplates.${catalogKey}`}
+            />
+          )}
+
+          {inTokens && (
+            <TokensView
+              initialFilter={tokenFilter}
+              error={tokenError}
+              onRetry={refreshTokens}
+              notify={notify}
+              onUseInAgent={() => {
+                setSelectedNodeId(selectedFrameId);
+                prepareCodePrompt(
+                  "Revise os desvios de cor do frame em audit_ds_coverage. Aplique os tokens corretos à implementação, preserve os valores visuais e sinalize cores sem correspondência.",
+                );
+              }}
+              onAskDevinTokens={(kind, text) =>
+                prepareCodePrompt(text, { stayInTokens: true, attach: false, taskKind: kind })
+              }
+              onToggleAgent={() => setTokensChatOpen((open) => !open)}
+              onSelectRepo={handleSelectRepo}
+              onOpenDesignSystems={() => setDesignSystemsOpen(true)}
+              onSaveTokenConfig={handleSaveTokenConfig}
+              onSyncFigmaToDs={handleSyncFigmaTokensToDs}
+              activeDesignSystem={activeDesignSystem}
+              targetRepoPath={workspace.targetRepoPath}
+              bundle={tokensBundle}
+              frameIr={frameIr}
+              codeTurns={code.turns}
+              agentOpen={tokensChatOpen}
+              agentBusy={agentBusy}
+              onExportTokensFile={async (rel, content) => {
+                const written = await api.writeGeneratedFile(rel, content);
+                notify(`Tokens salvos em ${written}`);
+              }}
+            />
+          )}
         </CodeWorkspace>
-
-        {activeTab === "storybook" && workspace && (
-          <StorybookView
-            key={catalogKey}
-            onSelectRepo={handleSelectRepo}
-            onUseInAgent={requestImplementation}
-            onOpenComponentCode={handleOpenComponentCode}
-            activeDesignSystem={activeDesignSystem}
-            catalog={workspace.storybook}
-            onConnectStorybook={async (url) => {
-              const cat = await api.connectStorybook(url);
-              setWorkspace((prev) => prev && prev.targetRepoPath === workspace.targetRepoPath &&
-                prev.activeDesignSystemId === workspace.activeDesignSystemId ? { ...prev, storybook: cat } : prev);
-              notify(`Storybook conectado (${cat.externalStories.length} stories).`);
-              return cat;
-            }}
-            onDisconnectStorybook={async () => {
-              const cat = await api.disconnectStorybook();
-              setWorkspace((prev) => prev && prev.targetRepoPath === workspace.targetRepoPath &&
-                prev.activeDesignSystemId === workspace.activeDesignSystemId ? { ...prev, storybook: cat } : prev);
-            }}
-          />
-        )}
-
-        {activeTab === "tokens" && (
-          <TokensView
-            error={tokenError}
-            onRetry={refreshTokens}
-            notify={notify}
-            onUseInAgent={() => {
-              setSelectedNodeId(selectedFrameId);
-              prepareCodePrompt(
-                "Revise os desvios de cor do frame em audit_ds_coverage. Aplique os tokens corretos à implementação, preserve os valores visuais e sinalize cores sem correspondência.",
-              );
-            }}
-            onAskDevinTokens={(kind, text) =>
-              prepareCodePrompt(text, { stayInTokens: true, attach: false, taskKind: kind })
-            }
-            onToggleAgent={() => setTokensChatOpen((open) => !open)}
-            onSelectRepo={handleSelectRepo}
-            onOpenDesignSystems={() => setDesignSystemsOpen(true)}
-            onSaveTokenConfig={handleSaveTokenConfig}
-            onSyncFigmaToDs={handleSyncFigmaTokensToDs}
-            activeDesignSystem={activeDesignSystem}
-            targetRepoPath={workspace.targetRepoPath}
-            bundle={tokensBundle}
-            frameIr={frameIr}
-            codeTurns={code.turns}
-            agentOpen={tokensChatOpen}
-            agentBusy={agentBusy}
-            onExportTokensFile={async (rel, content) => {
-              const written = await api.writeGeneratedFile(rel, content);
-              notify(`Tokens salvos em ${written}`);
-            }}
-          />
-        )}
 
         <aside
           className={`studio-sidebar shrink-0 border-l border-line ${
-            (activeTab === "code" && codePage !== "connect") || (activeTab === "tokens" && tokensChatOpen)
-              ? "flex"
-              : "hidden"
+            showCodeChat ? "flex" : "hidden"
           }`}
           aria-label="Assistente de implementação"
         >
@@ -1270,12 +1278,9 @@ export default function App() {
             key={projectScope}
             {...chat}
             agent={code}
-            contextArea={activeTab === "tokens" ? "tokens" : "code"}
+            contextArea={inTokens ? "tokens" : "code"}
             busyElsewhere={canvas.busy}
-            visible={
-              (activeTab === "code" && codePage !== "connect") ||
-              (activeTab === "tokens" && tokensChatOpen)
-            }
+            visible={showCodeChat}
             prefill={agentPrefillPrompt}
             prefillOptions={agentPrefillOptions}
             onClearPrefill={() => {
@@ -1286,11 +1291,11 @@ export default function App() {
             onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleInspectSite}
             browserOpen={codeBrowserShared}
             onMappings={openMappings}
-            onOpenTokens={activeTab === "tokens" ? undefined : () => {
+            onOpenTokens={inTokens ? undefined : () => {
               setTokensChatOpen(true);
-              setActiveTab("tokens");
+              openTokens();
             }}
-            onClosePanel={activeTab === "tokens" ? () => setTokensChatOpen(false) : undefined}
+            onClosePanel={inTokens ? () => setTokensChatOpen(false) : undefined}
           />
         </aside>
 
@@ -1342,7 +1347,7 @@ export default function App() {
             if (workspace.activeDesignSystemId !== profileId) {
               await handleSelectDesignSystem(profileId);
             }
-            setActiveTab("tokens");
+            openTokens();
           }}
         />
       )}

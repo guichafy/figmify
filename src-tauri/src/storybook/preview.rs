@@ -1,4 +1,4 @@
-//! Opt-in local Vite Component Preview runtime for the Storybook Workbench.
+//! Opt-in local Vite Component Preview runtime for the component catalog.
 //!
 //! - Detection is 100% static (reads `package.json`, `vite.config.*`, `index.html` and entry files
 //!   exclusively through `crate::acp::files::scoped_entry`, never executing repository code).
@@ -993,18 +993,18 @@ fn inspect_workbench_preview_with_store(
 
     if saw_vite_without_html {
         return Err(
-            "Nenhum index.html encontrado neste projeto Vite para executar o app na prévia real. Para bibliotecas sem página principal, conecte um Storybook externo."
+            "Nenhum index.html encontrado neste projeto Vite para executar o app na prévia real."
                 .into(),
         );
     }
     if saw_react && !saw_vite {
         return Err(
-            "A prévia real integrada suporta projetos React com Vite. Para outros bundlers, conecte um Storybook externo."
+            "A prévia real integrada suporta projetos React com Vite."
                 .into(),
         );
     }
     Err(
-        "Nenhum projeto React com Vite foi detectado neste repositório. Conecte um Storybook externo para prévia real."
+        "Nenhum projeto React com Vite foi detectado neste repositório."
             .into(),
     )
 }

@@ -38,6 +38,7 @@ import type {
 } from "../types";
 
 interface TokensViewProps {
+  initialFilter?: string;
   error: string | null;
   onRetry: () => void;
   notify: (message: string) => void;
@@ -101,6 +102,7 @@ function actionLabel(action: TokenProposal["mappings"][number]["action"]): strin
 }
 
 export function TokensView({
+  initialFilter = "",
   error,
   onRetry,
   notify,
@@ -125,8 +127,8 @@ export function TokensView({
   const [exportFormat, setExportFormat] = useState<"tailwind" | "css" | "dtcg">(
     activeDesignSystem && activeDesignSystem.styling !== "tailwind" ? "css" : "tailwind",
   );
-  const [filter, setFilter] = useState<TokenFilter>("all");
-  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<TokenFilter>(initialFilter.startsWith("#") ? "observed" : "all");
+  const [search, setSearch] = useState(initialFilter);
   const [selectedMode, setSelectedMode] = useState<string>("default");
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [exporting, setExporting] = useState(false);

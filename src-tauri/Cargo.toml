@@ -51,7 +51,3 @@ integration-inputs = []
 [[test]]
 name = "figma_compat"
 required-features = ["integration-inputs"]
-
-[[test]]
-name = "storybook"
-required-features = ["integration-inputs"]

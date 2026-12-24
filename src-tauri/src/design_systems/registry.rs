@@ -244,8 +244,6 @@ pub fn parse_shadcn_registry_json(
             export_type: "named".into(),
             description,
             props,
-            story_file: None,
-            storybook_id: None,
             source_preview: format!(
                 "// Imported from shadcn registry ({})\nimport {{ {} }} from '{}';",
                 item_type, pascal, import_path

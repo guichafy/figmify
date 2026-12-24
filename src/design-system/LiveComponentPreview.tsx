@@ -6,7 +6,7 @@ import {
   type InspectorStateSnapshot,
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
-} from "../lib/storybookWorkbench";
+} from "../lib/componentWorkbench";
 import type { ScannedComponent } from "../types";
 
 interface LiveComponentPreviewProps {

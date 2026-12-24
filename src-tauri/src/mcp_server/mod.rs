@@ -2,7 +2,7 @@
 //!
 //! Passed automatically into `devin acp` via `session/new.mcpServers` so the coding/design agent can:
 //! - READ: parsed `.fig` frames, Semantic Design IR, Code Connect mappings, W3C Design Tokens,
-//!   DS coverage audit, Storybook specs, and the active 3-layer Design System profile.
+//!   DS coverage audit, component specs, and the active 3-layer Design System profile.
 //! - COMPARE: Code can measure the shared Chrome page against its attached selection.
 //! - WRITE: Design turns can compose frames and edit layers on the live canvas.
 //!   Only standalone sessions can persist files via the server. Desktop users save via the UI.
@@ -29,7 +29,7 @@ use crate::figma::parser::{
 };
 use crate::figma::roundtrip::{serialize_document_to_fig_bytes, SaveFigResult};
 use crate::figma::tokens::extract_design_tokens_with_config;
-use crate::storybook::StorybookCatalog;
+use crate::storybook::ComponentCatalog;
 use crate::workspace::WorkspaceState;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -53,7 +53,7 @@ use uuid::Uuid;
 pub struct McpWorkspaceSnapshot {
     pub documents: Vec<ParsedFigDocument>,
     pub code_connect: CodeConnectRegistry,
-    pub storybook: StorybookCatalog,
+    pub component_catalog: ComponentCatalog,
     #[serde(default)]
     pub active_design_system: Option<DesignSystemProfile>,
     #[serde(default)]
@@ -507,10 +507,7 @@ pub(crate) fn load_workspace_from_snapshot(snapshot_path: &Path) -> Result<Works
         .and_then(|cwd| cwd.canonicalize())
         .ok()
         .filter(|cwd| repo.as_ref() == Some(cwd));
-    ws.storybook_mode = snap.storybook.mode;
-    ws.storybook_url = snap.storybook.connected_url;
-    ws.external_stories = snap.storybook.external_stories;
-    ws.repo_scanned_components = snap.storybook.local_components;
+    ws.repo_scanned_components = snap.component_catalog.local_components;
     if let Some(ds) = snap.active_design_system {
         let ds_id = ds.id.clone();
         if let Some(existing) = ws
@@ -549,7 +546,7 @@ fn persist_snapshot(ws: &WorkspaceState, snapshot_path: &Path, read_only: bool) 
         read_only,
         documents: ws.documents.clone(),
         code_connect: active.code_connect.clone(),
-        storybook: ws.merged_storybook_catalog(),
+        component_catalog: ws.component_catalog(),
         active_design_system: Some(active.clone()),
         target_repo_path: ws.target_repo_path.clone(),
     };
@@ -665,8 +662,8 @@ fn schemas_for(access: Access) -> Value {
             }
         },
         {
-            "name": "list_storybook_components",
-            "description": "List available Design System components, TypeScript prop specs, and Storybook stories.",
+            "name": "list_components",
+            "description": "List available Design System components and TypeScript prop specs.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {
@@ -1047,7 +1044,7 @@ fn dispatch(
             Some(&ds.token_config),
         ))
         .to_string(),
-        "list_storybook_components" => json!(ws.merged_storybook_catalog()).to_string(),
+        "list_components" => json!(ws.component_catalog()).to_string(),
         "get_active_design_system" => json!(ds).to_string(),
         // The only route to any mutation, including future write tools.
         _ => {
