@@ -12,6 +12,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const MAX_LISTED_PACKAGES: usize = 20;
+const MAX_PACKAGE_NAME: usize = 214;
 const PNP_FILES: &[&str] = &[".pnp.cjs", ".pnp.loader.mjs"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,11 +66,20 @@ fn read_json(path: &Path) -> Result<Value, Unverifiable> {
 
 /// Names come from the repository and become paths, so only `name` and `@scope/name` pass.
 fn is_package_name(name: &str) -> bool {
-    let parts: Vec<&str> = name.split('/').collect();
-    let expected = if name.starts_with('@') { 2 } else { 1 };
-    parts.len() == expected
-        && parts.iter().all(|part| {
-            !part.is_empty() && *part != "." && !part.contains("..") && !part.contains(['\\', ':'])
+    let (expected, path) = match name.strip_prefix('@') {
+        Some(scoped) => (2, scoped),
+        None => (1, name),
+    };
+    // Listed names are shown to the user, so only npm's length and characters are accepted.
+    name.len() <= MAX_PACKAGE_NAME
+        && path.split('/').count() == expected
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && !part.contains("..")
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
         })
 }
 
@@ -86,7 +96,12 @@ fn version_range(spec: &str) -> Option<Range> {
             .split([' ', '|'])
             .next()
             .unwrap_or_default();
-        version.split('.').count() < 3
+        let mut parts = version.split('.');
+        !(0..3).all(|_| {
+            parts
+                .next()
+                .is_some_and(|part| !matches!(part, "x" | "X" | "*"))
+        })
     });
     if partial_upper_bound {
         return None;

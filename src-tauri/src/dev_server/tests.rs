@@ -698,6 +698,7 @@ fn non_semver_specs_only_need_presence() {
         "=*",
         "<=2",
         ">=1 <= 2.1",
+        "<=2.1.x",
     ];
     for spec in specs {
         let dir = repo_with(json!({ "dependencies": { "pkg": spec } }));
@@ -786,18 +787,23 @@ fn unreadable_manifests_are_unknown_unless_something_is_proven_absent() {
 
 #[test]
 fn hostile_package_names_are_unknown_without_being_read() {
+    let oversized = "a".repeat(215);
     let names = [
         "../escape",
         "/etc",
         "a/b",
         "@a/b/c",
         "@a",
-        "a\\b",
+        "a\\\\b",
         "..",
         ".",
         "@a/..",
         "C:x",
         "",
+        "zod\nok",
+        "a b",
+        "a\u{202e}b",
+        &oversized,
     ];
     for name in names {
         let mut dependencies = serde_json::Map::new();
