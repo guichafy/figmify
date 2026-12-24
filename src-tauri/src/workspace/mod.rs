@@ -6,6 +6,7 @@ pub(crate) mod library;
 pub(crate) mod project;
 pub(crate) mod repository_files;
 pub(crate) mod template_studio;
+pub(crate) mod web_app;
 
 use crate::acp::config_store::{AdapterTrustStore, ConfigStore};
 use crate::acp::protocol::{AcpHarnessConfig, AgentProvider};

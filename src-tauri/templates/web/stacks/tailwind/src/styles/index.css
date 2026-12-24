@@ -1,0 +1,14 @@
+/* Only src/ is scanned: other files in the project would otherwise trigger style updates. */
+@import "tailwindcss" source("..");
+@import "./theme.css";
+
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+}
+
+@layer base {
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+}

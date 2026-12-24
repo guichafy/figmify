@@ -1,0 +1,310 @@
+use super::theme::{package_name, readable_on, theme_css};
+use super::*;
+use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore};
+use crate::figma::tokens::DesignToken;
+use serde_json::Value;
+
+fn builtin(id: &str) -> DesignSystemProfile {
+    DesignSystemStore::with_builtin_presets()
+        .profiles
+        .into_iter()
+        .find(|ds| ds.id == id)
+        .unwrap()
+}
+
+fn custom(spec: &str, styling: &str) -> DesignSystemProfile {
+    DesignSystemStore::with_builtin_presets()
+        .create_profile(CreateDesignSystemInput {
+            name: "Estúdio UI".into(),
+            description: String::new(),
+            brand_color: "#1560BD".into(),
+            spec: spec.into(),
+            registry_url: None,
+            package_scope: "@studio/ui".into(),
+            utils_import: None,
+            primitives: "native".into(),
+            styling: styling.into(),
+            prompt_guidelines: String::new(),
+            clone_from_id: None,
+        })
+        .unwrap()
+}
+
+fn token(css_var: &str, token_type: &str, value: &str) -> DesignToken {
+    DesignToken::profile_token(
+        css_var, css_var, css_var, "Teste", token_type, value, "Teste",
+    )
+}
+
+fn text(files: &[WebFile], path: &str) -> String {
+    let file = files.iter().find(|file| file.path == path);
+    String::from_utf8(
+        file.unwrap_or_else(|| panic!("missing {path}"))
+            .bytes
+            .clone(),
+    )
+    .unwrap()
+}
+
+#[cfg(feature = "integration-inputs")]
+fn write_all(root: &std::path::Path, files: &[WebFile]) {
+    for file in files {
+        let path = root.join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &file.bytes).unwrap();
+    }
+}
+
+#[test]
+fn package_names_are_valid_for_npm() {
+    for (input, expected) in [
+        ("Portal da Ação", "portal-da-acao"),
+        ("Portal da Ac\u{327}a\u{303}o", "portal-da-acao"),
+        ("  Loja_2.0 ", "loja_2.0"),
+        ("Vendas (2026) & Cia", "vendas-2026-cia"),
+        ("../x", "x"),
+        ("🚀", "projeto-web"),
+        ("", "projeto-web"),
+        ("node_modules", "projeto-web"),
+        ("favicon.ico", "projeto-web"),
+    ] {
+        assert_eq!(package_name(input), expected, "{input}");
+    }
+    assert!(package_name(&"a".repeat(400)).len() <= 214);
+    assert!(!package_name(&format!("{} b", "a".repeat(213))).ends_with('-'));
+}
+
+#[test]
+fn hostile_names_and_tokens_never_become_code() {
+    let mut ds = builtin("acme-ds");
+    ds.brand_color = "red;}</style><script>".into();
+    ds.reference_tokens = vec![
+        token("--ok", "color", "#12AB78"),
+        token("--x;}body{", "color", "#000000"),
+        token("--url", "color", "url(https://x.invalid)"),
+    ];
+    let files = render(r#"</title><script>alert("x")</script>`${1}`"#, &ds).unwrap();
+    let css = text(&files, "src/styles/theme.css");
+    assert!(css.contains("--ok: #12AB78;") && css.contains("--brand: #6366F1;"));
+    assert!(!css.contains("url(") && !css.contains("body{") && !css.contains("<"));
+    assert!(!text(&files, "index.html").contains("<script>alert"));
+    assert!(!text(&files, "README.md").contains("<script>"));
+    assert!(text(&files, "src/project.ts").contains(r##"brand: "#6366F1""##));
+    serde_json::from_str::<Value>(&text(&files, "package.json")).unwrap();
+}
+
+#[test]
+fn project_values_are_written_as_json_strings() {
+    let name = "Aspas \" barra \\ e {{name}} `${1}`";
+    let mut ds = custom("local-custom", "tailwind");
+    ds.name = "DS \"x\"\n".into();
+    let source = text(&render(name, &ds).unwrap(), "src/project.ts");
+    let value = |key: &str| {
+        let prefix = format!("  {key}: ");
+        let line = source.lines().find_map(|line| line.strip_prefix(&prefix));
+        serde_json::from_str::<String>(line.unwrap().trim_end_matches(',')).unwrap()
+    };
+    assert_eq!(value("name"), name);
+    assert_eq!(value("designSystem"), ds.name);
+    assert_eq!(value("brand"), "#1560BD");
+    assert_eq!(value("brandForeground"), "#FFFFFF");
+}
+
+#[test]
+fn light_brands_receive_dark_text() {
+    assert_eq!(readable_on("#E4E4E7"), "#000000");
+    assert_eq!(readable_on("#1560BD"), "#FFFFFF");
+    assert_eq!(readable_on("#fff"), "#000000");
+    assert_eq!(readable_on("#00F8"), "#FFFFFF");
+    assert_eq!(readable_on("#FFFF00CC"), "#000000");
+}
+
+#[test]
+fn theme_keeps_only_values_that_css_can_use() {
+    let mut ds = custom("local-custom", "tailwind");
+    let accepted = [
+        ("--hex-3", "color", "#abc"),
+        ("--hex-4", "color", "#abcd"),
+        ("--hex-8", "color", "#11223344"),
+        ("--rgb", "color", "rgb(1, 2, 3)"),
+        ("--hsl", "color", "hsl(210 40% 98% / 0.5)"),
+        ("--oklch", "color", "oklch(0.7 0.1 -20)"),
+        ("--space", "dimension", "16px"),
+        ("--tight", "dimension", "-0.5rem"),
+        ("--half", "dimension", "50%"),
+    ];
+    let long = format!("--{}", "a".repeat(65));
+    let rejected = [
+        ("--hex-5", "color", "#12345"),
+        ("--named", "color", "red"),
+        ("--var", "color", "var(--ok)"),
+        ("--comment", "color", "rgb(1,2,3)/*"),
+        ("--newline", "color", "#123456\n"),
+        ("--unitless", "dimension", "16"),
+        ("--calc", "dimension", "calc(1px + 2px)"),
+        ("--mismatch", "dimension", "#123456"),
+        ("--type", "string", "#123456"),
+        ("no-dashes", "color", "#123456"),
+        ("---x", "color", "#123456"),
+        ("--ação", "color", "#123456"),
+        ("--trailing\n", "color", "#123456"),
+        (long.as_str(), "color", "#123456"),
+        ("--space", "dimension", "99px"),
+        ("--brand", "color", "#000000"),
+    ];
+    let tokens = accepted.iter().chain(&rejected);
+    ds.reference_tokens = tokens
+        .map(|(name, kind, value)| token(name, kind, value))
+        .collect();
+    let mut expected =
+        String::from(":root {\n  --brand: #1560BD;\n  --brand-foreground: #FFFFFF;\n");
+    for (name, _, value) in accepted {
+        expected += &format!("  {name}: {value};\n");
+    }
+    assert_eq!(theme_css(&ds), expected + "}\n");
+}
+
+#[test]
+fn profiles_choose_their_stack() {
+    for (id, stack) in [
+        ("acme-ds", Stack::Tailwind),
+        ("shadcn-ui", Stack::Shadcn),
+        ("cupertino-ui", Stack::Cupertino),
+        ("material-design-3", Stack::Mui),
+    ] {
+        assert_eq!(stack_for(&builtin(id)), stack, "{id}");
+    }
+    assert_eq!(
+        stack_for(&custom("material-design", "tokens_css")),
+        Stack::Mui
+    );
+    assert_eq!(stack_for(&custom("npm-package", "mui_sx")), Stack::Mui);
+    assert_eq!(
+        stack_for(&custom("shadcn-registry", "tailwind")),
+        Stack::Tailwind
+    );
+    assert_eq!(
+        stack_for(&custom("npm-package", "css_modules")),
+        Stack::Tailwind
+    );
+}
+
+#[test]
+fn only_the_acme_profile_ships_acme_components() {
+    let button = |files: &[WebFile]| {
+        files
+            .iter()
+            .any(|f| f.path == "src/components/ui/Button.tsx")
+    };
+    let acme = render("Loja", &builtin("acme-ds")).unwrap();
+    assert!(button(&acme) && text(&acme, "src/components/Examples.tsx").contains("MetricCard"));
+
+    let plain = render("Loja", &custom("local-custom", "tailwind")).unwrap();
+    assert!(!plain
+        .iter()
+        .any(|file| file.path.starts_with("src/components/ui/")));
+    assert!(!text(&plain, "src/components/Examples.tsx").contains("import"));
+}
+
+#[test]
+fn each_file_is_written_once_with_its_final_name() {
+    let files = render("Loja", &builtin("acme-ds")).unwrap();
+    let mut paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
+    for path in [
+        ".gitignore",
+        "AGENTS.md",
+        "README.md",
+        "src/project.ts",
+        THEME_FILE,
+    ] {
+        assert!(paths.contains(&path), "{path}");
+    }
+    assert!(!paths.iter().any(|path| path.starts_with('_')));
+    paths.sort();
+    paths.dedup();
+    assert_eq!(paths.len(), files.len());
+    for file in &files {
+        let content = String::from_utf8_lossy(&file.bytes);
+        assert!(!content.contains("{{name}}"), "{}", file.path);
+    }
+}
+
+// npm rewrites a lock whose keys were reordered, so only the name may differ.
+#[test]
+fn manifests_only_differ_from_the_template_in_the_name() {
+    let files = render("Portal da Ação", &builtin("acme-ds")).unwrap();
+    for (file, names) in [("package.json", 1), ("package-lock.json", 2)] {
+        let source = TEMPLATES
+            .get_file(format!("stacks/tailwind/{file}"))
+            .and_then(|file| file.contents_utf8())
+            .unwrap();
+        let rendered = text(&files, file);
+        let name = r#""name": "portal-da-acao""#;
+        assert_eq!(rendered.matches(name).count(), names, "{file}");
+        assert_eq!(rendered.replace(name, r#""name": "projeto-web""#), source);
+    }
+}
+
+#[test]
+fn templates_never_ship_build_output() {
+    fn check(dir: &include_dir::Dir<'_>) {
+        for entry in dir.entries() {
+            for part in entry.path() {
+                let part = part.to_string_lossy();
+                assert!(
+                    !["node_modules", "dist", ".DS_Store"].contains(&part.as_ref()),
+                    "{}",
+                    entry.path().display()
+                );
+            }
+            if let Some(dir) = entry.as_dir() {
+                check(dir);
+            }
+        }
+    }
+    check(&TEMPLATES);
+}
+
+// Opt-in only. Installs, builds and opens each app like a person would, in a
+// folder whose name has spaces and accents and with Vite's default port taken.
+#[cfg(feature = "integration-inputs")]
+#[test]
+#[ignore = "requires npm, package registry and Playwright Chromium"]
+fn generated_apps_install_build_and_run() {
+    // Held for the whole test, so an app that finishes first cannot free the port for the other.
+    let _ports =
+        ["127.0.0.1:5173", "[::1]:5173"].map(|host| std::net::TcpListener::bind(host).ok());
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/test-web-app.mjs");
+    let temp = tempfile::tempdir().unwrap();
+    let mut plain = custom("npm-package", "tokens_css");
+    plain.id = "personalizado".into();
+    let runs: Vec<_> = [builtin("acme-ds"), plain]
+        .into_iter()
+        .map(|ds| {
+            let name = format!("Portal da Ação {}", ds.id);
+            let root = temp.path().join(&name);
+            write_all(&root, &render(&name, &ds).unwrap());
+            let script = script.clone();
+            std::thread::spawn(move || {
+                let output = std::process::Command::new("node")
+                    .arg(script)
+                    .arg(&root)
+                    .output();
+                (name, output.unwrap())
+            })
+        })
+        .collect();
+    // Join every thread before asserting: a failure must not leave the others running.
+    let results: Vec<_> = runs.into_iter().map(|run| run.join().unwrap()).collect();
+    for (name, output) in &results {
+        println!(
+            "== {name}\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for (name, output) in results {
+        assert!(output.status.success(), "{name}");
+    }
+}
