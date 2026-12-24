@@ -177,7 +177,7 @@ impl DesignSystemProfile {
     pub fn build_acp_context_block(&self) -> String {
         let spec_note = match self.spec.as_str() {
             "shadcn-registry" => format!(
-                "Open-code components in the shadcn style (local source files under `{}`{})",
+                "Open-code shadcn Registry (`components.json`, local UI primitives under `{}`{})",
                 self.package_scope,
                 self.utils_import
                     .as_deref()
@@ -1189,13 +1189,13 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
         description: "Design System inspirado no macOS/HIG com componentes locais no estilo shadcn, Base UI e Tailwind.".into(),
         brand_color: "#007AFF".into(),
         spec: "shadcn-registry".into(),
-        registry_url: Some("https://www.cupertino-ui.com/r/registry.json".into()),
+        registry_url: None,
         package_scope: "@/components/ui".into(),
         utils_import: Some("@/lib/utils".into()),
         primitives: "base-ui".into(),
         framework: "react".into(),
         styling: "tailwind".into(),
-        prompt_guidelines: "- Este Design System segue a estética macOS (Apple HIG) com componentes locais no estilo shadcn e primitivos Base UI.\n- Use superfícies translúcidas (`backdrop-blur`), bordas hairline (`border-white/10`) e acento azul macOS (`#007AFF`).\n- Sempre use a prop `render` do Base UI para composição polimórfica (nunca `asChild` do Radix).\n- Escreva os componentes que faltarem em `src/components/ui`, seguindo os existentes. Não instale os do registry nem use a CLI do shadcn: eles conflitam com os locais.".into(),
+        prompt_guidelines: "- Este Design System segue a estética macOS (Apple HIG) com componentes locais no estilo shadcn e primitivos Base UI.\n- Use superfícies translúcidas (`backdrop-blur`), bordas hairline (`border-white/10`) e acento azul macOS (`#007AFF`).\n- Sempre use a prop `render` do Base UI para composição polimórfica (nunca `asChild` do Radix).\n- Escreva os componentes que faltarem em `src/components/ui`, seguindo os existentes. Apps criados pelo Figmify com este perfil não têm `components.json`: não use registry nem a CLI do shadcn, porque os componentes instalados conflitam com os locais.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tailwind".into(), entries },
         reference_tokens,
@@ -1412,6 +1412,16 @@ mod tests {
             prompt_guidelines: "Use os tokens do projeto".into(),
             clone_from_id: None,
         }
+    }
+
+    #[test]
+    fn only_the_shadcn_profile_points_to_the_shadcn_registry() {
+        let profiles = DesignSystemStore::with_builtin_presets().profiles;
+        let context = |id: &str| profiles.iter().find(|p| p.id == id).unwrap().build_acp_context_block();
+        assert!(context("shadcn-ui").contains("shadcn Registry (`components.json`"));
+        let cupertino = context("cupertino-ui");
+        assert!(!cupertino.contains("Registry URL"));
+        assert!(cupertino.contains("não têm `components.json`"));
     }
 
     #[test]
