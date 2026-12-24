@@ -1,5 +1,5 @@
 import type { BrowserAction, BrowserFrame, OpenBrowser } from "../agent/browser";
-import type { ConflictAction, DevServerSnapshot } from "../agent/devServer";
+import type { ConflictAction, DevServerSnapshot, EnvironmentReport } from "../agent/devServer";
 import type { VisualCapture, VisualReference } from "../agent/visualReview";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -224,6 +224,8 @@ export const api = {
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),
   configureFastRefresh: (revision: string) => invoke<void>("configure_fast_refresh", { revision }),
   devServerState: (targetId: string | null) => invoke<DevServerSnapshot>("dev_server_state", { targetId }),
+  projectEnvironment: (targetId: string) =>
+    invoke<EnvironmentReport>("project_environment", { targetId }),
   startDevServer: (targetId: string, revision: string, trust: boolean) =>
     invoke<DevServerSnapshot>("start_dev_server", { targetId, revision, trust }),
   resolveDevServerConflict: (conflictId: string, action: ConflictAction) =>

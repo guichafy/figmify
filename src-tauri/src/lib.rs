@@ -1695,6 +1695,7 @@ pub fn run() {
             fast_refresh::inspect_fast_refresh,
             fast_refresh::configure_fast_refresh,
             dev_server::dev_server_state,
+            dev_server::project_environment,
             dev_server::start_dev_server,
             dev_server::resolve_dev_server_conflict,
             dev_server::stop_dev_server,

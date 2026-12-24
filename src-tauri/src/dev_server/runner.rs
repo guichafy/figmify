@@ -121,7 +121,7 @@ fn normalize_detected(scheme: &str, raw_host: &str, port: u16, path: &str) -> Op
     Some(ServerSignal::Ready { url, port })
 }
 
-fn candidate_bin_dirs() -> Vec<PathBuf> {
+pub(super) fn candidate_bin_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |dir: PathBuf| {
@@ -152,15 +152,14 @@ fn candidate_bin_dirs() -> Vec<PathBuf> {
             // Support nvm-managed Node/npm/pnpm when launched from Finder/Dock on macOS.
             let nvm_versions = home.join(".nvm/versions/node");
             if let Ok(entries) = std::fs::read_dir(nvm_versions) {
-                let mut versions: Vec<PathBuf> = entries
-                    .filter_map(Result::ok)
-                    .map(|e| e.path().join("bin"))
-                    .filter(|p| p.is_dir())
-                    .collect();
-                versions.sort();
-                versions.reverse();
-                for bin in versions {
-                    push(bin);
+                let versions = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+                for bin in newest_node_first(versions)
+                    .into_iter()
+                    .map(|p| p.join("bin"))
+                {
+                    if bin.is_dir() {
+                        push(bin);
+                    }
                 }
             }
         }
@@ -186,11 +185,21 @@ fn candidate_bin_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-pub(crate) fn resolve_binary_outside_repo(
-    binary_name: &str,
-    repo_root: &Path,
-) -> Result<(PathBuf, OsString), String> {
-    let names: Vec<String> = if cfg!(windows) {
+/// Sorts version folders such as `v24.1.0` by number. Other names go last.
+#[cfg(not(windows))]
+fn newest_node_first(mut versions: Vec<PathBuf>) -> Vec<PathBuf> {
+    versions.sort_by_cached_key(|path| {
+        let version = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| node_semver::Version::parse(name.strip_prefix('v')?).ok());
+        std::cmp::Reverse(version)
+    });
+    versions
+}
+
+pub(super) fn binary_names(binary_name: &str) -> Vec<String> {
+    if cfg!(windows) {
         vec![
             format!("{binary_name}.exe"),
             format!("{binary_name}.cmd"),
@@ -198,30 +207,53 @@ pub(crate) fn resolve_binary_outside_repo(
         ]
     } else {
         vec![binary_name.to_owned()]
-    };
+    }
+}
 
-    let dirs = candidate_bin_dirs();
-    let binary = dirs
-        .iter()
-        .find_map(|dir| {
-            names.iter().find_map(|name| {
-                let candidate = dir.join(name);
-                if candidate.is_file()
-                    && candidate
-                        .canonicalize()
-                        .is_ok_and(|resolved| !resolved.starts_with(repo_root))
-                {
-                    Some(candidate)
-                } else {
-                    None
-                }
-            })
+pub(super) fn manager_names(manager: PackageManager) -> Vec<String> {
+    if cfg!(windows) {
+        vec![
+            format!("{}.cmd", manager.binary_name()),
+            format!("{}.exe", manager.binary_name()),
+            manager.binary_name().to_owned(),
+        ]
+    } else {
+        vec![manager.binary_name().to_owned()]
+    }
+}
+
+/// First of `names` in `dirs` that does not resolve into the repository.
+pub(super) fn find_outside_repo(
+    names: &[String],
+    dirs: &[PathBuf],
+    repo_root: &Path,
+) -> Option<PathBuf> {
+    dirs.iter().find_map(|dir| {
+        names.iter().find_map(|name| {
+            let candidate = dir.join(name);
+            if candidate.is_file()
+                && candidate
+                    .canonicalize()
+                    .is_ok_and(|resolved| !resolved.starts_with(repo_root))
+            {
+                Some(candidate)
+            } else {
+                None
+            }
         })
-        .ok_or_else(|| {
-            format!(
-                "Não encontrei {binary_name} no PATH. Confira a instalação do Node.js e tente novamente."
-            )
-        })?;
+    })
+}
+
+pub(crate) fn resolve_binary_outside_repo(
+    binary_name: &str,
+    repo_root: &Path,
+) -> Result<(PathBuf, OsString), String> {
+    let dirs = candidate_bin_dirs();
+    let binary = find_outside_repo(&binary_names(binary_name), &dirs, repo_root).ok_or_else(|| {
+        format!(
+            "Não encontrei {binary_name} no PATH. Confira a instalação do Node.js e tente novamente."
+        )
+    })?;
 
     let joined_path = std::env::join_paths(&dirs)
         .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default());
@@ -232,39 +264,13 @@ pub(crate) fn resolve_manager(
     manager: PackageManager,
     repo_root: &Path,
 ) -> Result<(PathBuf, OsString), String> {
-    let names: Vec<String> = if cfg!(windows) {
-        vec![
-            format!("{}.cmd", manager.binary_name()),
-            format!("{}.exe", manager.binary_name()),
-            manager.binary_name().to_owned(),
-        ]
-    } else {
-        vec![manager.binary_name().to_owned()]
-    };
-
     let dirs = candidate_bin_dirs();
-    let binary = dirs
-        .iter()
-        .find_map(|dir| {
-            names.iter().find_map(|name| {
-                let candidate = dir.join(name);
-                if candidate.is_file()
-                    && candidate
-                        .canonicalize()
-                        .is_ok_and(|resolved| !resolved.starts_with(repo_root))
-                {
-                    Some(candidate)
-                } else {
-                    None
-                }
-            })
-        })
-        .ok_or_else(|| {
-            format!(
-                "Não encontrei {} no PATH. Confira a instalação do Node.js e do gerenciador e tente novamente.",
-                manager.binary_name()
-            )
-        })?;
+    let binary = find_outside_repo(&manager_names(manager), &dirs, repo_root).ok_or_else(|| {
+        format!(
+            "Não encontrei {} no PATH. Confira a instalação do Node.js e do gerenciador e tente novamente.",
+            manager.binary_name()
+        )
+    })?;
 
     let joined_path = std::env::join_paths(&dirs)
         .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default());
@@ -363,5 +369,18 @@ pub(crate) async fn terminate_child(mut child: Child, pid: Option<u32>) {
         }
         let _ = child.kill().await;
         let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newest_node_first_compares_versions_numerically() {
+        let dirs = ["/n/v9.11.2", "/n/system", "/n/v24.1.0", "/n/v22.12.0"].map(PathBuf::from);
+        let sorted = newest_node_first(dirs.to_vec());
+        let expected = ["/n/v24.1.0", "/n/v22.12.0", "/n/v9.11.2", "/n/system"].map(PathBuf::from);
+        assert_eq!(sorted, expected);
     }
 }

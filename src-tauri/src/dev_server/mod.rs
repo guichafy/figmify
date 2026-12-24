@@ -4,6 +4,7 @@
 mod conflict;
 mod dependencies;
 mod detect;
+mod environment;
 mod install;
 mod revision;
 pub(crate) mod runner;
@@ -869,6 +870,17 @@ pub(crate) async fn dev_server_state(
     let _op = state.dev_server.op_lock.lock().await;
     let repo = current_repo(&state);
     state.dev_server.refresh_plan(repo, target_id).await
+}
+
+/// Read-only, so it does not wait for `op_lock` and never delays stopping a server.
+#[tauri::command]
+pub(crate) async fn project_environment(
+    target_id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<environment::EnvironmentReport> {
+    let repo = current_repo(&state)
+        .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
+    environment::inspect(repo, target_id).await
 }
 
 #[tauri::command]

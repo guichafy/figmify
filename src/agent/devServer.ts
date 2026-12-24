@@ -65,6 +65,20 @@ export interface DevServerSnapshot {
   logs: DevServerLogLine[];
 }
 
+export interface ToolStatus {
+  name: string;
+  ok: boolean;
+  version: string | null;
+  required: string | null;
+  helpUrl: string;
+}
+
+export interface EnvironmentReport {
+  node: ToolStatus;
+  manager: ToolStatus;
+  chrome: ToolStatus;
+}
+
 export interface VitePreference {
   targetId: string;
   host: "127.0.0.1" | "[::1]";

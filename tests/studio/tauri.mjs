@@ -649,6 +649,14 @@ export function installTauri() {
           }
           return structuredClone({ ...devServer, plan: plan ?? null });
         }
+        case "project_environment": {
+          const tool = (name, version, helpUrl) => ({ name, ok: true, version, required: null, helpUrl });
+          return structuredClone(window.projectEnvironment ?? {
+            node: tool("Node.js", "24.1.0", "https://nodejs.org/pt-br/download"),
+            manager: tool("npm", "11.3.0", "https://nodejs.org/pt-br/download"),
+            chrome: tool("Google Chrome", null, "https://www.google.com/chrome/"),
+          });
+        }
         case "start_dev_server": {
           window.devServerRequests.push({ command, ...args });
           const plan = window.devServerPlan;
