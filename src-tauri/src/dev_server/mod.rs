@@ -55,7 +55,7 @@ pub struct DevServerSnapshot {
     pub url: Option<String>,
     pub port: Option<u16>,
     pub error: Option<String>,
-    conflict: Option<conflict::Conflict>,
+    candidates: Vec<conflict::Conflict>,
     pub plan: Option<DevServerPlan>,
     pub logs: Vec<DevServerLogLine>,
 }
@@ -101,7 +101,7 @@ struct InnerState {
     port: Option<u16>,
     error: Option<String>,
     hint: Option<conflict::Hint>,
-    conflict: Option<conflict::Conflict>,
+    candidates: Vec<conflict::Conflict>,
     plan: Option<DevServerPlan>,
     logs: VecDeque<DevServerLogLine>,
     process: Option<RunningProcess>,
@@ -122,7 +122,7 @@ impl Default for InnerState {
             port: None,
             error: None,
             hint: None,
-            conflict: None,
+            candidates: Vec::new(),
             plan: None,
             logs: VecDeque::new(),
             process: None,
@@ -158,7 +158,7 @@ impl InnerState {
             url: self.url.clone(),
             port: self.port,
             error: self.error.clone(),
-            conflict: self.conflict.clone(),
+            candidates: self.candidates.clone(),
             plan: self.plan.clone(),
             logs: self.logs.iter().cloned().collect(),
         }
@@ -174,11 +174,28 @@ impl InnerState {
         self.active_script_name = Some(target.script_name.clone());
     }
 
-    fn offer_vite(&mut self, ticket: conflict::Conflict) {
+    fn offer_vite(&mut self, mut tickets: Vec<conflict::Conflict>) {
+        // Keep the selection and confirmation stable only for unchanged processes.
+        for ticket in &mut tickets {
+            if let Some(previous) = self.candidates.iter().find(|old| old.same_instance(ticket)) {
+                ticket.id.clone_from(&previous.id);
+            }
+        }
         self.status = DevServerStatus::Available;
         self.error = None;
-        self.push_log("system", format!("Vite disponível na porta {}.", ticket.port));
-        self.conflict = Some(ticket);
+        self.candidates = tickets;
+    }
+
+    fn take_candidate(&mut self, id: &str) -> AppResult<(String, conflict::Conflict)> {
+        let stale = || AppError::InvalidInput(conflict::STALE.into());
+        if !matches!(self.status, DevServerStatus::Error | DevServerStatus::Available) {
+            return Err(stale());
+        }
+        let target = self.active_target_id.clone().ok_or_else(stale)?;
+        let index = self.candidates.iter().position(|c| c.id == id).ok_or_else(stale)?;
+        let ticket = self.candidates.swap_remove(index);
+        self.candidates.clear();
+        Ok((target, ticket))
     }
 
     fn attach_vite(&mut self, url: String, port: u16) {
@@ -198,7 +215,7 @@ impl InnerState {
         self.url = None;
         self.port = None;
         self.error = None;
-        self.conflict = None;
+        self.candidates.clear();
         self.hint = None;
         if clear_logs {
             self.logs.clear();
@@ -312,7 +329,11 @@ impl DevServerManager {
         snap
     }
 
-    async fn refresh_plan(&self, repo: Option<PathBuf>) -> AppResult<DevServerSnapshot> {
+    async fn refresh_plan(
+        &self,
+        repo: Option<PathBuf>,
+        preferred: Option<String>,
+    ) -> AppResult<DevServerSnapshot> {
         let Some(repo) = repo else {
             let mut state = self.inner.lock().await;
             state.repo_path = None;
@@ -344,14 +365,33 @@ impl DevServerManager {
         } else if state.repo_path.is_none() {
             state.repo_path = Some(canonical);
         }
-        if let Some(ticket) = &state.conflict {
+        if matches!(state.status, DevServerStatus::Stopped | DevServerStatus::Available) {
+            let target = plan.as_ref().and_then(|p| {
+                [preferred.as_ref(), state.active_target_id.as_ref(), p.recommended_id.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .find_map(|id| p.targets.iter().find(|t| t.id == *id))
+                    .filter(|t| t.trusted)
+            });
+            // The operation lock serializes project changes while the OS is queried.
+            drop(state);
+            let instances = match target {
+                Some(t) => conflict::discover(t).await,
+                None => Vec::new(),
+            };
+            state = self.inner.lock().await;
+            if let Some(target) = target.filter(|_| !instances.is_empty()) {
+                state.active_target_id = Some(target.id.clone());
+                state.offer_vite(instances);
+            } else if state.status == DevServerStatus::Available {
+                state.reset_runtime(false);
+                state.push_log("system", "Nenhuma instância do Vite disponível para este projeto.".into());
+            }
+        } else if let Some(ticket) = state.candidates.first() {
             if !plan.as_ref().is_some_and(|p| {
-                p.targets
-                    .iter()
-                    .any(|t| t.revision == ticket.revision && t.trusted)
+                p.targets.iter().any(|t| t.revision == ticket.revision && t.trusted)
             }) {
-                state.conflict = None;
-                state.status = DevServerStatus::Error;
+                state.candidates.clear();
                 state.error = Some(conflict::STALE.to_owned());
             }
         }
@@ -487,10 +527,11 @@ impl DevServerManager {
 
         let had_process = self.inner.lock().await.process.is_some();
         if resolution.is_none() && !had_process {
-            if let Some(ticket) = conflict::find(&target, None).await.filter(|t| t.url.is_some()) {
+            let instances = conflict::discover(&target).await;
+            if !instances.is_empty() {
                 let mut state = self.inner.lock().await;
                 state.begin_target(canonical, updated_plan, &target);
-                state.offer_vite(ticket);
+                state.offer_vite(instances);
                 let snap = state.snapshot();
                 let _ = app.emit(DEV_SERVER_EVENT, snap.clone());
                 return Ok(snap);
@@ -631,7 +672,7 @@ impl DevServerManager {
 
                         let hint = inner_for_wait.lock().await.hint;
                         let conflict = if let Some(hint) = hint {
-                            conflict::find(&target, Some(hint)).await
+                            conflict::from_hint(&target, hint).await
                         } else {
                             None
                         };
@@ -640,7 +681,7 @@ impl DevServerManager {
                             if state.run_seq != run_id {
                                 None
                             } else if let Some(ticket @ conflict::Conflict { url: Some(_), .. }) = conflict {
-                                state.offer_vite(ticket);
+                                state.offer_vite(vec![ticket]);
                                 Some(state.snapshot())
                             } else {
                                 let code_label = match status {
@@ -652,7 +693,7 @@ impl DevServerManager {
                                 };
                                 let diagnosis = hint.map(|hint| hint.message(conflict.is_some()))
                                     .or_else(|| diagnose_failure(&state.logs, deps_installed));
-                                state.conflict = conflict;
+                                state.candidates = conflict.into_iter().collect();
                                 let message = diagnosis.unwrap_or_else(|| {
                                     format!("O servidor encerrou inesperadamente ({code_label}). Confira a saída.")
                                 });
@@ -791,11 +832,12 @@ fn current_repo(state: &ManagedAppState) -> Option<PathBuf> {
 
 #[tauri::command]
 pub(crate) async fn dev_server_state(
+    target_id: Option<String>,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
     let _op = state.dev_server.op_lock.lock().await;
     let repo = current_repo(&state);
-    state.dev_server.refresh_plan(repo).await
+    state.dev_server.refresh_plan(repo, target_id).await
 }
 
 #[tauri::command]
@@ -832,17 +874,7 @@ pub(crate) async fn resolve_dev_server_conflict(
     let _op = state.dev_server.op_lock.lock().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
-    let (target_id, ticket) = {
-        let mut inner = state.dev_server.inner.lock().await;
-        let stale = || AppError::InvalidInput(conflict::STALE.into());
-        if !matches!(inner.status, DevServerStatus::Error | DevServerStatus::Available)
-            || !inner.conflict.as_ref().is_some_and(|c| c.id == conflict_id)
-        {
-            return Err(stale());
-        }
-        let target = inner.active_target_id.clone().ok_or_else(stale)?;
-        (target, inner.conflict.take().ok_or_else(stale)?)
-    };
+    let (target_id, ticket) = state.dev_server.inner.lock().await.take_candidate(&conflict_id)?;
     let result = state
         .dev_server
         .start_target_locked(

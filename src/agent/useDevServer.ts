@@ -15,7 +15,7 @@ const EMPTY_SNAPSHOT: DevServerSnapshot = {
   url: null,
   port: null,
   error: null,
-  conflict: null,
+  candidates: [],
   plan: null,
   logs: [],
 };
@@ -59,12 +59,16 @@ export function useDevServer(
       return null;
     }
     try {
-      const next = await api.devServerState();
+      const next = await api.devServerState(preferredTargetId);
       setSnapshot(next);
       return next;
     } catch {
       return null;
     }
+  }, [repoPath, preferredTargetId]);
+
+  useEffect(() => {
+    setPreferredTargetId(null);
   }, [repoPath]);
 
   useEffect(() => {
@@ -92,12 +96,20 @@ export function useDevServer(
 
   useEffect(() => {
     if (snapshot.status === "available") setLogsOpen(true);
-  }, [snapshot.status, snapshot.conflict?.id]);
+  }, [snapshot.status]);
 
   const selectedTarget = useMemo(
     () => resolveSelectedTarget(snapshot.plan, preferredTargetId, snapshot.activeTargetId),
     [snapshot.plan, preferredTargetId, snapshot.activeTargetId],
   );
+
+  useEffect(() => {
+    if (!visible || pending || !selectedTarget?.trusted || selectedTarget.framework !== "vite"
+      || (snapshot.status !== "stopped" && snapshot.status !== "available")) return;
+    const onFocus = () => void refresh();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [visible, pending, selectedTarget, snapshot.status, refresh]);
 
   const selectTarget = useCallback((targetId: string) => {
     setPreferredTargetId(targetId);
@@ -164,7 +176,7 @@ export function useDevServer(
   }, [confirmTarget, runStart]);
 
   const resolveConflict = useCallback(async (id: string, action: ConflictAction) => {
-    if (pending || snapshot.conflict?.id !== id) return;
+    if (pending || !snapshot.candidates.some((item) => item.id === id)) return;
     setPending(true);
     try {
       const next = await api.resolveDevServerConflict(id, action);
@@ -172,11 +184,11 @@ export function useDevServer(
       if (next.external) setLogsOpen(false);
     } catch (err) {
       const updated = await refresh();
-      if (!updated?.error || updated.conflict) notify(String(err).replace(/^Invalid input:\s*/i, ""));
+      if (!updated?.error || updated.candidates.length) notify(String(err).replace(/^Invalid input:\s*/i, ""));
     } finally {
       setPending(false);
     }
-  }, [pending, snapshot.conflict?.id, refresh, notify]);
+  }, [pending, snapshot.candidates, refresh, notify]);
 
   const stop = useCallback(async () => {
     if (pending) return;

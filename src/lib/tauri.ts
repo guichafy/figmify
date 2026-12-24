@@ -221,7 +221,7 @@ export const api = {
     invoke<WorkspaceSnapshot>("set_target_repository", { repoPath }),
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),
   configureFastRefresh: (revision: string) => invoke<void>("configure_fast_refresh", { revision }),
-  devServerState: () => invoke<DevServerSnapshot>("dev_server_state"),
+  devServerState: (targetId: string | null) => invoke<DevServerSnapshot>("dev_server_state", { targetId }),
   startDevServer: (targetId: string, revision: string, trust: boolean) =>
     invoke<DevServerSnapshot>("start_dev_server", { targetId, revision, trust }),
   resolveDevServerConflict: (conflictId: string, action: ConflictAction) =>

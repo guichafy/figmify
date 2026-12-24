@@ -50,10 +50,18 @@ export function installTauri() {
   };
   let browser;
   let devServer = {
-    repoPath: path, status: "stopped", external: false, activeTargetId: null, url: null, port: null, error: null, conflict: null, plan: null, logs: [],
+    repoPath: path, status: "stopped", external: false, activeTargetId: null, url: null, port: null, error: null, candidates: [], plan: null, logs: [],
   };
   let workbenchPreview = {
     repoPath: path, status: "stopped", baseUrl: null, port: null, token: null, error: null, unsupportedReason: null, plan: null, logs: [],
+  };
+  const offerVite = (target) => {
+    if (!target?.trusted || target.framework !== "vite" || !window.viteInstances?.length) return false;
+    devServer = {
+      repoPath: path, status: "available", external: false, activeTargetId: target.id,
+      url: null, port: null, error: null, candidates: structuredClone(window.viteInstances), logs: [],
+    };
+    return true;
   };
   const emitDevServer = () => {
     const snap = structuredClone({ ...devServer, plan: window.devServerPlan ?? null });
@@ -475,8 +483,17 @@ export function installTauri() {
           window.configuredFile = window.fastRefreshPlan.configFile;
           window.fastRefreshPlan = null;
           return;
-        case "dev_server_state":
-          return structuredClone({ ...devServer, plan: window.devServerPlan ?? null });
+        case "dev_server_state": {
+          const plan = window.devServerPlan;
+          if (devServer.status === "stopped" || devServer.status === "available") {
+            const id = args.targetId ?? devServer.activeTargetId ?? plan?.recommendedId;
+            if (!offerVite(plan?.targets.find(t => t.id === id)) && devServer.status === "available") {
+              devServer = { ...devServer, activeTargetId: null, status: "stopped", candidates: [],
+                logs: [{ id: 1, stream: "system", text: "Nenhuma instância do Vite disponível para este projeto." }] };
+            }
+          }
+          return structuredClone({ ...devServer, plan: plan ?? null });
+        }
         case "start_dev_server": {
           window.devServerRequests.push({ command, ...args });
           const plan = window.devServerPlan;
@@ -485,14 +502,7 @@ export function installTauri() {
           if (!target.trusted && !args.trust) throw new Error("Confirme o comando antes de iniciar.");
           if (args.trust) target.trusted = true;
           if (window.devServerStartError) throw new Error(window.devServerStartError);
-          if (window.existingVite && target.framework === "vite") {
-            devServer = {
-              repoPath: path, status: "available", external: false, activeTargetId: target.id,
-              url: null, port: null, error: null, conflict: window.existingVite, plan,
-              logs: [{ id: 1, stream: "system", text: `Vite disponível na porta ${window.existingVite.port}.` }],
-            };
-            return emitDevServer();
-          }
+          if (offerVite(target)) return emitDevServer();
           const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
           const port = target.defaultPort ?? 5173;
           devServer = {
@@ -503,7 +513,7 @@ export function installTauri() {
             url: window.devServerStayStarting ? null : url,
             port: window.devServerStayStarting ? null : port,
             error: null,
-            conflict: null,
+            candidates: [],
             plan,
             logs: [
               { id: 1, stream: "system", text: `Iniciando ${target.frameworkLabel} com \`${target.displayCommand}\`…` },
@@ -522,7 +532,7 @@ export function installTauri() {
             url: null,
             port: null,
             error: null,
-            conflict: null,
+            candidates: [],
             logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: devServer.external ? "Desconectado." : "Servidor local encerrado." }],
           };
           return emitDevServer();
@@ -530,9 +540,9 @@ export function installTauri() {
         case "restart_dev_server": {
           window.devServerRequests.push({ command, ...args });
           if (command === "resolve_dev_server_conflict") {
-            if (!devServer.conflict || args.conflictId !== devServer.conflict.id) throw new Error("O processo mudou.");
-            const ticket = devServer.conflict;
-            devServer.conflict = null;
+            const ticket = devServer.candidates.find(item => item.id === args.conflictId);
+            if (!ticket) throw new Error("O processo mudou.");
+            devServer.candidates = [];
             if (window.devServerConflictError) {
               devServer.status = "error";
               devServer.error = window.devServerConflictError;
@@ -547,7 +557,7 @@ export function installTauri() {
               return emitDevServer();
             }
             if (args.action !== "restart") throw new Error("Ação inválida.");
-            window.existingVite = null;
+            window.viteInstances = window.viteInstances?.filter(item => item.id !== ticket.id);
           }
           const plan = window.devServerPlan;
           const targetId = devServer.activeTargetId ?? plan?.recommendedId;
@@ -563,7 +573,7 @@ export function installTauri() {
             url,
             port,
             error: null,
-            conflict: null,
+            candidates: [],
             plan,
             logs: [
               { id: 1, stream: "system", text: `Iniciando ${target.frameworkLabel} com \`${target.displayCommand}\`…` },

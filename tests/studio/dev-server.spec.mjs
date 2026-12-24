@@ -198,7 +198,7 @@ test("confirms a verified Vite conflict in Code Connect and retries only the app
   const conflict = {
     status: "error", activeTargetId: "root:dev", url: null, port: null,
     error: "O Vite deste projeto já está em execução na porta 5173.",
-    conflict: { id: "first", port: 5173, pid: 57044, url: null },
+    candidates: [{ id: "first", port: 5173, pid: 57044, url: null }],
   };
   await page.evaluate((patch) => window.emitDevServerUpdate(patch), conflict);
   const output = page.getByRole("region", { name: "Saída do servidor local" });
@@ -218,7 +218,7 @@ test("confirms a verified Vite conflict in Code Connect and retries only the app
   await expect(output.getByRole("alert")).toContainText("O processo ou o projeto mudou.");
   await expect(open).toBeHidden();
 
-  conflict.conflict.id = "second";
+  conflict.candidates[0].id = "second";
   await page.evaluate((patch) => {
     window.devServerConflictError = null;
     window.emitDevServerUpdate(patch);
@@ -237,12 +237,11 @@ test("offers a verified external Vite, detaches without stopping it and confirms
   await page.evaluate((plan) => {
     plan.targets[0].trusted = true;
     window.devServerPlan = plan;
-    window.existingVite = { id: "vite-existing", port: 5174, pid: 57044, url: "http://127.0.0.1:5174/" };
+    window.viteInstances = [{ id: "vite-existing", port: 5174, pid: 57044, url: "http://127.0.0.1:5174/" }];
   }, samplePlan());
   await button(areas(page), "Code").click();
   await button(tools(page), "Code Connect").click();
   const start = button(tools(page), "Iniciar Vite");
-  await start.click();
   const output = page.getByRole("region", { name: "Saída do servidor local" });
   await expect(output).toContainText("127.0.0.1:5174");
   await expect(output.getByRole("alert")).toHaveCount(0);
@@ -270,4 +269,58 @@ test("offers a verified external Vite, detaches without stopping it and confirms
     { command: "resolve_dev_server_conflict", conflictId: "vite-existing", action: "connect" },
     { command: "resolve_dev_server_conflict", conflictId: "vite-existing", action: "restart" },
   ]);
+});
+
+test("discovers multiple ports on entry, refreshes the list and connects to the selected Vite only", async ({ page }) => {
+  await page.evaluate((plan) => {
+    plan.targets[0].trusted = true;
+    window.devServerPlan = plan;
+    window.viteInstances = [
+      { id: "default", port: 5173, pid: 57044, url: "http://127.0.0.1:5173/" },
+      { id: "alternate", port: 6210, pid: 57045, url: "http://[::1]:6210/" },
+    ];
+  }, samplePlan());
+  await button(areas(page), "Code").click();
+  const output = page.getByRole("region", { name: "Saída do servidor local" });
+  await expect(button(tools(page), "Vite · 2 instâncias")).toBeVisible();
+  await expect(output.getByRole("radio", { name: /5173.*Porta configurada/ })).toBeChecked();
+  const alternate = output.getByRole("radio", { name: /6210.*57045/ });
+  await alternate.check();
+  await button(output, "Encerrar e iniciar…").click();
+  const confirmation = page.getByRole("dialog", { name: "Liberar a porta 6210?" });
+  await expect(confirmation).toContainText("PID 57045");
+  await button(confirmation, "Cancelar").click();
+  await page.evaluate(() => {
+    window.viteInstances.push({ id: "third", port: 6790, pid: 57046, url: "http://127.0.0.1:6790/" });
+  });
+  await button(output, "Atualizar instâncias do Vite").click();
+  await expect(output.getByRole("radio")).toHaveCount(3);
+  await expect(alternate).toBeChecked();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([]);
+  await button(output, "Conectar ao servidor").click();
+  await button(tools(page), "Vite · :6210 · externo").click();
+  await expect(page.getByLabel("URL do servidor local")).toHaveValue("http://[::1]:6210/");
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([
+    { command: "resolve_dev_server_conflict", conflictId: "alternate", action: "connect" },
+  ]);
+});
+
+test("refreshes external instances on focus and never launches the script when the list empties", async ({ page }) => {
+  await page.evaluate((plan) => {
+    plan.targets[0].trusted = true;
+    window.devServerPlan = plan;
+  }, samplePlan());
+  await button(areas(page), "Code").click();
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
+  await page.evaluate(() => {
+    window.viteInstances = [{ id: "new", port: 7890, pid: 5231, url: "http://127.0.0.1:7890/" }];
+    window.dispatchEvent(new Event("focus"));
+  });
+  const output = page.getByRole("region", { name: "Saída do servidor local" });
+  await expect(output).toContainText("127.0.0.1:7890");
+  await page.evaluate(() => { window.viteInstances = []; });
+  await button(output, "Atualizar instâncias do Vite").click();
+  await expect(output).toContainText("Nenhuma instância do Vite disponível");
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([]);
 });

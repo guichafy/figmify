@@ -133,7 +133,7 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
             className="flex items-center gap-1.5 rounded px-2 py-1 font-medium whitespace-nowrap text-accent hover:bg-hover"
           >
             <Plug size={14} aria-hidden="true" />
-            Vite disponível
+            {snapshot.candidates.length > 1 ? `Vite · ${snapshot.candidates.length} instâncias` : "Vite disponível"}
           </button>
         ) : isStarting ? (
           <>
@@ -399,7 +399,21 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
   const { snapshot, selectedTarget, logsOpen, setLogsOpen, clearLogs } = controller;
   const scrollRef = useRef<HTMLDivElement>(null);
   const releaseDialog = useRef<HTMLDialogElement>(null);
-  const conflict = snapshot.conflict;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const candidates = snapshot.candidates;
+  const conflict = candidates.find((item) => item.id === selectedId) ?? candidates[0];
+  const available = snapshot.status === "available";
+  const multiple = available && candidates.length > 1;
+
+  async function refreshInstances() {
+    setRefreshing(true);
+    try {
+      await controller.refresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -412,11 +426,11 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
   return (
     <section
       aria-label="Saída do servidor local"
-      className="flex h-48 shrink-0 flex-col border-t border-line bg-panel text-xs"
+      className={`flex shrink-0 flex-col border-t border-line bg-panel text-xs ${available ? "" : "h-48"}`}
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
         <Terminal size={14} className="shrink-0 text-muted" aria-hidden="true" />
-        <span className="font-semibold text-ink">Saída do servidor</span>
+        <span className="font-semibold text-ink">{available ? "Instâncias do Vite" : "Saída do servidor"}</span>
         {selectedTarget && (
           <span className="truncate font-mono text-[11px] text-muted">
             {selectedTarget.frameworkLabel} · {snapshot.external ? "servidor externo" : selectedTarget.displayCommand}
@@ -433,16 +447,29 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
               Abrir no Navegador
             </button>
           )}
-          <button
-            type="button"
-            disabled={snapshot.logs.length === 0}
-            onClick={() => void clearLogs()}
-            title="Limpar saída"
-            aria-label="Limpar saída do servidor"
-            className="rounded-md p-1.5 text-muted hover:bg-hover hover:text-ink"
-          >
-            <Trash2 size={13} aria-hidden="true" />
-          </button>
+          {available ? (
+            <button
+              type="button"
+              disabled={controller.pending || refreshing}
+              onClick={() => void refreshInstances()}
+              aria-label="Atualizar instâncias do Vite"
+              className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-body hover:bg-hover"
+            >
+              <RotateCw size={13} className={refreshing ? "animate-spin" : ""} aria-hidden="true" />
+              Atualizar
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={snapshot.logs.length === 0}
+              onClick={() => void clearLogs()}
+              title="Limpar saída"
+              aria-label="Limpar saída do servidor"
+              className="rounded-md p-1.5 text-muted hover:bg-hover hover:text-ink"
+            >
+              <Trash2 size={13} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setLogsOpen(false)}
@@ -455,20 +482,48 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
         </div>
       </div>
 
-      {snapshot.status === "available" && conflict?.url && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-selected/40 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <Plug size={18} className="text-accent" aria-hidden="true" />
-            <div className="space-y-1">
-              <p className="font-semibold text-ink">O Vite deste projeto já está em execução</p>
-              <p className="font-mono text-[11px] text-muted">{conflict.url} · PID {conflict.pid}</p>
-              <p className="text-body">Ao conectar, o terminal de origem mantém o controle do servidor.</p>
-            </div>
+      {available && conflict?.url && (
+        <div className="flex flex-wrap items-center justify-between gap-4 bg-workspace px-4 py-3">
+          <div className="min-w-0 flex-1 basis-96 space-y-2">
+            {multiple ? (
+              <fieldset disabled={controller.pending || refreshing}>
+                <legend className="mb-1.5 font-semibold text-ink">
+                  Escolha uma das {candidates.length} instâncias deste projeto
+                </legend>
+                <div className="figmify-scroll max-h-32 space-y-1 overflow-y-auto">
+                  {candidates.map((item) => (
+                    <label
+                      key={item.id}
+                      className="flex cursor-pointer items-center gap-2 rounded-md border border-line bg-panel px-3 py-2 hover:bg-hover has-checked:border-accent has-checked:bg-selected"
+                    >
+                      <input
+                        type="radio"
+                        name="vite-instance"
+                        checked={item.id === conflict.id}
+                        onChange={() => setSelectedId(item.id)}
+                        className="accent-action"
+                      />
+                      <span className="font-mono text-ink">{item.url}</span>
+                      {item.port === selectedTarget?.defaultPort && (
+                        <span className="text-[11px] font-medium text-accent">Porta configurada</span>
+                      )}
+                      <span className="ml-auto font-mono text-[11px] text-muted">PID {item.pid}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            ) : (
+              <>
+                <p className="font-semibold text-ink">O Vite deste projeto já está em execução</p>
+                <p className="font-mono text-[11px] text-muted">{conflict.url} · PID {conflict.pid}</p>
+              </>
+            )}
+            <p className="text-body">Ao conectar, o terminal de origem mantém o controle do servidor.</p>
           </div>
           <div className="flex items-center gap-2 font-medium">
             <button
               type="button"
-              disabled={controller.pending}
+              disabled={controller.pending || refreshing}
               onClick={() => void controller.stop()}
               className="rounded-md px-3 py-2 text-muted hover:bg-hover"
             >
@@ -476,7 +531,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
             </button>
             <button
               type="button"
-              disabled={controller.pending}
+              disabled={controller.pending || refreshing}
               className="rounded-md border border-line bg-panel px-3 py-2 text-body hover:bg-hover"
               onClick={() => releaseDialog.current?.showModal()}
             >
@@ -484,7 +539,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
             </button>
             <button
               type="button"
-              disabled={controller.pending}
+              disabled={controller.pending || refreshing}
               onClick={() => void controller.resolveConflict(conflict.id, "connect")}
               className="flex items-center gap-1.5 rounded-md bg-action px-3 py-2 text-white hover:bg-action-hover"
             >
@@ -533,6 +588,11 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
               projeto e executar <code>{selectedTarget?.displayCommand}</code> novamente.
               Outras abas e ferramentas que usam esse servidor perderão a conexão.
             </p>
+            {multiple && (
+              <p className="text-xs text-muted">
+                As outras instâncias continuarão em execução. O novo servidor usará a configuração de porta do projeto.
+              </p>
+            )}
             <p className="font-mono text-xs wrap-anywhere text-muted">
               {snapshot.repoPath}{selectedTarget?.cwdRelative && `/${selectedTarget.cwdRelative}`}
             </p>
@@ -562,6 +622,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
       <div
         ref={scrollRef}
         tabIndex={0}
+        hidden={available}
         aria-label="Logs do servidor local"
         className="figmify-scroll min-h-0 flex-1 overflow-y-auto bg-workspace px-3 py-2 font-mono text-[11px] leading-relaxed"
       >

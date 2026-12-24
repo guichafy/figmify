@@ -1,5 +1,6 @@
 //! Log messages are hints only. A retry must identify the same local listener twice.
 use super::detect::{DevServerTarget, FrameworkKind};
+use futures_util::{stream, StreamExt};
 use regex::Regex;
 use serde::Serialize;
 use std::sync::LazyLock;
@@ -110,16 +111,48 @@ async fn vite_url(ticket: &Conflict) -> Option<String> {
     (response.status() == reqwest::StatusCode::NO_CONTENT).then_some(url)
 }
 
-pub(super) async fn find(target: &DevServerTarget, hint: Option<Hint>) -> Option<Conflict> {
-    let hint = match hint {
-        Some(hint) => hint,
-        None if target.framework == FrameworkKind::Vite => Hint {
-            port: Some(target.default_port?),
-            vite_lock: false,
-            pid: None,
-        },
-        None => return None,
-    };
+impl Conflict {
+    pub(super) fn same_instance(&self, other: &Conflict) -> bool {
+        self.revision == other.revision
+            && self.port == other.port
+            && self.host == other.host
+            && self.pid == other.pid
+            && self.started == other.started
+    }
+}
+
+// Only check ports reported by Node processes with the exact workspace as cwd.
+// The configured port remains a fallback when process enumeration is unavailable.
+pub(super) async fn discover(target: &DevServerTarget) -> Vec<Conflict> {
+    if target.framework != FrameworkKind::Vite {
+        return Vec::new();
+    }
+    let checked = target.clone();
+    let tickets = tokio::task::spawn_blocking(move || {
+        let mut ports = project_ports(&checked);
+        ports.extend(checked.default_port);
+        ports
+            .into_iter()
+            .filter_map(|port| verified_listener(port, &checked))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+
+    let mut instances = stream::iter(tickets)
+        .map(|mut ticket| async move {
+            ticket.url = Some(vite_url(&ticket).await?);
+            Some(ticket)
+        })
+        .buffer_unordered(4)
+        .filter_map(std::future::ready)
+        .collect::<Vec<_>>()
+        .await;
+    instances.sort_by_key(|t| (Some(t.port) != target.default_port, t.port));
+    instances
+}
+
+pub(super) async fn from_hint(target: &DevServerTarget, hint: Hint) -> Option<Conflict> {
     let checked = target.clone();
     let mut ticket = tokio::task::spawn_blocking(move || inspect(hint, &checked))
         .await
@@ -180,6 +213,59 @@ mod local {
             return None;
         }
         String::from_utf8(result.stdout).ok()
+    }
+
+    pub(in crate::dev_server) fn project_ports(
+        target: &DevServerTarget,
+    ) -> std::collections::BTreeSet<u16> {
+        let mut ports = std::collections::BTreeSet::new();
+        // SAFETY: geteuid has no arguments or failure mode.
+        let uid = unsafe { geteuid() }.to_string();
+        let Some(cwd) = target.working_dir.to_str() else {
+            return ports;
+        };
+        let Some(listing) = read(
+            LSOF,
+            &["-nP", "-a", "-u", &uid, "-c", "node", "-d", "cwd", "-Fpcn"],
+        ) else {
+            return ports;
+        };
+        let mut pids = Vec::new();
+        let mut pid = None;
+        for field in listing.lines() {
+            if let Some(value) = field.strip_prefix('p') {
+                pid = value.parse::<u32>().ok();
+            } else if field.starts_with('c') && field != "cnode" {
+                pid = None;
+            } else if field.strip_prefix('n') == Some(cwd) {
+                if let Some(id) = pid.take() {
+                    pids.push(id.to_string());
+                }
+            }
+        }
+        if !pids.is_empty() {
+            if let Some(sockets) = read(
+                LSOF,
+                &[
+                    "-nP",
+                    "-a",
+                    "-p",
+                    &pids.join(","),
+                    "-iTCP",
+                    "-sTCP:LISTEN",
+                    "-Fn",
+                ],
+            ) {
+                for line in sockets.lines() {
+                    if let Some(("n127.0.0.1" | "n[::1]" | "n*", value)) = line.rsplit_once(':') {
+                        if let Ok(port) = value.parse::<u16>() {
+                            ports.insert(port);
+                        }
+                    }
+                }
+            }
+        }
+        ports
     }
 
     fn listener(port: u16, target: &DevServerTarget) -> Option<(u32, String, &'static str)> {
@@ -245,10 +331,18 @@ mod local {
         } else if target.default_port != Some(port) {
             return None;
         }
-        let (pid, started, host) = listener(port, target)?;
-        if hint.pid.is_some_and(|expected| expected != pid) {
+        let ticket = verified_listener(port, target)?;
+        if hint.pid.is_some_and(|expected| expected != ticket.pid) {
             return None;
         }
+        Some(ticket)
+    }
+
+    pub(in crate::dev_server) fn verified_listener(
+        port: u16,
+        target: &DevServerTarget,
+    ) -> Option<Conflict> {
+        let (pid, started, host) = listener(port, target)?;
         Some(Conflict {
             id: uuid::Uuid::new_v4().to_string(),
             port,
@@ -304,7 +398,17 @@ mod local {
 }
 
 #[cfg(unix)]
-pub(super) use local::{inspect, matches_listener, release};
+pub(super) use local::{inspect, matches_listener, project_ports, release, verified_listener};
+
+#[cfg(not(unix))]
+fn project_ports(_: &DevServerTarget) -> std::collections::BTreeSet<u16> {
+    Default::default()
+}
+
+#[cfg(not(unix))]
+fn verified_listener(_: u16, _: &DevServerTarget) -> Option<Conflict> {
+    None
+}
 
 #[cfg(not(unix))]
 fn matches_listener(_: &Conflict, _: &DevServerTarget) -> bool {

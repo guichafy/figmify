@@ -344,11 +344,8 @@ fn distinguishes_conflicts_from_ready_urls_and_port_fallbacks() {
 #[tokio::test]
 #[ignore = "requires loopback and local process inspection"]
 async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
-    use super::conflict::{connect, find, inspect, release, Hint};
+    use super::conflict::{connect, discover, from_hint, inspect, release, Hint};
     use std::net::TcpListener;
-    use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    use tokio::process::Command;
 
     let repo = repo_with(json!({ "scripts": { "dev": "vite" } }));
     let root = repo.path().canonicalize().unwrap();
@@ -357,41 +354,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
         .unwrap()
         .targets
         .remove(0);
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let cli =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules/vite/bin/vite.js");
-    let mut child = Command::new("node")
-        .arg(cli)
-        .args([
-            "--host",
-            "127.0.0.1",
-            "--strictPort",
-            "--port",
-            &port.to_string(),
-        ])
-        .current_dir(&root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while !lines
-            .next_line()
-            .await
-            .unwrap()
-            .expect("Vite exited")
-            .contains("Local:")
-        {}
-    })
-    .await
-    .unwrap();
+    let (mut child, port) = temporary_vite(&root).await;
     let pid = child.id().unwrap();
     let hint = |id: u32| {
         let address = format!("http://127.0.0.1:{port}/");
@@ -404,7 +367,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     let mut strict = target.clone();
     strict.default_port = Some(port);
     assert_eq!(inspect(busy, &strict).unwrap().pid, pid);
-    let available = find(&strict, None).await.expect("found by configured port");
+    let available = discover(&strict).await.into_iter().next().expect("found by configured port");
     let url = connect(&available, &strict).await.unwrap();
     assert_eq!(url, format!("http://127.0.0.1:{port}/"));
     let manager = super::DevServerManager::default();
@@ -413,7 +376,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
         {
             let mut inner = manager.inner.lock().await;
             inner.begin_target(root.clone(), plan.clone(), &strict);
-            inner.offer_vite(available.clone());
+            inner.offer_vite(vec![available.clone()]);
             assert_eq!(inner.snapshot().status, super::DevServerStatus::Available);
             assert!(inner.snapshot().url.is_none());
             inner.begin_target(root.clone(), plan.clone(), &strict);
@@ -437,7 +400,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     other.working_dir = root.join("other");
     assert!(inspect(hint(pid), &other).is_none());
     assert!(connect(&available, &other).await.is_err());
-    let conflict = find(&target, Some(hint(pid))).await.expect("verified Vite lock");
+    let conflict = from_hint(&target, hint(pid)).await.expect("verified Vite lock");
     assert_eq!(connect(&conflict, &target).await.unwrap(), url);
     assert_eq!(
         serde_json::to_value(&conflict).unwrap(),
@@ -473,4 +436,85 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     assert!(disconnected.error.unwrap().contains("perdida"));
     assert!(connect(&conflict, &target).await.is_err());
     assert!(release(conflict, &target).is_err());
+}
+
+#[cfg(target_os = "macos")]
+async fn temporary_vite(root: &std::path::Path) -> (tokio::process::Child, u16) {
+    use std::net::TcpListener;
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::process::Command;
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let cli =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules/vite/bin/vite.js");
+    let mut child = Command::new("node")
+        .arg(cli)
+        .args([
+            "--host",
+            "127.0.0.1",
+            "--strictPort",
+            "--port",
+            &port.to_string(),
+        ])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !lines
+            .next_line()
+            .await
+            .unwrap()
+            .expect("Vite exited")
+            .contains("Local:")
+        {}
+    })
+    .await
+    .unwrap();
+    (child, port)
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires loopback and local process inspection"]
+async fn discovers_only_vite_instances_in_the_selected_workspace_and_connects_by_id() {
+    use super::conflict::{connect, discover};
+    let repo = repo_with(json!({ "scripts": { "dev": "vite --port 4000" } }));
+    let root = repo.path().canonicalize().unwrap();
+    let mut plan = inspect_with_store(&root, None).unwrap().unwrap();
+    let mut target = plan.targets[0].clone();
+    let other = tempfile::tempdir().unwrap();
+    let (mut first, a) = temporary_vite(&root).await;
+    let (mut second, b) = temporary_vite(&root).await;
+    let (mut unrelated, _) = temporary_vite(other.path()).await;
+    let tickets = discover(&target).await;
+    assert_eq!(tickets.iter().map(|t| t.port).collect::<Vec<_>>(), [a.min(b), a.max(b)]);
+    target.default_port = Some(a.max(b));
+    let mut state = super::InnerState::default();
+    plan.targets[0].trusted = true;
+    state.begin_target(root, plan, &target);
+    state.offer_vite(tickets);
+    let chosen = state.candidates[0].id.clone();
+    state.offer_vite(discover(&target).await);
+    assert_eq!(state.candidates[0].port, a.max(b));
+    assert_eq!(state.candidates[1].id, chosen);
+    assert!(state.take_candidate("unknown").is_err());
+    let (_, selected) = state.take_candidate(&chosen).unwrap();
+    assert!(state.take_candidate(&chosen).is_err());
+    assert_eq!(connect(&selected, &target).await.unwrap(), format!("http://127.0.0.1:{}/", a.min(b)));
+    assert!(first.try_wait().unwrap().is_none());
+    assert!(second.try_wait().unwrap().is_none());
+    assert!(unrelated.try_wait().unwrap().is_none());
+    first.kill().await.unwrap();
+    let remaining = discover(&target).await;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].port, b);
 }
