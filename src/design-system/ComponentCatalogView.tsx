@@ -11,7 +11,6 @@ import {
   LoaderCircle,
   Play,
   RotateCw,
-  ShieldAlert,
   Sliders,
   Square,
   Terminal,
@@ -32,12 +31,11 @@ import {
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
 } from "../lib/componentWorkbench";
-import { api, isTauriRuntime } from "../lib/tauri";
+import { useWorkbenchPreview } from "./useWorkbenchPreview";
 import type {
   DesignSystemProfile,
   ScannedComponent,
   ComponentCatalog,
-  WorkbenchPreviewSnapshot,
 } from "../types";
 
 interface ComponentCatalogViewProps {
@@ -66,7 +64,10 @@ export function ComponentCatalogView({
   const [templates, setTemplates] = useState(false);
   const [parts, setParts] = useState<Part[]>([]);
   const [query, setQuery] = useState("");
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const {
+    livePreview, liveBusy, requestStartLivePreview, handleStopLivePreview,
+    errorMsg, setErrorMsg, logsOpen, setLogsOpen, trustDialog,
+  } = useWorkbenchPreview(true, catalog.localComponents.length);
   const grouped = useMemo(
     () => groupWorkbenchComponents(catalog.localComponents, activeDesignSystem),
     [catalog.localComponents, activeDesignSystem]
@@ -83,13 +84,7 @@ export function ComponentCatalogView({
   const [copiedJsx, setCopiedJsx] = useState(false);
   const [preferLiveForDs, setPreferLiveForDs] = useState(false);
 
-  const [livePreview, setLivePreview] = useState<WorkbenchPreviewSnapshot | null>(null);
-  const [liveActionPending, setLiveActionPending] = useState(false);
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [propsModalOpen, setPropsModalOpen] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(false);
-
   // React DevTools-style live inspector state
   const [inspectorState, setInspectorState] = useState<InspectorStateSnapshot | null>(null);
   const [instanceIndex, setInstanceIndex] = useState(0);
@@ -99,7 +94,6 @@ export function ComponentCatalogView({
   const [pickMode, setPickMode] = useState(false);
   const [rescanNonce, setRescanNonce] = useState(0);
 
-  const trustDialogRef = useRef<HTMLDialogElement>(null);
   const propsDialogRef = useRef<HTMLDialogElement>(null);
 
   const selectedComp: ScannedComponent | null = useMemo(
@@ -119,51 +113,12 @@ export function ComponentCatalogView({
   );
 
   useEffect(() => {
-    if (!isTauriRuntime()) return;
-    let active = true;
-    let unlisten: (() => void) | undefined;
-
-    void api
-      .workbenchPreviewState()
-      .then((snap) => {
-        if (active) setLivePreview(snap);
-      })
-      .catch(() => {});
-
-    void api
-      .listenWorkbenchPreviewUpdates((snap) => {
-        if (active) {
-          setLivePreview(snap);
-          if (snap.status !== "running") {
-            setInspectorState(null);
-            setPickMode(false);
-          }
-        }
-      })
-      .then((fn) => {
-        if (!active) {
-          fn();
-        } else {
-          unlisten = fn;
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      active = false;
-      unlisten?.();
-    };
-  }, [catalog.localComponents.length]);
-
-  useEffect(() => {
-    const dialog = trustDialogRef.current;
-    if (!dialog) return;
-    if (confirmOpen && !dialog.open) {
-      dialog.showModal();
-    } else if (!confirmOpen && dialog.open) {
-      dialog.close();
+    if (livePreview?.status !== "running") {
+      setInspectorState(null);
+      setPickMode(false);
+      setPreferLiveForDs(false);
     }
-  }, [confirmOpen]);
+  }, [livePreview?.status]);
 
   useEffect(() => {
     const dialog = propsDialogRef.current;
@@ -205,59 +160,6 @@ export function ComponentCatalogView({
     }
   };
 
-  const startLivePreview = async (trust: boolean) => {
-    const plan = livePreview?.plan;
-    if (!plan || liveActionPending) return;
-    setLiveActionPending(true);
-    setErrorMsg(null);
-    setConfirmError(null);
-    try {
-      const snap = await api.startWorkbenchPreview(plan.revision, trust);
-      setLivePreview(snap);
-      setConfirmOpen(false);
-      if (snap.status === "error") {
-        setLogsOpen(true);
-      }
-    } catch (err) {
-      const message = String(err);
-      if (confirmOpen) {
-        setConfirmError(message);
-      } else {
-        setErrorMsg(message);
-      }
-    } finally {
-      setLiveActionPending(false);
-    }
-  };
-
-  const requestStartLivePreview = () => {
-    const plan = livePreview?.plan;
-    if (!plan || liveActionPending) return;
-    setConfirmError(null);
-    if (!plan.trusted) {
-      setConfirmOpen(true);
-      return;
-    }
-    void startLivePreview(false);
-  };
-
-  const handleStopLivePreview = async () => {
-    if (liveActionPending) return;
-    setLiveActionPending(true);
-    setErrorMsg(null);
-    try {
-      const snap = await api.stopWorkbenchPreview();
-      setLivePreview(snap);
-      setInspectorState(null);
-      setPickMode(false);
-      setPreferLiveForDs(false);
-    } catch (err) {
-      setErrorMsg(String(err));
-    } finally {
-      setLiveActionPending(false);
-    }
-  };
-
   const generatedJsx = selectedComp
     ? componentJsx(selectedComp.name, effectiveProps, selectedComp.props)
     : "";
@@ -275,10 +177,6 @@ export function ComponentCatalogView({
   };
 
   const liveRunning = isLivePreviewRunning(livePreview);
-  const liveBusy =
-    liveActionPending ||
-    livePreview?.status === "starting" ||
-    livePreview?.status === "stopping";
   const selectedIsRepo = selectedComp ? isRepoScannedComponent(selectedComp) : false;
 
   const previewKind = selectedComp
@@ -1048,122 +946,7 @@ export function ComponentCatalogView({
         )}
       </dialog>
 
-      {/* First-time trust confirmation dialog for real Vite app + React inspector */}
-      <dialog
-        ref={trustDialogRef}
-        className="figmify-dialog"
-        aria-labelledby="workbench-preview-trust-title"
-        onCancel={(event) => {
-          if (liveActionPending) {
-            event.preventDefault();
-            return;
-          }
-          setConfirmOpen(false);
-          setConfirmError(null);
-        }}
-      >
-        {livePreview?.plan && (
-          <>
-            <div className="figmify-scroll space-y-4 overflow-y-auto p-6 text-[13px] leading-relaxed text-body">
-              <div>
-                <h2
-                  id="workbench-preview-trust-title"
-                  className="text-base font-semibold text-ink"
-                >
-                  Iniciar prévia real com inspetor React ({livePreview.plan.frameworkLabel})
-                </h2>
-                <p className="mt-1 wrap-anywhere text-muted">
-                  {livePreview.plan.repoPath}
-                  {livePreview.plan.projectRootRelative
-                    ? ` / ${livePreview.plan.projectRootRelative}`
-                    : ""}
-                </p>
-              </div>
-
-              <p>
-                A prévia real executa a aplicação completa (<code>{livePreview.plan.entryHtmlFile}</code>)
-                com a configuração do Vite deste repositório em <code>127.0.0.1</code> e adiciona
-                apenas um inspetor visual da árvore React (estilo React DevTools), sem criar ou
-                alterar nenhum arquivo dentro do projeto. Confirme que você confia neste
-                repositório antes da primeira execução.
-              </p>
-
-              <div className="space-y-2 rounded-lg bg-surface p-4">
-                <div className="text-xs font-medium text-muted">Ambiente</div>
-                <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
-                  <code>{livePreview.plan.displayCommand}</code>
-                </pre>
-                {livePreview.plan.viteConfigFile && (
-                  <p className="text-xs text-muted">
-                    Configuração detectada:{" "}
-                    <code>{livePreview.plan.viteConfigFile}</code>
-                  </p>
-                )}
-                <p className="text-xs text-muted">
-                  Entrada da aplicação: <code>{livePreview.plan.entryHtmlFile}</code>
-                </p>
-              </div>
-
-              {livePreview.plan.warnings.length > 0 && (
-                <div className="space-y-1.5 rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning">
-                  {livePreview.plan.warnings.map((warning, idx) => (
-                    <p key={idx} className="flex items-start gap-2">
-                      <ShieldAlert
-                        size={14}
-                        className="mt-0.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span>{warning}</span>
-                    </p>
-                  ))}
-                </div>
-              )}
-
-              {confirmError && (
-                <p role="alert" className="text-xs text-danger">
-                  {confirmError}
-                </p>
-              )}
-
-              <p className="text-xs text-muted">
-                O Figmify lembra esta aprovação neste computador enquanto{" "}
-                <code>package.json</code> e a configuração do Vite não mudarem. Ao
-                trocar de projeto ou fechar o aplicativo, o servidor da prévia é
-                encerrado automaticamente.
-              </p>
-            </div>
-
-            <div className="flex shrink-0 justify-end gap-2 border-t border-line px-6 py-4 text-[13px] font-medium">
-              <button
-                type="button"
-                className="rounded-lg px-4 py-2 hover:bg-hover"
-                disabled={liveActionPending}
-                onClick={() => {
-                  setConfirmOpen(false);
-                  setConfirmError(null);
-                }}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                className="flex items-center gap-2 rounded-lg bg-action px-4 py-2 text-white hover:bg-action-hover"
-                disabled={liveActionPending}
-                onClick={() => void startLivePreview(true)}
-              >
-                {liveActionPending && (
-                  <LoaderCircle
-                    className="animate-spin"
-                    size={15}
-                    aria-hidden="true"
-                  />
-                )}
-                {liveActionPending ? "Iniciando…" : "Confiar e iniciar"}
-              </button>
-            </div>
-          </>
-        )}
-      </dialog>
+      {trustDialog}
     </section>
   );
 }

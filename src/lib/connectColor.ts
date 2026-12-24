@@ -34,3 +34,37 @@ export function resolveRepoColor(entry: RepoTokenEntry, colors: RepoTokenEntry[]
   }
   return null;
 }
+
+export type ComponentColors = Record<"background" | "text" | "border", string | null>;
+
+export function figmaColors(node: FigNode): ComponentColors {
+  const textColors = new Set<string | null>();
+  const plain = (layer: FigNode) => layer.visible && layer.opacity === 1 &&
+    (!layer.blendMode || ["NORMAL", "PASS_THROUGH"].includes(layer.blendMode));
+  function visit(layer: FigNode, opaque: boolean) {
+    if (!layer.visible || layer.opacity === 0) return;
+    if (layer.nodeType === "TEXT") {
+      const fill = solidBackground(layer);
+      textColors.add(opaque && plain(layer) ? fill?.hex ?? null : null);
+      for (const { color } of layer.text?.styledSegments ?? []) {
+        if (color) textColors.add(color.a === 1 ? paintToHex({ ...layer.fills[0], color }) : null);
+      }
+    }
+    for (const child of layer.children) visit(child, opaque && plain(layer));
+  }
+  visit(node, true);
+  return {
+    background: !plain(node) || node.nodeType === "TEXT" ? null : solidBackground(node)?.hex ?? null,
+    text: textColors.size === 1 ? [...textColors][0] : null,
+    border: plain(node) && node.strokeWeight > 0 ? solidBackground({ ...node, fills: node.strokes })?.hex ?? null : null,
+  };
+}
+
+export function readInspectorColors(value: unknown): ComponentColors | null {
+  if (!value || typeof value !== "object") return null;
+  function parse(color: unknown) {
+    return typeof color === "string" && /^#[\da-f]{6}$/i.test(color) ? color.toUpperCase() : null;
+  }
+  const raw = value as Record<string, unknown>;
+  return { background: parse(raw.background), text: parse(raw.text), border: parse(raw.border) };
+}

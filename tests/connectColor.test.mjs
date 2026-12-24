@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { matchingColorToken, resolveRepoColor, solidBackground } from "../src/lib/connectColor.ts";
+import { figmaColors, readInspectorColors, matchingColorToken, resolveRepoColor, solidBackground } from "../src/lib/connectColor.ts";
 
 test("only an opaque solid layer can provide a comparable color", () => {
   const fill = { visible: true, paintType: "SOLID", opacity: 1, color: { r: 1, g: 0, b: 0, a: 1 }, boundVariable: "Brand" };
@@ -28,4 +28,23 @@ test("resolves aliases within one mode and rejects cycles or duplicate definitio
   assert.equal(resolveRepoColor(action, [dark]), null);
   assert.equal(resolveRepoColor(action, [base, base]), null);
   assert.equal(resolveRepoColor(action, [action, { ...base, value: "var(--action)" }]), null);
+});
+
+test("compares visible Figma text, fill and stroke independently and rejects mixed colors", () => {
+  const red = { visible: true, paintType: "SOLID", opacity: 1, color: { r: 1, g: 0, b: 0, a: 1 } };
+  const white = { ...red, color: { ...red.color, g: 1, b: 1 } };
+  const text = { visible: true, nodeType: "TEXT", fills: [white], opacity: 1, children: [] };
+  const frame = { ...text, nodeType: "INSTANCE", fills: [red], strokes: [white], strokeWeight: 1,
+    children: [text, { ...text, visible: false, fills: [red] }] };
+  assert.deepEqual(figmaColors(frame), { background: "#FF0000", text: "#FFFFFF", border: "#FFFFFF" });
+  assert.equal(figmaColors({ ...frame, children: [text, { ...text, fills: [red] }] }).text, null);
+  assert.equal(figmaColors({ ...text, text: { styledSegments: [{ color: red.color }] } }).text, null);
+  assert.equal(figmaColors({ ...frame, fills: [{ ...red, paintType: "GRADIENT_LINEAR" }] }).background, null);
+  assert.deepEqual(figmaColors({ ...frame, opacity: 0.5 }), { background: null, text: null, border: null });
+});
+
+test("only accepts opaque RGB hex readings from the app frame", () => {
+  assert.equal(readInspectorColors(null), null);
+  assert.deepEqual(readInspectorColors({ background: "#00ff00", text: "red", border: "#00FFFF80" }),
+    { background: "#00FF00", text: null, border: null });
 });

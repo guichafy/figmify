@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -21,7 +21,7 @@ import {
 import { componentJsx, mappedProps, withImport } from "../lib/componentSnippet";
 import { findCodeConnectEntry } from "../lib/figmaGeometry";
 import { useConnectColor, type ColorActions } from "./ConnectColor";
-import { DesignSystemPreview } from "./DesignSystemPreview";
+import { useConnectPreview } from "./useConnectPreview";
 import {
   FigmaMiniPreview,
   findFigmaNodeForPreview,
@@ -409,11 +409,16 @@ export function CodeConnectView({
   const unmappedCount = catalogItems.filter((i) => i.kind !== "mapped").length;
 
   const canCompare = Boolean(resolvedFigma && existsInCatalog);
-  const { previewColor, panel } = useConnectColor({
+  const live = useConnectPreview(colorActions.active, matchedScannedComp, previewProps, compareMode === "overlay");
+  const panel = useConnectColor({
+    measured: live.colors,
     ...colorActions, node: resolvedFigma?.node, profile: activeDesignSystem,
     component: editing.componentName, importPath: editing.importPath, notify,
   });
-  const showOverlay = canCompare && compareMode === "overlay";
+  const showOverlay = canCompare && live.canMeasure && compareMode === "overlay";
+  useEffect(() => {
+    if (!canCompare || !live.canMeasure) setCompareMode("split");
+  }, [canCompare, live.canMeasure]);
 
   return (
     <section
@@ -605,8 +610,8 @@ export function CodeConnectView({
               <button
                 type="button"
                 aria-pressed={showOverlay}
-                disabled={!canCompare}
-                title={canCompare ? "Sobrepor as prévias" : "Selecione uma camada e um componente para comparar"}
+                disabled={!canCompare || !live.canMeasure}
+                title={canCompare && live.canMeasure ? "Sobrepor as prévias" : "Aguarde uma instância visível correspondente ao vínculo"}
                 onClick={() => setCompareMode("overlay")}
                 className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
                   showOverlay
@@ -649,232 +654,168 @@ export function CodeConnectView({
 
         <div className="flex flex-1 flex-col gap-5 p-5">
           {/* HERO VISUAL COMPARISON STAGE: Figma (.fig) vs Design System Component */}
-          {!showOverlay ? (
-            <div className="grid grid-cols-1 items-stretch gap-3 lg:grid-cols-[1fr_auto_1fr]">
-              {/* LEFT: Figma Component Preview */}
-              <div className="flex flex-col overflow-hidden rounded-xl border border-line bg-panel">
-                <div className="flex items-center justify-between gap-2 border-b border-line bg-panel px-4 py-2.5">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-component/8 text-component">
-                      <Component className="h-3.5 w-3.5" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-ink">
-                        {editing.figmaNamePattern || "Camada do Figma"}
-                      </div>
-                      <div className="truncate font-mono text-[10px] text-muted">
-                        {resolvedFigma
-                          ? `${resolvedFigma.docName} · ${resolvedFigma.node.nodeType} · ${Math.round(resolvedFigma.node.width)}×${Math.round(resolvedFigma.node.height)}`
-                          : editing.figmaComponentKey || "Arquivo .fig"}
-                      </div>
-                    </div>
-                  </div>
-                  <span className="shrink-0 rounded bg-component/8 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-component">
-                    .fig
+          {live.trustDialog}
+          <div className={showOverlay ? "grid" : "grid grid-cols-1 items-stretch gap-3 lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]"}>
+            {/* LEFT: Figma Component Preview */}
+            <div className={showOverlay ? "hidden" : "flex flex-col overflow-hidden rounded-xl border border-line bg-panel"}>
+              <div className="flex items-center justify-between gap-2 border-b border-line bg-panel px-4 py-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-component/8 text-component">
+                    <Component className="h-3.5 w-3.5" aria-hidden="true" />
                   </span>
-                </div>
-
-                <div className="figmify-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
-                  <FigmaMiniPreview
-                    node={resolvedFigma?.node ?? null}
-                    maxWidth={360}
-                    maxHeight={170}
-                    fallbackLabel={editing.figmaNamePattern}
-                  />
-                  {!resolvedFigma && (
-                    <button type="button" onClick={onOpenLibrary}
-                      className="rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-accent hover:border-accent">
-                      Abrir biblioteca .fig
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-col items-center justify-center gap-1 text-muted" aria-hidden="true">
-                {existsInCatalog ? (
-                  <>
-                    <ArrowLeftRight className="size-4" />
-                    <span className="text-[10px]">{editing.propMappings.length} props</span>
-                  </>
-                ) : <Link2Off className="size-4" />}
-              </div>
-
-              {/* RIGHT: Live Design System Component Preview (Honest State!) */}
-              <div
-                className="flex flex-col overflow-hidden rounded-xl border border-line bg-panel"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-panel px-4 py-2">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="flex size-5 shrink-0 items-center justify-center rounded bg-selected text-accent">
-                      <Code2 className="size-3.5" aria-hidden="true" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold text-ink">
-                        {editing.componentName ? `<${editing.componentName} />` : "Componente React"}
-                      </div>
-                      <div className="truncate font-mono text-[10px] text-muted">
-                        {matchedScannedComp?.filePath || editing.importPath || activeDesignSystem?.name}
-                      </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-ink">
+                      {editing.figmaNamePattern || "Camada do Figma"}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-muted">
+                      {resolvedFigma
+                        ? `${resolvedFigma.docName} · ${resolvedFigma.node.nodeType} · ${Math.round(resolvedFigma.node.width)}×${Math.round(resolvedFigma.node.height)}`
+                        : editing.figmaComponentKey || "Arquivo .fig"}
                     </div>
                   </div>
+                </div>
+                <span className="shrink-0 rounded bg-component/8 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-component">
+                  .fig
+                </span>
+              </div>
 
-                  {/* Quick DS Component Picker directly inside Preview Header */}
-                  <div className="flex items-center gap-1.5">
-                    {componentCatalog.localComponents.length > 0 && (
-                      <>
-                        <label htmlFor="quick-ds-picker" className="visually-hidden">
-                          Selecionar componente do Design System
-                        </label>
-                        <select
-                          id="quick-ds-picker"
-                          value={matchedScannedComp?.id ?? ""}
-                          onChange={(e) => applyScannedComponent(e.target.value)}
-                          className="max-w-44 rounded-md border border-line bg-workspace px-2 py-1 font-mono text-[11px] text-body"
-                        >
-                          <option value="">Escolher do DS...</option>
-                          {componentCatalog.localComponents.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name} · {c.importPath} ({c.exportType})
-                            </option>
-                          ))}
-                        </select>
-                      </>
-                    )}
+              <div className="figmify-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
+                <FigmaMiniPreview
+                  node={resolvedFigma?.node ?? null}
+                  maxWidth={360}
+                  maxHeight={170}
+                  fallbackLabel={editing.figmaNamePattern}
+                />
+                {!resolvedFigma && (
+                  <button type="button" onClick={onOpenLibrary}
+                    className="rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-accent hover:border-accent">
+                    Abrir biblioteca .fig
+                  </button>
+                )}
+              </div>
+            </div>
 
+            <div className={showOverlay ? "hidden" : "flex flex-col items-center justify-center gap-1 text-muted"} aria-hidden="true">
+              {existsInCatalog ? (
+                <>
+                  <ArrowLeftRight className="size-4" />
+                  <span className="text-[10px]">{editing.propMappings.length} {editing.propMappings.length === 1 ? "prop" : "props"}</span>
+                </>
+              ) : <Link2Off className="size-4" />}
+            </div>
+
+            <div
+              className="flex flex-col overflow-hidden rounded-xl border border-line bg-panel"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-line bg-panel px-3 py-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex size-5 shrink-0 items-center justify-center rounded bg-selected text-accent">
+                    <Code2 className="size-3.5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-ink">
+                      {editing.componentName ? `<${editing.componentName} />` : "Componente React"}
+                    </div>
+                    <div title={matchedScannedComp?.filePath || editing.importPath} className="truncate font-mono text-[10px] text-muted">
+                      {matchedScannedComp?.filePath || editing.importPath || activeDesignSystem?.name}
+                    </div>
                   </div>
                 </div>
 
-                <div className="figmify-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
-                  <DesignSystemPreview
-                    componentName={editing.componentName}
-                    props={previewProps}
-                    profile={activeDesignSystem}
-                    backgroundColor={previewColor}
-                    existsInCatalog={existsInCatalog}
-                  />
-
-                  {/* Actionable shortcuts right inside the empty/missing DS card! */}
-                  {!existsInCatalog && (
-                    <div className="flex flex-col items-center gap-2.5">
-                      {!componentCatalog.localComponents.length && (
-                        <button type="button" onClick={onSelectRepo}
-                          className="rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-accent hover:border-accent">
-                          Selecionar repositório
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onAskDevinToCreateComponent(
-                            editing.figmaNamePattern || "NovoComponente",
-                            editing.figmaComponentKey || null
-                          )
-                        }
-                        className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-accent hover:bg-selected"
+                {/* Quick DS Component Picker directly inside Preview Header */}
+                <div className="flex items-center gap-1.5">
+                  {componentCatalog.localComponents.length > 0 && (
+                    <>
+                      <label htmlFor="quick-ds-picker" className="visually-hidden">
+                        Selecionar componente do Design System
+                      </label>
+                      <select
+                        id="quick-ds-picker"
+                        value={matchedScannedComp?.id ?? ""}
+                        onChange={(e) => applyScannedComponent(e.target.value)}
+                        className="w-32 truncate rounded-md border border-line bg-workspace px-2 py-1 font-mono text-[11px] text-body xl:w-44"
                       >
-                        <Bot className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>
-                          Criar em Code
-                        </span>
-                      </button>
-                    </div>
+                        <option value="">Escolher do DS...</option>
+                        {componentCatalog.localComponents.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name} · {c.importPath} ({c.exportType})
+                          </option>
+                        ))}
+                      </select>
+                    </>
                   )}
+
+                </div>
+              </div>
+
+              {live.controls}
+              {live.notice && <p role="status" className="px-3 py-2 text-xs text-warning">{live.notice}</p>}
+              {showOverlay && (
+                <label className="flex items-center gap-3 border-b border-line px-4 py-2 text-xs text-body">
+                  Opacidade React · {overlayOpacity}%
+                  <input type="range" min={0} max={100} value={overlayOpacity}
+                    onChange={(e) => setOverlayOpacity(Number(e.target.value))} />
+                </label>
+              )}
+              <div className="figmify-canvas-grid relative flex min-h-56 flex-1 flex-col items-center justify-center gap-3">
+                {showOverlay && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                    <FigmaMiniPreview node={resolvedFigma?.node ?? null} maxWidth={360} maxHeight={170} />
+                  </div>
+                )}
+                <div key="react" className="relative flex w-full flex-1 justify-center"
+                  style={{ opacity: showOverlay ? overlayOpacity / 100 : 1, pointerEvents: showOverlay ? "none" : undefined }}>
+                  {live.stage}
                 </div>
 
-                {liveJsxSnippet && (
-                  <div className="flex items-center justify-between gap-2 border-t border-line bg-panel px-3.5 py-2">
-                    <code className="truncate font-mono text-[11px] text-success">
-                      {liveJsxSnippet}
-                    </code>
+                {!existsInCatalog && (
+                  <div className="flex flex-col items-center gap-2.5">
+                    {!componentCatalog.localComponents.length && (
+                      <button type="button" onClick={onSelectRepo}
+                        className="rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-accent hover:border-accent">
+                        Selecionar repositório
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => void runAction(copyJsx)}
-                      className="flex shrink-0 items-center gap-1 rounded bg-surface px-2 py-0.5 text-[10px] text-body hover:bg-hover"
+                      onClick={() =>
+                        onAskDevinToCreateComponent(
+                          editing.figmaNamePattern || "NovoComponente",
+                          editing.figmaComponentKey || null
+                        )
+                      }
+                      className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-accent hover:bg-selected"
                     >
-                      {copiedJsx ? (
-                        <Check className="h-3 w-3 text-success" aria-hidden="true" />
-                      ) : (
-                        <Copy className="h-3 w-3" aria-hidden="true" />
-                      )}
-                      <span>{copiedJsx ? "Copiado" : "JSX"}</span>
+                      <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>
+                        Criar em Code
+                      </span>
                     </button>
                   </div>
                 )}
               </div>
-            </div>
-          ) : (
-            /* ONION-SKIN OVERLAY COMPARISON MODE */
-            <div className="overflow-hidden rounded-2xl border border-accent/40 bg-panel">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-panel px-4 py-2.5">
-                <div className="flex items-center gap-2 text-xs">
-                  <span className="font-semibold text-component">
-                    Figma ({editing.figmaNamePattern || "—"})
-                  </span>
-                  <span className="text-muted">vs</span>
-                  <span className="font-mono font-semibold text-success">
-                    {editing.componentName ? `<${editing.componentName} />` : "Sem componente DS"}
-                  </span>
-                </div>
 
-                <div className="flex items-center gap-3">
-                  <label
-                    htmlFor="onion-slider"
-                    className="font-mono text-[11px] text-body"
+              {liveJsxSnippet && (
+                <div className="flex items-center justify-between gap-2 border-t border-line bg-panel px-3.5 py-2">
+                  <code className="truncate font-mono text-[11px] text-success">
+                    {liveJsxSnippet}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => void runAction(copyJsx)}
+                    className="flex shrink-0 items-center gap-1 rounded bg-surface px-2 py-0.5 text-[10px] text-body hover:bg-hover"
                   >
-                    Opacidade DS: {overlayOpacity}%
-                  </label>
-                  <input
-                    id="onion-slider"
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={overlayOpacity}
-                    onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-                    className="w-36"
-                  />
-                  <div className="flex gap-1 text-[10px]">
-                    {[
-                      [0, "Figma"],
-                      [50, "50/50"],
-                      [100, "DS"],
-                    ].map(([val, lbl]) => (
-                      <button
-                        key={lbl}
-                        type="button"
-                        onClick={() => setOverlayOpacity(val as number)}
-                        className="rounded bg-surface px-2 py-0.5 text-body hover:bg-hover"
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
+                    {copiedJsx ? (
+                      <Check className="h-3 w-3 text-success" aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    <span>{copiedJsx ? "Copiado" : "JSX"}</span>
+                  </button>
                 </div>
-              </div>
-
-              <div className="figmify-canvas-grid relative flex min-h-60 items-center justify-center p-8">
-                <div className="relative flex items-center justify-center">
-                  <FigmaMiniPreview
-                    node={resolvedFigma?.node ?? null}
-                    maxWidth={420}
-                    maxHeight={200}
-                    fallbackLabel={editing.figmaNamePattern}
-                  />
-                  <div
-                    style={{ opacity: overlayOpacity / 100 }}
-                    className="pointer-events-none absolute inset-0 flex items-center justify-center"
-                  >
-                    <DesignSystemPreview
-                      componentName={editing.componentName}
-                      props={previewProps}
-                      profile={activeDesignSystem}
-                      backgroundColor={previewColor}
-                      existsInCatalog={existsInCatalog}
-                    />
-                  </div>
-                </div>
-              </div>
+              )}
             </div>
-          )}
+          </div>
 
           {canCompare && panel}
 

@@ -132,14 +132,15 @@ Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e 
 
 Os perfis ficam em `.figmify/design-systems.json`. Esse arquivo tem prioridade sobre a exportação legada `figmify.connect.json`, que não identifica o perfil. Se um projeto usava o perfil de demonstração Banco Laranja, ele abre com Acme até você escolher outro perfil. Os perfis personalizados e arquivos `.fig` são preservados. No primeiro salvamento da configuração migrada, o app guarda o JSON anterior em `.figmify/design-systems-backup-<id>.json`.
 
-### Code Connect visual lado a lado
+### Comparar o Figma com o React em Code Connect
 
-Em **Code → Code Connect**, escolha uma instância e confira o export e as props. Compare a camada à simulação do perfil lado a lado ou por sobreposição. A cor inicial do botão pode vir da marca do perfil.
+1. Em **Code → Code Connect**, escolha o vínculo e confira o componente TSX do repositório, o import e as props. Clique em **Iniciar prévia real** e, se confiar no projeto, confirme a execução local. Se a prévia de **Componentes** já estiver em execução, o Code Connect usa o mesmo servidor Vite.
+2. O Figmify abre o app com seu tema e seus estilos. Navegue até a página ou abra o modal em que o componente aparece. **Auto** procura uma instância visível do mesmo export com as props visuais mapeadas (`variant`, `size`, `tone`, `color`, `disabled` e `severity`). Para conferir uma ocorrência específica, use o seletor de instância. **Na página** mostra o contexto e **Focar** enquadra o componente.
+3. Compare lado a lado ou use **Sobreposição**. Em **Cores da instância React**, confira os valores sRGB de **Fundo**, **Texto** e **Borda**. O painel acompanha mudanças de tema e de CSS. Se as props visuais divergirem, revise a instância ou o vínculo antes de comparar.
+4. Em **Fundo no Figma**, escolha um token do código e confira o arquivo e o modo. Mesmo quando o token coincide com o Figma, uma regra CSS ou outra variante pode mudar a cor aplicada. **Vincular cor** salva o mapeamento no perfil. Para uma cor sem variável, use **Criar referência e vincular**. **Ver em Tokens** abre a lista filtrada. Ao voltar para Code Connect, você mantém o rascunho, a rota da prévia e a instância selecionada.
+5. Se precisar alterar o projeto, **Ajustar no código** prepara um pedido com as diferenças encontradas para revisar no chat de Tokens. Volte ao Code Connect para conferir a prévia e releia os tokens se seus valores mudaram.
 
-1. Confira o fundo sólido opaco da camada e escolha um token do repositório. Se houver um vínculo salvo e o valor for identificável, ele aparece automaticamente. Confira o modo e o arquivo. **Cores iguais** compara os valores em sRGB. Um componente pode aplicar outro estilo em execução.
-2. Use **Simular cor do Figma** para testar a aparência sem alterar arquivos. O diagnóstico continua comparando a camada ao token escolhido.
-3. Use **Vincular cor** para salvar o mapeamento no perfil. Para uma cor sem variável, **Criar referência e vincular** registra a cor no perfil. **Ver em Tokens** abre a lista filtrada. Volte ao **Code Connect** para continuar o rascunho.
-4. Se o código precisar mudar, **Ajustar no código** prepara um pedido para revisar no chat de Tokens. Depois da alteração, releia as cores e confira o componente na prévia real. Gradientes, transparências e combinações de preenchimentos exigem revisão visual.
+A medição usa os estilos calculados de uma única raiz visível e cores sólidas opacas. Gradientes, transparência, texto multicolorido e bordas de várias cores exigem revisão visual. Sem um projeto React com Vite, ou com um componente disponível apenas no perfil, ainda é possível revisar o vínculo e os tokens. A medição fica indisponível até o componente real estar montado.
 
 ### Componentes e templates
 

@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { DesignSystemProfile, DesignToken, FigNode, RepoTokenEntry, UpdateDsTokenConfigInput } from "../types";
-import { matchingColorToken, resolveRepoColor, solidBackground } from "../lib/connectColor";
+import { figmaColors, matchingColorToken, resolveRepoColor, solidBackground, type ComponentColors } from "../lib/connectColor";
 import { api } from "../lib/tauri";
-import { hasSimulatedPreview } from "../lib/componentWorkbench";
 
 export interface ColorActions {
   tokens: DesignToken[];
@@ -31,7 +30,8 @@ function swatch(color: string) {
   </span>;
 }
 
-export function useConnectColor({ node, profile, component, importPath, tokens, active, onAdjustColor, onOpenTokens, onSaveTokenConfig, notify }: ColorActions & {
+export function useConnectColor({ measured, node, profile, component, importPath, tokens, active, onAdjustColor, onOpenTokens, onSaveTokenConfig, notify }: ColorActions & {
+  measured: ComponentColors | null;
   node?: FigNode;
   profile: DesignSystemProfile | null;
   component: string;
@@ -43,14 +43,12 @@ export function useConnectColor({ node, profile, component, importPath, tokens, 
   const [revision, setRevision] = useState(0);
   const [status, setStatus] = useState("");
   const [choice, setChoice] = useState<string | null>(null);
-  const [simulate, setSimulate] = useState(false);
   const [saving, setSaving] = useState(false);
   const enabled = active && !!fill;
   useEffect(() => {
     if (!enabled) return;
     let canceled = false;
     setChoice(null);
-    setSimulate(false);
     setColors([]);
     setStatus("Lendo cores…");
     api.scanRepoTokens().then((scan) => {
@@ -65,7 +63,6 @@ export function useConnectColor({ node, profile, component, importPath, tokens, 
   }, [enabled, revision]);
   useEffect(() => {
     setChoice(null);
-    setSimulate(false);
   }, [node?.id, node?.docId, fill?.hex, component, importPath]);
 
   const matched = fill && matchingColorToken(tokens, fill.hex, fill.variable);
@@ -93,8 +90,6 @@ export function useConnectColor({ node, profile, component, importPath, tokens, 
   }, [colors, mapped, fill?.hex]);
   const selected = choice === null ? linked : colors[Number(choice)] ?? null;
   const hex = useMemo(() => selected && toHex(resolveRepoColor(selected, colors)), [selected, colors]);
-  const canSimulate = hasSimulatedPreview(component);
-  const previewColor = canSimulate ? (simulate ? fill?.hex : hex) ?? undefined : undefined;
   const button = "rounded-md border border-line bg-panel px-2.5 py-1.5 text-xs font-medium text-body hover:border-accent disabled:opacity-50";
 
   async function save() {
@@ -120,48 +115,76 @@ export function useConnectColor({ node, profile, component, importPath, tokens, 
     }
   }
 
-  const panel = (
-    <section aria-label="Cor de fundo" className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-panel px-4 py-3 text-xs text-muted">
-      {fill ? <>
-        <div className="flex items-center gap-2">
-          <strong className="text-body">Figma</strong>{swatch(fill.hex)}
-          <span className="max-w-40 truncate" title={matched?.name}>{matched?.name ?? "Cor da camada"}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <select aria-label="Token de cor no código" className="max-w-60 rounded-md border border-line bg-workspace px-2 py-1.5 text-body"
-            value={selected ? colors.indexOf(selected) : ""} onChange={(event) => {
-              setChoice(event.target.value || null);
-              setSimulate(false);
-            }}>
-            <option value="">{status || (mapped ? `${mapped} · verificar modo ou origem` : "Escolher token do código")}</option>
-            {colors.map((item, i) => <option key={i} value={i}>{item.name} · {item.mode} · {item.value} · {item.filePath}</option>)}
-          </select>
-          <button aria-label="Reler cores do repositório" onClick={() => setRevision((v) => v + 1)}><RefreshCw size={14} /></button>
-          {!selected && suggested && <button className={button} onClick={() => {
-            setChoice(String(colors.indexOf(suggested)));
-            setSimulate(false);
-          }}>Usar {suggested.name} · mesma cor</button>}
-          {hex && swatch(hex)}
-          {hex ? <strong className={hex === fill.hex ? "text-success" : "text-warning"}>
-            {hex === fill.hex ? "Cores iguais" : "Cores diferentes"}
-          </strong> : selected && "Cor não resolvida"}
-        </div>
-        {selected && token && selected.name !== code && <button className={button} disabled={saving || !config} onClick={save}>
-          {reference ? "Criar referência e vincular" : mapping ? "Atualizar vínculo de cor" : "Vincular cor"}
-        </button>}
-        {canSimulate && <button className={button} aria-pressed={simulate} onClick={() => setSimulate(!simulate)}>
-          {simulate ? "Desfazer simulação" : "Simular cor do Figma"}
-        </button>}
-        <button className={button} onClick={() => onAdjustColor(
-          `Confira o fundo de ${component} em ${importPath} para a variante “${node?.name}”. O Figma usa ${fill.hex}${matched ? " (" + matched.name + ")" : ""}. ${selected ? "Verifique " + selected.name + " em " + selected.filePath + " no modo " + selected.mode + " (" + selected.value + ")." : ""} Use um token do Design System com a mesma cor. Preserve outras variantes e modos e valide a cor renderizada.`
-        )}>Ajustar no código</button>
-      </> : <span>Sem fundo sólido opaco para comparar.</span>}
-      <button className="ml-auto font-medium text-accent" onClick={() => onOpenTokens(matched?.name ?? fill?.hex)}>Ver em Tokens</button>
-      {canSimulate && <p className="w-full">
-        Prévia simulada · {simulate ? "Cor do Figma" : hex ? "Cor do token selecionado" : "Estilo do perfil"}.
-        {" "}A comparação verifica o valor do token. Confirme o uso no componente real.
-      </p>}
-    </section>
+  const figma = useMemo(() => node && figmaColors(node), [node]);
+  const channels = [["background", "Fundo"], ["text", "Texto"], ["border", "Borda"]] as const;
+  const readings = channels.filter(([key]) => figma?.[key] || measured?.[key]);
+  const differences = readings.filter(([key]) => figma?.[key] && measured?.[key] && figma[key] !== measured[key])
+    .map(([key, label]) => label + " no Figma " + figma?.[key] + " e no React " + measured?.[key]);
+
+  return (
+    <div className="space-y-2">
+      {figma && measured && (
+        <section aria-label="Cores medidas no React" className="overflow-hidden rounded-xl border border-line bg-panel text-xs text-body">
+          <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-2.5">
+            <h2 className="font-semibold text-ink">Cores da instância React</h2>
+            <span className="text-muted">Estilos calculados pelo navegador · sRGB</span>
+          </div>
+          {readings.map(([key, label]) => {
+            const target = figma[key];
+            const actual = measured[key];
+            const comparable = !!target && !!actual;
+            return (
+              <div key={key} className="grid grid-cols-[1fr_2fr_2fr_1.5fr] items-center gap-2 px-4 py-2">
+                <span className="font-medium">{label}</span>
+                <span className="flex items-center gap-2">Figma {target ? swatch(target) : "—"}</span>
+                <span className="flex items-center gap-2">React {actual ? swatch(actual) : "—"}</span>
+                <strong className={!comparable ? "text-muted" : target === actual ? "text-success" : "text-warning"}>
+                  {!comparable ? "Sem comparação" : target === actual ? "Igual" : "Diferente"}
+                </strong>
+              </div>
+            );
+          })}
+          {!readings.length && <p className="px-4 py-2">Nenhuma cor sólida opaca para comparar.</p>}
+        </section>
+      )}
+      <section aria-label="Token de fundo" className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-line bg-panel px-4 py-3 text-xs text-muted">
+        {fill ? <>
+          <div className="flex items-center gap-2">
+            <strong className="text-body">Fundo no Figma</strong>{swatch(fill.hex)}
+            <span className="max-w-40 truncate" title={matched?.name}>{matched?.name ?? "Cor da camada"}</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <select aria-label="Token de cor no código" className="max-w-60 rounded-md border border-line bg-workspace px-2 py-1.5 text-body"
+              value={selected ? colors.indexOf(selected) : ""} onChange={(event) => {
+                setChoice(event.target.value || null);
+              }}>
+              <option value="">{status || (mapped ? `${mapped} · verificar modo ou origem` : "Escolher token do código")}</option>
+              {colors.map((item, i) => <option key={i} value={i}>{item.name} · {item.mode} · {item.value} · {item.filePath}</option>)}
+            </select>
+            <button aria-label="Reler cores do repositório" onClick={() => setRevision((v) => v + 1)}><RefreshCw size={14} /></button>
+            {!selected && suggested && <button className={button} onClick={() => {
+              setChoice(String(colors.indexOf(suggested)));
+            }}>Usar {suggested.name} · mesma cor</button>}
+            {hex && swatch(hex)}
+            {hex ? <strong className={hex === fill.hex ? "text-success" : "text-warning"}>
+              {hex === fill.hex ? "Token igual ao Figma" : "Token diferente do Figma"}
+            </strong> : selected && "Cor não resolvida"}
+          </div>
+          {selected && token && selected.name !== code && <button className={button} disabled={saving || !config} onClick={save}>
+            {reference ? "Criar referência e vincular" : mapping ? "Atualizar vínculo de cor" : "Vincular cor"}
+          </button>}
+        </> : <span>Sem fundo sólido opaco para vincular.</span>}
+        {(fill || differences.length > 0) && <button className={button} onClick={() => onAdjustColor(
+          [
+            `Confira as cores de ${component} em ${importPath} para “${node?.name}”.`,
+            ...differences,
+            fill && `Fundo no Figma ${fill.hex}${matched ? " (" + matched.name + ")" : ""}.`,
+            selected && `Verifique ${selected.name} em ${selected.filePath} no modo ${selected.mode} (${selected.value}).`,
+            "Use os tokens do Design System, preserve outras variantes e modos e valide as cores renderizadas.",
+          ].filter(Boolean).join("\n")
+        )}>Ajustar no código</button>}
+        <button className="ml-auto font-medium text-accent" onClick={() => onOpenTokens(matched?.name ?? fill?.hex)}>Ver em Tokens</button>
+      </section>
+    </div>
   );
-  return { previewColor, panel };
 }

@@ -547,7 +547,7 @@ export function installTauri() {
             status: "running",
             baseUrl,
             port,
-            token: "mock-workbench-token",
+            token: window.workbenchPreviewToken ?? "mock-workbench-token",
             error: null,
             unsupportedReason: null,
             plan,

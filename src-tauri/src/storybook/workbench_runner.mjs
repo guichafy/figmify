@@ -63,12 +63,60 @@ async function loadVite(rootDir) {
 const INSPECTOR_URL = "/@figmify-workbench/inspector.js";
 const INSPECTOR_ID = "\0figmify-workbench:inspector.js";
 
+// Serialized into the inspector module. Only return unambiguous opaque sRGB colors.
+function readComponentColors(root) {
+  if (!root) return null;
+  const ctx = readComponentColors.ctx ??= document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  function hex(value) {
+    if (!CSS.supports("color", value)) return null;
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = value;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+    if (a !== 255) return null;
+    return "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
+  }
+  function composited(style) {
+    return style.opacity !== "1" || style.filter !== "none" || style.mixBlendMode !== "normal";
+  }
+  for (let parent = root; parent; parent = parent.parentElement) {
+    if (composited(getComputedStyle(parent))) return null;
+  }
+  const style = getComputedStyle(root);
+  const borders = style.borderImageSource !== "none" ? [] : ["Top", "Bottom", "Left", "Right"]
+    .filter((side) => parseFloat(style["border" + side + "Width"]) > 0)
+    .map((side) => style["border" + side + "Color"]);
+  const textColors = new Set();
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let text;
+  while ((text = walker.nextNode())) {
+    if (!text.textContent.trim()) continue;
+    const el = text.parentElement;
+    if (!el || !el.getClientRects().length) continue;
+    const textStyle = getComputedStyle(el);
+    if (textStyle.visibility !== "visible") continue;
+    let opaque = true;
+    for (let parent = el; parent && parent !== root; parent = parent.parentElement) {
+      if (composited(getComputedStyle(parent))) opaque = false;
+    }
+    textColors.add(opaque ? hex(textStyle.webkitTextFillColor || textStyle.color) : null);
+    if (textColors.size > 1) break;
+  }
+  return {
+    background: style.backgroundImage === "none" ? hex(style.backgroundColor) : null,
+    text: textColors.size === 1 ? [...textColors][0] : null,
+    border: new Set(borders).size === 1 ? hex(borders[0]) : null,
+  };
+}
+
 function buildInspectorSource(basePrefix) {
   const configJson = JSON.stringify({ basePrefix });
   return `// Figmify Live React Component Inspector (React DevTools-style Fiber overlay).
 // Runs inside the real application without mutating repository files or leaking styles.
 
 const CONFIG = ${configJson};
+${readComponentColors.toString()}
 const TOKEN_STORAGE_KEY = "__figmify_workbench_token";
 
 function readAndCleanToken() {
@@ -200,6 +248,7 @@ function collectHostMetrics(componentFiber) {
   const rects = [];
   let primaryEl = null;
   let hostCount = 0;
+  let singleRoot = true;
   const stack = [componentFiber.child];
 
   while (stack.length > 0) {
@@ -215,6 +264,7 @@ function collectHostMetrics(componentFiber) {
         if (r.width > 0 && r.height > 0) {
           rects.push(r);
           if (!primaryEl) primaryEl = el;
+          else if (!primaryEl.contains(el)) singleRoot = false;
         }
       }
     } else if (f.tag === 6 && f.stateNode instanceof Text && f.stateNode.textContent?.trim()) {
@@ -223,6 +273,7 @@ function collectHostMetrics(componentFiber) {
       const r = range.getBoundingClientRect();
       if (r.width > 0 && r.height > 0) {
         rects.push(r);
+        if (!primaryEl || !primaryEl.contains(f.stateNode)) singleRoot = false;
         if (!primaryEl && f.stateNode.parentElement) {
           primaryEl = f.stateNode.parentElement;
         }
@@ -253,6 +304,7 @@ function collectHostMetrics(componentFiber) {
       height: Math.max(1, Math.round(bottom - top)),
     },
     primaryEl,
+    singleRoot,
     hostCount,
   };
 }
@@ -384,10 +436,12 @@ function createOverlayRoot() {
 
 const state = {
   components: [],
-  byId: new Map(),
   byName: new Map(),
+  byExport: new Map(),
   selectedComponentId: "",
   selectedInstanceIndex: 0,
+  comparison: null,
+  requestId: 0,
   highlight: true,
   spotlight: true,
   pickMode: false,
@@ -400,13 +454,14 @@ let overlayShadow = null;
 let rafId = 0;
 let rescanTimer = 0;
 let lastScrolledKey = "";
+let lastActiveIndex = 0;
 
 function indexManifest(components) {
   state.components = components || [];
-  state.byId = new Map();
   state.byName = new Map();
+  state.byExport = new Map();
   for (const comp of state.components) {
-    state.byId.set(comp.id, comp);
+    state.byExport.set(JSON.stringify([comp.filePath, comp.name, comp.exportType]), comp);
     const list = state.byName.get(comp.name) || [];
     list.push(comp);
     state.byName.set(comp.name, list);
@@ -444,6 +499,7 @@ function matchManifestComponent(meta) {
 
 function scanMountedComponents() {
   const roots = findRootFibers();
+  state.roots = roots;
   const instancesByCompId = new Map();
   const counts = {};
   for (const comp of state.components) {
@@ -451,6 +507,7 @@ function scanMountedComponents() {
     counts[comp.id] = 0;
   }
 
+  const registry = state.comparison && globalThis[Symbol.for("figmify.vite.exports")];
   for (const root of roots) {
     // Deduplicate Memo/ForwardRef wrapper fibers from their immediate inner function fiber.
     const stack = [{ fiber: root, wrapperMatchId: null }];
@@ -460,10 +517,12 @@ function scanMountedComponents() {
       if (fiber.sibling) {
         stack.push({ fiber: fiber.sibling, wrapperMatchId });
       }
-      const meta = getComponentMeta(fiber);
+      const meta = state.comparison ? null : getComponentMeta(fiber);
       let nextWrapperMatchId = null;
-      if (meta) {
-        const matched = matchManifestComponent(meta);
+      if (meta || state.comparison) {
+        // Code Connect needs the exact export, even with duplicate display names.
+        const exact = registry && (registry.get(fiber.elementType) || registry.get(fiber.type));
+        const matched = state.comparison ? state.byExport.get(exact) : matchManifestComponent(meta);
         if (matched && matched.id !== wrapperMatchId) {
           const list = instancesByCompId.get(matched.id);
           if (list) {
@@ -474,7 +533,7 @@ function scanMountedComponents() {
             });
             counts[matched.id] = list.length;
           }
-          if (meta.isWrapper) {
+          if (meta?.isWrapper) {
             nextWrapperMatchId = matched.id;
           }
         }
@@ -517,14 +576,28 @@ function renderOverlayAndNotify(shouldScroll) {
   const compId = state.selectedComponentId;
   const instances = compId ? state.instancesByCompId.get(compId) || [] : [];
   const count = instances.length;
-  const safeIndex = count > 0 ? Math.max(0, Math.min(state.selectedInstanceIndex, count - 1)) : 0;
+  const expected = Object.entries(state.comparison || {});
+  function matches(instance) {
+    return expected.every(([name, value]) => {
+      const prop = instance.fiber.memoizedProps?.[name];
+      return prop == null ? value === "false" && name === "disabled" : String(prop) === value;
+    });
+  }
+  let requested = state.selectedInstanceIndex;
+  if (requested < 0) {
+    requested = instances.findIndex((item) => matches(item) && collectHostMetrics(item.fiber).rect);
+    if (requested < 0) requested = instances.findIndex(matches);
+  }
+  const safeIndex = count > 0 ? Math.max(0, Math.min(requested, count - 1)) : 0;
+  lastActiveIndex = safeIndex;
   const active = count > 0 ? instances[safeIndex] : null;
 
   let activeMetrics = active ? collectHostMetrics(active.fiber) : null;
 
   const scrollKey = compId + ":" + safeIndex;
+  if (!activeMetrics?.rect) lastScrolledKey = "";
   if (
-    shouldScroll &&
+    (shouldScroll || state.comparison) &&
     activeMetrics?.primaryEl &&
     activeMetrics.rect &&
     scrollKey !== lastScrolledKey
@@ -595,7 +668,10 @@ function renderOverlayAndNotify(shouldScroll) {
     rect: activeMetrics?.rect || null,
     viewportWidth: window.innerWidth,
     viewportHeight: window.innerHeight,
-    runtimeProps: active ? serializeRuntimeProps(active.fiber) : [],
+    requestId: state.requestId,
+    propsMatch: !!active && matches(active),
+    colors: state.comparison && activeMetrics?.singleRoot ? readComponentColors(activeMetrics.primaryEl) : null,
+    runtimeProps: active && !state.comparison ? serializeRuntimeProps(active.fiber) : [],
     mountedCounts: state.mountedCounts,
     currentPath: window.location.pathname + window.location.search + window.location.hash,
   });
@@ -610,7 +686,7 @@ function scheduleOverlayOnly() {
 }
 
 function scheduleRescan(shouldScroll = false) {
-  if (rescanTimer) window.clearTimeout(rescanTimer);
+  if (rescanTimer) return;
   rescanTimer = window.setTimeout(() => {
     rescanTimer = 0;
     scanMountedComponents();
@@ -703,11 +779,13 @@ async function fetchManifest() {
 }
 
 window.addEventListener("message", (event) => {
-  if (!TOKEN || !isAllowedOrigin(event.origin)) return;
+  if (event.source !== window.parent || !TOKEN || !isAllowedOrigin(event.origin)) return;
   const data = event.data;
   if (!data || data.token !== TOKEN) return;
 
   if (data.type === "figmify:inspector-update") {
+    state.comparison = data.comparison || null;
+    state.requestId = data.requestId;
     const changedSelection =
       (typeof data.componentId === "string" && data.componentId !== state.selectedComponentId) ||
       (typeof data.instanceIndex === "number" && data.instanceIndex !== state.selectedInstanceIndex);
@@ -740,9 +818,31 @@ const observer = new MutationObserver((mutations) => {
 });
 
 function boot() {
-  if (document.body) {
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true });
-  }
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true, attributes: true, characterData: true,
+  });
+  // Style sheets, media queries and CSS transitions can change colors without a DOM mutation.
+  let lastColors = "";
+  setInterval(() => {
+    if (!state.comparison || document.hidden) return;
+    // React can commit a prop change without touching a single DOM attribute.
+    for (const root of state.roots || []) {
+      if (root.stateNode?.current && root.stateNode.current !== root) {
+        scheduleRescan(false);
+        return;
+      }
+    }
+    const instances = state.instancesByCompId.get(state.selectedComponentId);
+    if (!instances?.length) return;
+    const entry = instances[lastActiveIndex];
+    const metrics = entry && collectHostMetrics(entry.fiber);
+    const colors = metrics?.singleRoot ? readComponentColors(metrics.primaryEl) : null;
+    const signature = JSON.stringify([colors, metrics?.rect]);
+    if (signature !== lastColors) {
+      lastColors = signature;
+      scheduleOverlayOnly();
+    }
+  }, 400);
   void fetchManifest();
   // Re-scan briefly after initial mount in case React renders asynchronously.
   setTimeout(() => scheduleRescan(true), 180);
@@ -761,12 +861,44 @@ if (document.readyState === "loading") {
 
 function figmifyInspectorPlugin() {
   let basePrefix = "";
+  let manifestTime;
+  const byFile = new Map();
+  function exportsForFile(filePath) {
+    // The desktop app atomically refreshes the allowlist when the catalog changes.
+    const mtime = fs.statSync(manifestPath).mtimeMs;
+    if (mtime !== manifestTime) {
+      byFile.clear();
+      for (const entry of readManifest().components) {
+        if (!/^[A-Z][A-Za-z0-9_]*$/.test(entry.name)) continue;
+        if (!byFile.has(entry.filePath)) byFile.set(entry.filePath, []);
+        byFile.get(entry.filePath).push(entry);
+      }
+      manifestTime = mtime;
+    }
+    return byFile.get(filePath);
+  }
+
   return {
     name: "figmify-workbench-inspector",
     enforce: "pre",
     configResolved(config) {
       const raw = config.base || "/";
       basePrefix = raw === "/" ? "" : raw.replace(/\/+$/, "");
+    },
+    // Register identities only for loaded, scanned exports. Never import a component
+    // just to inspect it: application providers and lazy routes remain in control.
+    transform(code, id) {
+      if (!id.endsWith(".tsx")) return null;
+      const rel = path.relative(repoRoot, id).split(path.sep).join("/");
+      const components = exportsForFile(rel);
+      if (!components) return null;
+      const registrations = components.map(({ name, filePath, exportType }) => {
+        const key = JSON.stringify([filePath, name, exportType]);
+        return `if (typeof ${name} === "function" || (typeof ${name} === "object" && ${name})) {
+          (globalThis[Symbol.for("figmify.vite.exports")] ??= new WeakMap()).set(${name}, ${JSON.stringify(key)});
+        }`;
+      });
+      return { code: code + "\n;" + registrations.join("\n"), map: null };
     },
     resolveId(id) {
       const clean = id.split("?")[0];

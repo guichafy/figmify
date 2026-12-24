@@ -1,0 +1,125 @@
+import { useEffect, useMemo, useState } from "react";
+import { Play, RefreshCw, Square } from "lucide-react";
+import type { ScannedComponent } from "../types";
+import { isLivePreviewRunning, isRepoScannedComponent, type InspectorStateSnapshot } from "../lib/componentWorkbench";
+import { LiveComponentPreview } from "./LiveComponentPreview";
+import { useWorkbenchPreview } from "./useWorkbenchPreview";
+
+const control = "inline-flex items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1.5 text-[11px] font-medium text-body hover:border-accent disabled:opacity-50";
+
+export function useConnectPreview(
+  active: boolean,
+  component: ScannedComponent | null,
+  props: Record<string, string>,
+  overlay: boolean,
+) {
+  const local = component && isRepoScannedComponent(component) ? component : null;
+  // Tokens hides this view while the user adjusts colors. Preserve the app's route and theme,
+  // but never open a frame just because the user went straight to Tokens.
+  const [visited, setVisited] = useState(active);
+  useEffect(() => {
+    if (active) setVisited(true);
+  }, [active]);
+  const { livePreview, liveBusy, requestStartLivePreview, handleStopLivePreview, trustDialog, errorMsg } =
+    useWorkbenchPreview(visited && !!local);
+  const running = isLivePreviewRunning(livePreview) ? livePreview : null;
+  const [snapshot, setSnapshot] = useState<InspectorStateSnapshot | null>(null);
+  const [index, setIndex] = useState(-1);
+  const [context, setContext] = useState(false);
+  const [rescan, setRescan] = useState(0);
+  const [timedOut, setTimedOut] = useState(false);
+
+  // Only compare mapped appearance props. Keep labels and unrelated content out of the app.
+  const comparison = useMemo(() => Object.fromEntries(
+    Object.entries(props).filter(([name, value]) =>
+      ["variant", "size", "tone", "color", "disabled", "severity"].includes(name) && value !== "")
+  ), [props]);
+  const selection = JSON.stringify([local?.id, comparison]);
+  useEffect(() => {
+    setSnapshot(null);
+    setIndex(-1);
+    setContext(false);
+  }, [selection, running?.token]);
+  const current = running && snapshot?.componentId === local?.id ? snapshot : null;
+  const count = current?.instanceCount ?? 0;
+  const mismatch = count > 0 && !current?.propsMatch;
+  const canMeasure = !!current?.rect && count > 0 && !mismatch;
+  useEffect(() => {
+    setTimedOut(false);
+    if (!running || current) return;
+    const timer = setTimeout(() => setTimedOut(true), 8000);
+    return () => clearTimeout(timer);
+  }, [running?.token, current === null, selection, rescan]);
+
+  const controls = local && running && (
+    <div className="flex flex-wrap items-center gap-1.5 border-b border-line px-2 py-1.5 text-[11px] text-body">
+      <span className="mr-auto font-semibold text-success">React · Vite</span>
+      {count > 0 && (
+        <select className={control} aria-label="Instância React" value={index < count ? index : -1}
+          onChange={(event) => {
+            setSnapshot(null);
+            setIndex(Number(event.target.value));
+          }}>
+          <option value={-1}>Auto · {(current?.instanceIndex ?? 0) + 1}/{count}</option>
+          {Array.from({ length: count }, (_, i) => <option key={i} value={i}>Instância {i + 1}</option>)}
+        </select>
+      )}
+      {!overlay && count > 0 && (
+        <button className={control} aria-pressed={context} onClick={() => setContext(!context)}>
+          {context ? "Focar" : "Na página"}
+        </button>
+      )}
+      <button className={control} title="Reinspecionar componente" aria-label="Reinspecionar componente" onClick={() => {
+        setSnapshot(null);
+        setRescan((v) => v + 1);
+      }}><RefreshCw size={13} /></button>
+      <button className={control} title="Parar prévia" aria-label="Parar prévia" disabled={liveBusy} onClick={handleStopLivePreview}>
+        <Square size={12} />
+      </button>
+    </div>
+  );
+
+  const stage = local && running ? (
+    <LiveComponentPreview
+      key={running.baseUrl}
+      baseUrl={running.baseUrl}
+      token={running.token}
+      component={local}
+      comparison={comparison}
+      instanceIndex={index}
+      viewport="desktop"
+      viewMode={context && !overlay ? "context" : "focus"}
+      highlight={context && !overlay}
+      pickMode={false}
+      rescanNonce={rescan}
+      inspectorState={current}
+      onReset={() => setSnapshot(null)}
+      onInspectorState={setSnapshot}
+      onPickComponent={() => {}}
+    />
+  ) : (
+    <div className="flex max-w-xs flex-col items-center gap-3 p-4 text-center text-xs text-muted">
+      {!local ? (component ? "Este item existe apenas no perfil. Vincule um export TSX do projeto para inspecioná-lo." :
+        "Escolha um componente do repositório.") : <>
+        <p>{errorMsg || livePreview?.error || livePreview?.unsupportedReason ||
+          (!livePreview ? "Verificando projeto…" : livePreview.plan ?
+            "Abra o app local para medir as cores da instância React." : "Prévia indisponível. Selecione um projeto React com Vite.")}</p>
+        {livePreview?.plan && (
+          <button className="flex items-center gap-2 rounded-lg bg-action px-3 py-2 font-semibold text-white disabled:opacity-50"
+            disabled={liveBusy} onClick={requestStartLivePreview}>
+            <Play size={14} />{liveBusy ? "Aguarde…" : "Iniciar prévia real"}
+          </button>
+        )}
+      </>}
+    </div>
+  );
+
+  const notice = running && local && (
+    errorMsg || (timedOut ? "O inspetor não respondeu. Confira se o app carregou e reinspecione o componente."
+      : mismatch ? "As props visuais da instância não correspondem ao vínculo. Selecione outra instância ou revise as props."
+      : count > 0 && !current?.rect ? "A instância está oculta. Abra a página em que ela aparece."
+      : canMeasure && !current.colors ? "Não foi possível identificar um único elemento opaco para medir." : null)
+  );
+
+  return { stage, controls, notice, trustDialog, canMeasure, colors: canMeasure ? current.colors : null };
+}

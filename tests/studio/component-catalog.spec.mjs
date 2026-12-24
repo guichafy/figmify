@@ -1,3 +1,4 @@
+import { withReactPreview } from "./live-react.mjs";
 import { test, expect, origin, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
 
@@ -352,21 +353,19 @@ async function setupColorProject(page) {
   }, sampleCatalog());
 }
 
-test("compares the actual token value, simulates separately and keeps the binding draft across Tokens", async ({ page }) => {
+test("keeps token checks separate when Vite is unavailable and preserves drafts across Tokens", async ({ page }) => {
   await setupColorProject(page);
   await button(page, "Abrir projeto").click();
   await button(areas(page), "Code").click();
   await button(tools(page), "Code Connect").click();
   const picker = page.getByLabel("Token de cor no código");
   await picker.selectOption("0");
-  await expect(page.getByText("Cores diferentes")).toBeVisible();
-  const preview = button(page, "Continue");
-  await expect(preview).toHaveCSS("background-color", "rgb(99, 102, 241)");
-  await button(page, "Simular cor do Figma").click();
-  await expect(preview).toHaveCSS("background-color", "rgb(204, 0, 0)");
-  await expect(page.getByText("Cores diferentes")).toBeVisible();
+  await expect(page.getByText("Token diferente do Figma")).toBeVisible();
+  await expect(page.getByText(/Prévia indisponível/)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Cores medidas no React" })).toHaveCount(0);
+  await expect(button(page, "Continue")).toHaveCount(0);
   await picker.selectOption("1");
-  await expect(page.getByText("Cores iguais")).toBeVisible();
+  await expect(page.getByText("Token igual ao Figma")).toBeVisible();
   await button(page, "Vincular cor").click();
   await expect.poll(() => page.evaluate(() => window.tokenConfigRequests.at(-1)?.input.tokenConfig.mappings[0].codeToken)).toBe("--action");
   await page.getByLabel("Notas de uso para o agente").fill("Manter este rascunho");
@@ -374,9 +373,9 @@ test("compares the actual token value, simulates separately and keeps the bindin
   await expect(page.getByLabel("Filtrar tokens")).toHaveValue("Brand/Primary");
   await button(tools(page), "Code Connect").click();
   await expect(page.getByLabel("Notas de uso para o agente")).toHaveValue("Manter este rascunho");
-  await expect(page.getByText("Cores iguais")).toBeVisible();
+  await expect(page.getByText("Token igual ao Figma")).toBeVisible();
   await button(page, "Ajustar no código").click();
-  await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/#CC0000.*--action/);
+  await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/#CC0000.*--action/s);
 });
 
 test("creates a local reference for a raw fill only after confirming its matching token", async ({ page }) => {
@@ -395,5 +394,81 @@ test("creates a local reference for a raw fill only after confirming its matchin
   await expect.poll(() => page.evaluate(() => window.tokenConfigRequests[0]?.input)).toMatchObject({
     referenceTokens: [{ value: "#CC0000", sourceKind: "profile", name: "Observed/cc0000" }],
     tokenConfig: { mappings: [{ codeToken: "--action", figmaTokenName: "Observed/cc0000" }] },
+  });
+});
+
+test("measures the exact Vite export, tracks theme changes and invalidates stale colors", async ({ page }) => {
+  await setupColorProject(page);
+  await page.evaluate((plan) => {
+    window.workbenchPreviewPlan = plan;
+    const doc = window.projectDocuments;
+    doc.codeConnect.entries[0].propMappings = [{
+      figmaProp: "variant", codeProp: "variant", fixedValue: "primary", propType: "enum", defaultValue: null,
+    }];
+    const layer = doc.documents[0].pages[0].children[0];
+    layer.strokeWeight = 1;
+    layer.strokes = [{ ...layer.fills[0], color: { r: 0, g: 0, b: 0, a: 1 } }];
+    layer.children.push({ ...layer, children: [], nodeType: "TEXT", id: "1:2", name: "Label",
+      fills: [{ ...layer.fills[0], color: { r: 1, g: 1, b: 1, a: 1 } }] });
+  }, samplePreviewPlan());
+  await withReactPreview(page, sampleCatalog(), async () => {
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    await button(page, "Iniciar prévia real").click();
+    await button(page.getByRole("dialog"), "Cancelar").click();
+    expect(await page.evaluate(() => window.workbenchPreviewRequests)).toEqual([]);
+    await button(page, "Iniciar prévia real").click();
+    await button(page.getByRole("dialog"), "Confiar e iniciar").click();
+    const readings = page.getByRole("region", { name: "Cores medidas no React" });
+    await expect(readings).toContainText("#6366F1", { timeout: 12000 });
+    await expect(readings).toContainText("#CC0000");
+    await expect(readings.getByText("Diferente")).toHaveCount(1);
+    await expect(readings.getByText("Igual")).toHaveCount(2);
+    const instances = page.getByLabel("Instância React");
+    await expect(instances.locator("option:checked")).toHaveText("Auto · 2/2");
+    await page.getByLabel("Token de cor no código").selectOption("1");
+    await expect(page.getByText("Token igual ao Figma")).toBeVisible();
+    await expect(readings.getByText("Diferente")).toBeVisible();
+    await instances.selectOption("0");
+    await expect(page.getByText(/As props visuais/)).toBeVisible();
+    await expect(readings).toHaveCount(0);
+    await instances.selectOption("1");
+    await expect(readings).toBeVisible();
+    const app = page.frameLocator('iframe[title="Prévia real do app: Button"]');
+    await app.locator("html").evaluate(() => history.pushState(null, "", "/checkout"));
+    await button(page, "Ajustar no código").click();
+    await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/Fundo no Figma #CC0000 e no React #6366F1/);
+    await button(tools(page), "Code Connect").click();
+    await expect(readings).toContainText("#6366F1");
+    await expect(instances).toHaveValue("1");
+    expect(await app.locator("html").evaluate(() => location.pathname)).toBe("/checkout");
+    // A CSSOM update bypasses MutationObserver, as can a change to a media query.
+    await app.locator("html").evaluate(() => {
+      const sheet = new CSSStyleSheet();
+      document.adoptedStyleSheets = [sheet];
+      sheet.insertRule("html { --action: #CC0000 !important }");
+    });
+    await expect(readings.getByText("Igual")).toHaveCount(3);
+    await button(page, "Sobreposição").click();
+    await expect(page.getByRole("slider", { name: /Opacidade React/ })).toBeVisible();
+    await expect(readings.getByText("Igual")).toHaveCount(3);
+    await button(page, "Lado a Lado").click();
+    await app.locator("#primary").evaluate((el) => el.style.background = "linear-gradient(red, blue)");
+    await expect(readings.getByText("Sem comparação")).toBeVisible();
+    await app.locator("#primary").evaluate((el) => {
+      el.style.removeProperty("background");
+      el.style.opacity = "0.5";
+    });
+    await expect(readings).toHaveCount(0);
+    await expect(page.getByText(/único elemento opaco/)).toBeVisible();
+    await app.locator("html").evaluate(() => window.renderButtons(false));
+    await expect(page.getByText(/não está montado/)).toBeVisible();
+    await expect(readings).toHaveCount(0);
+    await app.locator("html").evaluate(() => window.renderButtons(true));
+    await expect(readings.getByText("Igual")).toHaveCount(3);
+    await button(page, "Parar prévia").click();
+    await expect(readings).toHaveCount(0);
+    await expect(button(page, "Iniciar prévia real")).toBeVisible();
   });
 });

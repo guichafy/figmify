@@ -7,6 +7,7 @@ import {
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
 } from "../lib/componentWorkbench";
+import { readInspectorColors } from "../lib/connectColor";
 import type { ScannedComponent } from "../types";
 
 interface LiveComponentPreviewProps {
@@ -19,6 +20,8 @@ interface LiveComponentPreviewProps {
   highlight: boolean;
   pickMode: boolean;
   rescanNonce: number;
+  comparison?: Record<string, string>;
+  onReset?: () => void;
   inspectorState: InspectorStateSnapshot | null;
   onInspectorState: (state: InspectorStateSnapshot) => void;
   onPickComponent: (componentId: string, instanceIndex: number) => void;
@@ -34,12 +37,17 @@ export function LiveComponentPreview({
   highlight,
   pickMode,
   rescanNonce,
+  comparison,
+  onReset,
   inspectorState,
   onInspectorState,
   onPickComponent,
 }: LiveComponentPreviewProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const callbacks = useRef({ onReset, onInspectorState, onPickComponent });
+  callbacks.current = { onReset, onInspectorState, onPickComponent };
+  const requestId = useRef(0);
   const readyRef = useRef(false);
   const [stageSize, setStageSize] = useState({ width: 960, height: 520 });
   const [iframeLoaded, setIframeLoaded] = useState(false);
@@ -58,15 +66,10 @@ export function LiveComponentPreview({
   // never reloads the application or loses route/provider state.
   const appUrl = useMemo(() => buildWorkbenchAppUrl(baseUrl, token), [baseUrl, token]);
 
-  const latestCmdRef = useRef({
-    componentId: component.id,
-    instanceIndex,
-    highlight,
-    spotlight: viewMode === "context" && highlight,
-    pickMode,
-  });
+  const latestCmdRef = useRef<Record<string, unknown>>({});
   latestCmdRef.current = {
     componentId: component.id,
+    comparison,
     instanceIndex,
     highlight,
     spotlight: viewMode === "context" && highlight,
@@ -81,6 +84,7 @@ export function LiveComponentPreview({
         type: "figmify:inspector-update",
         token,
         ...latestCmdRef.current,
+        requestId: ++requestId.current,
       },
       targetOrigin,
     );
@@ -121,7 +125,11 @@ export function LiveComponentPreview({
       } else if (data.type === "figmify:inspector-state") {
         readyRef.current = true;
         setIframeLoaded(true);
-        onInspectorState({
+        if (latestCmdRef.current.comparison &&
+            (data.requestId !== requestId.current || data.componentId !== latestCmdRef.current.componentId)) return;
+        callbacks.current.onInspectorState({
+          colors: readInspectorColors(data.colors),
+          propsMatch: data.propsMatch === true,
           componentId: String(data.componentId ?? ""),
           instanceIndex: Number(data.instanceIndex ?? 0),
           instanceCount: Number(data.instanceCount ?? 0),
@@ -141,7 +149,7 @@ export function LiveComponentPreview({
         const pickedId = typeof data.componentId === "string" ? data.componentId : "";
         const pickedIndex = typeof data.instanceIndex === "number" ? data.instanceIndex : 0;
         if (pickedId) {
-          onPickComponent(pickedId, pickedIndex);
+          callbacks.current.onPickComponent(pickedId, pickedIndex);
         }
       }
     };
@@ -154,7 +162,7 @@ export function LiveComponentPreview({
     if (!readyRef.current) return;
     sendUpdate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token]);
+  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison]);
 
   useEffect(() => {
     if (rescanNonce === 0) return;
@@ -178,8 +186,16 @@ export function LiveComponentPreview({
     rect: activeRect,
   });
 
+  // Use the same size ceiling as FigmaMiniPreview without stretching either side.
+  const crop = comparison && viewMode === "focus" && activeRect ? activeRect : null;
+  if (crop) {
+    transform.scale = Math.min(1, Math.min(stageSize.width, 360) / crop.width, 170 / crop.height);
+    transform.translateX = stageSize.width / 2 - (crop.left + crop.width / 2) * transform.scale;
+    transform.translateY = stageSize.height / 2 - (crop.top + crop.height / 2) * transform.scale;
+  }
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-0 w-full flex-1 flex-col">
       {activeCount === 0 && (
         <div
           role="status"
@@ -200,7 +216,7 @@ export function LiveComponentPreview({
       )}
       <div
         ref={stageRef}
-        className="relative min-h-[380px] w-full flex-1 overflow-hidden bg-workspace"
+        className={comparison ? "relative min-h-56 w-full flex-1 overflow-hidden" : "relative min-h-[380px] w-full flex-1 overflow-hidden bg-workspace"}
       >
         {!iframeLoaded && (
           <div
@@ -216,18 +232,18 @@ export function LiveComponentPreview({
           src={appUrl}
           onLoad={() => {
             setIframeLoaded(true);
-            if (!readyRef.current) {
-              readyRef.current = true;
-              sendUpdate();
-            }
+            callbacks.current.onReset?.();
+            readyRef.current = true;
+            sendUpdate();
           }}
           style={{
             width: `${transform.iframeWidth}px`,
             height: `${transform.iframeHeight}px`,
             transform: `translate(${transform.translateX}px, ${transform.translateY}px) scale(${transform.scale})`,
             transformOrigin: "0 0",
+            clipPath: crop ? `inset(${crop.top}px ${transform.iframeWidth - crop.left - crop.width}px ${transform.iframeHeight - crop.top - crop.height}px ${crop.left}px)` : undefined,
           }}
-          className="block border-0 bg-white transition-transform duration-150 ease-out"
+          className="absolute top-0 left-0 block max-w-none border-0 bg-white"
         />
       </div>
     </div>

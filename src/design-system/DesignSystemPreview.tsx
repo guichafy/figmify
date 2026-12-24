@@ -7,7 +7,6 @@ interface DesignSystemPreviewProps {
   profile?: DesignSystemProfile | null;
   existsInCatalog?: boolean;
   compact?: boolean;
-  backgroundColor?: string;
   unavailableHint?: string;
   onStartLivePreview?: () => void;
   livePreviewActionLabel?: string;
@@ -20,7 +19,6 @@ export function DesignSystemPreview({
   profile,
   existsInCatalog = true,
   compact = false,
-  backgroundColor,
   unavailableHint,
   onStartLivePreview,
   livePreviewActionLabel = "Iniciar prévia real",
@@ -59,7 +57,7 @@ export function DesignSystemPreview({
   if (lower.includes("segmented")) {
     const activeOpt = props.value || "week";
     return (
-      <div style={{ backgroundColor }} className="inline-flex rounded-lg border border-line bg-surface p-0.5 backdrop-blur">
+      <div className="inline-flex rounded-lg border border-line bg-surface p-0.5 backdrop-blur">
         {["Day", "Week", "Month"].map((opt) => {
           const active = opt.toLowerCase() === activeOpt.toLowerCase();
           return (
@@ -104,7 +102,6 @@ export function DesignSystemPreview({
             : "bg-ink text-panel hover:opacity-90 shadow-sm";
       return (
         <button
-          style={{ backgroundColor }}
           type="button"
           disabled={disabled}
           className={`rounded-md font-medium transition ${cls} ${sizeCls} disabled:opacity-40`}
@@ -119,7 +116,6 @@ export function DesignSystemPreview({
       const isText = variant === "text" || variant === "ghost";
       return (
         <button
-          style={{ backgroundColor }}
           type="button"
           disabled={disabled}
           className={`rounded-full font-medium tracking-wide transition ${
@@ -142,13 +138,13 @@ export function DesignSystemPreview({
           disabled={disabled}
           style={{
             color: isSecondary || isGhost ? brandText : "white",
-            backgroundColor: backgroundColor ?? (isSecondary
+            backgroundColor: isSecondary
               ? "var(--color-panel)"
               : isGhost
                 ? "transparent"
                 : isDanger
                   ? "#FF453A"
-                  : brand),
+                  : brand,
           }}
           className={`rounded-lg border border-line font-medium shadow-sm backdrop-blur transition hover:brightness-110 ${sizeCls} disabled:opacity-40`}
         >
@@ -162,7 +158,7 @@ export function DesignSystemPreview({
         <button
           type="button"
           disabled={disabled}
-          style={{ backgroundColor, borderColor: `${brand}88` }}
+          style={{ borderColor: `${brand}88` }}
           className={`rounded-[10px] border bg-panel font-semibold text-ink transition hover:bg-hover ${sizeCls} disabled:opacity-40`}
         >
           {props.children || props.label || "Export PDF"}
@@ -175,7 +171,7 @@ export function DesignSystemPreview({
         <button
           type="button"
           disabled={disabled}
-          style={{ backgroundColor, color: brandText }}
+          style={{ color: brandText }}
           className={`rounded-[10px] bg-transparent font-semibold transition hover:bg-hover ${sizeCls} disabled:opacity-40`}
         >
           {props.children || props.label || "Action"}
@@ -187,7 +183,7 @@ export function DesignSystemPreview({
       <button
         type="button"
         disabled={disabled}
-        style={{ backgroundColor: backgroundColor ?? (isDanger ? "#E11D48" : brand) }}
+        style={{ backgroundColor: isDanger ? "#E11D48" : brand }}
         className={`rounded-[10px] font-semibold text-white shadow-lg transition hover:brightness-110 ${sizeCls} disabled:opacity-40`}
       >
         {props.children || props.label || "Continue"}
@@ -211,7 +207,6 @@ export function DesignSystemPreview({
             : "border-edge bg-panel text-body";
       return (
         <span
-          style={{ backgroundColor }}
           className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium ${cls}`}
         >
           {props.label || props.children || "Pro Active"}
@@ -229,7 +224,6 @@ export function DesignSystemPreview({
               : "bg-surface text-ink border-transparent";
       return (
         <span
-          style={{ backgroundColor }}
           className={`inline-flex items-center rounded-md border px-2.5 py-0.5 text-xs font-semibold ${cls}`}
         >
           {props.children || props.label || "Pro Active"}
@@ -241,7 +235,7 @@ export function DesignSystemPreview({
       return (
         <span
           style={{
-            backgroundColor: backgroundColor ?? `${brand}26`,
+            backgroundColor: `${brand}26`,
             borderColor: `${brand}80`,
             color: brandText,
           }}
@@ -263,7 +257,6 @@ export function DesignSystemPreview({
             : "bg-success/8 text-success border-success/40";
     return (
       <span
-        style={{ backgroundColor }}
         className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${toneCls}`}
       >
         <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" />
@@ -276,7 +269,6 @@ export function DesignSystemPreview({
     return (
       <article
         style={{
-          backgroundColor,
           borderTopColor: isShadcn || isMaterial ? undefined : `${brand}aa`,
           borderTopWidth: isShadcn || isMaterial ? undefined : 2,
         }}
@@ -308,7 +300,6 @@ export function DesignSystemPreview({
           <span className="text-xs font-medium text-body">{props.label}</span>
         )}
         <div
-          style={{ backgroundColor }}
           className={`border border-edge bg-panel px-3 py-2 text-xs text-muted ${isShadcn ? "rounded-md" : "rounded-lg"}`}
         >
           {props.value || props.placeholder || "billing@acme.dev"}
@@ -321,7 +312,7 @@ export function DesignSystemPreview({
   if (lower.includes("quickaction") || lower.includes("tile")) {
     return (
       <div
-        style={{ backgroundColor, borderColor: `${brand}66` }}
+        style={{ borderColor: `${brand}66` }}
         className="flex w-24 flex-col items-center gap-2 rounded-2xl border bg-panel px-3 py-3 text-center shadow-lg"
       >
         <div
@@ -340,7 +331,7 @@ export function DesignSystemPreview({
   if (lower.includes("alert") || lower.includes("banner")) {
     if (isMaterial) {
       return (
-        <div style={{ backgroundColor }} className="max-w-sm rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning shadow">
+        <div className="max-w-sm rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning shadow">
           {props.children ||
             props.message ||
             "Save 20% by switching to annual enterprise billing."}
@@ -349,7 +340,7 @@ export function DesignSystemPreview({
     }
     if (isShadcn) {
       return (
-        <div style={{ backgroundColor }} className="max-w-sm rounded-lg border border-edge bg-panel px-4 py-3 text-xs text-body shadow">
+        <div className="max-w-sm rounded-lg border border-edge bg-panel px-4 py-3 text-xs text-body shadow">
           <div className="font-semibold text-ink">Alert</div>
           <p className="mt-1 text-muted">
             {props.children ||
@@ -363,7 +354,7 @@ export function DesignSystemPreview({
       <div
         style={{
           borderColor: `${brand}88`,
-          backgroundColor: backgroundColor ?? `${brand}1f`,
+          backgroundColor: `${brand}1f`,
         }}
         className="flex max-w-sm items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs text-ink"
       >
