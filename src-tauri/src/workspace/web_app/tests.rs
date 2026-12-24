@@ -434,6 +434,95 @@ fn tokens_used_by_the_styles_have_a_fallback() {
     }
 }
 
+// Components written by hand or added by the shadcn CLI use these names.
+#[test]
+fn shadcn_and_cupertino_styles_define_every_standard_color() {
+    let pairs = ["card", "popover", "primary", "secondary", "accent"];
+    let sidebar = ["sidebar", "sidebar-primary", "sidebar-accent"];
+    let mut names: Vec<String> = [&pairs[..], &sidebar[..]]
+        .concat()
+        .iter()
+        .flat_map(|name| [name.to_string(), format!("{name}-foreground")])
+        .collect();
+    names.extend((1..=5).map(|n| format!("chart-{n}")));
+    names.extend(
+        "background foreground muted muted-foreground destructive border input ring sidebar-border sidebar-ring"
+            .split(' ')
+            .map(String::from),
+    );
+    for ds in ["shadcn-ui", "cupertino-ui"] {
+        let styles = text(
+            &render("Loja", &builtin(ds)).unwrap(),
+            "src/styles/index.css",
+        );
+        for name in &names {
+            assert!(
+                styles.contains(&format!("--color-{name}: ")),
+                "{ds}: {name}"
+            );
+        }
+    }
+}
+
+// The `dark:` utilities and the `.dark` tokens apply only below that class.
+#[test]
+fn dark_stacks_only_add_the_dark_class_to_the_page() {
+    let page = |ds: &str| text(&render("Loja", &builtin(ds)).unwrap(), "index.html");
+    let light = page("acme-ds");
+    assert!(!light.contains("class="));
+    assert_eq!(page("material-design-3"), light);
+    let dark = light.replace(
+        "<html lang=\"pt-BR\">",
+        "<html lang=\"pt-BR\" class=\"dark\">",
+    );
+    for ds in ["shadcn-ui", "cupertino-ui"] {
+        assert_eq!(page(ds), dark, "{ds}");
+        assert_eq!(builtin(ds).token_config.mode_strategy, "class-dark");
+    }
+    for ds in ["acme-ds", "shadcn-ui", "cupertino-ui"] {
+        let styles = text(
+            &render("Loja", &builtin(ds)).unwrap(),
+            "src/styles/index.css",
+        );
+        assert!(
+            styles.contains("@custom-variant dark (&:where(.dark, .dark *));"),
+            "{ds}"
+        );
+    }
+    assert_eq!(
+        builtin("material-design-3").token_config.mode_strategy,
+        "none"
+    );
+}
+
+// The shadcn CLI would replace the Cupertino button with an incompatible one.
+#[test]
+fn only_shadcn_apps_are_configured_for_the_shadcn_cli() {
+    for ds in builtins() {
+        let files = render("Loja", &ds).unwrap();
+        let configured = files.iter().any(|file| file.path == "components.json");
+        assert_eq!(configured, ds.id == "shadcn-ui", "{}", ds.id);
+    }
+}
+
+// The agent reads the tokens of the profile and then writes the app.
+#[test]
+fn material_tokens_of_the_app_are_in_the_profile() {
+    let ds = builtin("material-design-3");
+    let theme = text(&render("Loja", &ds).unwrap(), "src/theme.ts");
+    let used = regex::Regex::new(r"var\((--md-[\w-]+), ([^)]+)\)").unwrap();
+    assert!(used.is_match(&theme));
+    for found in used.captures_iter(&theme) {
+        let token = ds.reference_tokens.iter().find(|t| t.css_var == found[1]);
+        assert_eq!(
+            token.map(|t| t.value.as_str()),
+            Some(&found[2]),
+            "{}",
+            &found[1]
+        );
+    }
+}
+
 #[test]
 fn material_apps_use_no_tailwind() {
     let files = render("Loja", &custom("material-design", "mui_sx")).unwrap();
@@ -626,6 +715,31 @@ export const link = <Button asChild><a href="/">x</a></Button>;
 export const period = <SegmentedControl value="year" />;
 "#;
 
+#[cfg(feature = "integration-inputs")]
+const MATERIAL_USAGE: &str = r#"
+import Button from "@mui/material/Button";
+import Card from "@mui/material/Card";
+import CardContent from "@mui/material/CardContent";
+import Typography from "@mui/material/Typography";
+
+export const usage = (
+  <Card id="orders" variant="outlined">
+    <CardContent>
+      <Typography variant="h6">Pedidos</Typography>
+      <Typography variant="body2" color="text.secondary">Hoje</Typography>
+      <Button type="submit" onClick={(e) => e.preventDefault()} startIcon={<svg />}>Enviar</Button>
+    </CardContent>
+  </Card>
+);
+// @ts-expect-error MUI has no filled card
+export const card = <Card variant="filled">Pedidos</Card>;
+"#;
+
+/// Required props that Code Connect does not map, because a layer has nothing to give them. The
+/// check fills them, so a new one must be added here on purpose.
+#[cfg(feature = "integration-inputs")]
+const UNMAPPED_REQUIRED_PROPS: [&str; 1] = ["acme-ds TextField label"];
+
 /// A module that renders every component of the profile: with the default props, with each option of
 /// each prop, and as Code Connect describes. The build checks its types and the script opens it.
 #[cfg(feature = "integration-inputs")]
@@ -679,13 +793,13 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
         let c = component;
         add(&c.name, &c.import_path, &c.export_type, variations);
     }
+    let mut filled = Vec::new();
     for entry in &ds.code_connect.entries {
         let mapped = entry.prop_mappings.iter().filter_map(|p| {
             let example = p.fixed_value.as_ref().or(p.default_value.as_ref())?;
             Some((p.code_prop.clone(), value(&p.prop_type, example)))
         });
         let mut props: Props = mapped.collect();
-        // A layer may have nothing to map to a required prop, such as the label of a field.
         let component = ds
             .catalog_components
             .iter()
@@ -694,6 +808,12 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
             if prop.required && !props.iter().any(|(name, _)| *name == prop.name) {
                 let example = prop.default_value.as_ref().unwrap();
                 props.push((prop.name.clone(), value(&prop.prop_type, example)));
+                filled.push(format!(
+                    "{} {} {}",
+                    ds.id,
+                    component.unwrap().name,
+                    prop.name
+                ));
             }
         }
         add(
@@ -703,12 +823,37 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
             vec![props],
         );
     }
+    let expected = UNMAPPED_REQUIRED_PROPS.iter().map(|prop| prop.to_string());
+    let expected: Vec<_> = expected
+        .filter(|prop| prop.starts_with(&format!("{} ", ds.id)))
+        .collect();
+    assert_eq!(filled, expected);
+    // Components use the theme that the page gives them.
+    let (provider, open, close) = match stack_for(ds) {
+        Stack::Mui => (
+            "import { ThemeProvider } from \"@mui/material/styles\";\nimport { theme } from \"@/theme\";",
+            "<ThemeProvider theme={theme}>",
+            "</ThemeProvider>",
+        ),
+        _ => ("", "<>", "</>"),
+    };
+    // Utilities that components from shadcn use and that depend on the styles and on the page.
+    let probe = match stack_for(ds) {
+        Stack::Shadcn | Stack::Cupertino => {
+            r#"<p id="dark-popover" className="bg-popover text-popover-foreground dark:underline">x</p>"#
+        }
+        _ => "",
+    };
     format!(
         r#"import {{ createRoot }} from "react-dom/client";
+{provider}
 {imports}
 export const usage = (
+  {open}
   <div id="catalog">
-{usages}  </div>
+{usages}    {probe}
+  </div>
+  {close}
 );
 export const mount = () => createRoot(document.body).render(usage);
 "#
@@ -750,6 +895,7 @@ fn generated_apps_install_build_and_run() {
                 "acme-ds" => ACME_USAGE,
                 "shadcn-ui" => SHADCN_USAGE,
                 "cupertino-ui" => CUPERTINO_USAGE,
+                "material-design-3" => MATERIAL_USAGE,
                 _ => "export {};",
             };
             std::fs::write(root.join("src/native.check.tsx"), usage).unwrap();

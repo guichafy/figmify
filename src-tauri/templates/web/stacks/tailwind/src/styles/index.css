@@ -5,6 +5,9 @@
 @import "tailwindcss" source("..") theme(inline);
 @import "./theme.css";
 
+/* `dark:` follows the class of <html>, not the system. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme inline {
   --color-brand: var(--brand);
   --color-brand-foreground: var(--brand-foreground);

@@ -1,6 +1,6 @@
 //! Renders the runnable React app written next to the design of a new project.
 //! The files come from `templates/web`, embedded in the binary. Later layers
-//! replace earlier ones: common, stack, profile.
+//! replace earlier ones: common, shared by some stacks, stack, profile.
 mod imports;
 mod theme;
 
@@ -48,15 +48,15 @@ pub(crate) fn stack_for(ds: &DesignSystemProfile) -> Stack {
 pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebFile>> {
     let mut files = Files::new();
     add_layer(&mut files, "common");
-    add_layer(
-        &mut files,
-        match stack_for(ds) {
-            Stack::Tailwind => "stacks/tailwind",
-            Stack::Shadcn => "stacks/shadcn",
-            Stack::Cupertino => "stacks/cupertino",
-            Stack::Mui => "stacks/mui",
-        },
-    );
+    let layers: &[&str] = match stack_for(ds) {
+        Stack::Tailwind => &["shared/tailwind", "stacks/tailwind"],
+        Stack::Shadcn => &["shared/tailwind", "shared/shadcn", "stacks/shadcn"],
+        Stack::Cupertino => &["shared/tailwind", "shared/shadcn", "stacks/cupertino"],
+        Stack::Mui => &["stacks/mui"],
+    };
+    for layer in layers {
+        add_layer(&mut files, layer);
+    }
     if ds.id == "acme-ds" {
         add_layer(&mut files, "profiles/acme-ds");
     }

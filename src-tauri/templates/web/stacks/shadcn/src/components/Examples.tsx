@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 
 export function Examples() {
   return (
@@ -30,9 +31,7 @@ export function Examples() {
         </AlertDescription>
       </Alert>
       <div className="flex flex-col gap-2">
-        <label htmlFor="email" className="text-sm font-medium">
-          E-mail
-        </label>
+        <Label htmlFor="email">E-mail</Label>
         <Input id="email" type="email" placeholder="nome@exemplo.com" />
       </div>
       <div className="flex flex-wrap gap-3">

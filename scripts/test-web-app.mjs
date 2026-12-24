@@ -238,6 +238,16 @@ async function checkCatalog(url) {
   await page.evaluate(async () => (await import("/src/catalog.check.tsx")).mount());
   await page.locator("#catalog").waitFor({ state: "attached" });
   await page.waitForTimeout(500); // Effects run after the first paint and can also report errors.
+  const probe = page.locator("#dark-popover");
+  if (await probe.count()) {
+    // The browser prefers light here, so `dark:` can only come from the class of the page.
+    const { background, underline } = await probe.evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { background: style.backgroundColor, underline: style.textDecorationLine };
+    });
+    assert.notEqual(background, "rgba(0, 0, 0, 0)", "bg-popover não gerou estilo.");
+    assert.equal(underline, "underline", "dark: não se aplica à página.");
+  }
   assert.deepEqual(page.errors, []);
   await page.close();
 }

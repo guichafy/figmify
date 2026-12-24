@@ -2,25 +2,28 @@ import { createTheme } from "@mui/material/styles";
 import { project } from "@/project";
 
 const text = "var(--md-sys-color-on-surface, #E3E3E3)";
-// Text with only a hint of the brand color, because a dark brand would be hard to read on the surface.
-const brandText = `color-mix(in oklab, ${project.brand} 30%, ${text})`;
+const surface = "var(--md-sys-color-surface, #131314)";
+// Only a hint of the brand color, because links and controls in a dark brand would vanish on the surface.
+const brandTone = `color-mix(in oklab, ${project.brand} 30%, ${text})`;
 
-/** The brand color comes from `project.ts`. The rest uses the tokens in `styles/theme.css`, or the value after the comma. */
+const brandFill = { color: project.brandForeground, backgroundColor: project.brand };
+// Hover and focus keep the fill: the defaults use the palette, where the text of the brand may be illegible.
+const filled = { ...brandFill, "&:hover, &.Mui-focusVisible": brandFill };
+
+/**
+ * The brand color comes from `project.ts`: filled buttons and chips use it as it is, and `primary` is a legible tone of it.
+ * The rest uses the tokens in `styles/theme.css`, or the value after the comma.
+ */
 export const theme = createTheme({
   // Needed for colors that are CSS variables.
   cssVariables: { nativeColor: true },
   palette: {
     mode: "dark",
-    primary: {
-      main: project.brand,
-      // Background of a hovered button. The default is darker and can make dark text illegible.
-      dark: project.brand,
-      contrastText: project.brandForeground,
-    },
+    primary: { main: brandTone, dark: brandTone, contrastText: surface },
     // Material's error colors for dark surfaces.
     error: { main: "#F2B8B5", dark: "#F2B8B5", contrastText: "#601410" },
     background: {
-      default: "var(--md-sys-color-surface, #131314)",
+      default: surface,
       paper: "var(--md-sys-color-surface-container, #1E1F20)",
     },
     text: {
@@ -37,16 +40,23 @@ export const theme = createTheme({
   components: {
     MuiButton: {
       styleOverrides: {
+        root: { variants: [{ props: { variant: "contained", color: "primary" }, style: filled }] },
+      },
+    },
+    MuiFab: {
+      styleOverrides: { root: { variants: [{ props: { color: "primary" }, style: filled }] } },
+    },
+    MuiChip: {
+      styleOverrides: {
         root: {
           variants: [
-            { props: { variant: "outlined", color: "primary" }, style: { color: brandText } },
-            { props: { variant: "text", color: "primary" }, style: { color: brandText } },
+            {
+              props: { variant: "filled", color: "primary" },
+              style: { ...filled, "& .MuiChip-deleteIcon, & .MuiChip-deleteIcon:hover": { color: "inherit" } },
+            },
           ],
         },
       },
-    },
-    MuiFormLabel: {
-      styleOverrides: { root: { "&.Mui-focused:not(.Mui-error)": { color: brandText } } },
     },
     MuiInputBase: {
       styleOverrides: { input: { "&::placeholder": { opacity: 0.7 } } },

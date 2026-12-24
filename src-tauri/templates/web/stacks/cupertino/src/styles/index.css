@@ -5,6 +5,9 @@
 @import "tailwindcss" source("..") theme(inline);
 @import "./theme.css";
 
+/* `dark:` follows the class of <html>, not the system. */
+@custom-variant dark (&:where(.dark, .dark *));
+
 /* The utilities have the names used by shadcn. The value after a comma replaces a token missing in theme.css. */
 @theme inline {
   --color-brand: var(--brand);
@@ -13,6 +16,8 @@
   --color-foreground: #f5f5f7;
   --color-card: var(--cupertino-material, #2c2c2e);
   --color-card-foreground: #f5f5f7;
+  --color-popover: var(--cupertino-material, #2c2c2e);
+  --color-popover-foreground: #f5f5f7;
   --color-primary: var(--brand);
   --color-primary-foreground: var(--brand-foreground);
   --color-secondary: #48484a;
@@ -26,6 +31,19 @@
   --color-border: rgb(255 255 255 / 0.12);
   --color-input: rgb(255 255 255 / 0.4);
   --color-ring: var(--cupertino-accent, #007aff);
+  --color-chart-1: #0a84ff;
+  --color-chart-2: #30d158;
+  --color-chart-3: #ff9f0a;
+  --color-chart-4: #bf5af2;
+  --color-chart-5: #ff453a;
+  --color-sidebar: var(--cupertino-material, #2c2c2e);
+  --color-sidebar-foreground: #f5f5f7;
+  --color-sidebar-primary: var(--brand);
+  --color-sidebar-primary-foreground: var(--brand-foreground);
+  --color-sidebar-accent: #3a3a3c;
+  --color-sidebar-accent-foreground: #f5f5f7;
+  --color-sidebar-border: rgb(255 255 255 / 0.12);
+  --color-sidebar-ring: var(--cupertino-accent, #007aff);
   --radius-sm: calc(var(--cupertino-radius, 10px) - 4px);
   --radius-md: calc(var(--cupertino-radius, 10px) - 2px);
   --radius-lg: var(--cupertino-radius, 10px);
