@@ -1,0 +1,188 @@
+import { test, expect, origin, serveApp } from "./app.mjs";
+import { installTauri } from "./tauri.mjs";
+
+const button = (container, name) => container.getByRole("button", { name, exact: true });
+const areas = (page) => page.getByRole("navigation", { name: "Áreas do projeto" });
+const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Code" });
+
+const samplePlan = () => ({
+  repoPath: "/projects/Loja",
+  recommendedId: "root:dev",
+  warnings: [],
+  targets: [
+    {
+      id: "root:dev",
+      name: "dev",
+      framework: "vite",
+      frameworkLabel: "Vite",
+      packageManager: "pnpm",
+      scriptName: "dev",
+      scriptCommand: "vite",
+      displayCommand: "pnpm run dev",
+      cwdRelative: "",
+      defaultPort: 5173,
+      revision: "rev-vite-1",
+      trusted: false,
+      dependenciesInstalled: true,
+      portBlocked: false,
+    },
+    {
+      id: "apps/web:dev",
+      name: "apps/web · dev",
+      framework: "next",
+      frameworkLabel: "Next.js",
+      packageManager: "pnpm",
+      scriptName: "dev",
+      scriptCommand: "next dev",
+      displayCommand: "pnpm run dev (em apps/web)",
+      cwdRelative: "apps/web",
+      defaultPort: 3000,
+      revision: "rev-next-1",
+      trusted: false,
+      dependenciesInstalled: false,
+      portBlocked: false,
+    },
+  ],
+});
+
+test.beforeEach(async ({ page }) => {
+  await serveApp(page);
+  await page.addInitScript(installTauri);
+  await page.goto(origin);
+  await button(page, "Abrir projeto").click();
+});
+
+test.afterEach(async ({ page }) => {
+  expect(await page.pageErrors()).toEqual([]);
+  expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
+});
+
+test("hides the dev server control when no local server is detected", async ({ page }) => {
+  await button(areas(page), "Code").click();
+  await expect(tools(page).getByRole("button", { name: /^Iniciar / })).toHaveCount(0);
+});
+
+test("requires first-time confirmation, autofills Browser without disrupting ACP, and remembers trust", async ({ page }) => {
+  await page.evaluate((plan) => { window.devServerPlan = plan; }, samplePlan());
+  await button(areas(page), "Code").click();
+
+  const startBtn = button(tools(page), "Iniciar Vite");
+  await expect(startBtn).toBeVisible();
+  await expect(startBtn).toBeInViewport({ ratio: 1 });
+
+  // Switch target via split dropdown menu and back to Vite.
+  await button(tools(page), "Escolher servidor local").click();
+  const menu = page.getByRole("menu", { name: "Servidores locais detectados" });
+  await expect(menu).toContainText("apps/web · dev");
+  await menu.getByRole("menuitemradio", { name: /apps\/web · dev/ }).click();
+  await expect(button(tools(page), "Iniciar Next.js")).toBeVisible();
+
+  await button(tools(page), "Escolher servidor local").click();
+  await page.getByRole("menu", { name: "Servidores locais detectados" })
+    .getByRole("menuitemradio", { name: /\bdev\b.*Vite/ }).click();
+  await expect(startBtn).toBeVisible();
+
+  // First start opens the native confirmation dialog. Cancel must not launch.
+  await startBtn.click();
+  const dialog = page.getByRole("dialog", { name: /Iniciar servidor de desenvolvimento/ });
+  await expect(dialog).toContainText("/projects/Loja");
+  await expect(dialog).toContainText("pnpm run dev");
+  await expect(dialog).toContainText("vite");
+  await button(dialog, "Cancelar").click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([]);
+
+  // Confirm starts the server and fills the URL in Navegador without auto-opening Chrome.
+  await startBtn.click();
+  await button(dialog, "Confiar e iniciar").click();
+  await expect(dialog).toBeHidden();
+  await expect(button(tools(page), "Vite · :5173")).toBeVisible();
+  expect(await page.evaluate(() => window.browserRequests)).toEqual([]);
+
+  // Clicking the live pill switches to Navegador with URL pre-filled and explicit CTA.
+  await button(tools(page), "Vite · :5173").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  await expect(browser.getByLabel("URL do servidor local")).toHaveValue("http://localhost:5173/");
+  await expect(button(browser, "Abrir no Navegador")).toBeVisible();
+  await button(browser, "Abrir no Navegador").click();
+  await expect(browser.getByRole("img")).toBeVisible();
+  expect(await page.evaluate(() => window.browserRequests)).toHaveLength(1);
+
+  // Stop keeps the Chrome browser open and next start skips the confirmation dialog.
+  await button(tools(page), "Parar servidor local").click();
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
+  await expect(browser.getByRole("img")).toBeVisible();
+
+  await button(tools(page), "Iniciar Vite").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(button(tools(page), "Vite · :5173")).toBeVisible();
+  const requests = await page.evaluate(() => window.devServerRequests);
+  expect(requests.map((r) => [r.command, r.trust])).toEqual([
+    ["start_dev_server", true],
+    ["stop_dev_server", undefined],
+    ["start_dev_server", false],
+  ]);
+});
+
+test("allows stop/restart while Code agent is busy and integrates with Fast Refresh and Output drawer", async ({ page }) => {
+  await page.evaluate((plan) => {
+    plan.targets[0].trusted = true;
+    window.devServerPlan = plan;
+    window.fastRefreshPlan = {
+      configFile: "vite.config.mjs",
+      createConfig: true,
+      plugin: "@vitejs/plugin-react",
+      command: null,
+      lockFile: null,
+      revision: "fr-1",
+    };
+    window.permissionRequests = [{ title: "Editar App.tsx?" }];
+  }, samplePlan());
+
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Iniciar Vite").click();
+  await expect(button(tools(page), "Vite · :5173")).toBeVisible();
+
+  // Configure Fast Refresh and use the direct "Reiniciar servidor" button in the success banner.
+  await button(page, "Configurar Fast Refresh").click();
+  const frDialog = page.getByRole("dialog", { name: /Fast Refresh/ });
+  await button(frDialog, "Aplicar configuração").click();
+  await expect(page.getByRole("status")).toContainText("Fast Refresh configurado");
+  await button(page, "Reiniciar servidor").click();
+  expect(
+    await page.evaluate(() => window.devServerRequests.filter((r) => r.command === "restart_dev_server")),
+  ).toHaveLength(1);
+
+  // Start a Code agent turn that pauses on permission (busy = true); server controls stay enabled.
+  const chatInput = page.getByRole("textbox", { name: "Pedido ao agente" });
+  await chatInput.fill("Ajuste o botão");
+  await chatInput.press("Enter");
+  await expect(button(page, "Permitir uma vez")).toBeVisible();
+  await expect(button(tools(page), "Reiniciar servidor local")).toBeEnabled();
+  await expect(button(tools(page), "Parar servidor local")).toBeEnabled();
+  await button(tools(page), "Reiniciar servidor local").click();
+  await button(page, "Permitir uma vez").click();
+  await expect(page.getByRole("log")).toContainText("Resposta de code");
+
+  // Unexpected server crash auto-opens the Output drawer with error alert and supports clear/close.
+  await page.evaluate(() => {
+    window.emitDevServerUpdate({
+      status: "error",
+      url: null,
+      port: null,
+      error: "A porta configurada já está em uso por outro processo.",
+      logs: [
+        { id: 1, stream: "stderr", text: "Error: listen EADDRINUSE: address already in use :::5173" },
+      ],
+    });
+  });
+  const output = page.getByRole("region", { name: "Saída do servidor local" });
+  await expect(output).toBeVisible();
+  await expect(output.getByRole("alert")).toContainText("já está em uso");
+  await expect(output).toContainText("EADDRINUSE");
+
+  await button(output, "Limpar saída do servidor").click();
+  await expect(output).toContainText("Nenhuma saída registrada ainda.");
+  await button(output, "Fechar saída do servidor").click();
+  await expect(output).toBeHidden();
+});

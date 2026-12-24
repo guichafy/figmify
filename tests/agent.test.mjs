@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { pagePoint, queueAction } from "../src/agent/browser.ts";
+import {
+  formatRunningLabel,
+  formatServerActionLabel,
+  resolveSelectedTarget,
+  shouldAutoFillAddress,
+} from "../src/agent/devServer.ts";
 import { announcedMode, contextWindow, launchOptions, modelName, permissionSettings, sessionEvent } from "../src/agent/session.ts";
 import { applyUpdate, artifacts, localPreviewUrl, outputsFor, responseText } from "../src/agent/turn.ts";
 
@@ -201,4 +207,40 @@ test("preview coalesces motion while preserving clicks, scroll distance and keyb
     mouse("mouseWheel", 35, 3), mouse("mouseWheel", 36, 7), key,
   ]) queueAction(queue, action);
   assert.deepEqual(queue, [mouse("mouseMoved", 34), click, mouse("mouseWheel", 36, 10), key]);
+});
+
+test("dev server helpers resolve active, preferred, and recommended targets and preserve user-edited URLs", () => {
+  const vite = {
+    id: "root:dev", name: "dev", framework: "vite", frameworkLabel: "Vite",
+    packageManager: "pnpm", scriptName: "dev", scriptCommand: "vite",
+    displayCommand: "pnpm run dev", cwdRelative: "", defaultPort: 5173,
+    revision: "r1", trusted: false, dependenciesInstalled: true, portBlocked: false,
+  };
+  const next = {
+    ...vite, id: "apps/web:dev", name: "apps/web · dev", framework: "next",
+    frameworkLabel: "Next.js", scriptCommand: "next dev", cwdRelative: "apps/web",
+    defaultPort: 3000,
+  };
+  const generic = {
+    ...vite, id: "root:start", name: "start", framework: "node-script",
+    frameworkLabel: "Servidor local", scriptName: "start",
+  };
+  const plan = { repoPath: "/projects/Loja", targets: [vite, next, generic], recommendedId: "root:dev", warnings: [] };
+
+  assert.equal(resolveSelectedTarget(null, null, null), null);
+  assert.equal(resolveSelectedTarget(plan, null, null).id, "root:dev");
+  assert.equal(resolveSelectedTarget(plan, "apps/web:dev", null).id, "apps/web:dev");
+  assert.equal(resolveSelectedTarget(plan, "apps/web:dev", "root:start").id, "root:start");
+  assert.equal(resolveSelectedTarget(plan, "missing", null).id, "root:dev");
+
+  assert.equal(formatServerActionLabel(vite), "Iniciar Vite");
+  assert.equal(formatServerActionLabel(next), "Iniciar Next.js");
+  assert.equal(formatServerActionLabel(generic), "Iniciar start");
+  assert.equal(formatRunningLabel({ port: 5173, url: "http://localhost:5173/" }, vite), "Vite · :5173");
+  assert.equal(formatRunningLabel({ port: null, url: null }, vite), "Vite");
+
+  assert.equal(shouldAutoFillAddress("", false, null), true);
+  assert.equal(shouldAutoFillAddress("http://localhost:5173/", false, "http://localhost:5173/"), true);
+  assert.equal(shouldAutoFillAddress("http://localhost:3000/custom", false, "http://localhost:5173/"), false);
+  assert.equal(shouldAutoFillAddress("", true, null), false);
 });

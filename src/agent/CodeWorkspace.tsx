@@ -5,9 +5,15 @@ import { api } from "../lib/tauri";
 import type { VisualIssue } from "../types";
 import { AgentPreview } from "./AgentPreview";
 import { CodeBrowser } from "./CodeBrowser";
+import {
+  DevServerOutputPanel,
+  DevServerToolbar,
+  DevServerTrustDialog,
+} from "./DevServerControl";
 import { FastRefresh } from "./FastRefresh";
 import { RepositoryFiles } from "./RepositoryFiles";
 import { artifacts } from "./turn";
+import { useDevServer } from "./useDevServer";
 import { selectionSize, type VisualCapture } from "./visualReview";
 
 const pages = [
@@ -57,6 +63,12 @@ export function CodeWorkspace({
     attached && docId && selection ? { docId, nodeId: selection.id, name: selection.name } : null;
   const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
   const locked = busy || busyElsewhere;
+  const devServer = useDevServer(
+    workspace.targetRepoPath,
+    visible,
+    lastTurn + "/" + configRevision,
+    notify,
+  );
 
   useEffect(() => {
     if (visible && page === "files") setFilesVisited(true);
@@ -123,71 +135,94 @@ export function CodeWorkspace({
             )}
           </button>
         ))}
-        <button
-          className="ml-auto flex min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
-          title="Revisar os vínculos do Design System"
-          onClick={() => onPage("connect")}
-        >
-          <span className="size-2 shrink-0 rounded-full" style={{ background: profile?.brandColor }} />
-          <span className="truncate">
-            {profile?.name} · {workspace.codeConnect.entries.length} vínculos
-          </span>
-        </button>
+        <div className="ml-auto flex min-w-0 items-center gap-2">
+          <DevServerToolbar
+            controller={devServer}
+            onOpenBrowser={() => onPage("browser")}
+          />
+          <button
+            className="flex min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
+            title="Revisar os vínculos do Design System"
+            onClick={() => onPage("connect")}
+          >
+            <span className="size-2 shrink-0 rounded-full" style={{ background: profile?.brandColor }} />
+            <span className="truncate">
+              {profile?.name} · {workspace.codeConnect.entries.length} vínculos
+            </span>
+          </button>
+        </div>
       </nav>
       {visible && workspace.targetRepoPath && (
-        <FastRefresh
-          repoPath={workspace.targetRepoPath}
-          visible={page === "files" || page === "browser"}
-          busy={locked}
-          onConfigured={() => setConfigRevision((n) => n + 1)}
-        />
+        <>
+          <FastRefresh
+            repoPath={workspace.targetRepoPath}
+            visible={page === "files" || page === "browser"}
+            busy={locked}
+            canRestartServer={
+              devServer.snapshot.status === "running" ||
+              devServer.snapshot.status === "starting" ||
+              devServer.snapshot.status === "error"
+            }
+            restartingServer={devServer.pending || devServer.snapshot.status === "stopping"}
+            onRestartServer={() => void devServer.restart()}
+            onConfigured={() => setConfigRevision((n) => n + 1)}
+          />
+          <DevServerTrustDialog controller={devServer} repoPath={workspace.targetRepoPath} />
+        </>
       )}
       {visible && page === "connect" && children}
       <div className={page === "connect" ? "hidden" : "flex min-h-0 flex-1"}>
-        <div className="flex min-w-0 flex-1">
-          {filesVisited && (
-            <div className={page === "files" ? "flex min-w-0 flex-1" : "hidden"}>
-              <RepositoryFiles
-                repoPath={workspace.targetRepoPath}
-                onSelectRepo={chat.onSelectRepo}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="flex min-h-0 min-w-0 flex-1">
+            {filesVisited && (
+              <div className={page === "files" ? "flex min-w-0 flex-1" : "hidden"}>
+                <RepositoryFiles
+                  repoPath={workspace.targetRepoPath}
+                  onSelectRepo={chat.onSelectRepo}
+                  busy={locked}
+                  revision={lastTurn + "/" + configRevision}
+                  onAsk={(path) =>
+                    onPrepare(`Revise o arquivo ${JSON.stringify(path)} no repositório selecionado. `)
+                  }
+                />
+              </div>
+            )}
+            <CodeBrowser
+              active={visible && page === "browser"}
+              config={workspace.acpConfig}
+              session={session}
+              busy={locked}
+              devServer={devServer}
+              node={selection}
+              docId={docId}
+              images={images}
+              onShared={setShared}
+              onInspect={inspectSite}
+              onCompare={(capture) => {
+                setCaptured({ key, ...capture });
+                onPage("preview");
+              }}
+            />
+            <div className={page === "preview" ? "agent-root min-w-0 flex-1" : "hidden"}>
+              <AgentPreview
+                key={key}
+                node={selection}
+                target={target}
+                turns={turns}
+                capture={captured?.key === key ? captured : null}
                 busy={locked}
-                revision={lastTurn + "/" + configRevision}
-                onAsk={(path) =>
-                  onPrepare(`Revise o arquivo ${JSON.stringify(path)} no repositório selecionado. `)
-                }
+                images={images}
+                onIssue={report}
+                onOpenFig={onOpenFig}
+                onCanvas={onCanvas}
+                notify={notify}
               />
             </div>
-          )}
-          <CodeBrowser
-            active={visible && page === "browser"}
-            config={workspace.acpConfig}
-            session={session}
-            busy={locked}
-            node={selection}
-            docId={docId}
-            images={images}
-            onShared={setShared}
-            onInspect={inspectSite}
-            onCompare={(capture) => {
-              setCaptured({ key, ...capture });
-              onPage("preview");
-            }}
-          />
-          <div className={page === "preview" ? "agent-root min-w-0 flex-1" : "hidden"}>
-            <AgentPreview
-              key={key}
-              node={selection}
-              target={target}
-              turns={turns}
-              capture={captured?.key === key ? captured : null}
-              busy={locked}
-              images={images}
-              onIssue={report}
-              onOpenFig={onOpenFig}
-              onCanvas={onCanvas}
-              notify={notify}
-            />
           </div>
+          <DevServerOutputPanel
+            controller={devServer}
+            onOpenBrowser={page === "browser" ? undefined : () => onPage("browser")}
+          />
         </div>
         <aside
           className="studio-sidebar flex shrink-0 border-l border-line"

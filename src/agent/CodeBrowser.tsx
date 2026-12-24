@@ -5,12 +5,17 @@ import {
   Globe,
   Layers2,
   LoaderCircle,
+  Play,
   RefreshCw,
   ScanEye,
+  Square,
+  Terminal,
   X,
 } from "lucide-react";
 import { api } from "../lib/tauri";
 import type { AcpHarnessConfig, AcpSessionInfo, FigNode } from "../types";
+import { formatServerActionLabel, shouldAutoFillAddress } from "./devServer";
+import type { DevServerController } from "./useDevServer";
 import { localPreviewUrl } from "./turn";
 import { makeReference, selectionSize, type VisualCapture } from "./visualReview";
 import { pagePoint, queueAction, type BrowserAction, type OpenBrowser } from "./browser";
@@ -25,6 +30,7 @@ interface Props {
   docId: string | null;
   images?: Record<string, string>;
   busy: boolean;
+  devServer?: DevServerController;
   onShared: (shared: boolean) => void;
   onInspect: () => void;
   onCompare: (capture: VisualCapture) => void;
@@ -38,6 +44,7 @@ export function CodeBrowser({
   docId,
   images,
   busy,
+  devServer,
   onShared,
   onInspect,
   onCompare,
@@ -55,6 +62,7 @@ export function CodeBrowser({
   const running = useRef(false);
   const current = useRef("");
   const field = useRef<HTMLInputElement>(null);
+  const lastAutoUrl = useRef<string | null>(null);
   const frame = browser?.frame;
   const frameDelay = frameFailure ? FRAME_RETRY_DELAYS.at(frameFailure.count - 1) : 220;
   const framePaused = frameDelay === undefined;
@@ -127,6 +135,16 @@ export function CodeBrowser({
   }, [frame?.url]);
 
   useEffect(() => {
+    const nextUrl = devServer?.snapshot.status === "running" ? devServer.snapshot.url : null;
+    if (!nextUrl) return;
+    setAddress((prev) => {
+      if (!shouldAutoFillAddress(prev, Boolean(browser), lastAutoUrl.current)) return prev;
+      lastAutoUrl.current = nextUrl;
+      return nextUrl;
+    });
+  }, [devServer?.snapshot.status, devServer?.snapshot.url, browser]);
+
+  useEffect(() => {
     setComparisonWarning("");
   }, [frame?.url, frame?.width, frame?.height, docId, node?.id]);
 
@@ -139,12 +157,14 @@ export function CodeBrowser({
     return () => clearInterval(timer);
   }, [active, browser?.id, frameDelay, pending]);
 
-  async function open() {
-    const url = localPreviewUrl(address, location.origin);
+  async function open(explicitUrl?: string) {
+    const raw = explicitUrl ?? address;
+    const url = localPreviewUrl(raw, location.origin);
     if (!url) {
       setError("Informe uma URL local com a porta do servidor, como http://localhost:5173.");
       return;
     }
+    if (explicitUrl) setAddress(url);
     setError("");
     if (browser) {
       await send({ kind: "navigate", url });
@@ -427,6 +447,87 @@ export function CodeBrowser({
               Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa
               um perfil temporário.
             </p>
+            {devServer?.selectedTarget && (
+              <div className="mt-4 rounded-xl border border-line bg-panel p-3.5 text-xs">
+                {devServer.snapshot.status === "running" && devServer.snapshot.url ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center gap-2 font-medium text-ink">
+                      <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
+                      <span className="truncate">
+                        {devServer.selectedTarget.frameworkLabel} pronto em{" "}
+                        <code className="font-mono">{devServer.snapshot.url}</code>
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={pending || busy}
+                        onClick={() => void open(devServer.snapshot.url!)}
+                      >
+                        <Globe size={14} aria-hidden="true" />
+                        Abrir no Navegador
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => devServer.setLogsOpen(true)}
+                      >
+                        <Terminal size={14} aria-hidden="true" />
+                        Ver saída
+                      </button>
+                    </div>
+                  </div>
+                ) : devServer.snapshot.status === "starting" ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="flex items-center gap-2 font-medium text-ink">
+                      <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden="true" />
+                      Iniciando {devServer.selectedTarget.frameworkLabel}…
+                    </span>
+                    <button
+                      type="button"
+                      className="ml-auto"
+                      onClick={() => devServer.setLogsOpen(true)}
+                    >
+                      <Terminal size={14} aria-hidden="true" />
+                      Ver saída
+                    </button>
+                    <button
+                      type="button"
+                      disabled={devServer.pending}
+                      onClick={() => void devServer.stop()}
+                    >
+                      <Square size={12} fill="currentColor" aria-hidden="true" />
+                      Parar
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      className="primary"
+                      disabled={devServer.pending}
+                      onClick={() => devServer.requestStart()}
+                    >
+                      <Play size={13} fill="currentColor" aria-hidden="true" />
+                      {formatServerActionLabel(devServer.selectedTarget)}
+                    </button>
+                    <span className="truncate font-mono text-[11px] text-muted">
+                      {devServer.selectedTarget.displayCommand}
+                    </span>
+                    {devServer.snapshot.error && (
+                      <button
+                        type="button"
+                        className="ml-auto"
+                        onClick={() => devServer.setLogsOpen(true)}
+                      >
+                        <Terminal size={14} aria-hidden="true" />
+                        Ver saída
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {localAgent ? (
               <>
                 <label className="mt-5 flex items-center gap-2 font-medium text-ink">

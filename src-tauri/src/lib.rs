@@ -2,6 +2,7 @@ pub mod acp;
 mod browser;
 pub mod code_connect;
 pub mod design_systems;
+mod dev_server;
 pub mod editor;
 pub mod error;
 mod fast_refresh;
@@ -72,6 +73,7 @@ pub struct ManagedAppState {
     pub workspace: Arc<Mutex<WorkspaceState>>,
     design: AcpClientManager,
     code: AcpClientManager,
+    dev_server: dev_server::DevServerManager,
     preview: code_browser::PreviewSlot,
     reference_cache: visual_review::ReferenceCache,
     visual_gate: visual_review::Gate,
@@ -117,6 +119,7 @@ fn get_workspace_state(state: State<'_, ManagedAppState>) -> AppResult<Workspace
 #[tauri::command]
 async fn start_project(
     request: project::ProjectRequest,
+    app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let _turn = state.turn.try_lock().map_err(|_| {
@@ -127,6 +130,10 @@ async fn start_project(
         .await
         .map_err(|error| AppError::InvalidInput(error.to_string()))??;
     state.reset_sessions().await;
+    state
+        .dev_server
+        .stop_for_repo_change(workspace.target_repo_path.as_deref(), Some(&app))
+        .await;
     state.reference_cache.clear();
     let mut current = state.workspace.lock();
     workspace.acp_config = current.acp_config.clone();
@@ -761,15 +768,21 @@ fn save_design_systems_to_repo(state: State<'_, ManagedAppState>) -> AppResult<S
 #[tauri::command]
 async fn set_target_repository(
     repo_path: String,
+    app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let _turn = state.reserve_turn()?;
     let dir = project::directory(std::path::Path::new(&repo_path))?;
+    let next_repo = dir.clone();
     let repo = tokio::task::spawn_blocking(move || Repository::load(dir))
         .await
         .map_err(|error| AppError::InvalidInput(error.to_string()))??;
 
     state.reset_sessions().await;
+    state
+        .dev_server
+        .stop_for_repo_change(Some(&next_repo), Some(&app))
+        .await;
     state.reference_cache.clear();
     let mut ws = state.workspace.lock();
     repo.apply(&mut ws);
@@ -1063,12 +1076,13 @@ async fn send_prompt(
         ));
     }
     let mut warnings = Vec::new();
-    let (mut enriched_prompt, plan, mut preview, reference) = {
+    let (repo_path, mut enriched_prompt, plan, mut preview, reference) = {
         let ws = state.workspace.lock();
         let repo = ws
             .target_repo_path
             .as_deref()
             .ok_or_else(|| AppError::InvalidInput("Selecione um repositório alvo.".into()))?;
+        let repo_path = repo.to_path_buf();
         if !session.connected
             || repo.canonicalize()? != std::path::Path::new(&session.cwd)
             || ws.acp_config.use_mock_agent != session.is_mock
@@ -1121,8 +1135,16 @@ async fn send_prompt(
             }
             _ => None,
         };
-        (enriched, plan, preview, reference)
+        (repo_path, enriched, plan, preview, reference)
     };
+    if !design {
+        if let Some(server) = state.dev_server.active_server_context(&repo_path).await {
+            enriched_prompt.push_str(&format!(
+                "\nO servidor de desenvolvimento local gerenciado pelo Figmify já está em execução em {} ({}, script `{}`). Não inicie outro servidor duplicado no terminal; reutilize este endereço.\n",
+                server.url, server.framework_label, server.script_name
+            ));
+        }
+    }
 
     // Compare the shared page with itself even for a detached prompt or a
     // viewport that cannot be compared to Figma. Keep the user's actual view
@@ -1341,6 +1363,7 @@ pub fn run() {
         workspace: workspace.clone(),
         design: AcpClientManager::default(),
         code: AcpClientManager::default(),
+        dev_server: dev_server::DevServerManager::default(),
         preview: preview.clone(),
         reference_cache: visual_review::ReferenceCache::default(),
         visual_gate: visual_gate.clone(),
@@ -1428,6 +1451,11 @@ pub fn run() {
             set_target_repository,
             fast_refresh::inspect_fast_refresh,
             fast_refresh::configure_fast_refresh,
+            dev_server::dev_server_state,
+            dev_server::start_dev_server,
+            dev_server::stop_dev_server,
+            dev_server::restart_dev_server,
+            dev_server::clear_dev_server_logs,
             workspace::repository_files::list_repository_directory,
             workspace::repository_files::read_repository_file,
             upsert_code_connect,
@@ -1461,6 +1489,7 @@ pub fn run() {
                 let state = app.state::<ManagedAppState>();
                 tauri::async_runtime::block_on(async {
                     state.reset_sessions().await;
+                    state.dev_server.stop_if_running(None).await;
                 });
             }
         });

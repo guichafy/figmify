@@ -36,6 +36,7 @@ Leia o `AGENTS.md` do diretório antes de alterar arquivos daquele domínio.
 | `src-tauri/src/acp/` | Cliente ACP, `files.rs`, turnos (`turn.rs`), `skills.rs`, simulador | [acp/AGENTS.md](src-tauri/src/acp/AGENTS.md) |
 | `src-tauri/src/mcp_server/` | Servidor MCP embutido e ponte loopback com o Canvas | [mcp_server/AGENTS.md](src-tauri/src/mcp_server/AGENTS.md) |
 | `src-tauri/src/browser/` | Chrome isolado, CDP, `code_browser`, `visual_review`, `visual_diff` | [browser/AGENTS.md](src-tauri/src/browser/AGENTS.md) |
+| `src-tauri/src/dev_server/` | Detecção estática e ciclo de vida do servidor local em Code | [dev_server/AGENTS.md](src-tauri/src/dev_server/AGENTS.md) |
 | `src-tauri/src/fast_refresh/` | Análise AST e configuração do plugin Vite React | [fast_refresh/AGENTS.md](src-tauri/src/fast_refresh/AGENTS.md) |
 | `src-tauri/src/workspace/` | Projetos, templates (`template_studio.rs`), `repository_files.rs` | [workspace/AGENTS.md](src-tauri/src/workspace/AGENTS.md) |
 | `src-tauri/src/design_systems/` | Perfis multi-DS em 3 camadas e importação shadcn | [design_systems/AGENTS.md](src-tauri/src/design_systems/AGENTS.md) |

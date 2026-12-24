@@ -18,6 +18,18 @@ export function installTauri() {
   const sessions = new Map();
   const permissions = new Map();
   let browser;
+  let devServer = {
+    repoPath: path, status: "stopped", activeTargetId: null, url: null, port: null, error: null, plan: null, logs: [],
+  };
+  const emitDevServer = () => {
+    const snap = structuredClone({ ...devServer, plan: window.devServerPlan ?? null });
+    listeners.get("dev-server:updated")?.({ payload: snap });
+    return snap;
+  };
+  window.emitDevServerUpdate = (patch) => {
+    devServer = { ...devServer, ...patch };
+    return emitDevServer();
+  };
   const history = [];
   let index = 0;
   function frame() {
@@ -49,6 +61,7 @@ export function installTauri() {
   window.browserRequests = [];
   window.browserActions = [];
   window.fastRefreshRequests = [];
+  window.devServerRequests = [];
   window.frameFailures = 0;
   window.unexpectedCommands = [];
   window.editorRequests = [];
@@ -263,6 +276,72 @@ export function installTauri() {
           window.configuredFile = window.fastRefreshPlan.configFile;
           window.fastRefreshPlan = null;
           return;
+        case "dev_server_state":
+          return structuredClone({ ...devServer, plan: window.devServerPlan ?? null });
+        case "start_dev_server": {
+          window.devServerRequests.push({ command, ...args });
+          const plan = window.devServerPlan;
+          const target = plan?.targets?.find((t) => t.id === args.targetId);
+          if (!target) throw new Error("O script selecionado mudou.");
+          if (!target.trusted && !args.trust) throw new Error("Confirme o comando antes de iniciar.");
+          if (args.trust) target.trusted = true;
+          if (window.devServerStartError) throw new Error(window.devServerStartError);
+          const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
+          const port = target.defaultPort ?? 5173;
+          devServer = {
+            repoPath: path,
+            status: window.devServerStayStarting ? "starting" : "running",
+            activeTargetId: target.id,
+            url: window.devServerStayStarting ? null : url,
+            port: window.devServerStayStarting ? null : port,
+            error: null,
+            plan,
+            logs: [
+              { id: 1, stream: "system", text: `Iniciando ${target.frameworkLabel} com \`${target.displayCommand}\`…` },
+              ...(window.devServerStayStarting ? [] : [{ id: 2, stream: "stdout", text: `Local: ${url}` }]),
+            ],
+          };
+          return emitDevServer();
+        }
+        case "stop_dev_server":
+          window.devServerRequests.push({ command });
+          devServer = {
+            ...devServer,
+            status: "stopped",
+            activeTargetId: null,
+            url: null,
+            port: null,
+            error: null,
+            logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: "Servidor local encerrado." }],
+          };
+          return emitDevServer();
+        case "restart_dev_server": {
+          window.devServerRequests.push({ command });
+          const plan = window.devServerPlan;
+          const targetId = devServer.activeTargetId ?? plan?.recommendedId;
+          const target = plan?.targets?.find((t) => t.id === targetId);
+          if (!target) throw new Error("Nenhum servidor identificado para reiniciar.");
+          const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
+          const port = target.defaultPort ?? 5173;
+          devServer = {
+            repoPath: path,
+            status: "running",
+            activeTargetId: target.id,
+            url,
+            port,
+            error: null,
+            plan,
+            logs: [
+              { id: 1, stream: "system", text: `Iniciando ${target.frameworkLabel} com \`${target.displayCommand}\`…` },
+              { id: 2, stream: "stdout", text: `Local: ${url}` },
+            ],
+          };
+          return emitDevServer();
+        }
+        case "clear_dev_server_logs":
+          window.devServerRequests.push({ command });
+          devServer = { ...devServer, logs: [] };
+          return emitDevServer();
         case "list_repository_directory":
           if (relativePath === "") {
             const entries = [{ name: "src", directory: true }];

@@ -1,0 +1,466 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  CircleAlert,
+  Globe,
+  LoaderCircle,
+  Play,
+  RotateCw,
+  ShieldAlert,
+  Square,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  formatRunningLabel,
+  formatServerActionLabel,
+} from "./devServer";
+import type { DevServerController } from "./useDevServer";
+
+interface ToolbarProps {
+  controller: DevServerController;
+  onOpenBrowser: () => void;
+}
+
+export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
+  const {
+    snapshot,
+    selectedTarget,
+    selectTarget,
+    pending,
+    logsOpen,
+    setLogsOpen,
+    requestStart,
+    stop,
+    restart,
+  } = controller;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+
+  const targets = snapshot.plan?.targets ?? [];
+  const { status, error, logs } = snapshot;
+
+  if (!selectedTarget && status === "stopped" && !error) return null;
+
+  const isRunning = status === "running";
+  const isStarting = status === "starting";
+  const isStopping = status === "stopping";
+  const isError = status === "error";
+  const showLogsToggle = logs.length > 0 || status !== "stopped" || Boolean(error);
+
+  return (
+    <div
+      className="relative flex shrink-0 items-center gap-1"
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+          setMenuOpen(false);
+        }
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && menuOpen) {
+          event.stopPropagation();
+          setMenuOpen(false);
+          menuTrigger.current?.focus();
+        }
+      }}
+    >
+      <div className="inline-flex shrink-0 items-center rounded-md border border-line bg-surface p-0.5 text-xs">
+        {isRunning ? (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                if (snapshot.url) onOpenBrowser();
+                else setLogsOpen(true);
+              }}
+              className="flex items-center gap-1.5 rounded px-2 py-1 font-medium text-ink hover:bg-hover"
+              title={
+                snapshot.url
+                  ? `Servidor em execução em ${snapshot.url} — clique para abrir a aba Navegador`
+                  : error ?? "Servidor local em execução"
+              }
+            >
+              <span
+                className={`size-2 shrink-0 rounded-full ${error ? "bg-warning" : "bg-success"}`}
+                aria-hidden="true"
+              />
+              <span className="whitespace-nowrap">{formatRunningLabel(snapshot, selectedTarget)}</span>
+            </button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => void restart()}
+              title="Reiniciar servidor local"
+              aria-label="Reiniciar servidor local"
+              className="rounded p-1 text-body hover:bg-hover hover:text-ink"
+            >
+              <RotateCw size={13} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => void stop()}
+              title="Parar servidor local"
+              aria-label="Parar servidor local"
+              className="rounded p-1 text-danger hover:bg-hover"
+            >
+              <Square size={12} fill="currentColor" aria-hidden="true" />
+            </button>
+          </>
+        ) : isStarting ? (
+          <>
+            <span className="flex items-center gap-1.5 px-2 py-1 font-medium text-body">
+              <LoaderCircle size={13} className="animate-spin text-accent" aria-hidden="true" />
+              <span className="whitespace-nowrap">
+                Iniciando {selectedTarget?.frameworkLabel ?? "servidor"}…
+              </span>
+            </span>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => void stop()}
+              title="Parar servidor local"
+              aria-label="Parar servidor local"
+              className="rounded p-1 text-danger hover:bg-hover"
+            >
+              <Square size={12} fill="currentColor" aria-hidden="true" />
+            </button>
+          </>
+        ) : isStopping ? (
+          <span className="flex items-center gap-1.5 px-2 py-1 font-medium text-muted">
+            <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+            <span className="whitespace-nowrap">Parando…</span>
+          </span>
+        ) : selectedTarget ? (
+          <>
+            <button
+              type="button"
+              disabled={pending}
+              onClick={() => requestStart(selectedTarget)}
+              title={
+                isError && error
+                  ? `Última execução falhou: ${error}`
+                  : `${selectedTarget.displayCommand} (${selectedTarget.frameworkLabel})`
+              }
+              className="flex items-center gap-1.5 rounded px-2 py-1 font-medium text-ink hover:bg-hover"
+            >
+              {isError ? (
+                <CircleAlert size={13} className="shrink-0 text-danger" aria-hidden="true" />
+              ) : (
+                <Play size={12} fill="currentColor" className="shrink-0 text-success" aria-hidden="true" />
+              )}
+              <span className="whitespace-nowrap">{formatServerActionLabel(selectedTarget)}</span>
+            </button>
+            {targets.length > 1 && (
+              <button
+                ref={menuTrigger}
+                type="button"
+                disabled={pending}
+                aria-label="Escolher servidor local"
+                aria-haspopup="menu"
+                aria-expanded={menuOpen}
+                onClick={(event) => {
+                  event.currentTarget.focus();
+                  setMenuOpen((open) => !open);
+                }}
+                className="rounded border-l border-line px-1 py-1 text-muted hover:bg-hover hover:text-ink"
+              >
+                <ChevronDown size={13} aria-hidden="true" />
+              </button>
+            )}
+          </>
+        ) : null}
+
+        {showLogsToggle && (
+          <button
+            type="button"
+            aria-label="Saída do servidor local"
+            aria-pressed={logsOpen}
+            title={logsOpen ? "Ocultar saída do servidor" : "Exibir saída do servidor"}
+            onClick={() => setLogsOpen(!logsOpen)}
+            className="relative rounded border-l border-line px-1.5 py-1 text-muted hover:bg-hover hover:text-ink aria-pressed:bg-selected aria-pressed:text-accent"
+          >
+            <Terminal size={13} aria-hidden="true" />
+            {isError && !logsOpen && (
+              <span
+                className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-danger"
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        )}
+      </div>
+
+      {menuOpen && targets.length > 1 && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setMenuOpen(false)}
+            className="fixed inset-0 z-40"
+          />
+          <div
+            role="menu"
+            aria-label="Servidores locais detectados"
+            className="absolute top-10 right-0 z-50 w-72 rounded-xl border border-line bg-panel p-1.5 shadow-popover"
+          >
+            <div className="px-2.5 py-1.5 text-[10px] font-semibold text-muted">
+              Servidores detectados ({targets.length})
+            </div>
+            <div className="max-h-64 space-y-0.5 overflow-y-auto">
+              {targets.map((target) => {
+                const selected = target.id === selectedTarget?.id;
+                return (
+                  <button
+                    key={target.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    onClick={() => {
+                      selectTarget(target.id);
+                      setMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs ${
+                      selected ? "bg-selected text-accent" : "text-body hover:bg-surface"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 font-semibold">
+                        <span className="truncate">{target.name}</span>
+                        <span className="shrink-0 rounded bg-surface px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                          {target.frameworkLabel}
+                        </span>
+                      </div>
+                      <div className="truncate font-mono text-[10px] text-muted">
+                        {target.displayCommand}
+                      </div>
+                    </div>
+                    {selected && <Check size={14} className="shrink-0 text-success" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+interface DialogProps {
+  controller: DevServerController;
+  repoPath: string;
+}
+
+export function DevServerTrustDialog({ controller, repoPath }: DialogProps) {
+  const { confirmTarget, confirmError, pending, dismissConfirm, confirmAndStart, snapshot } = controller;
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el) return;
+    if (confirmTarget && !el.open) el.showModal();
+    if (!confirmTarget && el.open) el.close();
+  }, [confirmTarget]);
+
+  if (!confirmTarget) return null;
+
+  const warnings = [
+    ...(snapshot.plan?.warnings ?? []),
+    ...(!confirmTarget.dependenciesInstalled
+      ? ["A pasta node_modules não foi encontrada. Se o comando falhar, instale as dependências do projeto antes."]
+      : []),
+    ...(confirmTarget.portBlocked
+      ? ["A porta 1420 é reservada ao Figmify. Configure outra porta para abrir o projeto no Navegador."]
+      : []),
+  ];
+
+  return (
+    <dialog
+      ref={dialog}
+      className="figmify-dialog"
+      aria-labelledby="dev-server-trust-title"
+      onCancel={(event) => {
+        if (pending) {
+          event.preventDefault();
+          return;
+        }
+        dismissConfirm();
+      }}
+    >
+      <div className="figmify-scroll space-y-4 overflow-y-auto p-6 text-[13px] leading-relaxed text-body">
+        <div>
+          <h2 id="dev-server-trust-title" className="text-base font-semibold text-ink">
+            Iniciar servidor de desenvolvimento ({confirmTarget.frameworkLabel})
+          </h2>
+          <p className="mt-1 wrap-anywhere text-muted">
+            {repoPath}
+            {confirmTarget.cwdRelative ? ` / ${confirmTarget.cwdRelative}` : ""}
+          </p>
+        </div>
+
+        <p>
+          Iniciar o servidor executa o script configurado no <code>package.json</code> deste
+          repositório. Confirme que você confia neste projeto antes da primeira execução.
+        </p>
+
+        <div className="space-y-2 rounded-lg bg-surface p-4">
+          <div className="text-xs font-medium text-muted">Comando a executar</div>
+          <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
+            <code>{confirmTarget.displayCommand}</code>
+          </pre>
+          <div className="text-xs font-medium text-muted">
+            Script <code>{confirmTarget.scriptName}</code> em <code>package.json</code>
+          </div>
+          <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
+            <code>{confirmTarget.scriptCommand}</code>
+          </pre>
+        </div>
+
+        {warnings.length > 0 && (
+          <div className="space-y-1.5 rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning">
+            {warnings.map((warning, idx) => (
+              <p key={idx} className="flex items-start gap-2">
+                <ShieldAlert size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <span>{warning}</span>
+              </p>
+            ))}
+          </div>
+        )}
+
+        {confirmError && (
+          <p role="alert" className="text-xs text-danger">
+            {confirmError}
+          </p>
+        )}
+
+        <p className="text-xs text-muted">
+          O Figmify lembra esta aprovação neste computador enquanto o script do projeto não mudar.
+          Ao trocar de projeto ou fechar o aplicativo, o servidor é encerrado automaticamente.
+        </p>
+      </div>
+
+      <div className="flex shrink-0 justify-end gap-2 border-t border-line px-6 py-4 text-[13px] font-medium">
+        <button
+          type="button"
+          className="rounded-lg px-4 py-2 hover:bg-hover"
+          disabled={pending}
+          onClick={dismissConfirm}
+        >
+          Cancelar
+        </button>
+        <button
+          type="button"
+          className="flex items-center gap-2 rounded-lg bg-action px-4 py-2 text-white hover:bg-action-hover"
+          disabled={pending}
+          onClick={() => void confirmAndStart()}
+        >
+          {pending && <LoaderCircle className="animate-spin" size={15} aria-hidden="true" />}
+          {pending ? "Iniciando…" : "Confiar e iniciar"}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+interface OutputProps {
+  controller: DevServerController;
+  onOpenBrowser?: () => void;
+}
+
+export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps) {
+  const { snapshot, selectedTarget, logsOpen, setLogsOpen, clearLogs } = controller;
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !logsOpen) return;
+    el.scrollTop = el.scrollHeight;
+  }, [snapshot.logs.length, logsOpen]);
+
+  if (!logsOpen) return null;
+
+  return (
+    <section
+      aria-label="Saída do servidor local"
+      className="flex h-48 shrink-0 flex-col border-t border-line bg-panel text-xs"
+    >
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
+        <Terminal size={14} className="shrink-0 text-muted" aria-hidden="true" />
+        <span className="font-semibold text-ink">Saída do servidor</span>
+        {selectedTarget && (
+          <span className="truncate font-mono text-[11px] text-muted">
+            {selectedTarget.frameworkLabel} · {selectedTarget.displayCommand}
+          </span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {snapshot.status === "running" && snapshot.url && onOpenBrowser && (
+            <button
+              type="button"
+              onClick={onOpenBrowser}
+              className="flex items-center gap-1.5 rounded-md bg-selected px-2.5 py-1 font-medium text-accent hover:underline"
+            >
+              <Globe size={13} aria-hidden="true" />
+              Abrir no Navegador
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={snapshot.logs.length === 0}
+            onClick={() => void clearLogs()}
+            title="Limpar saída"
+            aria-label="Limpar saída do servidor"
+            className="rounded-md p-1.5 text-muted hover:bg-hover hover:text-ink"
+          >
+            <Trash2 size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setLogsOpen(false)}
+            title="Fechar saída"
+            aria-label="Fechar saída do servidor"
+            className="rounded-md p-1.5 text-muted hover:bg-hover hover:text-ink"
+          >
+            <X size={14} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {snapshot.error && (
+        <div
+          role="alert"
+          className="border-b border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger"
+        >
+          {snapshot.error}
+        </div>
+      )}
+
+      <div
+        ref={scrollRef}
+        tabIndex={0}
+        aria-label="Logs do servidor local"
+        className="figmify-scroll min-h-0 flex-1 overflow-y-auto bg-workspace px-3 py-2 font-mono text-[11px] leading-relaxed"
+      >
+        {snapshot.logs.length === 0 ? (
+          <p className="text-muted">Nenhuma saída registrada ainda.</p>
+        ) : (
+          snapshot.logs.map((line) => (
+            <div
+              key={line.id}
+              className={`whitespace-pre-wrap wrap-anywhere ${
+                line.stream === "stderr"
+                  ? "text-warning"
+                  : line.stream === "system"
+                    ? "text-muted"
+                    : "text-body"
+              }`}
+            >
+              {line.text}
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}

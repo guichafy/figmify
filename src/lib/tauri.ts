@@ -1,4 +1,5 @@
 import type { BrowserAction, BrowserFrame, OpenBrowser } from "../agent/browser";
+import type { DevServerSnapshot } from "../agent/devServer";
 import type { VisualCapture, VisualReference } from "../agent/visualReview";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -198,6 +199,12 @@ export const api = {
     invoke<WorkspaceSnapshot>("set_target_repository", { repoPath }),
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),
   configureFastRefresh: (revision: string) => invoke<void>("configure_fast_refresh", { revision }),
+  devServerState: () => invoke<DevServerSnapshot>("dev_server_state"),
+  startDevServer: (targetId: string, revision: string, trust: boolean) =>
+    invoke<DevServerSnapshot>("start_dev_server", { targetId, revision, trust }),
+  stopDevServer: () => invoke<DevServerSnapshot>("stop_dev_server"),
+  restartDevServer: () => invoke<DevServerSnapshot>("restart_dev_server"),
+  clearDevServerLogs: () => invoke<DevServerSnapshot>("clear_dev_server_logs"),
   listRepositoryDirectory: (relativePath: string) =>
     invoke<RepositoryDirectory>("list_repository_directory", { relativePath }),
   readRepositoryFile: (relativePath: string) =>
@@ -275,5 +282,13 @@ export const api = {
       return () => {};
     }
     return listen<WorkspaceSnapshot>("workspace:updated", (event) => cb(event.payload));
+  },
+  listenDevServerUpdates: async (
+    cb: (snap: DevServerSnapshot) => void
+  ): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return () => {};
+    }
+    return listen<DevServerSnapshot>("dev-server:updated", (event) => cb(event.payload));
   },
 };

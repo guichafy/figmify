@@ -14,6 +14,7 @@ async fn connected(script: &str, repo: &std::path::Path) -> Arc<ManagedAppState>
         workspace: Arc::new(Mutex::new(workspace)),
         design: AcpClientManager::default(),
         code: AcpClientManager::default(),
+        dev_server: dev_server::DevServerManager::default(),
         preview: code_browser::PreviewSlot::default(),
         reference_cache: visual_review::ReferenceCache::default(),
         visual_gate: visual_review::Gate::default(),

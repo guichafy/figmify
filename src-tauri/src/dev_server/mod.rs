@@ -1,0 +1,720 @@
+//! Local development server detection and lifecycle management for the Code tab.
+//! Tied to the active target repository path (never torn down by Design System or ACP config switches).
+
+mod detect;
+mod runner;
+mod trust;
+
+use crate::error::{AppError, AppResult};
+use crate::ManagedAppState;
+use detect::{DevServerPlan, DevServerTarget};
+use runner::{
+    extract_local_url, sanitize_log_line, signal_process_group, spawn_dev_server, terminate_child,
+    DetectedUrl,
+};
+use serde::Serialize;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tauri::{AppHandle, Emitter, State};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::sync::{oneshot, Mutex};
+use tokio::task::JoinHandle;
+use trust::TrustStore;
+
+const MAX_LOG_LINES: usize = 300;
+const DEV_SERVER_EVENT: &str = "dev-server:updated";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DevServerStatus {
+    Stopped,
+    Starting,
+    Running,
+    Stopping,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevServerLogLine {
+    pub id: u64,
+    pub stream: &'static str,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevServerSnapshot {
+    pub repo_path: Option<String>,
+    pub status: DevServerStatus,
+    pub active_target_id: Option<String>,
+    pub url: Option<String>,
+    pub port: Option<u16>,
+    pub error: Option<String>,
+    pub plan: Option<DevServerPlan>,
+    pub logs: Vec<DevServerLogLine>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveServerContext {
+    pub url: String,
+    pub framework_label: String,
+    pub script_name: String,
+}
+
+struct RunningProcess {
+    pid: Option<u32>,
+    stop_tx: Option<oneshot::Sender<()>>,
+    reader_tasks: Vec<JoinHandle<()>>,
+    waiter_task: Option<JoinHandle<()>>,
+}
+
+impl Drop for RunningProcess {
+    fn drop(&mut self) {
+        for task in &self.reader_tasks {
+            task.abort();
+        }
+        if let Some(waiter) = &self.waiter_task {
+            waiter.abort();
+        }
+        if let Some(pid) = self.pid {
+            signal_process_group(pid, true);
+        }
+    }
+}
+
+struct InnerState {
+    run_seq: u64,
+    log_seq: u64,
+    repo_path: Option<PathBuf>,
+    status: DevServerStatus,
+    active_target_id: Option<String>,
+    active_framework_label: Option<String>,
+    active_script_name: Option<String>,
+    url: Option<String>,
+    port: Option<u16>,
+    error: Option<String>,
+    plan: Option<DevServerPlan>,
+    logs: VecDeque<DevServerLogLine>,
+    process: Option<RunningProcess>,
+}
+
+impl Default for InnerState {
+    fn default() -> Self {
+        Self {
+            run_seq: 0,
+            log_seq: 0,
+            repo_path: None,
+            status: DevServerStatus::Stopped,
+            active_target_id: None,
+            active_framework_label: None,
+            active_script_name: None,
+            url: None,
+            port: None,
+            error: None,
+            plan: None,
+            logs: VecDeque::new(),
+            process: None,
+        }
+    }
+}
+
+impl InnerState {
+    fn push_log(&mut self, stream: &'static str, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.log_seq += 1;
+        if self.logs.len() >= MAX_LOG_LINES {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(DevServerLogLine {
+            id: self.log_seq,
+            stream,
+            text,
+        });
+    }
+
+    fn snapshot(&self) -> DevServerSnapshot {
+        DevServerSnapshot {
+            repo_path: self
+                .repo_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            status: self.status,
+            active_target_id: self.active_target_id.clone(),
+            url: self.url.clone(),
+            port: self.port,
+            error: self.error.clone(),
+            plan: self.plan.clone(),
+            logs: self.logs.iter().cloned().collect(),
+        }
+    }
+
+    fn reset_runtime(&mut self, clear_logs: bool) {
+        self.status = DevServerStatus::Stopped;
+        self.active_target_id = None;
+        self.active_framework_label = None;
+        self.active_script_name = None;
+        self.url = None;
+        self.port = None;
+        self.error = None;
+        if clear_logs {
+            self.logs.clear();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct DevServerManager {
+    inner: Arc<Mutex<InnerState>>,
+    op_lock: Arc<Mutex<()>>,
+}
+
+impl DevServerManager {
+    pub async fn active_server_context(&self, repo: &Path) -> Option<ActiveServerContext> {
+        let canonical = repo.canonicalize().ok()?;
+        let state = self.inner.lock().await;
+        if state.status != DevServerStatus::Running {
+            return None;
+        }
+        if state.repo_path.as_ref() != Some(&canonical) {
+            return None;
+        }
+        Some(ActiveServerContext {
+            url: state.url.clone()?,
+            framework_label: state
+                .active_framework_label
+                .clone()
+                .unwrap_or_else(|| "Servidor local".into()),
+            script_name: state
+                .active_script_name
+                .clone()
+                .unwrap_or_else(|| "dev".into()),
+        })
+    }
+
+    pub async fn stop_if_running(&self, emit_to: Option<&AppHandle>) {
+        let _op = self.op_lock.lock().await;
+        self.stop_locked(emit_to, true).await;
+    }
+
+    pub async fn stop_for_repo_change(&self, next_repo: Option<&Path>, emit_to: Option<&AppHandle>) {
+        let _op = self.op_lock.lock().await;
+        let next_canonical = next_repo.and_then(|p| p.canonicalize().ok());
+        let same_repo = {
+            let state = self.inner.lock().await;
+            state.repo_path.is_some() && state.repo_path == next_canonical
+        };
+        if !same_repo {
+            self.stop_locked(emit_to, true).await;
+            let mut state = self.inner.lock().await;
+            state.repo_path = next_canonical;
+            state.plan = None;
+            state.logs.clear();
+            let snap = state.snapshot();
+            drop(state);
+            if let Some(app) = emit_to {
+                let _ = app.emit(DEV_SERVER_EVENT, snap);
+            }
+        }
+    }
+
+    async fn stop_locked(&self, emit_to: Option<&AppHandle>, clear_error: bool) -> DevServerSnapshot {
+        let taken = {
+            let mut state = self.inner.lock().await;
+            let process = state.process.take();
+            if process.is_some() {
+                // Bump run_seq so any in-flight reader or waiter from the stopped run becomes inert.
+                state.run_seq += 1;
+                state.status = DevServerStatus::Stopping;
+                let snap = state.snapshot();
+                if let Some(app) = emit_to {
+                    let _ = app.emit(DEV_SERVER_EVENT, snap);
+                }
+            }
+            process
+        };
+
+        let mut stopped_active = false;
+        if let Some(mut running) = taken {
+            stopped_active = true;
+            for task in running.reader_tasks.drain(..) {
+                task.abort();
+            }
+            if let Some(stop_tx) = running.stop_tx.take() {
+                let _ = stop_tx.send(());
+            }
+            if let Some(waiter) = running.waiter_task.take() {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(6), waiter).await;
+            } else if let Some(pid) = running.pid {
+                signal_process_group(pid, true);
+            }
+            // Clear pid so Drop does not re-signal an already reaped process group.
+            running.pid = None;
+        }
+
+        let snap = {
+            let mut state = self.inner.lock().await;
+            if clear_error {
+                state.reset_runtime(false);
+            } else {
+                state.status = DevServerStatus::Stopped;
+                state.url = None;
+                state.port = None;
+            }
+            if stopped_active {
+                state.push_log("system", "Servidor local encerrado.".into());
+            }
+            state.snapshot()
+        };
+        if let Some(app) = emit_to {
+            let _ = app.emit(DEV_SERVER_EVENT, snap.clone());
+        }
+        snap
+    }
+
+    async fn refresh_plan(&self, repo: Option<PathBuf>) -> AppResult<DevServerSnapshot> {
+        let Some(repo) = repo else {
+            let mut state = self.inner.lock().await;
+            state.repo_path = None;
+            state.plan = None;
+            state.reset_runtime(true);
+            return Ok(state.snapshot());
+        };
+
+        let repo_for_detect = repo.clone();
+        let inspected = tokio::task::spawn_blocking(move || {
+            let canonical = repo_for_detect
+                .canonicalize()
+                .map_err(|_| "Não foi possível acessar a pasta do repositório.".to_owned())?;
+            let plan = detect::inspect(&canonical)?;
+            Ok::<_, String>((canonical, plan))
+        })
+        .await
+        .map_err(|_| AppError::InvalidInput("Falha ao inspecionar o servidor local.".into()))?;
+
+        let (canonical, plan, inspect_warning) = match inspected {
+            Ok((canonical, plan)) => (canonical, plan, None),
+            Err(err) => (repo.canonicalize().unwrap_or(repo), None, Some(err)),
+        };
+
+        let mut state = self.inner.lock().await;
+        if state.repo_path.as_ref() != Some(&canonical) && state.process.is_none() {
+            state.repo_path = Some(canonical);
+            state.reset_runtime(true);
+        } else if state.repo_path.is_none() {
+            state.repo_path = Some(canonical);
+        }
+        state.plan = plan;
+        if let Some(warn) = inspect_warning {
+            if state.status == DevServerStatus::Stopped && state.error.is_none() {
+                state.error = Some(warn);
+            }
+        }
+        Ok(state.snapshot())
+    }
+
+    async fn start_target(
+        &self,
+        repo: PathBuf,
+        target_id: String,
+        revision: Option<String>,
+        trust: bool,
+        app: AppHandle,
+    ) -> AppResult<DevServerSnapshot> {
+        let _op = self.op_lock.lock().await;
+
+        let repo_for_inspect = repo.clone();
+        let (canonical, plan) = tokio::task::spawn_blocking(move || {
+            let canonical = repo_for_inspect
+                .canonicalize()
+                .map_err(|_| "Não foi possível acessar a pasta do repositório.".to_owned())?;
+            let plan = detect::inspect(&canonical)?;
+            Ok::<_, String>((canonical, plan))
+        })
+        .await
+        .map_err(|_| AppError::InvalidInput("Falha ao inspecionar o servidor local.".into()))?
+        .map_err(AppError::InvalidInput)?;
+
+        let plan = plan.ok_or_else(|| {
+            AppError::InvalidInput(
+                "Nenhum servidor de desenvolvimento identificado neste repositório.".into(),
+            )
+        })?;
+        let target: DevServerTarget = plan
+            .targets
+            .iter()
+            .find(|t| t.id == target_id)
+            .cloned()
+            .ok_or_else(|| {
+                AppError::InvalidInput(
+                    "O script selecionado mudou. Atualize e tente novamente.".into(),
+                )
+            })?;
+
+        if let Some(expected_rev) = revision {
+            if target.revision != expected_rev {
+                return Err(AppError::InvalidInput(
+                    "A configuração do projeto mudou. Revise o comando novamente antes de iniciar."
+                        .into(),
+                ));
+            }
+        }
+
+        if !target.trusted {
+            if !trust {
+                return Err(AppError::InvalidInput(
+                    "Confirme o comando do projeto antes de iniciar o servidor pela primeira vez."
+                        .into(),
+                ));
+            }
+            let repo_for_trust = canonical.clone();
+            let id_for_trust = target.id.clone();
+            let fp_for_trust = target.trust_fingerprint.clone();
+            tokio::task::spawn_blocking(move || {
+                TrustStore::local()?.record_trust(&repo_for_trust, &id_for_trust, &fp_for_trust)
+            })
+            .await
+            .map_err(|_| AppError::InvalidInput("Falha ao registrar confiança do projeto.".into()))??;
+        }
+
+        // Stop any existing server cleanly (and wait for its port to close) before starting.
+        let had_process = self.inner.lock().await.process.is_some();
+        if had_process {
+            self.stop_locked(Some(&app), true).await;
+        }
+
+        let mut updated_plan = plan;
+        for item in &mut updated_plan.targets {
+            if item.id == target.id {
+                item.trusted = true;
+            }
+        }
+
+        let (mut child, pid) = spawn_dev_server(
+            target.package_manager,
+            &target.script_name,
+            &canonical,
+            &target.working_dir,
+        )
+        .map_err(AppError::InvalidInput)?;
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        // Spawn readers/waiter and register `state.process` under a single lock so
+        // an immediate child exit cannot race ahead of storing the process handle.
+        let snap = {
+            let mut state = self.inner.lock().await;
+            state.run_seq += 1;
+            let run_id = state.run_seq;
+            state.repo_path = Some(canonical);
+            state.plan = Some(updated_plan);
+            state.status = DevServerStatus::Starting;
+            state.active_target_id = Some(target.id.clone());
+            state.active_framework_label = Some(target.framework_label.to_owned());
+            state.active_script_name = Some(target.script_name.clone());
+            state.url = None;
+            state.port = None;
+            state.error = None;
+            state.logs.clear();
+            state.push_log(
+                "system",
+                format!(
+                    "Iniciando {} com `{}`…",
+                    target.framework_label, target.display_command
+                ),
+            );
+            if !target.dependencies_installed {
+                state.push_log(
+                    "system",
+                    "Aviso: pasta node_modules não encontrada. Instale as dependências se a inicialização falhar."
+                        .into(),
+                );
+            }
+            if target.port_blocked {
+                state.push_log(
+                    "system",
+                    "Aviso: a porta 1420 é reservada ao Figmify e não pode ser aberta no Navegador."
+                        .into(),
+                );
+            }
+
+            let mut reader_tasks = Vec::new();
+            if let Some(stream) = stdout {
+                reader_tasks.push(spawn_log_reader(
+                    stream,
+                    "stdout",
+                    run_id,
+                    self.inner.clone(),
+                    app.clone(),
+                ));
+            }
+            if let Some(stream) = stderr {
+                reader_tasks.push(spawn_log_reader(
+                    stream,
+                    "stderr",
+                    run_id,
+                    self.inner.clone(),
+                    app.clone(),
+                ));
+            }
+
+            let (stop_tx, stop_rx) = oneshot::channel::<()>();
+            let inner_for_wait = self.inner.clone();
+            let app_for_wait = app.clone();
+            let deps_installed = target.dependencies_installed;
+            let waiter_task = tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = stop_rx => {
+                        terminate_child(child, pid).await;
+                    }
+                    status = child.wait() => {
+                        // Detach reader handles first so they can drain final stderr lines
+                        // before diagnosing the failure, without being aborted by Drop.
+                        let readers = {
+                            let mut state = inner_for_wait.lock().await;
+                            if state.run_seq != run_id {
+                                None
+                            } else if let Some(mut proc) = state.process.take() {
+                                proc.pid = None;
+                                proc.waiter_task = None;
+                                Some(std::mem::take(&mut proc.reader_tasks))
+                            } else {
+                                Some(Vec::new())
+                            }
+                        };
+                        let Some(readers) = readers else {
+                            return;
+                        };
+                        let drain = async {
+                            for handle in readers {
+                                let _ = handle.await;
+                            }
+                        };
+                        let _ = tokio::time::timeout(std::time::Duration::from_millis(300), drain).await;
+
+                        let snap_to_emit = {
+                            let mut state = inner_for_wait.lock().await;
+                            if state.run_seq != run_id {
+                                None
+                            } else {
+                                let code_label = match status {
+                                    Ok(exit) => exit
+                                        .code()
+                                        .map(|c| format!("código {c}"))
+                                        .unwrap_or_else(|| "sinal do sistema".into()),
+                                    Err(_) => "erro de processo".into(),
+                                };
+                                let diagnosis = diagnose_failure(&state.logs, deps_installed);
+                                let message = diagnosis.unwrap_or_else(|| {
+                                    format!("O servidor encerrou inesperadamente ({code_label}). Confira a saída.")
+                                });
+                                state.status = DevServerStatus::Error;
+                                state.url = None;
+                                state.port = None;
+                                state.error = Some(message.clone());
+                                state.push_log("system", message);
+                                Some(state.snapshot())
+                            }
+                        };
+                        if let Some(snap) = snap_to_emit {
+                            let _ = app_for_wait.emit(DEV_SERVER_EVENT, snap);
+                        }
+                    }
+                }
+            });
+
+            state.process = Some(RunningProcess {
+                pid,
+                stop_tx: Some(stop_tx),
+                reader_tasks,
+                waiter_task: Some(waiter_task),
+            });
+            state.snapshot()
+        };
+
+        let _ = app.emit(DEV_SERVER_EVENT, snap.clone());
+        Ok(snap)
+    }
+}
+
+fn spawn_log_reader<R>(
+    stream: R,
+    label: &'static str,
+    run_id: u64,
+    inner: Arc<Mutex<InnerState>>,
+    app: AppHandle,
+) -> JoinHandle<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(stream);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            let read = match reader.read_until(b'\n', &mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            if read > 32 * 1024 {
+                buf.truncate(32 * 1024);
+            }
+            let raw = String::from_utf8_lossy(&buf);
+            let detected = extract_local_url(&raw);
+            let sanitized = sanitize_log_line(&raw);
+            let snap_to_emit = {
+                let mut state = inner.lock().await;
+                if state.run_seq != run_id {
+                    break;
+                }
+                let mut changed = false;
+                if !sanitized.is_empty() {
+                    state.push_log(label, sanitized);
+                    changed = true;
+                }
+                if state.url.is_none() {
+                    if let Some(found) = detected {
+                        match found {
+                            DetectedUrl::Ready { url, port } => {
+                                state.status = DevServerStatus::Running;
+                                state.url = Some(url);
+                                state.port = Some(port);
+                                state.error = None;
+                                changed = true;
+                            }
+                            DetectedUrl::BlockedPort(port) => {
+                                let msg = format!(
+                                    "O servidor iniciou na porta {port}, reservada ao Figmify. Configure outra porta para abrir no Navegador."
+                                );
+                                if state.status == DevServerStatus::Starting
+                                    || state.error.as_deref() != Some(msg.as_str())
+                                {
+                                    state.status = DevServerStatus::Running;
+                                    state.port = Some(port);
+                                    state.url = None;
+                                    state.error = Some(msg);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                changed.then(|| state.snapshot())
+            };
+            if let Some(snap) = snap_to_emit {
+                let _ = app.emit(DEV_SERVER_EVENT, snap);
+            }
+        }
+    })
+}
+
+fn diagnose_failure(logs: &VecDeque<DevServerLogLine>, deps_installed: bool) -> Option<String> {
+    let joined: String = logs
+        .iter()
+        .rev()
+        .take(30)
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase();
+    if joined.contains("eaddrinuse") || joined.contains("address already in use") {
+        return Some("A porta configurada já está em uso por outro processo.".into());
+    }
+    if !deps_installed
+        || joined.contains("cannot find module")
+        || joined.contains("command not found")
+        || joined.contains("is not recognized as an internal or external command")
+        || joined.contains("err_pnpm_recursive_exec_first_fail")
+    {
+        return Some(
+            "Dependências ausentes ou comando não encontrado. Instale os pacotes do projeto (node_modules) antes de iniciar."
+                .into(),
+        );
+    }
+    None
+}
+
+fn current_repo(state: &ManagedAppState) -> Option<PathBuf> {
+    state.workspace.lock().target_repo_path.clone()
+}
+
+#[tauri::command]
+pub(crate) async fn dev_server_state(
+    state: State<'_, ManagedAppState>,
+) -> AppResult<DevServerSnapshot> {
+    let repo = current_repo(&state);
+    state.dev_server.refresh_plan(repo).await
+}
+
+#[tauri::command]
+pub(crate) async fn start_dev_server(
+    target_id: String,
+    revision: String,
+    trust: bool,
+    app: AppHandle,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<DevServerSnapshot> {
+    let repo = current_repo(&state)
+        .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
+    state
+        .dev_server
+        .start_target(repo, target_id, Some(revision), trust, app)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn stop_dev_server(
+    app: AppHandle,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<DevServerSnapshot> {
+    let _op = state.dev_server.op_lock.lock().await;
+    Ok(state.dev_server.stop_locked(Some(&app), true).await)
+}
+
+#[tauri::command]
+pub(crate) async fn restart_dev_server(
+    app: AppHandle,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<DevServerSnapshot> {
+    let repo = current_repo(&state)
+        .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
+    let active_target = {
+        let inner = state.dev_server.inner.lock().await;
+        inner.active_target_id.clone().or_else(|| {
+            inner
+                .plan
+                .as_ref()
+                .and_then(|p| p.recommended_id.clone())
+        })
+    }
+    .ok_or_else(|| {
+        AppError::InvalidInput("Nenhum servidor identificado para reiniciar.".into())
+    })?;
+    // Restart re-checks trust on disk without bypassing confirmation if the script changed.
+    state
+        .dev_server
+        .start_target(repo, active_target, None, false, app)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn clear_dev_server_logs(
+    app: AppHandle,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<DevServerSnapshot> {
+    let snap = {
+        let mut inner = state.dev_server.inner.lock().await;
+        inner.logs.clear();
+        inner.snapshot()
+    };
+    let _ = app.emit(DEV_SERVER_EVENT, snap.clone());
+    Ok(snap)
+}
+
+#[cfg(test)]
+mod tests;

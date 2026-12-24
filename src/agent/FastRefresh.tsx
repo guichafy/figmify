@@ -1,17 +1,28 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, CircleAlert, LoaderCircle, X, Zap } from "lucide-react";
+import { CheckCircle2, CircleAlert, LoaderCircle, RotateCw, X, Zap } from "lucide-react";
 import { api, type FastRefreshPlan } from "../lib/tauri";
 
 interface Props {
   repoPath: string;
   visible: boolean;
   busy: boolean;
+  canRestartServer?: boolean;
+  restartingServer?: boolean;
+  onRestartServer?: () => void;
   onConfigured: () => void;
 }
 
 type Notice = { plan: FastRefreshPlan } | { error: string } | { success: true };
 
-export function FastRefresh({ repoPath, visible, busy, onConfigured }: Props) {
+export function FastRefresh({
+  repoPath,
+  visible,
+  busy,
+  canRestartServer,
+  restartingServer,
+  onRestartServer,
+  onConfigured,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -80,6 +91,20 @@ export function FastRefresh({ repoPath, visible, busy, onConfigured }: Props) {
           onClick={() => setRetry((n) => n + 1)}
         >
           Verificar novamente
+        </button>
+      )}
+      {"success" in notice && canRestartServer && onRestartServer && (
+        <button
+          disabled={restartingServer}
+          className="flex shrink-0 items-center gap-1.5 rounded-md bg-selected px-3 py-1.5 font-medium text-accent hover:underline"
+          onClick={onRestartServer}
+        >
+          {restartingServer ? (
+            <LoaderCircle size={13} className="animate-spin" aria-hidden="true" />
+          ) : (
+            <RotateCw size={13} aria-hidden="true" />
+          )}
+          {restartingServer ? "Reiniciando…" : "Reiniciar servidor"}
         </button>
       )}
       <button

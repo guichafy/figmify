@@ -1,0 +1,104 @@
+//! Local trust ledger for repository dev-server commands.
+//! Stores only SHA-256 hashes and approval timestamps under `dev.figmify.app`.
+//! Never persists repository paths, scripts, or environment values.
+
+use crate::error::{AppError, AppResult};
+use crate::fs_atomic::write_atomic;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustedEntry {
+    fingerprint: String,
+    approved_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct TrustLedger {
+    version: u32,
+    entries: BTreeMap<String, TrustedEntry>,
+}
+
+pub(crate) struct TrustStore {
+    path: PathBuf,
+}
+
+impl TrustStore {
+    pub(crate) fn local() -> AppResult<Self> {
+        let base = dirs::data_local_dir().ok_or_else(|| {
+            AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
+        })?;
+        Ok(Self {
+            path: base.join("dev.figmify.app").join("dev-server-trust-v1.json"),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn at(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    fn key(repo_root: &Path, target_id: &str) -> String {
+        let mut hash = Sha256::new();
+        let root_bytes = repo_root.as_os_str().as_encoded_bytes();
+        hash.update((root_bytes.len() as u64).to_le_bytes());
+        hash.update(root_bytes);
+        hash.update((target_id.len() as u64).to_le_bytes());
+        hash.update(target_id.as_bytes());
+        URL_SAFE_NO_PAD.encode(hash.finalize())
+    }
+
+    fn load(&self) -> TrustLedger {
+        match fs::read_to_string(&self.path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Err(err) if err.kind() == ErrorKind::NotFound => TrustLedger::default(),
+            Err(_) => TrustLedger::default(),
+        }
+    }
+
+    pub(crate) fn is_trusted(&self, repo_root: &Path, target_id: &str, fingerprint: &str) -> bool {
+        let key = Self::key(repo_root, target_id);
+        self.load()
+            .entries
+            .get(&key)
+            .is_some_and(|entry| entry.fingerprint == fingerprint)
+    }
+
+    pub(crate) fn record_trust(
+        &self,
+        repo_root: &Path,
+        target_id: &str,
+        fingerprint: &str,
+    ) -> AppResult<()> {
+        let mut ledger = self.load();
+        ledger.version = 1;
+        ledger.entries.insert(
+            Self::key(repo_root, target_id),
+            TrustedEntry {
+                fingerprint: fingerprint.to_owned(),
+                approved_at: Utc::now(),
+            },
+        );
+        // Keep the ledger bounded to avoid unbounded growth across disposable folders.
+        const MAX_ENTRIES: usize = 256;
+        while ledger.entries.len() > MAX_ENTRIES {
+            let oldest = ledger
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.approved_at)
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else { break };
+            ledger.entries.remove(&oldest);
+        }
+        let bytes = serde_json::to_vec_pretty(&ledger)?;
+        write_atomic(&self.path, &bytes)?;
+        Ok(())
+    }
+}
