@@ -41,7 +41,7 @@ fn silent() -> EventEmitter {
 }
 
 async fn ask(state: Arc<ManagedAppState>) -> AppResult<Value> {
-    let prompt = send_prompt(&state, Mode::Design, "Crie um botão".into(), None, None, None, silent());
+    let prompt = send_prompt(&state, Mode::Design, "Crie um botão".into(), None, None, None, None, None, silent());
     timeout(Duration::from_secs(20), prompt).await.expect("the request never ended")
 }
 

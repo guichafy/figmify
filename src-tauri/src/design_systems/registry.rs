@@ -16,6 +16,10 @@ pub struct DetectedShadcnConfig {
     pub style: Option<String>,
     pub ui_alias: String,
     pub utils_alias: Option<String>,
+    #[serde(default)]
+    pub tailwind_css: Option<String>,
+    #[serde(default)]
+    pub css_variables: Option<bool>,
     pub registries: HashMap<String, String>,
 }
 
@@ -50,6 +54,15 @@ pub fn detect_shadcn_components_json(repo_dir: &Path) -> Option<DetectedShadcnCo
         .and_then(|a| a.get("utils"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let tailwind = val.get("tailwind");
+    let tailwind_css = tailwind
+        .and_then(|t| t.get("css"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let css_variables = tailwind
+        .and_then(|t| t.get("cssVariables"))
+        .and_then(|v| v.as_bool());
 
     let mut registries = HashMap::new();
     if let Some(obj) = val.get("registries").and_then(|v| v.as_object()) {
@@ -66,6 +79,8 @@ pub fn detect_shadcn_components_json(repo_dir: &Path) -> Option<DetectedShadcnCo
         style,
         ui_alias,
         utils_alias,
+        tailwind_css,
+        css_variables,
         registries,
     })
 }

@@ -290,6 +290,20 @@ pub struct RawFigmaVariable {
     pub value_type: String,
     pub value: Value,
     pub mode_values: HashMap<String, Value>,
+    /// Target variable name when this variable aliases another Figma variable.
+    #[serde(default)]
+    pub alias_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawFigmaStyle {
+    pub id: String,
+    pub doc_id: String,
+    pub name: String,
+    /// FILL | TEXT
+    pub style_type: String,
+    pub value: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -308,6 +322,8 @@ pub struct ParsedFigDocument {
     pub(crate) internal_sets: Vec<FigNode>,
     pub components: Vec<ComponentCatalogEntry>,
     pub variables: Vec<RawFigmaVariable>,
+    #[serde(default)]
+    pub styles: Vec<RawFigmaStyle>,
     #[serde(default)]
     pub variable_collections: Vec<VariableCollection>,
     /// Image hash -> data URI (for preview / asset export)
@@ -1038,9 +1054,13 @@ fn build_document_from_message(
                 value_type,
                 value: primary_value,
                 mode_values,
+                alias_target: None,
             });
         }
     }
+
+    resolve_variable_aliases(&mut variables);
+    let styles = extract_local_styles(&raw_nodes, &doc_id);
 
     // Sort children lexicographically by Figma fractional position string
     for list in children_by_parent.values_mut() {
@@ -1167,6 +1187,7 @@ fn build_document_from_message(
             internal_sets: Vec::new(),
             components,
             variables,
+            styles,
             variable_collections,
             images,
             thumbnail_data_uri,
@@ -1222,6 +1243,7 @@ fn build_document_from_message(
         internal_sets,
         components,
         variables,
+        styles,
         variable_collections,
         images,
         thumbnail_data_uri,
@@ -1268,6 +1290,178 @@ fn embed_images(change: &mut Value, blobs: &[Vec<u8>], images: &mut HashMap<Stri
             });
         }
     }
+}
+
+fn extract_variable_alias_guid(val: &Value) -> Option<String> {
+    let alias = val
+        .get("alias")
+        .or_else(|| val.get("value").and_then(|v| v.get("alias")))?;
+    alias
+        .get("guid")
+        .and_then(guid_to_string)
+        .or_else(|| guid_to_string(alias))
+        .or_else(|| alias.as_str().map(str::to_owned))
+}
+
+fn resolve_variable_aliases(variables: &mut [RawFigmaVariable]) {
+    let snapshot: HashMap<String, RawFigmaVariable> = variables
+        .iter()
+        .map(|v| (v.id.clone(), v.clone()))
+        .collect();
+
+    fn follow(
+        val: &Value,
+        preferred_mode: Option<&str>,
+        lookup: &HashMap<String, RawFigmaVariable>,
+        visited: &mut Vec<String>,
+    ) -> (Value, Option<String>) {
+        if visited.len() >= 16 {
+            return (val.clone(), None);
+        }
+        let Some(target_id) = extract_variable_alias_guid(val) else {
+            return (val.clone(), None);
+        };
+        if visited.contains(&target_id) {
+            return (val.clone(), None);
+        }
+        let Some(target) = lookup.get(&target_id) else {
+            return (val.clone(), None);
+        };
+        visited.push(target_id);
+        let next_val = preferred_mode
+            .and_then(|m| target.mode_values.get(m))
+            .unwrap_or(&target.value);
+        let (resolved, deeper_name) = follow(next_val, preferred_mode, lookup, visited);
+        (resolved, Some(deeper_name.unwrap_or_else(|| target.name.clone())))
+    }
+
+    for var in variables.iter_mut() {
+        let mut visited = vec![var.id.clone()];
+        let (resolved_primary, target_name) = follow(&var.value, None, &snapshot, &mut visited);
+        if target_name.is_some() {
+            var.value = resolved_primary;
+            var.alias_target = target_name;
+        }
+        let keys: Vec<String> = var.mode_values.keys().cloned().collect();
+        for mode_key in keys {
+            if let Some(raw_mode_val) = var.mode_values.get(&mode_key).cloned() {
+                let mut mode_visited = vec![var.id.clone()];
+                let (resolved_mode, alias_name) =
+                    follow(&raw_mode_val, Some(&mode_key), &snapshot, &mut mode_visited);
+                if alias_name.is_some() {
+                    var.mode_values.insert(mode_key, resolved_mode);
+                    if var.alias_target.is_none() {
+                        var.alias_target = alias_name;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_local_styles(raw_nodes: &HashMap<String, &Value>, doc_id: &str) -> Vec<RawFigmaStyle> {
+    let mut styles = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for (id, nc) in raw_nodes {
+        if nc
+            .get("isSoftDeletedStyle")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Some(style_type) = nc
+            .get("styleType")
+            .and_then(|v| v.as_str())
+            .filter(|t| matches!(*t, "FILL" | "TEXT"))
+        else {
+            continue;
+        };
+        let Some(name) = nc
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let dedup_key = format!("{}:{}", style_type, name.to_lowercase());
+        if !seen.insert(dedup_key) {
+            continue;
+        }
+
+        match style_type {
+            "FILL" => {
+                let paints = parse_paints(nc.get("fillPaints"));
+                let Some(hex) = paints
+                    .iter()
+                    .find(|p| p.visible && p.paint_type == "SOLID")
+                    .and_then(|p| p.color.as_ref())
+                    .map(RgbaColor::to_hex)
+                else {
+                    continue;
+                };
+                styles.push(RawFigmaStyle {
+                    id: id.clone(),
+                    doc_id: doc_id.to_string(),
+                    name: name.to_string(),
+                    style_type: "FILL".into(),
+                    value: Value::String(hex),
+                });
+            }
+            "TEXT" => {
+                let font_family = nc
+                    .get("fontName")
+                    .and_then(|f| f.get("family"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Inter")
+                    .to_string();
+                let font_style = nc
+                    .get("fontName")
+                    .and_then(|f| f.get("style"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Regular");
+                let font_weight = infer_font_weight(font_style);
+                let font_size = nc.get("fontSize").and_then(|v| v.as_f64()).unwrap_or(14.0);
+                let line_height = line_height_px(&nc["lineHeight"], font_size);
+                let letter_spacing = letter_spacing_px(&nc["letterSpacing"], font_size);
+                let css = match line_height {
+                    Some(lh) => format!(
+                        "{} {}px/{}px \"{}\"",
+                        font_weight,
+                        font_size.round() as i64,
+                        lh.round() as i64,
+                        font_family
+                    ),
+                    None => format!(
+                        "{} {}px \"{}\"",
+                        font_weight,
+                        font_size.round() as i64,
+                        font_family
+                    ),
+                };
+                styles.push(RawFigmaStyle {
+                    id: id.clone(),
+                    doc_id: doc_id.to_string(),
+                    name: name.to_string(),
+                    style_type: "TEXT".into(),
+                    value: serde_json::json!({
+                        "fontFamily": font_family,
+                        "fontWeight": font_weight,
+                        "fontSize": font_size,
+                        "lineHeight": line_height,
+                        "letterSpacing": letter_spacing,
+                        "css": css,
+                    }),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    styles.sort_by(|a, b| a.style_type.cmp(&b.style_type).then(a.name.cmp(&b.name)));
+    styles
 }
 
 fn extract_variable_value(val_obj: &Value) -> Value {
@@ -2006,6 +2200,45 @@ pub fn resolve_cross_file_references(documents: &mut [ParsedFigDocument]) {
             resolve_node_refs(page, &current_doc_id, &by_key, &by_name);
         }
     }
+
+    // Resolve variable aliases that reference another open document (e.g. Library.ds.fig).
+    let mut all_vars: HashMap<String, RawFigmaVariable> = HashMap::new();
+    for doc in documents.iter() {
+        for v in &doc.variables {
+            all_vars.entry(v.id.clone()).or_insert_with(|| v.clone());
+        }
+    }
+    for doc in documents.iter_mut() {
+        for var in &mut doc.variables {
+            if let Some(target_id) = extract_variable_alias_guid(&var.value) {
+                if let Some(target) = all_vars.get(&target_id) {
+                    if extract_variable_alias_guid(&target.value).is_none() {
+                        var.value = target.value.clone();
+                        var.alias_target = Some(target.name.clone());
+                    }
+                }
+            }
+            let keys: Vec<String> = var.mode_values.keys().cloned().collect();
+            for mode_key in keys {
+                if let Some(raw_val) = var.mode_values.get(&mode_key).cloned() {
+                    if let Some(target_id) = extract_variable_alias_guid(&raw_val) {
+                        if let Some(target) = all_vars.get(&target_id) {
+                            let resolved = target
+                                .mode_values
+                                .get(&mode_key)
+                                .unwrap_or(&target.value);
+                            if extract_variable_alias_guid(resolved).is_none() {
+                                var.mode_values.insert(mode_key, resolved.clone());
+                                if var.alias_target.is_none() {
+                                    var.alias_target = Some(target.name.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn resolve_node_refs(
@@ -2169,5 +2402,82 @@ mod limit_tests {
         let zip = zip_of(&[("canvas.fig", &canvas)]);
         assert!(open(&zip[..zip.len() / 2], LIMITS).is_err());
         assert!(open(&canvas[..canvas.len() / 2], LIMITS).is_err());
+    }
+
+    #[test]
+    fn variable_aliases_and_local_styles_are_resolved_safely() {
+        let mut vars = vec![
+            RawFigmaVariable {
+                id: "1:10".into(),
+                doc_id: "d1".into(),
+                name: "palette/indigo-600".into(),
+                collection_name: "Primitives".into(),
+                value_type: "COLOR".into(),
+                value: Value::String("#4F46E5".into()),
+                mode_values: HashMap::from([("m1".into(), Value::String("#4F46E5".into()))]),
+                alias_target: None,
+            },
+            RawFigmaVariable {
+                id: "1:11".into(),
+                doc_id: "d1".into(),
+                name: "semantic/primary".into(),
+                collection_name: "Semantic".into(),
+                value_type: "COLOR".into(),
+                value: serde_json::json!({"alias": {"guid": {"sessionID": 1, "localID": 10}}}),
+                mode_values: HashMap::from([(
+                    "m1".into(),
+                    serde_json::json!({"alias": {"guid": {"sessionID": 1, "localID": 10}}}),
+                )]),
+                alias_target: None,
+            },
+            RawFigmaVariable {
+                id: "1:12".into(),
+                doc_id: "d1".into(),
+                name: "cycle/a".into(),
+                collection_name: "Cycle".into(),
+                value_type: "COLOR".into(),
+                value: serde_json::json!({"alias": {"guid": {"sessionID": 1, "localID": 12}}}),
+                mode_values: HashMap::new(),
+                alias_target: None,
+            },
+        ];
+        resolve_variable_aliases(&mut vars);
+        assert_eq!(vars[1].value, Value::String("#4F46E5".into()));
+        assert_eq!(vars[1].alias_target.as_deref(), Some("palette/indigo-600"));
+        assert_eq!(vars[1].mode_values["m1"], Value::String("#4F46E5".into()));
+        assert!(vars[2].alias_target.is_none());
+
+        let fill_style = serde_json::json!({
+            "type": "STYLE",
+            "name": "Brand/Primary",
+            "styleType": "FILL",
+            "fillPaints": [{"type": "SOLID", "visible": true, "color": {"r": 0.31, "g": 0.275, "b": 0.898, "a": 1.0}}]
+        });
+        let text_style = serde_json::json!({
+            "type": "STYLE",
+            "name": "Heading/Title",
+            "styleType": "TEXT",
+            "fontName": {"family": "Inter", "style": "SemiBold"},
+            "fontSize": 24.0,
+            "lineHeight": {"value": 32.0, "units": "PIXELS"},
+            "letterSpacing": {"value": 0.0, "units": "PIXELS"}
+        });
+        let deleted_style = serde_json::json!({
+            "type": "STYLE",
+            "name": "Deleted/Old",
+            "styleType": "FILL",
+            "isSoftDeletedStyle": true,
+            "fillPaints": [{"type": "SOLID", "visible": true, "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}}]
+        });
+        let mut raw_nodes: HashMap<String, &Value> = HashMap::new();
+        raw_nodes.insert("2:1".into(), &fill_style);
+        raw_nodes.insert("2:2".into(), &text_style);
+        raw_nodes.insert("2:3".into(), &deleted_style);
+        let styles = extract_local_styles(&raw_nodes, "d1");
+        assert_eq!(styles.len(), 2);
+        assert_eq!(styles[0].style_type, "FILL");
+        assert_eq!(styles[0].name, "Brand/Primary");
+        assert_eq!(styles[1].style_type, "TEXT");
+        assert_eq!(styles[1].value["fontWeight"], 600);
     }
 }

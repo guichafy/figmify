@@ -234,6 +234,7 @@ pub fn create_blank_document(
         internal_sets: Vec::new(),
         components: vec![],
         variables: vec![],
+        styles: vec![],
         variable_collections: vec![],
         images: HashMap::new(),
         thumbnail_data_uri: None,

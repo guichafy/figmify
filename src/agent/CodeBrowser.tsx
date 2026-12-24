@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Globe,
   Layers2,
+  Link2,
   LoaderCircle,
   Play,
   RefreshCw,
@@ -30,6 +31,7 @@ interface Props {
   docId: string | null;
   images?: Record<string, string>;
   busy: boolean;
+  canvasBusy?: boolean;
   devServer?: DevServerController;
   onShared: (shared: boolean) => void;
   onInspect: () => void;
@@ -44,6 +46,7 @@ export function CodeBrowser({
   docId,
   images,
   busy,
+  canvasBusy = false,
   devServer,
   onShared,
   onInspect,
@@ -69,6 +72,12 @@ export function CodeBrowser({
   const frameDelay = frameFailure ? FRAME_RETRY_DELAYS.at(frameFailure.count - 1) : 220;
   const framePaused = frameDelay === undefined;
   const localAgent = !config.useMockAgent && !config.args.includes("--cloud");
+  const openBlocked = !browser && busy && session.devtoolsAttached;
+  const forceIsolated = !browser && busy && share && localAgent && !session.devtoolsAttached;
+  const effectiveShare = share && localAgent && !busy;
+  const closeBlocked = Boolean(browser?.devtools && busy);
+  const compareBlocked = Boolean(browser?.devtools ? busy : canvasBusy);
+  const resizeBlocked = Boolean(browser?.devtools && busy);
   const selection = selectionSize(node);
   const matches = frame && selection && frame.width === selection[0] && frame.height === selection[1];
   const sizes = [
@@ -185,10 +194,27 @@ export function CodeBrowser({
     setPending(true);
     try {
       const [width, height] = (sizes.find((s) => s.id === viewport) ?? sizes[0]).pixels;
-      const opened = await api.openCodeBrowser(url, width, height, share && localAgent);
+      const opened = await api.openCodeBrowser(url, width, height, effectiveShare);
       current.current = opened.id;
       setBrowser(opened);
       onShared(opened.devtools);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function shareOpenBrowser() {
+    if (!browser || browser.devtools || !localAgent || busy || pending) return;
+    setError("");
+    setPending(true);
+    try {
+      const upgraded = await api.shareCodeBrowser(browser.id);
+      if (current.current === upgraded.id) {
+        setBrowser(upgraded);
+        onShared(upgraded.devtools);
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -330,12 +356,23 @@ export function CodeBrowser({
             onChange={(e) => setAddress(e.target.value)}
           />
         </label>
-        <button className="primary" type="submit" disabled={pending || (!browser && busy)}>
+        <button
+          className="primary"
+          type="submit"
+          disabled={pending || openBlocked}
+          title={
+            forceIsolated
+              ? "Abrir em modo isolado sem interromper o agente em execução"
+              : openBlocked
+                ? "Aguarde o agente concluir para abrir o navegador"
+                : undefined
+          }
+        >
           {pending ? <LoaderCircle className="animate-spin" /> : "Abrir"}
         </button>
         <select
           aria-label="Tamanho da página"
-          disabled={pending}
+          disabled={pending || resizeBlocked}
           value={customSize ? "current" : (selectedSize?.id ?? "auto")}
           onChange={(e) => {
             const size = sizes.find((s) => s.id === e.target.value)!;
@@ -358,9 +395,15 @@ export function CodeBrowser({
         {browser && (
           <button
             type="button"
-            disabled={pending || busy}
+            disabled={pending || closeBlocked}
             onClick={close}
-            title={browser.devtools ? "Fechar Chrome e desconectar a sessão de Code" : "Fechar Chrome"}
+            title={
+              closeBlocked
+                ? "Aguarde o agente concluir para fechar a aba compartilhada"
+                : browser.devtools
+                  ? "Fechar Chrome e desconectar a sessão de Code"
+                  : "Fechar Chrome"
+            }
             aria-label="Fechar preview local"
           >
             <X />
@@ -380,6 +423,8 @@ export function CodeBrowser({
             node={node}
             images={images}
             busy={busy}
+            compareDisabled={compareBlocked}
+            resizeDisabled={resizeBlocked}
             pending={pending}
             canInspect={browser.devtools}
             matches={Boolean(matches)}
@@ -455,7 +500,7 @@ export function CodeBrowser({
                 {selection ? (
                   <>
                     A medição 1:1 requer o tamanho da seleção.
-                    <button disabled={pending || busy} className="ml-auto" onClick={() => {
+                    <button disabled={pending || resizeBlocked} className="ml-auto" onClick={() => {
                       setViewport("frame");
                       void send({ kind: "resize", width: selection[0], height: selection[1] });
                     }}>Usar {selection.join(" × ")}</button>
@@ -464,7 +509,7 @@ export function CodeBrowser({
               </div>
             )}
             <div className="agent-bar border-t border-line">
-              <span className="truncate">
+              <span className="min-w-0 truncate">
                 {frame.width} × {frame.height} ·{" "}
                 {browser.devtools
                   ? session.devtoolsAttached
@@ -472,12 +517,37 @@ export function CodeBrowser({
                     : "DevTools MCP configurado"
                   : "Chrome isolado"}
               </span>
-              <button disabled={!node || pending || busy} className="ml-auto" onClick={compare}>
+              {!browser.devtools && localAgent && (
+                <button
+                  type="button"
+                  className="shrink-0"
+                  disabled={pending || busy}
+                  onClick={() => void shareOpenBrowser()}
+                  title={
+                    busy
+                      ? "Aguarde o agente concluir para conectar o Chrome DevTools MCP"
+                      : "Conectar o Chrome DevTools MCP a esta aba (encerra a sessão atual de Code)"
+                  }
+                >
+                  <Link2 />
+                  Compartilhar com Code
+                </button>
+              )}
+              <button
+                disabled={!node || pending || compareBlocked}
+                className="ml-auto shrink-0"
+                title={
+                  compareBlocked
+                    ? "Aguarde o agente concluir para comparar com o Figma"
+                    : undefined
+                }
+                onClick={compare}
+              >
                 {pending ? <LoaderCircle className="animate-spin" /> : <Layers2 />}
                 Comparar com Figma
               </button>
               {browser.devtools && (
-                <button className="primary" disabled={busy || pending || (!!node && !matches)} onClick={onInspect}>
+                <button className="primary shrink-0" disabled={busy || pending || (!!node && !matches)} onClick={onInspect}>
                   <ScanEye />
                   Inspecionar e corrigir
                 </button>
@@ -509,11 +579,11 @@ export function CodeBrowser({
                       <button
                         type="button"
                         className="primary"
-                        disabled={pending || busy}
+                        disabled={pending || openBlocked}
                         onClick={() => void open(devServer.snapshot.url!)}
                       >
                         <Globe size={14} aria-hidden="true" />
-                        Abrir no Navegador
+                        {forceIsolated ? "Abrir em modo isolado" : "Abrir no Navegador"}
                       </button>
                       <button
                         type="button"
@@ -581,12 +651,23 @@ export function CodeBrowser({
                   <input
                     type="checkbox"
                     checked={share}
-                    disabled={pending}
+                    disabled={pending || busy}
                     onChange={(e) => setShare(e.target.checked)}
                   />
                   Compartilhar com o agente de Code
                 </label>
-                {share && (
+                {openBlocked ? (
+                  <p className="mt-2 text-xs leading-relaxed text-warning" role="status">
+                    Aguarde o agente concluir para abrir um novo navegador enquanto a sessão usa o
+                    Chrome DevTools MCP.
+                  </p>
+                ) : forceIsolated ? (
+                  <p className="mt-2 text-xs leading-relaxed text-body" role="status">
+                    Agente em execução: o navegador abrirá em <strong>modo isolado</strong> para não
+                    interromper o pedido atual. Quando o agente terminar, você poderá clicar em{" "}
+                    <strong>Compartilhar com Code</strong> sem recarregar a página.
+                  </p>
+                ) : share && (
                   <p className="mt-2 text-xs leading-relaxed text-muted">
                     O Chrome DevTools MCP pode ler e controlar esta página, inclusive console e rede.
                     Evite dados sensíveis. O Figmify confere os arquivos do projeto antes de salvar a

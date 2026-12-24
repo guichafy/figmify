@@ -10,6 +10,9 @@ import type {
   AcpHarnessConfig,
   AgentMode,
   AgentResult,
+  AgentTaskKind,
+  ChatSummary,
+  ChatThread,
   ProjectSkill,
   VisualIssue,
   AcpSessionInfo,
@@ -23,12 +26,14 @@ import type {
   ExportAssetResult,
   FigmaClipboardExport,
   ImportRegistryResponse,
+  RepoTokensScan,
   SaveFigResponse,
   ScannedComponent,
   StorybookCatalog,
   TokenExportBundle,
   TransactionRequest,
   UpdateDesignSystemInput,
+  UpdateDsTokenConfigInput,
   WorkbenchPreviewSnapshot,
   WorkspaceSnapshot,
 } from "../types";
@@ -189,6 +194,10 @@ export const api = {
   getFrameIr: (docId: string, nodeId: string) =>
     invoke<DesignIRDocument>("get_frame_ir", { docId, nodeId }),
   getDesignTokens: () => invoke<TokenExportBundle>("get_design_tokens"),
+  scanRepoTokens: () => invoke<RepoTokensScan>("scan_repo_tokens"),
+  updateDsTokenConfig: (input: UpdateDsTokenConfigInput) =>
+    invoke<WorkspaceSnapshot>("update_ds_token_config", { input }),
+  syncFigmaTokensToDs: () => invoke<WorkspaceSnapshot>("sync_figma_tokens_to_ds"),
   setActiveDesignSystem: (profileId: string) =>
     invoke<WorkspaceSnapshot>("set_active_design_system", { profileId }),
   createDesignSystem: (input: CreateDesignSystemInput) =>
@@ -244,6 +253,7 @@ export const api = {
     invoke<ProjectSkill[]>("report_visual_issue", { issue }),
   openCodeBrowser: (url: string, width: number, height: number, share: boolean) =>
     invoke<OpenBrowser>("open_code_browser", { url, width, height, share }),
+  shareCodeBrowser: (id: string) => invoke<OpenBrowser>("share_code_browser", { id }),
   codeBrowserAction: (id: string, action: BrowserAction) =>
     invoke<BrowserFrame>("code_browser_action", { id, action }),
   compareCodeBrowser: (id: string, reference: VisualReference) =>
@@ -259,6 +269,8 @@ export const api = {
     attachFrameDocId?: string | null,
     attachFrameNodeId?: string | null,
     visualReference?: VisualReference,
+    taskKind?: AgentTaskKind,
+    historyContext?: string | null,
   ) =>
     invoke<AgentResult>("acp_send_prompt", {
       mode,
@@ -266,10 +278,20 @@ export const api = {
       attachFrameDocId: attachFrameDocId ?? null,
       attachFrameNodeId: attachFrameNodeId ?? null,
       visualReference: visualReference ?? null,
+      taskKind: taskKind ?? null,
+      historyContext: historyContext ?? null,
     }),
   acpCancelTurn: (mode: AgentMode) => invoke<void>("acp_cancel_turn", { mode }),
   acpRespondPermission: (mode: AgentMode, requestId: string, optionId: string | null) =>
     invoke<void>("acp_respond_permission", { mode, requestId, optionId }),
+  listChatHistory: (mode: AgentMode) => invoke<ChatSummary[]>("list_chat_history", { mode }),
+  loadChatThread: (mode: AgentMode, chatId: string) =>
+    invoke<ChatThread>("load_chat_thread", { mode, chatId }),
+  saveChatThread: (thread: ChatThread) => invoke<ChatSummary>("save_chat_thread", { thread }),
+  renameChatThread: (mode: AgentMode, chatId: string, title: string) =>
+    invoke<ChatSummary>("rename_chat_thread", { mode, chatId, title }),
+  deleteChatThread: (mode: AgentMode, chatId: string) =>
+    invoke<void>("delete_chat_thread", { mode, chatId }),
   writeGeneratedFile: (relativePath: string, content: string) =>
     invoke<string>("write_generated_file", { relativePath, content }),
   listenAcpEvents: async (mode: AgentMode, cb: (evt: AcpUiEvent) => void): Promise<UnlistenFn> => {

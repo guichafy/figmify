@@ -4,8 +4,10 @@ Gerencia perfis de Design System (embutidos e locais), persistência em `.figmif
 
 ## Mapa do módulo
 
-- [mod.rs](mod.rs) — modelagem em 3 camadas, perfis incluídos (`Acme Design System`, `Material Design 3`, `Cupertino UI`, `shadcn/ui`), persistência, migração e contexto ACP.
-- [registry.rs](registry.rs) — detecção de `components.json` e importação de `registry.json` (incluindo registries privados).
+- [mod.rs](mod.rs) — modelagem em 3 camadas, `DesignSystemTokenConfig` / `TokenMappingEntry`, perfis incluídos (`Acme Design System`, `Material Design 3`, `Cupertino UI`, `shadcn/ui`), persistência, migração e contexto ACP.
+- [registry.rs](registry.rs) — detecção de `components.json` (incluindo `tailwind.css` e `cssVariables`) e importação de `registry.json` (incluindo registries privados).
+- [tokens_scanner.rs](tokens_scanner.rs) — detecção estática segura de tokens no repositório (CSS `:root`/`@theme`/`.dark`, `components.json`, temas MUI e JSON DTCG) e pareamento determinístico inicial.
+- [token_agent.rs](token_agent.rs) — preparação de prompts especializados (`tokens_suggest` somente leitura e `tokens_configure`) para o Devin ACP e simulação determinística offline de `figmify-token-proposal`.
 
 ## Invariantes críticos
 

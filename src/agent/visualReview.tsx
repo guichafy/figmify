@@ -145,6 +145,8 @@ interface BrowserComparisonProps {
   node: FigNode;
   images?: Record<string, string>;
   busy: boolean;
+  compareDisabled?: boolean;
+  resizeDisabled?: boolean;
   pending: boolean;
   canInspect: boolean;
   matches: boolean;
@@ -162,6 +164,8 @@ export function BrowserComparison({
   node,
   images,
   busy,
+  compareDisabled = busy,
+  resizeDisabled = busy,
   pending,
   canInspect,
   matches,
@@ -220,7 +224,7 @@ export function BrowserComparison({
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <button
             type="button"
-            disabled={pending || busy}
+            disabled={pending || compareDisabled}
             onClick={onRefresh}
             title="Capturar novamente a página e atualizar a comparação"
           >
@@ -313,7 +317,7 @@ export function BrowserComparison({
           {selection ? (
             <>
               A medição 1:1 requer o tamanho da seleção.
-              <button type="button" disabled={pending || busy} className="ml-auto" onClick={onResize}>
+              <button type="button" disabled={pending || resizeDisabled} className="ml-auto" onClick={onResize}>
                 Usar {selection.join(" × ")}
               </button>
             </>

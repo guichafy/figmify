@@ -33,6 +33,7 @@ interface DesignSystemsDialogProps {
   onDelete: (id: string) => Promise<void>;
   onAddComponent: (comp: ScannedComponent) => Promise<void>;
   onImportRegistry: (source: string) => Promise<ImportRegistryResponse>;
+  onManageTokens?: (profileId: string) => Promise<void>;
 }
 
 const PRIMITIVE_HINT: Record<string, string> = {
@@ -56,6 +57,7 @@ export function DesignSystemsDialog({
   onDelete,
   onAddComponent,
   onImportRegistry,
+  onManageTokens,
 }: DesignSystemsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -710,6 +712,49 @@ export function DesignSystemsDialog({
               className="figmify-scroll mt-1 w-full rounded-xl border border-line bg-workspace p-2.5 font-mono text-[11px] leading-relaxed text-body"
             />
           </div>
+
+          {/* Design Tokens Integration Summary (in Edit mode) */}
+          {mode === "edit" && selectedProfile && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-workspace p-3.5">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-body">
+                  Tokens do Design System
+                </div>
+                <p className="mt-0.5 text-[11px] text-muted">
+                  Formato{" "}
+                  <code className="font-mono text-body">
+                    {selectedProfile.tokenConfig?.format ?? (selectedProfile.styling === "tailwind" ? "tailwind-v4" : "css-vars")}
+                  </code>
+                  {" · "}
+                  {selectedProfile.referenceTokens.length} referência(s) ·{" "}
+                  {selectedProfile.tokenConfig?.mappings.length ?? 0} vínculo(s) Figma → DS
+                  {selectedProfile.tokenConfig?.targetFiles.length ? (
+                    <>
+                      {" · "}
+                      <code className="font-mono text-body">
+                        {selectedProfile.tokenConfig.targetFiles.join(", ")}
+                      </code>
+                    </>
+                  ) : null}
+                </p>
+              </div>
+              {onManageTokens && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void runAction(async () => {
+                      await onManageTokens(selectedProfile.id);
+                      dialogRef.current?.close();
+                    })
+                  }
+                  className="flex shrink-0 items-center gap-1.5 rounded-lg bg-selected px-3 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent/20"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Gerenciar tokens com Devin</span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Registry Importer & Quick-add Components (in Edit mode) */}
           {mode === "edit" && selectedProfile && (

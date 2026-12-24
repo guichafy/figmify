@@ -8,12 +8,15 @@
 //!    (`radix-ui` -> `asChild`, `base-ui` -> `render` prop, `react-aria` -> `onPress`, `native` -> HTML5).
 
 pub mod registry;
+pub mod token_agent;
+pub mod tokens_scanner;
 
 use crate::code_connect::{CodeConnectEntry, CodeConnectRegistry, PropMapping};
 use crate::error::{AppError, AppResult};
 use crate::figma::tokens::DesignToken;
 use crate::storybook::{ComponentPropSpec, ScannedComponent};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -24,6 +27,109 @@ fn default_spec() -> String {
 
 fn default_primitives() -> String {
     "radix-ui".into()
+}
+
+fn default_token_format() -> String {
+    "css-vars".into()
+}
+
+fn default_mode_strategy() -> String {
+    "none".into()
+}
+
+fn default_mapping_source() -> String {
+    "manual".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenMappingEntry {
+    pub id: String,
+    pub figma_token_name: String,
+    #[serde(default)]
+    pub figma_collection: Option<String>,
+    pub token_type: String,
+    pub code_token: String,
+    #[serde(default)]
+    pub usage_hint: Option<String>,
+    #[serde(default)]
+    pub mode_values: BTreeMap<String, String>,
+    #[serde(default = "default_mapping_source")]
+    pub source: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignSystemTokenConfig {
+    /// "tailwind-v4" | "shadcn-css-vars" | "css-vars" | "mui-theme" | "dtcg-json" | "custom"
+    #[serde(default = "default_token_format")]
+    pub format: String,
+    #[serde(default)]
+    pub target_files: Vec<String>,
+    #[serde(default)]
+    pub css_prefix: Option<String>,
+    /// "class-dark" | "data-theme" | "media" | "mui-color-schemes" | "none"
+    #[serde(default = "default_mode_strategy")]
+    pub mode_strategy: String,
+    #[serde(default)]
+    pub mappings: Vec<TokenMappingEntry>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+impl Default for DesignSystemTokenConfig {
+    fn default() -> Self {
+        Self {
+            format: default_token_format(),
+            target_files: Vec::new(),
+            css_prefix: None,
+            mode_strategy: default_mode_strategy(),
+            mappings: Vec::new(),
+            notes: None,
+        }
+    }
+}
+
+impl DesignSystemTokenConfig {
+    pub fn default_for_stack(spec: &str, styling: &str) -> Self {
+        match (spec, styling) {
+            ("material-design", _) | (_, "mui_sx") => Self {
+                format: "mui-theme".into(),
+                target_files: Vec::new(),
+                css_prefix: Some("--md-sys-".into()),
+                mode_strategy: "mui-color-schemes".into(),
+                mappings: Vec::new(),
+                notes: None,
+            },
+            ("shadcn-registry", _) => Self {
+                format: "shadcn-css-vars".into(),
+                target_files: Vec::new(),
+                css_prefix: None,
+                mode_strategy: "class-dark".into(),
+                mappings: Vec::new(),
+                notes: None,
+            },
+            (_, "tailwind") => Self {
+                format: "tailwind-v4".into(),
+                target_files: Vec::new(),
+                css_prefix: Some("--color-".into()),
+                mode_strategy: "class-dark".into(),
+                mappings: Vec::new(),
+                notes: None,
+            },
+            _ => Self::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDsTokenConfigInput {
+    pub token_config: DesignSystemTokenConfig,
+    #[serde(default)]
+    pub reference_tokens: Option<Vec<DesignToken>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +162,8 @@ pub struct DesignSystemProfile {
     pub is_builtin: bool,
     pub code_connect: CodeConnectRegistry,
     pub reference_tokens: Vec<DesignToken>,
+    #[serde(default)]
+    pub token_config: DesignSystemTokenConfig,
     pub catalog_components: Vec<ScannedComponent>,
 }
 
@@ -110,6 +218,43 @@ impl DesignSystemProfile {
             .map(|u| format!("\n- **Registry URL:** `{}`", u))
             .unwrap_or_default();
 
+        let token_files = if self.token_config.target_files.is_empty() {
+            "not configured yet".to_string()
+        } else {
+            self.token_config
+                .target_files
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let token_prefix = self
+            .token_config
+            .css_prefix
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|p| format!(" · prefix `{p}`"))
+            .unwrap_or_default();
+        let token_notes = self
+            .token_config
+            .notes
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|n| format!("\n- **Token Notes:** {n}"))
+            .unwrap_or_default();
+        let token_block = format!(
+            "\n\n#### Token Configuration\n\
+- **Format:** `{format}`{prefix} · **Modes:** `{modes}`\n\
+- **Target Files:** {files}\n\
+- **Configured Mappings:** {count} Figma → DS token binding(s){notes}",
+            format = self.token_config.format,
+            prefix = token_prefix,
+            modes = self.token_config.mode_strategy,
+            files = token_files,
+            count = self.token_config.mappings.len(),
+            notes = token_notes,
+        );
+
         format!(
             "### Active Design System Profile (3-Layer Specification)\n\
 - **Layer 1 — Design System / Brand:** `{name}` (accent `{brand}`)\n\
@@ -117,7 +262,7 @@ impl DesignSystemProfile {
 - **Layer 3 — Headless Primitives:** `{primitives}` — {primitives_note}\n\
 - **Target Stack:** React 19 + TypeScript (`{styling}`)\n\n\
 #### Brand & Accuracy Guidelines\n\
-{guidelines}",
+{guidelines}{token_block}",
             name = self.name,
             brand = self.brand_color,
             spec = self.spec,
@@ -126,7 +271,8 @@ impl DesignSystemProfile {
             primitives = self.primitives,
             primitives_note = primitives_note,
             styling = self.styling,
-            guidelines = self.prompt_guidelines
+            guidelines = self.prompt_guidelines,
+            token_block = token_block,
         )
     }
 }
@@ -256,7 +402,7 @@ impl DesignSystemStore {
             &Uuid::new_v4().to_string()[..6]
         );
 
-        let (mut code_connect, reference_tokens, catalog_components) =
+        let (mut code_connect, reference_tokens, token_config, catalog_components) =
             if let Some(clone_id) = &input.clone_from_id {
                 let src = self
                     .profiles
@@ -286,20 +432,26 @@ impl DesignSystemStore {
                     comp.id = format!("{id}-component-{index}");
                     rebase(&mut comp.import_path);
                 }
-                (cc, src.reference_tokens.clone(), components)
+                (
+                    cc,
+                    src.reference_tokens.clone(),
+                    src.token_config.clone(),
+                    components,
+                )
             } else {
                 // A package name alone does not imply a Button export or its props.
                 (
                     CodeConnectRegistry::default(),
-                    vec![DesignToken {
-                        id: format!("{}-brand-primary", id),
-                        name: "color/brand/primary".into(),
-                        css_var: "--color-brand-primary".into(),
-                        collection: input.name.clone(),
-                        token_type: "color".into(),
-                        value: input.brand_color.clone(),
-                        source_doc: format!("Profile: {}", input.name),
-                    }],
+                    vec![DesignToken::profile_token(
+                        format!("{}-brand-primary", id),
+                        "color/brand/primary",
+                        "--color-brand-primary",
+                        input.name.clone(),
+                        "color",
+                        input.brand_color.clone(),
+                        format!("Profile: {}", input.name),
+                    )],
+                    DesignSystemTokenConfig::default_for_stack(&input.spec, &input.styling),
                     vec![],
                 )
             };
@@ -321,6 +473,7 @@ impl DesignSystemStore {
             is_builtin: false,
             code_connect,
             reference_tokens,
+            token_config,
             catalog_components,
         };
 
@@ -391,6 +544,98 @@ impl DesignSystemStore {
             active.catalog_components.push(comp);
         }
         Ok(active.clone())
+    }
+
+    pub fn update_active_token_config(
+        &mut self,
+        mut input: UpdateDsTokenConfigInput,
+        repo_dir: Option<&Path>,
+    ) -> AppResult<DesignSystemProfile> {
+        let mut clean_files = Vec::new();
+        for raw in input.token_config.target_files {
+            let trimmed = raw.trim().replace('\\', "/");
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed.starts_with('/')
+                || trimmed.contains("..")
+                || trimmed.chars().nth(1) == Some(':')
+            {
+                return Err(AppError::InvalidInput(format!(
+                    "Caminho de arquivo de tokens inválido: '{trimmed}'. Use caminho relativo ao repositório."
+                )));
+            }
+            if let Some(dir) = repo_dir {
+                crate::acp::files::scoped_entry(dir, &trimmed).map_err(AppError::InvalidInput)?;
+            }
+            if !clean_files.contains(&trimmed) {
+                clean_files.push(trimmed);
+            }
+        }
+        input.token_config.target_files = clean_files;
+        input.token_config.css_prefix = input
+            .token_config
+            .css_prefix
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        input.token_config.notes = input
+            .token_config
+            .notes
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let mut deduped_mappings = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for mut m in input.token_config.mappings {
+            m.figma_token_name = m.figma_token_name.trim().to_string();
+            m.code_token = m.code_token.trim().to_string();
+            if m.figma_token_name.is_empty() || m.code_token.is_empty() {
+                continue;
+            }
+            if !seen.insert(m.figma_token_name.to_lowercase()) {
+                continue;
+            }
+            if m.id.trim().is_empty() {
+                m.id = format!("tok-{}", &Uuid::new_v4().to_string()[..8]);
+            }
+            m.usage_hint = m
+                .usage_hint
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            m.notes = m
+                .notes
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            deduped_mappings.push(m);
+        }
+        input.token_config.mappings = deduped_mappings;
+
+        let active = self.active_mut();
+        active.token_config = input.token_config;
+        if let Some(ref_tokens) = input.reference_tokens {
+            active.reference_tokens = ref_tokens;
+        }
+        Ok(active.clone())
+    }
+
+    pub fn sync_reference_tokens_into_active(&mut self, incoming: Vec<DesignToken>) -> usize {
+        let active = self.active_mut();
+        let mut count = 0usize;
+        for mut tok in incoming {
+            tok.source_kind = "profile".into();
+            if let Some(existing) = active
+                .reference_tokens
+                .iter_mut()
+                .find(|t| t.css_var == tok.css_var || t.name.eq_ignore_ascii_case(&tok.name))
+            {
+                tok.id = existing.id.clone();
+                *existing = tok;
+            } else {
+                active.reference_tokens.push(tok);
+            }
+            count += 1;
+        }
+        count
     }
 
     pub fn merge_registry_components_into_active(
@@ -489,6 +734,7 @@ fn preset_acme_ds() -> DesignSystemProfile {
         is_builtin: true,
         code_connect: CodeConnectRegistry::sample_acme_registry(),
         reference_tokens: vec![],
+        token_config: DesignSystemTokenConfig::default_for_stack("local-custom", "tailwind"),
         catalog_components: crate::storybook::StorybookCatalog::sample_workbench_catalog().local_components,
     }
 }
@@ -766,12 +1012,12 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
     ];
 
     let reference_tokens = vec![
-        DesignToken { id: "shadcn-tok-bg".into(), name: "color/background".into(), css_var: "--background".into(), collection: "shadcn/ui".into(), token_type: "color".into(), value: "#09090B".into(), source_doc: "Preset: shadcn/ui".into() },
-        DesignToken { id: "shadcn-tok-card".into(), name: "color/card".into(), css_var: "--card".into(), collection: "shadcn/ui".into(), token_type: "color".into(), value: "#18181B".into(), source_doc: "Preset: shadcn/ui".into() },
-        DesignToken { id: "shadcn-tok-primary".into(), name: "color/primary".into(), css_var: "--primary".into(), collection: "shadcn/ui".into(), token_type: "color".into(), value: "#FAFAFA".into(), source_doc: "Preset: shadcn/ui".into() },
-        DesignToken { id: "shadcn-tok-muted".into(), name: "color/muted-foreground".into(), css_var: "--muted-foreground".into(), collection: "shadcn/ui".into(), token_type: "color".into(), value: "#A1A1AA".into(), source_doc: "Preset: shadcn/ui".into() },
-        DesignToken { id: "shadcn-tok-border".into(), name: "color/border".into(), css_var: "--border".into(), collection: "shadcn/ui".into(), token_type: "color".into(), value: "#27272A".into(), source_doc: "Preset: shadcn/ui".into() },
-        DesignToken { id: "shadcn-tok-radius".into(), name: "radius/default".into(), css_var: "--radius".into(), collection: "shadcn/ui".into(), token_type: "dimension".into(), value: "8px".into(), source_doc: "Preset: shadcn/ui".into() },
+        DesignToken::profile_token("shadcn-tok-bg", "color/background", "--background", "shadcn/ui", "color", "#09090B", "Preset: shadcn/ui"),
+        DesignToken::profile_token("shadcn-tok-card", "color/card", "--card", "shadcn/ui", "color", "#18181B", "Preset: shadcn/ui"),
+        DesignToken::profile_token("shadcn-tok-primary", "color/primary", "--primary", "shadcn/ui", "color", "#FAFAFA", "Preset: shadcn/ui"),
+        DesignToken::profile_token("shadcn-tok-muted", "color/muted-foreground", "--muted-foreground", "shadcn/ui", "color", "#A1A1AA", "Preset: shadcn/ui"),
+        DesignToken::profile_token("shadcn-tok-border", "color/border", "--border", "shadcn/ui", "color", "#27272A", "Preset: shadcn/ui"),
+        DesignToken::profile_token("shadcn-tok-radius", "radius/default", "--radius", "shadcn/ui", "dimension", "8px", "Preset: shadcn/ui"),
     ];
 
     DesignSystemProfile {
@@ -790,6 +1036,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tailwind".into(), entries },
         reference_tokens,
+        token_config: DesignSystemTokenConfig::default_for_stack("shadcn-registry", "tailwind"),
         catalog_components,
     }
 }
@@ -950,10 +1197,10 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
     ];
 
     let reference_tokens = vec![
-        DesignToken { id: "cup-accent".into(), name: "color/macos/accent-blue".into(), css_var: "--cupertino-accent".into(), collection: "Cupertino UI".into(), token_type: "color".into(), value: "#007AFF".into(), source_doc: "Preset: Cupertino UI".into() },
-        DesignToken { id: "cup-surface".into(), name: "color/macos/window-bg".into(), css_var: "--cupertino-window".into(), collection: "Cupertino UI".into(), token_type: "color".into(), value: "#1C1C1E".into(), source_doc: "Preset: Cupertino UI".into() },
-        DesignToken { id: "cup-card".into(), name: "color/macos/material-card".into(), css_var: "--cupertino-material".into(), collection: "Cupertino UI".into(), token_type: "color".into(), value: "#2C2C2E".into(), source_doc: "Preset: Cupertino UI".into() },
-        DesignToken { id: "cup-radius".into(), name: "radius/macos/control".into(), css_var: "--cupertino-radius".into(), collection: "Cupertino UI".into(), token_type: "dimension".into(), value: "10px".into(), source_doc: "Preset: Cupertino UI".into() },
+        DesignToken::profile_token("cup-accent", "color/macos/accent-blue", "--cupertino-accent", "Cupertino UI", "color", "#007AFF", "Preset: Cupertino UI"),
+        DesignToken::profile_token("cup-surface", "color/macos/window-bg", "--cupertino-window", "Cupertino UI", "color", "#1C1C1E", "Preset: Cupertino UI"),
+        DesignToken::profile_token("cup-card", "color/macos/material-card", "--cupertino-material", "Cupertino UI", "color", "#2C2C2E", "Preset: Cupertino UI"),
+        DesignToken::profile_token("cup-radius", "radius/macos/control", "--cupertino-radius", "Cupertino UI", "dimension", "10px", "Preset: Cupertino UI"),
     ];
 
     DesignSystemProfile {
@@ -972,6 +1219,14 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tailwind".into(), entries },
         reference_tokens,
+        token_config: DesignSystemTokenConfig {
+            format: "tailwind-v4".into(),
+            target_files: Vec::new(),
+            css_prefix: Some("--cupertino-".into()),
+            mode_strategy: "class-dark".into(),
+            mappings: Vec::new(),
+            notes: None,
+        },
         catalog_components,
     }
 }
@@ -1135,12 +1390,12 @@ fn preset_material_design_3() -> DesignSystemProfile {
     ];
 
     let reference_tokens = vec![
-        DesignToken { id: "m3-primary".into(), name: "md/sys/color/primary".into(), css_var: "--md-sys-color-primary".into(), collection: "Material Design 3".into(), token_type: "color".into(), value: "#A8C7FA".into(), source_doc: "Preset: Material Design 3".into() },
-        DesignToken { id: "m3-on-primary".into(), name: "md/sys/color/on-primary".into(), css_var: "--md-sys-color-on-primary".into(), collection: "Material Design 3".into(), token_type: "color".into(), value: "#062E6F".into(), source_doc: "Preset: Material Design 3".into() },
-        DesignToken { id: "m3-surface".into(), name: "md/sys/color/surface".into(), css_var: "--md-sys-color-surface".into(), collection: "Material Design 3".into(), token_type: "color".into(), value: "#131314".into(), source_doc: "Preset: Material Design 3".into() },
-        DesignToken { id: "m3-surface-container".into(), name: "md/sys/color/surface-container".into(), css_var: "--md-sys-color-surface-container".into(), collection: "Material Design 3".into(), token_type: "color".into(), value: "#1E1F20".into(), source_doc: "Preset: Material Design 3".into() },
-        DesignToken { id: "m3-outline".into(), name: "md/sys/color/outline".into(), css_var: "--md-sys-color-outline".into(), collection: "Material Design 3".into(), token_type: "color".into(), value: "#8E918F".into(), source_doc: "Preset: Material Design 3".into() },
-        DesignToken { id: "m3-shape-md".into(), name: "md/sys/shape/corner-medium".into(), css_var: "--md-sys-shape-corner-medium".into(), collection: "Material Design 3".into(), token_type: "dimension".into(), value: "12px".into(), source_doc: "Preset: Material Design 3".into() },
+        DesignToken::profile_token("m3-primary", "md/sys/color/primary", "--md-sys-color-primary", "Material Design 3", "color", "#A8C7FA", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-on-primary", "md/sys/color/on-primary", "--md-sys-color-on-primary", "Material Design 3", "color", "#062E6F", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-surface", "md/sys/color/surface", "--md-sys-color-surface", "Material Design 3", "color", "#131314", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-surface-container", "md/sys/color/surface-container", "--md-sys-color-surface-container", "Material Design 3", "color", "#1E1F20", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-outline", "md/sys/color/outline", "--md-sys-color-outline", "Material Design 3", "color", "#8E918F", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-shape-md", "md/sys/shape/corner-medium", "--md-sys-shape-corner-medium", "Material Design 3", "dimension", "12px", "Preset: Material Design 3"),
     ];
 
     DesignSystemProfile {
@@ -1159,6 +1414,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "mui_sx".into(), entries },
         reference_tokens,
+        token_config: DesignSystemTokenConfig::default_for_stack("material-design", "mui_sx"),
         catalog_components,
     }
 }
@@ -1395,5 +1651,60 @@ mod tests {
             .unwrap();
         assert_eq!(loaded.active_id, old.active_id);
         assert_eq!(loaded.active().name, "Studio UI");
+    }
+
+    #[test]
+    fn token_config_validates_paths_persists_and_feeds_acp_context() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join("src")).unwrap();
+        std::fs::write(repo.path().join("src/index.css"), ":root { --primary: #4F46E5; }").unwrap();
+
+        let mut store = DesignSystemStore::default();
+        let bad = UpdateDsTokenConfigInput {
+            token_config: DesignSystemTokenConfig {
+                format: "tailwind-v4".into(),
+                target_files: vec!["../secret.css".into()],
+                css_prefix: None,
+                mode_strategy: "class-dark".into(),
+                mappings: vec![],
+                notes: None,
+            },
+            reference_tokens: None,
+        };
+        assert!(store.update_active_token_config(bad, Some(repo.path())).is_err());
+
+        let good = UpdateDsTokenConfigInput {
+            token_config: DesignSystemTokenConfig {
+                format: "shadcn-css-vars".into(),
+                target_files: vec!["src/index.css".into()],
+                css_prefix: Some("--".into()),
+                mode_strategy: "class-dark".into(),
+                mappings: vec![TokenMappingEntry {
+                    id: "".into(),
+                    figma_token_name: "color/brand/primary".into(),
+                    figma_collection: Some("Semantic".into()),
+                    token_type: "color".into(),
+                    code_token: "--primary".into(),
+                    usage_hint: Some("bg-primary".into()),
+                    mode_values: BTreeMap::from([("Light".into(), "#4F46E5".into())]),
+                    source: "agent_suggested".into(),
+                    notes: Some("Mapped by Devin".into()),
+                }],
+                notes: Some("Usa @theme inline".into()),
+            },
+            reference_tokens: None,
+        };
+        let updated = store.update_active_token_config(good, Some(repo.path())).unwrap();
+        assert_eq!(updated.token_config.mappings.len(), 1);
+        assert!(!updated.token_config.mappings[0].id.is_empty());
+        let acp_ctx = updated.build_acp_context_block();
+        assert!(acp_ctx.contains("#### Token Configuration"));
+        assert!(acp_ctx.contains("src/index.css"));
+        assert!(acp_ctx.contains("1 Figma → DS token binding"));
+
+        store.save_to_path(repo.path()).unwrap();
+        let reloaded = DesignSystemStore::load_from_path(repo.path()).unwrap().unwrap();
+        assert_eq!(reloaded.active().token_config.target_files, vec!["src/index.css"]);
+        assert_eq!(reloaded.active().token_config.mappings[0].code_token, "--primary");
     }
 }

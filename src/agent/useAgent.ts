@@ -1,28 +1,150 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauriRuntime } from "../lib/tauri";
-import type { AcpUiEvent, AgentMode } from "../types";
-import { applyUpdate, type Target, type Turn } from "./turn";
+import type { AcpUiEvent, AgentMode, AgentTaskKind, ChatSummary, ChatThread } from "../types";
+import { applyUpdate, buildHistoryContext, deriveChatTitle, type Target, type Turn } from "./turn";
 import { offline, sessionEvent } from "./session";
 import type { VisualReference } from "./visualReview";
 
 type Permission = Extract<AcpUiEvent, { eventType: "permission_request" }>;
 type Wire = Extract<AcpUiEvent, { eventType: "raw_wire_log" }>;
 
-export function useAgent(mode: AgentMode, scope: string, notify: (message: string) => void) {
+interface ActiveChatMeta {
+  id: string;
+  title: string;
+  createdAt: string;
+  taskKind: AgentTaskKind | null;
+}
+
+function upsertSummary(list: ChatSummary[], summary: ChatSummary): ChatSummary[] {
+  const next = list.filter((item) => item.id !== summary.id);
+  next.push(summary);
+  next.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return next;
+}
+
+export function useAgent(
+  mode: AgentMode,
+  projectScope: string,
+  sessionScope: string,
+  repoPath: string | null,
+  notify: (message: string) => void,
+) {
   const [session, setSession] = useState(offline);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [permissions, setPermissions] = useState<Permission[]>([]);
   const [logs, setLogs] = useState<Wire[]>([]);
   const [phase, setPhase] = useState<"idle" | "connecting" | "working" | "cancelling">("idle");
+  const [history, setHistory] = useState<ChatSummary[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [activeChatTitle, setActiveChatTitle] = useState("");
+  const [needsHistoryContext, setNeedsHistoryContext] = useState(false);
+
   const active = useRef<string | null>(null);
   const sessionRevision = useRef(0);
+  const turnsRef = useRef<Turn[]>([]);
+  const activeMetaRef = useRef<ActiveChatMeta | null>(null);
+  const needsHistoryContextRef = useRef(false);
+  const sessionConnectedRef = useRef(false);
+  const repoPathRef = useRef(repoPath);
+  repoPathRef.current = repoPath;
+  sessionConnectedRef.current = session.connected;
+
   const busy = phase !== "idle";
 
+  const commitTurns = useCallback((updater: (prev: Turn[]) => Turn[]): Turn[] => {
+    const next = updater(turnsRef.current);
+    turnsRef.current = next;
+    setTurns(next);
+    return next;
+  }, []);
+
+  const setNeedsContext = useCallback((value: boolean) => {
+    needsHistoryContextRef.current = value;
+    setNeedsHistoryContext(value);
+  }, []);
+
+  const clearActiveChat = useCallback(() => {
+    activeMetaRef.current = null;
+    setActiveChatId(null);
+    setActiveChatTitle("");
+    commitTurns(() => []);
+    setPermissions([]);
+    setNeedsContext(false);
+  }, [commitTurns, setNeedsContext]);
+
+  const refreshHistory = useCallback(async () => {
+    if (!isTauriRuntime() || !repoPathRef.current) {
+      setHistory([]);
+      return;
+    }
+    setHistoryLoading(true);
+    try {
+      const items = await api.listChatHistory(mode);
+      setHistory(items);
+    } catch (err) {
+      notify(String(err));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [mode, notify]);
+
+  const persistTurns = useCallback(
+    async (nextTurns: Turn[]) => {
+      if (!isTauriRuntime() || !repoPathRef.current || !activeMetaRef.current || !nextTurns.length) {
+        return;
+      }
+      const meta = activeMetaRef.current;
+      const thread: ChatThread = {
+        id: meta.id,
+        mode,
+        title: meta.title,
+        createdAt: meta.createdAt,
+        updatedAt: new Date().toISOString(),
+        taskKind: mode === "code" ? meta.taskKind : null,
+        turns: nextTurns,
+      };
+      try {
+        const summary = await api.saveChatThread(thread);
+        setHistory((prev) => upsertSummary(prev, summary));
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [mode, notify],
+  );
+
+  // Reset active thread and reload persisted history when switching project or repository.
   useEffect(() => {
-    setTurns([]);
+    clearActiveChat();
+    setLogs([]);
+    if (!isTauriRuntime() || !repoPath) {
+      setHistory([]);
+      return;
+    }
+    let cancelled = false;
+    setHistoryLoading(true);
+    void api
+      .listChatHistory(mode)
+      .then((items) => {
+        if (!cancelled) setHistory(items);
+      })
+      .catch((err) => {
+        if (!cancelled) notify(String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectScope, repoPath, mode, clearActiveChat, notify]);
+
+  // Changing agent binary/args/mock clears transport logs without wiping the user's open chat.
+  useEffect(() => {
     setLogs([]);
     setPermissions([]);
-  }, [scope]);
+  }, [sessionScope]);
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
@@ -49,7 +171,9 @@ export function useAgent(mode: AgentMode, scope: string, notify: (message: strin
         case "session_update":
         case "file_written": {
           const id = active.current;
-          if (id) setTurns((t) => t.map((turn) => (turn.id === id ? applyUpdate(turn, evt) : turn)));
+          if (id) {
+            commitTurns((t) => t.map((turn) => (turn.id === id ? applyUpdate(turn, evt) : turn)));
+          }
           break;
         }
       }
@@ -65,7 +189,7 @@ export function useAgent(mode: AgentMode, scope: string, notify: (message: strin
       disposed = true;
       void subscription.then((unlisten) => unlisten());
     };
-  }, [mode, notify]);
+  }, [mode, notify, commitTurns]);
 
   async function respond(requestId: string, optionId: string | null) {
     try {
@@ -83,12 +207,24 @@ export function useAgent(mode: AgentMode, scope: string, notify: (message: strin
     if (revision === sessionRevision.current) setSession(info);
   }
 
+  async function disconnectIfConnected() {
+    if (!sessionConnectedRef.current) return;
+    try {
+      await api.acpDisconnect(mode);
+      sessionRevision.current++;
+      setSession(offline);
+    } catch (err) {
+      notify(String(err));
+    }
+  }
+
   async function toggleConnection() {
     if (busy) return;
     setPhase("connecting");
     try {
       if (session.connected) {
         await api.acpDisconnect(mode);
+        sessionRevision.current++;
         setSession(offline);
       } else await connect();
     } catch (err) {
@@ -98,24 +234,131 @@ export function useAgent(mode: AgentMode, scope: string, notify: (message: strin
     }
   }
 
-  async function send(request: string, target: Target | null, mock: boolean, reference?: VisualReference) {
+  async function startNewChat() {
+    if (busy) return;
+    await disconnectIfConnected();
+    clearActiveChat();
+  }
+
+  async function selectChat(chatId: string): Promise<boolean> {
+    if (busy) return false;
+    if (activeMetaRef.current?.id === chatId) return true;
+    try {
+      const thread = await api.loadChatThread(mode, chatId);
+      await disconnectIfConnected();
+      activeMetaRef.current = {
+        id: thread.id,
+        title: thread.title,
+        createdAt: thread.createdAt,
+        taskKind: thread.taskKind ?? null,
+      };
+      setActiveChatId(thread.id);
+      setActiveChatTitle(thread.title);
+      commitTurns(() => thread.turns);
+      setPermissions([]);
+      setNeedsContext(thread.turns.length > 0);
+      return true;
+    } catch (err) {
+      notify(String(err));
+      return false;
+    }
+  }
+
+  async function renameChat(chatId: string, title: string): Promise<boolean> {
+    const trimmed = title.trim();
+    if (!trimmed) return false;
+    try {
+      const summary = await api.renameChatThread(mode, chatId, trimmed);
+      setHistory((prev) => prev.map((item) => (item.id === chatId ? summary : item)));
+      if (activeMetaRef.current?.id === chatId) {
+        activeMetaRef.current = { ...activeMetaRef.current, title: summary.title };
+        setActiveChatTitle(summary.title);
+      }
+      return true;
+    } catch (err) {
+      notify(String(err));
+      return false;
+    }
+  }
+
+  async function deleteChat(chatId: string): Promise<boolean> {
+    const isActive = activeMetaRef.current?.id === chatId;
+    if (busy && isActive) return false;
+    try {
+      await api.deleteChatThread(mode, chatId);
+      setHistory((prev) => prev.filter((item) => item.id !== chatId));
+      if (isActive) {
+        await disconnectIfConnected();
+        clearActiveChat();
+      }
+      return true;
+    } catch (err) {
+      notify(String(err));
+      return false;
+    }
+  }
+
+  async function send(
+    request: string,
+    target: Target | null,
+    mock: boolean,
+    reference?: VisualReference,
+    taskKind: AgentTaskKind = "general",
+  ) {
     if (!request.trim() || active.current || busy) return;
+    const priorTurns = turnsRef.current;
+    const historyContext =
+      needsHistoryContextRef.current && priorTurns.length > 0
+        ? buildHistoryContext(priorTurns)
+        : null;
+
+    if (!activeMetaRef.current) {
+      const now = new Date().toISOString();
+      const chatId = crypto.randomUUID?.() ?? `chat-${Date.now()}`;
+      const title = deriveChatTitle(request);
+      activeMetaRef.current = {
+        id: chatId,
+        title,
+        createdAt: now,
+        taskKind: mode === "code" && taskKind !== "general" ? taskKind : null,
+      };
+      setActiveChatId(chatId);
+      setActiveChatTitle(title);
+    }
+
     const id = crypto.randomUUID?.() ?? String(Date.now());
     active.current = id;
-    setTurns((t) => [
+    const initialTurns = commitTurns((t) => [
       ...t,
       { id, mode, request, target, mock, response: "", files: [], tools: [], plan: [] },
     ]);
+    void persistTurns(initialTurns);
+
     try {
-      if (!session.connected) {
+      if (!sessionConnectedRef.current) {
         setPhase("connecting");
         await connect();
       }
       setPhase("working");
-      const result = await api.acpSendPrompt(mode, request, target?.docId, target?.nodeId, reference);
-      setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, result } : turn)));
+      const result = await api.acpSendPrompt(
+        mode,
+        request,
+        target?.docId,
+        target?.nodeId,
+        reference,
+        taskKind,
+        historyContext,
+      );
+      setNeedsContext(false);
+      const completedTurns = commitTurns((t) =>
+        t.map((turn) => (turn.id === id ? { ...turn, result } : turn)),
+      );
+      await persistTurns(completedTurns);
     } catch (err) {
-      setTurns((t) => t.map((turn) => (turn.id === id ? { ...turn, error: String(err) } : turn)));
+      const failedTurns = commitTurns((t) =>
+        t.map((turn) => (turn.id === id ? { ...turn, error: String(err) } : turn)),
+      );
+      await persistTurns(failedTurns);
     } finally {
       active.current = null;
       setPermissions([]);
@@ -134,7 +377,29 @@ export function useAgent(mode: AgentMode, scope: string, notify: (message: strin
     }
   }
 
-  return { mode, session, turns, permissions, logs, busy, phase, respond, toggleConnection, send, cancel };
+  return {
+    mode,
+    session,
+    turns,
+    permissions,
+    logs,
+    busy,
+    phase,
+    history,
+    historyLoading,
+    activeChatId,
+    activeChatTitle,
+    needsHistoryContext,
+    respond,
+    toggleConnection,
+    send,
+    cancel,
+    refreshHistory,
+    startNewChat,
+    selectChat,
+    renameChat,
+    deleteChat,
+  };
 }
 
 export type AgentController = ReturnType<typeof useAgent>;

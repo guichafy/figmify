@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AgentPanel } from "./agent/AgentPanel";
+import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
 import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
+import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
 import { DesignSystemsDialog } from "./design-system/DesignSystemsDialog";
@@ -33,6 +34,7 @@ import {
 } from "./lib/tauri";
 import type {
   AcpHarnessConfig,
+  AgentTaskKind,
   CodeConnectEntry,
   DesignIRDocument,
   EditorOp,
@@ -41,6 +43,8 @@ import type {
   ScannedComponent,
   StudioTab,
   TokenExportBundle,
+  UpdateDsTokenConfigInput,
+  VisualIssue,
   WorkspaceSnapshot,
 } from "./types";
 
@@ -111,6 +115,10 @@ export default function App() {
   const [draftCodeConnect, setDraftCodeConnect] = useState<CodeConnectEntry | null>(null);
   const [selectedCodeConnectId, setSelectedCodeConnectId] = useState<string | null>(null);
   const [agentPrefillPrompt, setAgentPrefillPrompt] = useState<string | null>(null);
+  const [agentPrefillOptions, setAgentPrefillOptions] = useState<AgentPrefillOptions | null>(null);
+  const [codeAttached, setCodeAttached] = useState(true);
+  const [codeBrowserShared, setCodeBrowserShared] = useState(false);
+  const [tokensChatOpen, setTokensChatOpen] = useState(false);
   const [requestedCodeFile, setRequestedCodeFile] = useState<RequestedRepositoryFile | null>(null);
   const [designSystemsOpen, setDesignSystemsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -128,25 +136,38 @@ export default function App() {
   }, []);
 
   const catalogKey = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId]);
-  const scope = JSON.stringify([projectRevision, projectPath, workspace?.targetRepoPath, workspace?.activeDesignSystemId,
-    workspace?.acpConfig.binary, workspace?.acpConfig.args, workspace?.acpConfig.useMockAgent]);
-  const canvas = useAgent("design", scope, notify);
-  const code = useAgent("code", scope, notify);
+  const projectScope = JSON.stringify([projectRevision, projectPath, workspace?.targetRepoPath]);
+  const sessionScope = JSON.stringify([
+    workspace?.acpConfig.binary,
+    workspace?.acpConfig.args,
+    workspace?.acpConfig.useMockAgent,
+  ]);
+  const scope = JSON.stringify([projectScope, workspace?.activeDesignSystemId, sessionScope]);
+  const canvas = useAgent("design", projectScope, sessionScope, workspace?.targetRepoPath ?? null, notify);
+  const code = useAgent("code", projectScope, sessionScope, workspace?.targetRepoPath ?? null, notify);
   const agentBusy = canvas.busy || code.busy;
-  const activeAgent = activeTab === "code" ? code : canvas;
+  const activeAgent = activeTab === "code" || activeTab === "tokens" ? code : canvas;
 
   function openArea(tab: StudioTab) {
     if (tab === "canvas" && canvas.permissions.length) setInspector("chat");
     if (tab === "code" && code.permissions.length && codePage === "connect") setCodePage("files");
+    if (tab === "tokens" && code.permissions.length) setTokensChatOpen(true);
     setActiveTab(tab);
   }
+
+  useEffect(() => {
+    setCodeBrowserShared(false);
+  }, [scope]);
 
   useEffect(() => {
     if (canvas.permissions.length) setInspector("chat");
   }, [canvas.permissions.length]);
   useEffect(() => {
-    if (code.permissions.length) setCodePage((page) => page === "connect" ? "files" : page);
-  }, [code.permissions.length]);
+    if (code.permissions.length) {
+      setCodePage((page) => (page === "connect" ? "files" : page));
+      if (activeTab === "tokens") setTokensChatOpen(true);
+    }
+  }, [code.permissions.length, activeTab]);
 
   const refreshTokens = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -463,6 +484,8 @@ export default function App() {
     setDraftCodeConnect(null);
     setSelectedCodeConnectId(null);
     setAgentPrefillPrompt(null);
+    setAgentPrefillOptions(null);
+    setTokensChatOpen(false);
     setToast(null);
     setActiveTab("canvas");
     setShowProjects(false);
@@ -763,10 +786,85 @@ export default function App() {
     openMappings();
   };
 
-  const requestImplementation = (text: string) => {
+  const prepareCodePrompt = (
+    text: string,
+    options?: {
+      page?: CodePage;
+      stayInTokens?: boolean;
+      attach?: boolean;
+      taskKind?: AgentTaskKind;
+    },
+  ) => {
     setAgentPrefillPrompt(text);
-    setCodePage("preview");
+    setAgentPrefillOptions({
+      attach: options?.attach ?? true,
+      taskKind: options?.taskKind ?? "general",
+    });
+    if (options?.stayInTokens) {
+      setTokensChatOpen(true);
+      setActiveTab("tokens");
+      return;
+    }
+    setCodePage(options?.page ?? (codeBrowserShared ? "browser" : "files"));
     setActiveTab("code");
+  };
+
+  const requestImplementation = (text: string) => {
+    prepareCodePrompt(text);
+  };
+
+  const handleInspectSite = () => {
+    setCodePage("browser");
+    setActiveTab("code");
+    if (codeBrowserShared) {
+      const live = code.session.connected
+        ? code.session.mcpLive
+        : workspace?.acpConfig.attachMcpServer;
+      const measure = live && codeAttached && selectionSize(selectedNode);
+      setAgentPrefillOptions({ attach: true, taskKind: "general" });
+      setAgentPrefillPrompt(
+        [
+          "Inspecione a página aberta com o Chrome DevTools MCP. Compare o layout com a seleção do Figma, se anexada.",
+          "Corrija apenas diferenças visuais estáveis e confirmadas. Ignore variações causadas por rolagem e animações.",
+          "Se a medição for suspensa, interrompa os ajustes e informe o motivo. Preserve os componentes do Code Connect.",
+          "Após cada ajuste, aguarde o Fast Refresh ou a atualização automática. Confirme a mudança na mesma aba pelo MCP, preservando a rolagem e as animações.",
+          "Se não conseguir confirmar, suspenda as correções e peça autorização antes de recarregar.",
+          ...(measure ? ["Use compare_preview_to_figma após confirmar cada atualização."] : []),
+          "Verifique o console e a rede e informe o resultado antes e depois.",
+        ].join(" "),
+      );
+    }
+  };
+
+  const handleReportVisualIssue = async (issue: VisualIssue) => {
+    const review: Record<VisualIssue, string> = {
+      layout: "Revise alinhamento, dimensões e espaçamentos do layout",
+      typography: "Revise a família, o peso, o tamanho e as quebras de linha dos textos",
+      color: "Confira as cores, opacidades e vínculos com os tokens do tema",
+    };
+    try {
+      await api.reportVisualIssue(issue);
+      setAgentPrefillOptions({ attach: true, taskKind: "general" });
+      setAgentPrefillPrompt(
+        `${review[issue]} em “${selectedNode?.name}” conforme o Figma. Corrija a implementação e confira no navegador. `,
+      );
+      notify("Revisão registrada nas skills. Confira o pedido antes de enviar.");
+    } catch (error) {
+      notify(String(error));
+    }
+  };
+
+  const handleSaveTokenConfig = async (input: UpdateDsTokenConfigInput) => {
+    const snap = await api.updateDsTokenConfig(input);
+    setWorkspace(snap);
+    await refreshTokens();
+  };
+
+  const handleSyncFigmaTokensToDs = async () => {
+    const snap = await api.syncFigmaTokensToDs();
+    setWorkspace(snap);
+    await refreshTokens();
+    notify("Tokens do Figma salvos como referência no Design System ativo.");
   };
 
   const handleOpenComponentCode = async (comp: ScannedComponent) => {
@@ -829,7 +927,7 @@ export default function App() {
   };
 
   const handleGenerateFromInspector = () => {
-    requestImplementation(`Implemente “${selectedNode?.name ?? "a seleção"}” com o Design System ativo. Valide as medidas e mostre a prévia.`);
+    requestImplementation(`Implemente “${selectedNode?.name ?? "a seleção"}” com o Design System ativo. Valide as medidas e os tokens.`);
   };
 
   if (!isTauriRuntime()) {
@@ -1004,7 +1102,7 @@ export default function App() {
             tab={inspector}
             setTab={setInspector}
             needsPermission={!!canvas.permissions.length}
-            chat={<AgentPanel key={scope} {...chat} agent={canvas} busyElsewhere={code.busy}
+            chat={<AgentPanel key={projectScope} {...chat} agent={canvas} busyElsewhere={code.busy}
               visible={activeTab === "canvas" && inspector === "chat"}
               onImplement={handleGenerateFromInspector} />}
             prototype={selectedDoc && selectedNode && (
@@ -1045,12 +1143,28 @@ export default function App() {
           />
         </div>
 
-        <CodeWorkspace key={scope} {...chat} agent={code} busyElsewhere={canvas.busy}
-          visible={activeTab === "code"} page={codePage} onPage={setCodePage}
-          onCanvas={() => setActiveTab("canvas")} onOpenFig={() => handleOpenFig("screen")}
-          onPrepare={setAgentPrefillPrompt} prefill={agentPrefillPrompt}
-          onClearPrefill={() => setAgentPrefillPrompt(null)}
-          requestedFile={requestedCodeFile}>
+        <CodeWorkspace
+          key={scope}
+          workspace={workspace}
+          agent={code}
+          docId={selectedDocId}
+          selection={selectedNode}
+          busyElsewhere={canvas.busy}
+          visible={activeTab === "code"}
+          page={codePage}
+          shared={codeBrowserShared}
+          onShared={setCodeBrowserShared}
+          onPage={setCodePage}
+          onPrepare={(text) => {
+            setAgentPrefillOptions({ attach: true, taskKind: "general" });
+            setAgentPrefillPrompt(text);
+          }}
+          onSelectRepo={handleSelectRepo}
+          onInspectSite={handleInspectSite}
+          onReportIssue={(issue) => void handleReportVisualIssue(issue)}
+          notify={notify}
+          requestedFile={requestedCodeFile}
+        >
           <CodeConnectView
             key={catalogKey}
             selection={selectedNode}
@@ -1118,17 +1232,67 @@ export default function App() {
             notify={notify}
             onUseInAgent={() => {
               setSelectedNodeId(selectedFrameId);
-              requestImplementation("Revise os desvios de cor do frame em audit_ds_coverage. Aplique os tokens corretos à implementação, preserve os valores visuais e sinalize cores sem correspondência.");
+              prepareCodePrompt(
+                "Revise os desvios de cor do frame em audit_ds_coverage. Aplique os tokens corretos à implementação, preserve os valores visuais e sinalize cores sem correspondência.",
+              );
             }}
+            onAskDevinTokens={(kind, text) =>
+              prepareCodePrompt(text, { stayInTokens: true, attach: false, taskKind: kind })
+            }
+            onToggleAgent={() => setTokensChatOpen((open) => !open)}
+            onSelectRepo={handleSelectRepo}
+            onOpenDesignSystems={() => setDesignSystemsOpen(true)}
+            onSaveTokenConfig={handleSaveTokenConfig}
+            onSyncFigmaToDs={handleSyncFigmaTokensToDs}
             activeDesignSystem={activeDesignSystem}
+            targetRepoPath={workspace.targetRepoPath}
             bundle={tokensBundle}
             frameIr={frameIr}
+            codeTurns={code.turns}
+            agentOpen={tokensChatOpen}
+            agentBusy={agentBusy}
             onExportTokensFile={async (rel, content) => {
               const written = await api.writeGeneratedFile(rel, content);
               notify(`Tokens salvos em ${written}`);
             }}
           />
         )}
+
+        <aside
+          className={`studio-sidebar shrink-0 border-l border-line ${
+            (activeTab === "code" && codePage !== "connect") || (activeTab === "tokens" && tokensChatOpen)
+              ? "flex"
+              : "hidden"
+          }`}
+          aria-label="Assistente de implementação"
+        >
+          <AgentPanel
+            key={projectScope}
+            {...chat}
+            agent={code}
+            contextArea={activeTab === "tokens" ? "tokens" : "code"}
+            busyElsewhere={canvas.busy}
+            visible={
+              (activeTab === "code" && codePage !== "connect") ||
+              (activeTab === "tokens" && tokensChatOpen)
+            }
+            prefill={agentPrefillPrompt}
+            prefillOptions={agentPrefillOptions}
+            onClearPrefill={() => {
+              setAgentPrefillPrompt(null);
+              setAgentPrefillOptions(null);
+            }}
+            onAttach={setCodeAttached}
+            onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleInspectSite}
+            browserOpen={codeBrowserShared}
+            onMappings={openMappings}
+            onOpenTokens={activeTab === "tokens" ? undefined : () => {
+              setTokensChatOpen(true);
+              setActiveTab("tokens");
+            }}
+            onClosePanel={activeTab === "tokens" ? () => setTokensChatOpen(false) : undefined}
+          />
+        </aside>
 
       </main>}
 
@@ -1173,6 +1337,12 @@ export default function App() {
             await refreshTokens();
             notify(`${res.importedCount} componente(s) importado(s) do registry.json.`);
             return res;
+          }}
+          onManageTokens={async (profileId) => {
+            if (workspace.activeDesignSystemId !== profileId) {
+              await handleSelectDesignSystem(profileId);
+            }
+            setActiveTab("tokens");
           }}
         />
       )}

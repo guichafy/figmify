@@ -156,10 +156,16 @@ test("passes the selected Figma frame and design system to Code without sending 
   await button(page, "Criar tela em branco").click();
   await prompt(page).fill("Ajuste a margem do título");
   await button(page, "Implementar").click();
-  await expect(button(tools(page), "Figma e prévias")).toHaveAttribute("aria-current", "page");
+  await expect(button(tools(page), "Figma e prévias")).toHaveCount(0);
+  await expect(button(tools(page), "Arquivos")).toHaveAttribute("aria-current", "page");
   await expect(prompt(page)).toHaveValue(/Implemente.*Checkout/);
   const chat = page.getByRole("region", { name: "Chat de Code" });
   await expect(chat.getByRole("checkbox", { name: "Anexar" })).toBeChecked();
+  await chat.getByRole("button", { name: "Ver referência do Figma" }).click();
+  const figmaDialog = page.getByRole("dialog", { name: /Referência Figma · Checkout/ });
+  await expect(figmaDialog).toBeVisible();
+  await figmaDialog.getByRole("button", { name: "Fechar prévia" }).click();
+  await expect(figmaDialog).toBeHidden();
   await chat.getByTitle("Revisar contexto da seleção").click();
   await expect(chat).toContainText("shadcn/ui · tailwind · radix-ui");
   await expect(chat).toContainText("# Checkout");
@@ -202,8 +208,7 @@ test("Code measures an attached selection at 1x and keeps the comparison out of 
   const action = reference.layers.find((r) => r.id === "1:3");
   expect(action).toMatchObject({ x:92,y:126,width:180,height:48 });
   expect(action.style).toContain("rgb(255, 0, 255)");
-  await button(tools(page), "Figma e prévias").click();
-  const report = page.getByLabel("Comparação visual com o Figma");
+  const report = log.getByLabel("Comparação visual com o Figma");
   await expect(report).toContainText("10% → 0,25%");
   await report.locator("summary").click();
   await expect(report).toContainText("Action");
@@ -216,7 +221,7 @@ test("Code measures an attached selection at 1x and keeps the comparison out of 
   expect(await page.evaluate(() => window.prompts.at(-1).visualReference)).toBeFalsy();
 });
 
-test("Preview keeps the saved Chrome image and Figma e prévias omits the Comparar sub-tab", async ({ page }) => {
+test("Code chat shows the saved Chrome capture inline and opens it in a lightbox modal", async ({ page }) => {
   await button(page, "Criar tela em branco").click();
   await button(page, "Implementar").click();
   await button(tools(page), "Navegador").click();
@@ -239,15 +244,18 @@ test("Preview keeps the saved Chrome image and Figma e prévias omits the Compar
   });
   await button(browser, "Inspecionar e corrigir").click();
   await button(page, "Enviar pedido").click();
-  await expect(page.getByRole("log")).toContainText(".figmify/preview-studio.png");
-  await button(tools(page), "Figma e prévias").click();
-  const preview = page.getByRole("region", { name: "Área de preview" });
-  const chrome = preview.getByRole("img", { name: "Captura do Chrome" });
-  const report = preview.getByLabel("Comparação visual com o Figma");
-  await expect(button(preview, "Comparar")).toHaveCount(0);
+  const log = page.getByRole("log");
+  await expect(log).toContainText(".figmify/preview-studio.png");
+  const chrome = log.getByRole("img", { name: "Captura do Chrome" });
+  const report = log.getByLabel("Comparação visual com o Figma");
   await expect(chrome).toHaveAttribute("src", saved);
   await expect(report).toBeVisible();
   await expect(report).toContainText("100%");
+  await log.getByRole("button", { name: /Ampliar captura do Chrome/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Captura do Chrome" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Fechar prévia" }).click();
+  await expect(dialog).toBeHidden();
 });
 
 test("manual comparison stays in Navegador with comparison mode controls and never stretches a mismatch into a score", async ({ page }) => {
@@ -744,9 +752,7 @@ test("navigates a local site without a frame and prepares a DevTools review", as
   await expect(browser).toContainText("DevTools MCP enviado à sessão");
   await expect(model).toBeVisible();
   await expect(log).toContainText(".figmify/preview-studio.png");
-  await button(tools(page), "Figma e prévias").click();
-  await expect(page.getByRole("img", { name: "Captura do Chrome" })).toBeVisible();
-  await tools(page).getByRole("button", { name: /^Navegador/ }).click();
+  await expect(log.getByRole("img", { name: "Captura do Chrome" })).toBeVisible();
   await button(browser, "Fechar preview local").click();
   await expect(model).toBeHidden();
   await share.uncheck();
@@ -847,4 +853,127 @@ test("changing only permissions keeps the browser and transcript but reconnects 
   await prompt(page).press("Enter");
   await expect(page.getByRole("button", { name: /modelo-code/ })).toBeVisible();
   await expect(page.getByRole("log").getByText("Resposta de code")).toHaveCount(2);
+});
+
+test("opens the browser in isolated mode during a Code turn and upgrades to shared after completion", async ({ page }) => {
+  await button(page, "Criar tela em branco").click();
+  await page.evaluate(() => {
+    window.devServerPlan = {
+      repoPath: "/projects/Loja",
+      recommendedId: "root:dev",
+      warnings: [],
+      targets: [
+        {
+          id: "root:dev",
+          name: "dev",
+          framework: "vite",
+          frameworkLabel: "Vite",
+          packageManager: "pnpm",
+          scriptName: "dev",
+          scriptCommand: "vite",
+          displayCommand: "pnpm run dev",
+          cwdRelative: "",
+          defaultPort: 5173,
+          revision: "rev-vite-isolated",
+          trusted: true,
+          dependenciesInstalled: true,
+          portBlocked: false,
+        },
+      ],
+    };
+    window.permissionRequests = [{ title: "Editar App.tsx?" }];
+  });
+
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Iniciar Vite").click();
+  await expect(button(tools(page), "Vite · :5173")).toBeVisible();
+
+  await prompt(page).fill("Implemente a página inicial");
+  await prompt(page).press("Enter");
+  await expect(button(page, "Permitir uma vez")).toBeVisible();
+
+  await button(tools(page), "Navegador").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  const shareToggle = browser.getByRole("checkbox", { name: /Compartilhar/ });
+  await expect(shareToggle).toBeChecked();
+  await expect(shareToggle).toBeDisabled();
+  await expect(browser.getByRole("status")).toContainText("modo isolado");
+  await expect(button(browser, "Abrir")).toBeEnabled();
+  await expect(button(browser, "Abrir em modo isolado")).toBeEnabled();
+
+  await button(browser, "Abrir em modo isolado").click();
+  await expect(browser.getByRole("img", { name: /Chrome/ })).toBeVisible();
+  await expect(browser).toContainText("Chrome isolado");
+  expect(await page.evaluate(() => window.browserRequests.at(-1))).toMatchObject({
+    url: "http://localhost:5173/",
+    share: false,
+  });
+
+  // While Code agent is still busy, isolated browser supports manual comparison and closing
+  // without disrupting the active turn, while upgrade to shared waits for completion.
+  const shareBtn = button(browser, "Compartilhar com Code");
+  await expect(shareBtn).toBeDisabled();
+  await expect(button(browser, "Inspecionar e corrigir")).toHaveCount(0);
+  await expect(button(browser, "Comparar com Figma")).toBeEnabled();
+  await button(browser, "Comparar com Figma").click();
+  await expect(browser.getByText("Modo comparação", { exact: true })).toBeVisible();
+  await button(browser, "Sair da comparação").click();
+  await expect(browser.getByRole("img", { name: /Chrome/ })).toBeVisible();
+
+  await button(browser, "Fechar preview local").click();
+  await expect(button(browser, "Abrir em modo isolado")).toBeVisible();
+  await expect(button(page, "Permitir uma vez")).toBeVisible();
+
+  // Reopen in isolated mode via the URL bar button while still busy, then finish the turn.
+  await button(browser, "Abrir").click();
+  await expect(browser).toContainText("Chrome isolado");
+  await button(page, "Permitir uma vez").click();
+  await expect(page.getByRole("log")).toContainText("Resposta de code");
+
+  // Once idle, upgrading to shared attaches Chrome DevTools MCP in-place without relaunching Chrome.
+  await expect(shareBtn).toBeEnabled();
+  const openCountBeforeUpgrade = await page.evaluate(
+    () => window.browserRequests.filter((r) => !r.command).length,
+  );
+  await shareBtn.click();
+  await expect(browser).toContainText("DevTools MCP configurado");
+  await expect(shareBtn).toHaveCount(0);
+  await expect(button(browser, "Inspecionar e corrigir")).toBeVisible();
+  const requestsAfter = await page.evaluate(() => window.browserRequests);
+  expect(requestsAfter.filter((r) => !r.command)).toHaveLength(openCountBeforeUpgrade);
+  expect(requestsAfter.at(-1)).toEqual({ command: "share_code_browser", id: "browser-1" });
+
+  // Next Code turn automatically negotiates Chrome DevTools MCP on the upgraded tab.
+  await prompt(page).fill("Inspecione a página");
+  await prompt(page).press("Enter");
+  await expect(browser).toContainText("DevTools MCP enviado à sessão");
+});
+
+test("blocks manual Figma comparison on an isolated browser while Canvas agent is mutating", async ({ page }) => {
+  await button(page, "Criar tela em branco").click();
+  await page.evaluate(() => {
+    window.permissionRequests = [{ title: "Atualizar camada no Canvas?" }];
+  });
+
+  await prompt(page).fill("Ajuste o cabeçalho no Canvas");
+  await prompt(page).press("Enter");
+  await expect(button(page, "Permitir uma vez")).toBeVisible();
+
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Navegador").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  await browser.getByLabel("URL do servidor local").fill("http://localhost:5173/");
+  await button(browser, "Abrir").click();
+  await expect(browser).toContainText("Chrome isolado");
+  await expect(button(browser, "Comparar com Figma")).toBeDisabled();
+  await expect(button(browser, "Compartilhar com Code")).toBeDisabled();
+  await expect(button(browser, "Fechar preview local")).toBeEnabled();
+
+  await areas(page).getByRole("button", { name: /Canvas & IR.*Permissão/ }).click();
+  await button(page, "Permitir uma vez").click();
+  await expect(page.getByRole("log")).toContainText("Resposta de design");
+
+  await button(areas(page), "Code").click();
+  await expect(button(browser, "Comparar com Figma")).toBeEnabled();
+  await expect(button(browser, "Compartilhar com Code")).toBeEnabled();
 });

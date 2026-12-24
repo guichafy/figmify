@@ -8,7 +8,16 @@ import {
   shouldAutoFillAddress,
 } from "../src/agent/devServer.ts";
 import { announcedMode, contextWindow, launchOptions, modelName, permissionSettings, sessionEvent } from "../src/agent/session.ts";
-import { applyUpdate, artifacts, localPreviewUrl, outputsFor, responseText } from "../src/agent/turn.ts";
+import {
+  applyUpdate,
+  artifacts,
+  buildHistoryContext,
+  deriveChatTitle,
+  localPreviewUrl,
+  messageParts,
+  outputsFor,
+  responseText,
+} from "../src/agent/turn.ts";
 
 const target = { docId: "doc", nodeId: "1:2", name: "Card" };
 const base = {
@@ -243,4 +252,59 @@ test("dev server helpers resolve active, preferred, and recommended targets and 
   assert.equal(shouldAutoFillAddress("http://localhost:5173/", false, "http://localhost:5173/"), true);
   assert.equal(shouldAutoFillAddress("http://localhost:3000/custom", false, "http://localhost:5173/"), false);
   assert.equal(shouldAutoFillAddress("", true, null), false);
+});
+
+test("messageParts keeps visible code blocks inline while hiding token proposals and unclosed fences", () => {
+  const streamed = [
+    "Atualizei os tokens principais.",
+    "```css",
+    ":root { --primary: #4F46E5; }",
+    "```",
+    "```figmify-token-proposal",
+    '{"format":"shadcn-css-vars","targetFiles":["src/index.css"],"mappings":[]}',
+    "```",
+    "Resumo final",
+    "```ts",
+    "const pending = true;",
+  ].join("\n");
+  assert.deepEqual(messageParts(streamed), [
+    { kind: "text", text: "Atualizei os tokens principais." },
+    { kind: "code", language: "css", code: ":root { --primary: #4F46E5; }" },
+    { kind: "text", text: "Resumo final" },
+  ]);
+});
+
+test("deriveChatTitle and buildHistoryContext normalize, strip fences, and keep most recent turns", () => {
+  assert.equal(deriveChatTitle("   Crie   uma\ntela de login  "), "Crie uma tela de login");
+  assert.equal(deriveChatTitle("   "), "Nova conversa");
+  assert.equal(deriveChatTitle("a".repeat(80), 10), "aaaaaaaaaa…");
+
+  assert.equal(buildHistoryContext([]), "");
+  const turns = [
+    {
+      ...base,
+      id: "t1",
+      request: "Primeiro pedido antigo " + "x".repeat(300),
+      response: "Resposta inicial\n```tsx\nconst huge = 1;\n```\nResumo 1",
+      files: ["src/Old.tsx"],
+    },
+    {
+      ...base,
+      id: "t2",
+      request: "Ajuste o botão primário",
+      response: "Ajustei o espaçamento e a cor do botão.\n```figmify-token-proposal\n{}\n```",
+      files: ["src/Button.tsx"],
+    },
+  ];
+  const full = buildHistoryContext(turns, 4000);
+  assert.match(full, /\[Turno 1 · Alvo: Card\]/);
+  assert.match(full, /\[Turno 2 · Alvo: Card\]/);
+  assert.match(full, /Arquivos: src\/Button\.tsx/);
+  assert.doesNotMatch(full, /const huge/);
+  assert.doesNotMatch(full, /figmify-token-proposal/);
+
+  const tight = buildHistoryContext(turns, 220);
+  assert.match(tight, /Turnos anteriores omitidos/);
+  assert.match(tight, /Ajuste o botão primário/);
+  assert.doesNotMatch(tight, /Primeiro pedido antigo/);
 });

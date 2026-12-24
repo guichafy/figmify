@@ -114,7 +114,19 @@ pub async fn compare_code_browser(
     reference: super::visual_review::Reference,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<Value> {
-    let _turn = state.reserve_turn()?;
+    let is_shared = {
+        let preview = state.preview.lock().await;
+        preview
+            .as_ref()
+            .filter(|p| p.id == id)
+            .is_some_and(|p| p.server.is_some())
+    };
+    let canvas_mutating = state.canvas_write.load(std::sync::atomic::Ordering::Acquire);
+    let _turn = if requires_turn_lock_to_compare(is_shared, canvas_mutating) {
+        Some(state.reserve_turn()?)
+    } else {
+        None
+    };
     reference
         .validate_selection(&state.workspace.lock())
         .map_err(AppError::InvalidInput)?;
@@ -191,6 +203,22 @@ fn can_share(config: &AcpHarnessConfig) -> bool {
     !config.use_mock_agent && !config.args.iter().any(|arg| arg == "--cloud")
 }
 
+fn requires_turn_lock_to_open(
+    want_share: bool,
+    existing_shared: bool,
+    code_devtools_attached: bool,
+) -> bool {
+    want_share || existing_shared || code_devtools_attached
+}
+
+fn requires_turn_lock_to_close(existing_shared: bool) -> bool {
+    existing_shared
+}
+
+fn requires_turn_lock_to_compare(existing_shared: bool, canvas_mutating: bool) -> bool {
+    existing_shared || canvas_mutating
+}
+
 #[tauri::command]
 pub async fn open_code_browser(
     app: AppHandle,
@@ -200,10 +228,23 @@ pub async fn open_code_browser(
     height: u32,
     share: bool,
 ) -> AppResult<Opened> {
-    let _turn = state.reserve_turn()?;
-    let share = share && can_share(&state.workspace.lock().acp_config);
+    let (share, repo_before) = {
+        let ws = state.workspace.lock();
+        (
+            share && can_share(&ws.acp_config),
+            ws.target_repo_path.clone(),
+        )
+    };
+    let code_devtools_attached = state.code.status().await.devtools_attached;
     // App exit also takes this lock to reap Chrome, including during startup.
     let mut preview = state.preview.lock().await;
+    let existing_shared = preview.as_ref().is_some_and(|p| p.server.is_some());
+    // Isolated browsing does not touch the Code ACP session and is safe during an active turn.
+    let _turn = if requires_turn_lock_to_open(share, existing_shared, code_devtools_attached) {
+        Some(state.reserve_turn()?)
+    } else {
+        None
+    };
     let mut browser = Browser::open(&url, width, height).await?;
     let frame = browser.action(BrowserAction::Frame).await?;
     let server = if share {
@@ -215,9 +256,14 @@ pub async fn open_code_browser(
     } else {
         None
     };
+    if state.workspace.lock().target_repo_path != repo_before {
+        return Err(AppError::InvalidInput(
+            "O projeto mudou durante a abertura do navegador. Tente novamente.".into(),
+        ));
+    }
     // ACP negotiates mcpServers only on session/new. Never recycle a connection
     // with an obsolete debugging endpoint, and leave the Canvas agent alone.
-    if share || state.code.status().await.devtools_attached {
+    if share || code_devtools_attached {
         state.code.disconnect().await;
     }
     let id = Uuid::new_v4().to_string();
@@ -229,6 +275,40 @@ pub async fn open_code_browser(
     Ok(Opened {
         id,
         devtools: share,
+        frame,
+    })
+}
+
+#[tauri::command]
+pub async fn share_code_browser(
+    id: String,
+    app: AppHandle,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<Opened> {
+    let _turn = state.reserve_turn()?;
+    if !can_share(&state.workspace.lock().acp_config) {
+        return Err(AppError::InvalidInput(
+            "Para compartilhar com o Chrome DevTools MCP, conecte um agente local fora do simulador e do modo Cloud.".into(),
+        ));
+    }
+    let mut preview = state.preview.lock().await;
+    let session = preview.as_mut().filter(|p| p.id == id).ok_or_else(|| {
+        AppError::InvalidInput("Preview encerrado. Abra o site novamente.".into())
+    })?;
+    if session.server.is_none() {
+        let root = app
+            .path()
+            .resource_dir()
+            .map_err(|e| AppError::InvalidInput(e.to_string()))?;
+        let server = devtools_server(&root, session.browser.port())?;
+        // ACP negotiates mcpServers only on session/new.
+        state.code.disconnect().await;
+        session.server = Some(server);
+    }
+    let frame = session.browser.action(BrowserAction::Frame).await?;
+    Ok(Opened {
+        id,
+        devtools: true,
         frame,
     })
 }
@@ -248,10 +328,15 @@ pub async fn code_browser_action(
 
 #[tauri::command]
 pub async fn close_code_browser(id: String, state: State<'_, ManagedAppState>) -> AppResult<()> {
-    let _turn = state.reserve_turn()?;
     let mut preview = state.preview.lock().await;
     if preview.as_ref().is_some_and(|p| p.id == id) {
-        if preview.as_ref().is_some_and(|p| p.server.is_some()) {
+        let existing_shared = preview.as_ref().is_some_and(|p| p.server.is_some());
+        let _turn = if requires_turn_lock_to_close(existing_shared) {
+            Some(state.reserve_turn()?)
+        } else {
+            None
+        };
+        if existing_shared {
             state.code.disconnect().await;
         }
         *preview = None;
@@ -523,5 +608,20 @@ mod tests {
         config.use_mock_agent = false;
         config.args.push("--cloud".into());
         assert!(!can_share(&config));
+    }
+
+    #[test]
+    fn isolated_browser_operations_skip_turn_lock_unless_shared_or_mutating_canvas() {
+        assert!(!requires_turn_lock_to_open(false, false, false));
+        assert!(requires_turn_lock_to_open(true, false, false));
+        assert!(requires_turn_lock_to_open(false, true, false));
+        assert!(requires_turn_lock_to_open(false, false, true));
+
+        assert!(!requires_turn_lock_to_close(false));
+        assert!(requires_turn_lock_to_close(true));
+
+        assert!(!requires_turn_lock_to_compare(false, false));
+        assert!(requires_turn_lock_to_compare(true, false));
+        assert!(requires_turn_lock_to_compare(false, true));
     }
 }

@@ -4,12 +4,20 @@ export function installTauri() {
   if (window.top !== window) return;
   const path = "/projects/Loja";
   const codeConnect = { version: "1.0", framework: "react", styling: "tailwind", entries: [] };
+  const defaultTokenConfig = {
+    format: "shadcn-css-vars",
+    targetFiles: [],
+    cssPrefix: null,
+    modeStrategy: "class-dark",
+    mappings: [],
+    notes: null,
+  };
   const workspace = {
     documents: [], history: {}, activeDesignSystemId: "shadcn", codeConnect,
     designSystems: [{
       id: "shadcn", name: "shadcn/ui", brandColor: "#18181b", spec: "shadcn-registry",
       primitives: "radix-ui", framework: "react", styling: "tailwind", isBuiltin: true,
-      referenceTokens: [], catalogComponents: [], packageScope: "@/components/ui", codeConnect,
+      referenceTokens: [], tokenConfig: structuredClone(defaultTokenConfig), catalogComponents: [], packageScope: "@/components/ui", codeConnect,
     }],
     storybook: { mode: "local", connectedUrl: null, localComponents: [], externalStories: [] },
     acpConfig: { binary: "devin", args: ["acp"], useMockAgent: false, attachMcpServer: true, env: {} },
@@ -17,6 +25,29 @@ export function installTauri() {
   const listeners = new Map();
   const sessions = new Map();
   const permissions = new Map();
+  const chatThreads = { design: new Map(), code: new Map() };
+  const summarizeChat = (thread) => {
+    const last = thread.turns.at(-1);
+    const previewSrc = last?.request?.trim() || last?.response || "";
+    const targetName = [...thread.turns].reverse().find((t) => t.target?.name)?.target?.name ?? null;
+    return {
+      id: thread.id,
+      mode: thread.mode,
+      title: thread.title || "Nova conversa",
+      createdAt: thread.createdAt,
+      updatedAt: thread.updatedAt,
+      turnCount: thread.turns.length,
+      lastPreview: previewSrc.replace(/\s+/g, " ").trim().slice(0, 120),
+      targetName,
+      taskKind: thread.mode === "code" ? (thread.taskKind ?? null) : null,
+    };
+  };
+  window.seedChatHistory = (threads) => {
+    for (const thread of threads) {
+      const bucket = chatThreads[thread.mode];
+      if (bucket) bucket.set(thread.id, structuredClone(thread));
+    }
+  };
   let browser;
   let devServer = {
     repoPath: path, status: "stopped", activeTargetId: null, url: null, port: null, error: null, plan: null, logs: [],
@@ -80,6 +111,9 @@ export function installTauri() {
   window.fastRefreshRequests = [];
   window.devServerRequests = [];
   window.workbenchPreviewRequests = [];
+  window.chatHistoryRequests = [];
+  window.tokenConfigRequests = [];
+  window.writtenGeneratedFiles = [];
   window.frameFailures = 0;
   window.unexpectedCommands = [];
   window.editorRequests = [];
@@ -134,7 +168,7 @@ export function installTauri() {
           window.designSystemRequests.push({ command, input: args.input });
           const profile = {
             ...args.input, id: "custom-ui", framework: "react", isBuiltin: false,
-            referenceTokens: [], catalogComponents: [],
+            referenceTokens: [], tokenConfig: structuredClone(defaultTokenConfig), catalogComponents: [],
             codeConnect: { ...codeConnect, styling: args.input.styling, entries: [] },
           };
           workspace.designSystems = [...workspace.designSystems, profile];
@@ -231,8 +265,77 @@ export function installTauri() {
         case "report_visual_issue":
           window.reportedVisualIssues.push(args.issue);
           return [];
-        case "get_design_tokens":
-          return { tokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "" };
+        case "get_design_tokens": {
+          const active = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
+          const mappings = active?.tokenConfig?.mappings ?? [];
+          const base = window.mockTokensBundle ?? {
+            tokens: [], observedTokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "",
+          };
+          const enrichedTokens = (base.tokens ?? []).map((tok) => {
+            const match = mappings.find(
+              (m) => m.figmaTokenName.toLowerCase() === tok.name.toLowerCase()
+            );
+            return match
+              ? { ...tok, mappedCodeToken: match.codeToken, usageHint: match.usageHint }
+              : { ...tok, mappedCodeToken: null, usageHint: null };
+          });
+          return { ...base, tokens: enrichedTokens };
+        }
+        case "scan_repo_tokens":
+          return window.mockRepoTokensScan ?? {
+            repoPath: path,
+            detectedFormat: "shadcn-css-vars",
+            detectedModeStrategy: "class-dark",
+            targetFiles: ["src/index.css"],
+            cssPrefix: "--",
+            repoTokens: [
+              { name: "--primary", value: "#4F46E5", tokenType: "color", filePath: "src/index.css", mode: "Light" },
+            ],
+            suggestedMappings: [
+              {
+                id: "auto-brand-primary",
+                figmaTokenName: "Brand/Primary",
+                figmaCollection: "Semantic",
+                tokenType: "color",
+                codeToken: "--primary",
+                usageHint: "bg-primary",
+                modeValues: { Light: "#4F46E5" },
+                source: "auto_discovered",
+                notes: "Encontrado em src/index.css",
+              },
+            ],
+            warnings: [],
+          };
+        case "update_ds_token_config": {
+          window.tokenConfigRequests.push({ command, input: args.input });
+          const id = workspace.activeDesignSystemId;
+          workspace.designSystems = workspace.designSystems.map((ds) =>
+            ds.id === id
+              ? {
+                  ...ds,
+                  tokenConfig: structuredClone(args.input.tokenConfig),
+                  ...(args.input.referenceTokens ? { referenceTokens: args.input.referenceTokens } : {}),
+                }
+              : ds
+          );
+          return structuredClone({ ...workspace, targetRepoPath: path });
+        }
+        case "sync_figma_tokens_to_ds": {
+          window.tokenConfigRequests.push({ command });
+          const id = workspace.activeDesignSystemId;
+          const figmaTokens = (window.mockTokensBundle?.tokens ?? []).filter(
+            (t) => t.sourceKind === "figma_variable" || t.sourceKind === "figma_style"
+          );
+          workspace.designSystems = workspace.designSystems.map((ds) =>
+            ds.id === id
+              ? { ...ds, referenceTokens: figmaTokens.map((t) => ({ ...t, sourceKind: "profile" })) }
+              : ds
+          );
+          return structuredClone({ ...workspace, targetRepoPath: path });
+        }
+        case "write_generated_file":
+          window.writtenGeneratedFiles.push({ relativePath: args.relativePath, content: args.content });
+          return `${path}/${args.relativePath}`;
         case "acp_status": return sessions.get(mode) ?? session(mode);
         case "acp_inventory": return { servers: [], skills: [] };
         case "update_acp_config": {
@@ -253,6 +356,61 @@ export function installTauri() {
         case "acp_disconnect":
           sessions.delete(mode);
           return;
+        case "list_chat_history": {
+          const bucket = chatThreads[mode];
+          if (!bucket) break;
+          return [...bucket.values()]
+            .map(summarizeChat)
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        }
+        case "load_chat_thread": {
+          const bucket = chatThreads[mode];
+          const found = bucket?.get(args.chatId);
+          if (!found) throw new Error("Conversa não encontrada no histórico.");
+          window.chatHistoryRequests.push({ command, mode, chatId: args.chatId });
+          return structuredClone(found);
+        }
+        case "save_chat_thread": {
+          const thread = structuredClone(args.thread);
+          const bucket = chatThreads[thread.mode];
+          if (!bucket) break;
+          const sanitized = {
+            ...thread,
+            turns: thread.turns.map((turn) => ({
+              ...turn,
+              mode: thread.mode,
+              result: turn.result
+                ? {
+                    ...turn.result,
+                    screenshot: null,
+                    comparison: turn.result.comparison
+                      ? { ...turn.result.comparison, reference: "", comparisonImage: undefined }
+                      : turn.result.comparison,
+                  }
+                : undefined,
+            })),
+          };
+          bucket.set(sanitized.id, sanitized);
+          window.chatHistoryRequests.push({ command, mode: sanitized.mode, id: sanitized.id });
+          return summarizeChat(sanitized);
+        }
+        case "rename_chat_thread": {
+          const bucket = chatThreads[mode];
+          const found = bucket?.get(args.chatId);
+          if (!found) throw new Error("Conversa não encontrada no histórico.");
+          const cleaned = args.title.replace(/\s+/g, " ").trim();
+          if (!cleaned) throw new Error("Informe um título para a conversa.");
+          found.title = cleaned;
+          window.chatHistoryRequests.push({ command, mode, chatId: args.chatId, title: cleaned });
+          return summarizeChat(found);
+        }
+        case "delete_chat_thread": {
+          const bucket = chatThreads[mode];
+          if (!bucket) break;
+          bucket.delete(args.chatId);
+          window.chatHistoryRequests.push({ command, mode, chatId: args.chatId });
+          return;
+        }
         case "acp_respond_permission":
           if (!permissions.has(args.requestId)) break;
           window.permissionResponses.push(args);
@@ -273,9 +431,14 @@ export function installTauri() {
               } });
             })
           ));
+          const tokenReply =
+            (args.taskKind === "tokens_suggest" || args.taskKind === "tokens_configure") &&
+            window.mockTokenProposal
+              ? `Analisei os tokens do projeto.\n\n\`\`\`figmify-token-proposal\n${JSON.stringify(window.mockTokenProposal, null, 2)}\n\`\`\``
+              : "Resposta de " + mode;
           listeners.get("acp:" + mode)({ payload: {
             eventType: "session_update", session_id: current.sessionId,
-            update_type: "agent_message_chunk", text: "Resposta de " + mode,
+            update_type: "agent_message_chunk", text: tokenReply,
           } });
           return {
             model: "modelo-" + mode, appliedSkills: [], stopReason: "end_turn", warnings: [],
@@ -495,6 +658,14 @@ export function installTauri() {
           index = 0;
           history.splice(0, history.length, args.url);
           return { id: "browser-1", devtools: args.share, frame: frame() };
+        case "share_code_browser":
+          if (!browser || args.id !== "browser-1") break;
+          window.browserRequests.push({ command: "share_code_browser", id: args.id });
+          if (sessions.delete("code")) {
+            listeners.get("acp:code")({ payload: { eventType: "disconnected", reason: "sharing" } });
+          }
+          browser = { ...browser, share: true };
+          return { id: "browser-1", devtools: true, frame: frame() };
         case "compare_code_browser":
           if (args.reference.width !== browser.width || args.reference.height !== browser.height) break;
           if (window.comparisonError) throw new Error(window.comparisonError);

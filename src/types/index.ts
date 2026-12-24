@@ -220,6 +220,15 @@ export interface RawFigmaVariable {
   valueType: string;
   value: unknown;
   modeValues: Record<string, unknown>;
+  aliasTarget?: string | null;
+}
+
+export interface RawFigmaStyle {
+  id: string;
+  docId: string;
+  name: string;
+  styleType: "FILL" | "TEXT" | string;
+  value: unknown;
 }
 
 export interface ParsedFigDocument {
@@ -234,6 +243,7 @@ export interface ParsedFigDocument {
   internalSets?: FigNode[];
   components: ComponentCatalogEntry[];
   variables: RawFigmaVariable[];
+  styles?: RawFigmaStyle[];
   variableCollections?: VariableCollection[];
   images: Record<string, string>;
   thumbnailDataUri: string | null;
@@ -336,6 +346,14 @@ export interface DesignIRDocument {
   llmMarkdown: string;
 }
 
+export type TokenSourceKind =
+  | "figma_variable"
+  | "figma_style"
+  | "inferred_layer"
+  | "profile"
+  | "repo"
+  | string;
+
 export interface DesignToken {
   id: string;
   name: string;
@@ -344,13 +362,97 @@ export interface DesignToken {
   tokenType: string;
   value: string;
   sourceDoc: string;
+  sourceKind?: TokenSourceKind;
+  modeValues?: Record<string, string>;
+  aliasOf?: string | null;
+  mappedCodeToken?: string | null;
+  usageHint?: string | null;
+}
+
+export interface ObservedLayerToken {
+  kind: "color" | "typography" | "radius" | "spacing" | string;
+  value: string;
+  count: number;
+  roles: string[];
+  sampleLayers: string[];
+  suggestedCssVar: string;
 }
 
 export interface TokenExportBundle {
   tokens: DesignToken[];
+  observedTokens?: ObservedLayerToken[];
   dtcgJson: string;
   cssVariables: string;
   tailwindTheme: string;
+}
+
+export interface TokenMappingEntry {
+  id: string;
+  figmaTokenName: string;
+  figmaCollection: string | null;
+  tokenType: string;
+  codeToken: string;
+  usageHint: string | null;
+  modeValues: Record<string, string>;
+  source: "manual" | "auto_discovered" | "agent_suggested" | "inferred_layer" | string;
+  notes: string | null;
+}
+
+export interface DesignSystemTokenConfig {
+  format: "tailwind-v4" | "shadcn-css-vars" | "css-vars" | "mui-theme" | "dtcg-json" | "custom" | string;
+  targetFiles: string[];
+  cssPrefix: string | null;
+  modeStrategy: "class-dark" | "data-theme" | "media" | "mui-color-schemes" | "none" | string;
+  mappings: TokenMappingEntry[];
+  notes: string | null;
+}
+
+export interface TokenProposalMapping {
+  figmaTokenName: string;
+  figmaCollection: string | null;
+  tokenType: string;
+  codeToken: string;
+  usageHint: string | null;
+  modeValues: Record<string, string>;
+  action: "map_existing" | "create_in_code" | "update_value";
+  reason: string | null;
+  inferredFromLayers: boolean;
+}
+
+export interface TokenProposal {
+  summary: string | null;
+  format: string;
+  targetFiles: string[];
+  cssPrefix: string | null;
+  modeStrategy: string;
+  notes: string | null;
+  mappings: TokenProposalMapping[];
+  plannedCodeChanges: string[];
+  warnings: string[];
+}
+
+export interface RepoTokenEntry {
+  name: string;
+  value: string;
+  tokenType: string;
+  filePath: string;
+  mode: string;
+}
+
+export interface RepoTokensScan {
+  repoPath: string;
+  detectedFormat: string;
+  detectedModeStrategy: string;
+  targetFiles: string[];
+  cssPrefix: string | null;
+  repoTokens: RepoTokenEntry[];
+  suggestedMappings: TokenMappingEntry[];
+  warnings: string[];
+}
+
+export interface UpdateDsTokenConfigInput {
+  tokenConfig: DesignSystemTokenConfig;
+  referenceTokens?: DesignToken[] | null;
 }
 
 export interface StorybookStoryEntry {
@@ -540,6 +642,8 @@ export interface DetectedShadcnConfig {
   style: string | null;
   uiAlias: string;
   utilsAlias: string | null;
+  tailwindCss?: string | null;
+  cssVariables?: boolean | null;
   registries: Record<string, string>;
 }
 
@@ -559,6 +663,7 @@ export interface DesignSystemProfile {
   isBuiltin: boolean;
   codeConnect: CodeConnectRegistry;
   referenceTokens: DesignToken[];
+  tokenConfig?: DesignSystemTokenConfig;
   catalogComponents: ScannedComponent[];
 }
 
@@ -805,6 +910,61 @@ export interface ProjectSkill {
 export type VisualIssue = "layout" | "color" | "typography";
 
 export type AgentMode = "design" | "code";
+
+export type AgentTaskKind = "general" | "tokens_suggest" | "tokens_configure";
+
+export interface ChatTarget {
+  docId: string;
+  nodeId: string;
+  name: string;
+}
+
+export interface ChatTool {
+  id: string;
+  title: string;
+  status: string;
+}
+
+export interface ChatPlanEntry {
+  content: string;
+  status: string;
+}
+
+export interface ChatTurn {
+  id: string;
+  mode: AgentMode;
+  request: string;
+  target: ChatTarget | null;
+  mock: boolean;
+  response: string;
+  tools: ChatTool[];
+  files: string[];
+  plan: ChatPlanEntry[];
+  result?: AgentResult;
+  error?: string;
+}
+
+export interface ChatThread {
+  id: string;
+  mode: AgentMode;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  taskKind?: AgentTaskKind | null;
+  turns: ChatTurn[];
+}
+
+export interface ChatSummary {
+  id: string;
+  mode: AgentMode;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  turnCount: number;
+  lastPreview: string;
+  targetName?: string | null;
+  taskKind?: AgentTaskKind | null;
+}
 
 export interface VisualReport {
   width: number;

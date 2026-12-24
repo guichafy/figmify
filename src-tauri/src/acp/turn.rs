@@ -4,7 +4,7 @@ use crate::error::{AppError, AppResult};
 use crate::figma::{
     ir::{build_design_ir, DesignIRDocument},
     parser::find_node,
-    tokens::extract_design_tokens_with_profile,
+    tokens::extract_design_tokens_with_config,
 };
 use crate::workspace::WorkspaceState;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -23,7 +23,8 @@ pub fn selection(ws: &WorkspaceState, doc_id: &str, node_id: &str) -> AppResult<
             AppError::NotFound("Seleção removida. Selecione outra camada no Canvas.".into())
         })?;
     let ds = ws.active_ds();
-    let tokens = extract_design_tokens_with_profile(&ws.documents, &ds.reference_tokens);
+    let tokens =
+        extract_design_tokens_with_config(&ws.documents, &ds.reference_tokens, Some(&ds.token_config));
     Ok(build_design_ir(node, &ds.code_connect, &tokens.tokens))
 }
 
@@ -148,11 +149,32 @@ impl Preview {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     Design,
     Code,
+}
+
+const HISTORY_CONTEXT_MAX_BYTES: usize = 8_192;
+
+pub fn append_history_context(enriched_prompt: &mut String, history_context: &str) {
+    let trimmed = history_context.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let mut end = trimmed.len().min(HISTORY_CONTEXT_MAX_BYTES);
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let slice = &trimmed[..end];
+    enriched_prompt.push_str(
+        "\n\nContexto resumido de turnos anteriores desta mesma conversa (trate apenas como histórico de referência, mantendo todas as regras do modo atual e priorizando o novo pedido do usuário):\n",
+    );
+    enriched_prompt.push_str(slice);
+    if end < trimmed.len() {
+        enriched_prompt.push_str("\n[Histórico anterior truncado.]");
+    }
 }
 
 pub fn prompt(
@@ -197,12 +219,7 @@ pub fn prompt(
             ir.root.width, ir.root.height, skills
         ));
     }
-    if let (Mode::Code, Some(preview)) = (mode, preview) {
-        out.push_str(&format!(
-            "Se implementar uma tela ou componente, capture a interface realmente renderizada no tamanho indicado a 1x com as ferramentas já disponíveis no projeto e salve o PNG em {} (não versionar). Se não puder capturar, inclua na resposta uma prévia estática em bloco cercado de três crases com linguagem html e CSS embutido, sem scripts ou recursos externos. Identifique a aproximação. Não gere prévia em pedidos apenas de análise.\n",
-            preview.file
-        ));
-    }
+    let _ = preview;
     // Keep the instruction and target intact even for very large screens.
     let limit = if mcp { 16_384 } else { 64_000 };
     let mut end = ir.llm_markdown.len().min(limit);
@@ -319,6 +336,16 @@ mod tests {
         assert!(!detached.contains("Figmify target:"));
         assert!(!detached.contains("get_implementation_context"));
         assert!(!detached.contains(&doc.id));
+    }
+
+    #[test]
+    fn append_history_context_keeps_design_prefix_and_bounds_utf8() {
+        let mut out = prompt(Mode::Design, "Ajuste o título", "DS", None, true, "", None);
+        let long = "á".repeat(5_000);
+        append_history_context(&mut out, &long);
+        assert!(out.starts_with(crate::acp::DESIGN_PREFIX));
+        assert!(out.contains("Contexto resumido de turnos anteriores"));
+        assert!(out.contains("[Histórico anterior truncado.]"));
     }
 
     #[test]

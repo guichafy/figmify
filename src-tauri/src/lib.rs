@@ -21,7 +21,11 @@ use crate::acp::turn::{self as agent_turn, Mode};
 use crate::browser::{code_browser, visual_review};
 use crate::code_connect::CodeConnectEntry;
 use crate::design_systems::registry::load_shadcn_registry_source;
-use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput};
+use crate::design_systems::token_agent::{build_token_task_instructions, TokenTaskKind};
+use crate::design_systems::tokens_scanner::{scan_repository_tokens, RepoTokensScan};
+use crate::design_systems::{
+    CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput, UpdateDsTokenConfigInput,
+};
 use crate::editor::components::{
     instantiate_symbol_in_doc, switch_instance_variant,
 };
@@ -42,7 +46,7 @@ use crate::figma::roundtrip::{
     export_workspace_clipboard, save_document_to_fig_file_with_thumbnail,
     FigmaClipboardExport, SaveFigResult,
 };
-use crate::figma::tokens::{extract_design_tokens_with_profile, TokenExportBundle};
+use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle};
 use crate::mcp_server::{start_guarded_mcp_bridge, LiveBridgeEndpoint};
 use crate::storybook::{fetch_storybook_catalog, ScannedComponent, StorybookCatalog};
 use crate::workspace::{project, Repository, WorkspaceSnapshot, WorkspaceState};
@@ -599,10 +603,107 @@ fn get_frame_ir(
 fn get_design_tokens(state: State<'_, ManagedAppState>) -> AppResult<TokenExportBundle> {
     let ws = state.workspace.lock();
     let active_ds = ws.active_ds();
-    Ok(extract_design_tokens_with_profile(
+    Ok(extract_design_tokens_with_config(
         &ws.documents,
         &active_ds.reference_tokens,
+        Some(&active_ds.token_config),
     ))
+}
+
+#[tauri::command]
+async fn scan_repo_tokens(state: State<'_, ManagedAppState>) -> AppResult<RepoTokensScan> {
+    let (repo_dir, active_ds, bundle) = {
+        let ws = state.workspace.lock();
+        let repo = ws
+            .target_repo_path
+            .clone()
+            .ok_or_else(|| AppError::InvalidInput("Selecione um repositório alvo antes de escanear os tokens.".into()))?;
+        let active_ds = ws.active_ds().clone();
+        let bundle = extract_design_tokens_with_config(
+            &ws.documents,
+            &active_ds.reference_tokens,
+            Some(&active_ds.token_config),
+        );
+        (repo, active_ds, bundle)
+    };
+    tokio::task::spawn_blocking(move || {
+        scan_repository_tokens(&repo_dir, &active_ds, &bundle.tokens, &bundle.observed_tokens)
+    })
+    .await
+    .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?
+}
+
+#[tauri::command]
+async fn update_ds_token_config(
+    input: UpdateDsTokenConfigInput,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let (next_store, repo_opt, active_id) = {
+        let ws = state.workspace.lock();
+        let active_id = ws.active_ds().id.clone();
+        let mut next = ws.design_systems.clone();
+        next.update_active_token_config(input, ws.target_repo_path.as_deref())?;
+        (next, ws.target_repo_path.clone(), active_id)
+    };
+    if let Some(repo) = repo_opt.clone() {
+        let to_save = next_store.clone();
+        tokio::task::spawn_blocking(move || to_save.save_to_path(&repo))
+            .await
+            .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))??;
+    }
+    let mut ws = state.workspace.lock();
+    if ws.target_repo_path != repo_opt || ws.active_ds().id != active_id {
+        return Err(AppError::InvalidInput(
+            "O projeto ou Design System mudou durante o salvamento dos tokens. Tente novamente.".into(),
+        ));
+    }
+    ws.design_systems = next_store;
+    let active = ws.active_ds().clone();
+    refresh_active_modes_for_design_system(&mut ws.documents, &active);
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+async fn sync_figma_tokens_to_ds(state: State<'_, ManagedAppState>) -> AppResult<WorkspaceSnapshot> {
+    let (next_store, repo_opt, active_id) = {
+        let ws = state.workspace.lock();
+        let active_ds = ws.active_ds();
+        let active_id = active_ds.id.clone();
+        let bundle = extract_design_tokens_with_config(
+            &ws.documents,
+            &active_ds.reference_tokens,
+            Some(&active_ds.token_config),
+        );
+        let figma_only: Vec<_> = bundle
+            .tokens
+            .into_iter()
+            .filter(|t| matches!(t.source_kind.as_str(), "figma_variable" | "figma_style"))
+            .collect();
+        if figma_only.is_empty() {
+            return Err(AppError::InvalidInput(
+                "Nenhuma variável ou estilo do Figma foi encontrado nos arquivos .fig abertos.".into(),
+            ));
+        }
+        let mut next = ws.design_systems.clone();
+        next.sync_reference_tokens_into_active(figma_only);
+        (next, ws.target_repo_path.clone(), active_id)
+    };
+    if let Some(repo) = repo_opt.clone() {
+        let to_save = next_store.clone();
+        tokio::task::spawn_blocking(move || to_save.save_to_path(&repo))
+            .await
+            .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))??;
+    }
+    let mut ws = state.workspace.lock();
+    if ws.target_repo_path != repo_opt || ws.active_ds().id != active_id {
+        return Err(AppError::InvalidInput(
+            "O projeto ou Design System mudou durante a sincronização de tokens. Tente novamente.".into(),
+        ));
+    }
+    ws.design_systems = next_store;
+    let active = ws.active_ds().clone();
+    refresh_active_modes_for_design_system(&mut ws.documents, &active);
+    Ok(ws.to_snapshot())
 }
 
 #[tauri::command]
@@ -1044,6 +1145,8 @@ async fn acp_send_prompt(
     attach_frame_doc_id: Option<String>,
     attach_frame_node_id: Option<String>,
     visual_reference: Option<visual_review::Reference>,
+    task_kind: Option<String>,
+    history_context: Option<String>,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<Value> {
@@ -1057,12 +1160,15 @@ async fn acp_send_prompt(
         attach_frame_doc_id,
         attach_frame_node_id,
         visual_reference,
+        task_kind,
+        history_context,
         emitter,
     )
     .await
 }
 
 /// The whole request, apart from the window, so that tests can drive it with a scripted agent.
+#[allow(clippy::too_many_arguments)]
 async fn send_prompt(
     state: &ManagedAppState,
     mode: agent_turn::Mode,
@@ -1070,6 +1176,8 @@ async fn send_prompt(
     attach_frame_doc_id: Option<String>,
     attach_frame_node_id: Option<String>,
     visual_reference: Option<visual_review::Reference>,
+    task_kind: Option<String>,
+    history_context: Option<String>,
     emitter: EventEmitter,
 ) -> AppResult<Value> {
     let _turn = state
@@ -1079,6 +1187,15 @@ async fn send_prompt(
     let cancel = state.client(mode).cancellation();
     let session = state.client(mode).status().await;
     let design = mode == agent_turn::Mode::Design;
+    let token_task = if design {
+        None
+    } else {
+        match task_kind.as_deref() {
+            Some("tokens_suggest") => Some(TokenTaskKind::Suggest),
+            Some("tokens_configure") => Some(TokenTaskKind::Configure),
+            _ => None,
+        }
+    };
     if design && !session.mcp_live {
         return Err(AppError::Acp(
             "Editar o Canvas requer o MCP ao vivo. Ative o MCP e reconecte o agente.".into(),
@@ -1117,7 +1234,7 @@ async fn send_prompt(
                 })
                 .ok()
         });
-        let preview = (!design && (target.is_some() || session.devtools_attached))
+        let preview = (!design && token_task.is_none() && session.devtools_attached)
             .then(|| agent_turn::Preview::new(repo));
         let mut enriched = agent_turn::prompt(
             mode,
@@ -1126,13 +1243,20 @@ async fn send_prompt(
             target.as_ref().map(|(doc, ir)| (doc.as_str(), ir)),
             session.mcp_attached,
             plan.as_ref().map_or("", |p| p.context.as_str()),
-            preview.as_ref().filter(|_| !session.devtools_attached),
+            None,
         );
-        if !design && session.devtools_attached {
+        if let Some(kind) = token_task {
+            enriched.push_str(&build_token_task_instructions(&ws, repo, kind));
+        } else if !design && session.devtools_attached {
             enriched.push_str(code_browser::INSPECTION);
         }
+        if let Some(history) = history_context.as_deref() {
+            agent_turn::append_history_context(&mut enriched, history);
+        }
         let reference = match (visual_reference, target.as_ref()) {
-            (Some(r), Some((doc, ir))) if !design && session.devtools_attached => {
+            (Some(r), Some((doc, ir)))
+                if !design && token_task.is_none() && session.devtools_attached =>
+            {
                 r.validate(
                     doc,
                     &ir.frame_id,
@@ -1451,6 +1575,9 @@ pub fn run() {
             export_figma_clipboard,
             get_frame_ir,
             get_design_tokens,
+            scan_repo_tokens,
+            update_ds_token_config,
+            sync_figma_tokens_to_ds,
             set_active_design_system,
             create_design_system,
             update_design_system,
@@ -1484,6 +1611,7 @@ pub fn run() {
             remove_skill,
             report_visual_issue,
             browser::code_browser::open_code_browser,
+            browser::code_browser::share_code_browser,
             browser::code_browser::compare_code_browser,
             browser::code_browser::code_browser_action,
             browser::code_browser::close_code_browser,
@@ -1494,6 +1622,11 @@ pub fn run() {
             acp_send_prompt,
             acp_cancel_turn,
             acp_respond_permission,
+            acp::chat_history::list_chat_history,
+            acp::chat_history::load_chat_thread,
+            acp::chat_history::save_chat_thread,
+            acp::chat_history::rename_chat_thread,
+            acp::chat_history::delete_chat_thread,
             write_generated_file,
         ])
         .build(tauri::generate_context!())

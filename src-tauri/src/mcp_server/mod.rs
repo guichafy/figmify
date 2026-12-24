@@ -28,7 +28,7 @@ use crate::figma::parser::{
     find_node, resolve_cross_file_references, AutoLayout, DocumentRole, Paint, ParsedFigDocument,
 };
 use crate::figma::roundtrip::{serialize_document_to_fig_bytes, SaveFigResult};
-use crate::figma::tokens::extract_design_tokens_with_profile;
+use crate::figma::tokens::extract_design_tokens_with_config;
 use crate::storybook::StorybookCatalog;
 use crate::workspace::WorkspaceState;
 use parking_lot::Mutex;
@@ -1018,8 +1018,11 @@ fn dispatch(
                 }
                 "render_frame_svg" => render_node_to_svg_rust(node),
                 _ => {
-                    let tokens =
-                        extract_design_tokens_with_profile(&ws.documents, &ds.reference_tokens);
+                    let tokens = extract_design_tokens_with_config(
+                        &ws.documents,
+                        &ds.reference_tokens,
+                        Some(&ds.token_config),
+                    );
                     let ir = build_design_ir(node, &ds.code_connect, &tokens.tokens);
                     if tool_name == "get_frame_ir" {
                         ir.llm_markdown
@@ -1038,9 +1041,10 @@ fn dispatch(
             json!(active).to_string()
         }
         "get_code_connect" => json!(ds.code_connect).to_string(),
-        "get_design_tokens" => json!(extract_design_tokens_with_profile(
+        "get_design_tokens" => json!(extract_design_tokens_with_config(
             &ws.documents,
-            &ds.reference_tokens
+            &ds.reference_tokens,
+            Some(&ds.token_config),
         ))
         .to_string(),
         "list_storybook_components" => json!(ws.merged_storybook_catalog()).to_string(),
@@ -1205,8 +1209,13 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
             let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
             let token_name = args.get("tokenName").and_then(|v| v.as_str()).unwrap_or("");
-            let ref_tokens = ws.active_ds().reference_tokens.clone();
-            let all_tokens = extract_design_tokens_with_profile(&ws.documents, &ref_tokens).tokens;
+            let active_ds = ws.active_ds().clone();
+            let all_tokens = extract_design_tokens_with_config(
+                &ws.documents,
+                &active_ds.reference_tokens,
+                Some(&active_ds.token_config),
+            )
+            .tokens;
             let matched = all_tokens
                 .iter()
                 .find(|t| t.name.eq_ignore_ascii_case(token_name) || t.css_var == token_name);

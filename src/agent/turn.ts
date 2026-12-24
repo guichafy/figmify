@@ -1,4 +1,5 @@
 import type { AcpUiEvent, AgentResult, AgentMode } from "../types/index.ts";
+import { TOKEN_PROPOSAL_FENCE } from "../lib/tokenConfig.ts";
 
 export interface Target {
   docId: string;
@@ -19,6 +20,10 @@ export interface Turn {
   result?: AgentResult;
   error?: string;
 }
+
+export type MessagePart =
+  | { kind: "text"; text: string }
+  | { kind: "code"; language: string; code: string };
 
 export function applyUpdate(turn: Turn, event: AcpUiEvent): Turn {
   if (event.eventType === "file_written") {
@@ -76,6 +81,36 @@ export function responseText(text: string) {
     .trim();
 }
 
+/**
+ * Split an agent response into visible prose and closed code blocks for inline chat rendering.
+ * Internal structured proposal fences (`figmify-token-proposal`) and unclosed streaming fences
+ * are omitted from inline display.
+ */
+export function messageParts(text: string): MessagePart[] {
+  const parts: MessagePart[] = [];
+  const fence = /^`{3}([\w+-]*)[^\n]*\n([\s\S]*?)(?:^`{3}[ \t]*\r?$|(?![\s\S]))/gm;
+  let cursor = 0;
+
+  for (const match of text.matchAll(fence)) {
+    const start = match.index ?? 0;
+    const before = text.slice(cursor, start).replace(/\n{3,}/g, "\n\n").trim();
+    if (before) parts.push({ kind: "text", text: before });
+
+    const full = match[0];
+    const closed = /^`{3}[ \t]*\r?$/m.test(full.slice(full.indexOf("\n") + 1));
+    const language = (match[1] || "").toLowerCase();
+    const code = match[2].trim();
+    if (closed && code && language !== TOKEN_PROPOSAL_FENCE) {
+      parts.push({ kind: "code", language: language || "text", code });
+    }
+    cursor = start + full.length;
+  }
+
+  const tail = text.slice(cursor).replace(/\n{3,}/g, "\n\n").trim();
+  if (tail) parts.push({ kind: "text", text: tail });
+  return parts;
+}
+
 export function outputsFor(turns: Turn[], target: Target | null) {
   return turns.flatMap((turn) => {
     if (
@@ -109,4 +144,66 @@ export function localPreviewUrl(input: string, appOrigin: string): string | null
   } catch {
     return null;
   }
+}
+
+export function deriveChatTitle(request: string, maxChars = 72): string {
+  const collapsed = request.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "Nova conversa";
+  const chars = Array.from(collapsed);
+  if (chars.length <= maxChars) return collapsed;
+  return chars.slice(0, maxChars).join("") + "…";
+}
+
+function clampText(text: string, maxChars: number): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  const chars = Array.from(collapsed);
+  if (chars.length <= maxChars) return collapsed;
+  return chars.slice(0, maxChars).join("") + "…";
+}
+
+/**
+ * Builds a concise, bounded textual recap of previous turns when continuing a
+ * historical chat in a fresh ACP session. Prioritizes the most recent turns.
+ */
+export function buildHistoryContext(turns: Turn[], maxChars = 6000): string {
+  if (!turns.length) return "";
+  const selected: string[] = [];
+  let total = 0;
+  let omitted = false;
+
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i];
+    const header = turn.target
+      ? `[Turno ${i + 1} · Alvo: ${clampText(turn.target.name, 80)}]`
+      : `[Turno ${i + 1}]`;
+    const lines = [header, `Usuário: ${clampText(turn.request, 600)}`];
+    const prose = responseText(turn.response);
+    if (prose) {
+      lines.push(`Assistente: ${clampText(prose, 800)}`);
+    } else if (turn.error) {
+      lines.push(`Erro anterior: ${clampText(turn.error, 300)}`);
+    }
+    if (turn.files.length) {
+      lines.push(`Arquivos: ${turn.files.slice(0, 12).join(", ")}`);
+    }
+    const block = lines.join("\n");
+    const separator = selected.length ? 2 : 0;
+    if (total + separator + block.length > maxChars) {
+      if (!selected.length) {
+        selected.push(clampText(block, maxChars));
+        omitted = i > 0;
+      } else {
+        omitted = true;
+      }
+      break;
+    }
+    selected.push(block);
+    total += separator + block.length;
+  }
+
+  selected.reverse();
+  if (omitted) {
+    selected.unshift("[Turnos anteriores omitidos por limite de tamanho.]");
+  }
+  return selected.join("\n\n");
 }

@@ -7,7 +7,8 @@ Domínio de integração com agentes externos via Agent Client Protocol (ACP v1 
 - [protocol.rs](protocol.rs) — tipos JSON-RPC 2.0 do ACP v1 e eventos enviados ao frontend.
 - [client.rs](client.rs) — cliente assíncrono (`devin acp`, outro binário compatível ou `--acp-mock-agent`), streaming, permissões e callbacks `fs/*`.
 - [files.rs](files.rs) — guardião de caminhos relativos ao repositório (`scoped_entry`, `write_scoped_file`, `write_scoped_bytes`), usado também por exportações e leitor de arquivos.
-- [turn.rs](turn.rs) — preparação de prompts com alvo explícito do Figma, validação e salvamento de prévias em `.figmify/preview-<id>.png`.
+- [turn.rs](turn.rs) — preparação de prompts com alvo explícito do Figma, resumo de continuação de histórico, validação e salvamento de prévias em `.figmify/preview-<id>.png`.
+- [chat_history.rs](chat_history.rs) — histórico persistido localmente em `dev.figmify.app/chats-v1/<repo-hash>/<mode>/`, estritamente separado entre `design` (Canvas & IR) e `code` (Code), sem gravar blobs base64 de capturas.
 - [details.rs](details.rs) — projeção somente leitura dos metadados da sessão para a interface.
 - [inventory.rs](inventory.rs) — descoberta local do Devin CLI (`devin skills list --json`, `devin mcp list --json`).
 - [skills.rs](skills.rs) — catálogo controlado de verificações locais aprendidas por repositório/DS (`dev.figmify.app/skills-v1`).

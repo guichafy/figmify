@@ -209,6 +209,69 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
         Ok("end_turn")
     }
 
+    fn simulate_tokens(
+        &mut self,
+        prompt: &str,
+        cwd: &std::path::Path,
+        server: Option<&Value>,
+    ) -> io::Result<&'static str> {
+        let configure = prompt.contains("MODO CONFIGURAÇÃO NO PROJETO");
+        let tool_id = format!("tokens-{}", self.request);
+        self.update(json!({
+            "sessionUpdate":"tool_call", "toolCallId":tool_id, "kind":"read",
+            "title":"MCP · get_design_tokens e get_active_design_system", "status":"in_progress"
+        }))?;
+
+        let fetch_tool = |name: &str| -> Option<String> {
+            let srv = server?;
+            if let Some((addr, token)) = bridge(srv) {
+                crate::mcp_server::call_live_bridge(addr, token, name, &json!({})).ok()
+            } else {
+                let snap = srv["args"]
+                    .as_array()?
+                    .windows(2)
+                    .find(|pair| pair[0] == "--snapshot")?[1]
+                    .as_str()?;
+                let mut ws = crate::mcp_server::load_workspace_from_snapshot(std::path::Path::new(snap)).ok()?;
+                Some(crate::mcp_server::execute_mcp_tool_on_workspace(&mut ws, name, &json!({})).0)
+            }
+        };
+
+        let ds: crate::design_systems::DesignSystemProfile = fetch_tool("get_active_design_system")
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(|| crate::design_systems::DesignSystemStore::default().active().clone());
+        let bundle: crate::figma::tokens::TokenExportBundle = fetch_tool("get_design_tokens")
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_else(|| crate::figma::tokens::TokenExportBundle {
+                tokens: vec![],
+                observed_tokens: vec![],
+                dtcg_json: "{}".into(),
+                css_variables: String::new(),
+                tailwind_theme: String::new(),
+            });
+
+        self.update(json!({
+            "sessionUpdate":"tool_call_update", "toolCallId":tool_id, "status":"completed"
+        }))?;
+
+        let scan = crate::design_systems::tokens_scanner::scan_repository_tokens(
+            cwd,
+            &ds,
+            &bundle.tokens,
+            &bundle.observed_tokens,
+        )
+        .ok();
+        let text = crate::design_systems::token_agent::simulate_token_proposal(
+            &ds,
+            &bundle.tokens,
+            &bundle.observed_tokens,
+            scan.as_ref(),
+            configure,
+        );
+        self.stream(&text)?;
+        Ok("end_turn")
+    }
+
     fn respond(
         &mut self,
         prompt: &str,
@@ -217,6 +280,9 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
     ) -> io::Result<&'static str> {
         if let Some(design) = prompt.strip_prefix(super::DESIGN_PREFIX) {
             return self.design(design, server);
+        }
+        if prompt.contains("### Tarefa de Tokens do Design System") {
+            return self.simulate_tokens(prompt, cwd, server);
         }
         let request = prompt
             .strip_prefix("Pedido do usuário\n")

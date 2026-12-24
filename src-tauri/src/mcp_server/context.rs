@@ -3,7 +3,7 @@
 use crate::code_connect::component_identity;
 use crate::figma::{
     parser::{FigNode, Paint, ParsedFigDocument},
-    tokens::{extract_design_tokens_with_profile, DesignToken},
+    tokens::{extract_design_tokens_with_config, DesignToken},
 };
 use crate::workspace::WorkspaceState;
 use serde_json::{json, Map, Value};
@@ -53,7 +53,11 @@ pub(super) fn implementation_context(
         return Err(format!("limit must be between 1 and {MAX_LIMIT}"));
     }
     let ds = ws.active_ds();
-    let bundle = extract_design_tokens_with_profile(&ws.documents, &ds.reference_tokens);
+    let bundle = extract_design_tokens_with_config(
+        &ws.documents,
+        &ds.reference_tokens,
+        Some(&ds.token_config),
+    );
     let mut page = Page {
         ws,
         doc,
@@ -88,7 +92,14 @@ pub(super) fn implementation_context(
         },
         "designSystem": {
             "id":ds.id, "name":ds.name, "framework":ds.framework, "styling":ds.styling,
-            "spec":ds.spec, "primitives":ds.primitives, "packageScope":ds.package_scope
+            "spec":ds.spec, "primitives":ds.primitives, "packageScope":ds.package_scope,
+            "tokenConfig": {
+                "format": ds.token_config.format,
+                "targetFiles": ds.token_config.target_files,
+                "cssPrefix": ds.token_config.css_prefix,
+                "modeStrategy": ds.token_config.mode_strategy,
+                "mappingsCount": ds.token_config.mappings.len(),
+            }
         },
         "coordinates": "px before transforms. x/y relative to parent, targetX/targetY relative to selection. In the DOM canvas, child layers rotate in degrees about their top-left corner (transform-origin: 0 0).",
         "offset": offset, "nextOffset": (end < total).then_some(end), "totalNodes":total,
@@ -167,9 +178,19 @@ impl Page<'_> {
             .find(|t| t.name.eq_ignore_ascii_case(name) || t.css_var == name)
             .or_else(|| self.available.iter().find(|t| t.id == binding))
         {
-            self.tokens.insert(binding.into(), json!({
-                "name":tok.name,"cssVar":tok.css_var,"value":tok.value,"type":tok.token_type,"source":tok.source_doc,
-            }));
+            let mut entry = json!({
+                "name":tok.name,"cssVar":tok.css_var,"value":tok.value,"type":tok.token_type,"source":tok.source_doc,"sourceKind":tok.source_kind,
+            });
+            if let Some(mapped) = &tok.mapped_code_token {
+                entry["mappedCodeToken"] = json!(mapped);
+            }
+            if let Some(hint) = &tok.usage_hint {
+                entry["usageHint"] = json!(hint);
+            }
+            if !tok.mode_values.is_empty() {
+                entry["modeValues"] = json!(tok.mode_values);
+            }
+            self.tokens.insert(binding.into(), entry);
         } else {
             self.pending.push(json!({"nodeId":node.id,"kind":"unresolvedToken","property":property,"binding":binding}));
         }

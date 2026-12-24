@@ -5,7 +5,7 @@ Controla a aba compartilhada do Chrome em Code, a ponte com Chrome DevTools MCP 
 ## Mapa do módulo
 
 - [mod.rs](mod.rs) — `Browser`: ciclo de vida do Chrome em perfil temporário, cliente CDP WebSocket, validação de URLs locais, ações tipadas e espera de ativação da página (`PageLoad`).
-- [code_browser.rs](code_browser.rs) — comandos Tauri (`open_code_browser`, `compare_code_browser`, `code_browser_action`, `close_code_browser`), `PreviewSlot`, integração com `chrome-devtools-mcp` e finalização de prévia (`finish_preview`).
+- [code_browser.rs](code_browser.rs) — comandos Tauri (`open_code_browser`, `share_code_browser`, `compare_code_browser`, `code_browser_action`, `close_code_browser`), `PreviewSlot`, integração com `chrome-devtools-mcp` e finalização de prévia (`finish_preview`). Modo isolado pode abrir, comparar (fora de turno Design) e fechar durante um turno ativo; compartilhar ou encerrar aba compartilhada exige o lock de turno.
 - [comparison.rs](comparison.rs) e [comparison.js](comparison.js) — preparação da aba na origem `(0, 0)`, ocultação temporária de scrollbars, estabilização de animações CSS/Web Animations e restauração integral da aba.
 - [visual_review.rs](visual_review.rs) — `ReferenceCache` (rasterização 1× da referência DOM/SVG em Chrome offline isolado), `Review` e `Gate` (limite de 6 verificações MCP por pedido).
 - [visual_diff.rs](visual_diff.rs) — comparação pixel a pixel 1× sobre fundo branco, limiar `> 16` por canal RGB e ranking das até 12 regiões mais divergentes.

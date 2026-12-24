@@ -5,11 +5,11 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 ## Mapa do módulo
 
 - [CodeConnectView.tsx](CodeConnectView.tsx) — comparação visual lado a lado e sobreposição (onion-skin) entre camada Figma e componente React/Storybook, edição de props/slots/notas e exportação de `figmify.connect.json`.
-- [DesignSystemsDialog.tsx](DesignSystemsDialog.tsx) — gerenciamento de perfis multi-DS (criar do zero, clonar, editar, importar `registry.json` shadcn e cadastrar componentes npm/locais).
+- [DesignSystemsDialog.tsx](DesignSystemsDialog.tsx) — gerenciamento de perfis multi-DS (criar do zero, clonar, editar, importar `registry.json` shadcn, cadastrar componentes npm/locais e atalho para configurar tokens do perfil com Devin ACP).
 - [DesignSystemPreview.tsx](DesignSystemPreview.tsx) — renderização de prévia simulada ou indisponível de componente no Workbench, além do wrapper de Storybook.
 - [LiveComponentPreview.tsx](LiveComponentPreview.tsx) — host iframe da aplicação real via Vite com inspetor visual React (`postMessage` autenticado por token de sessão, modos **Na página** / **Focar**, seletor de instâncias, picker de componentes no DOM e escala externa do viewport real).
 - [StorybookView.tsx](StorybookView.tsx) e [StoryPreview.tsx](StoryPreview.tsx) — conexão com Storybook (`index.json`/`stories.json`), agrupamento **Design System** vs. **Componentes do projeto**, controle da prévia real Vite com confirmação de confiança e fallback para abrir no navegador externo quando o iframe for bloqueado.
-- [TokensView.tsx](TokensView.tsx) — visualização e cópia de tokens W3C DTCG, CSS Custom Properties, Tailwind v4 `@theme` e relatório de drift de cores hardcoded.
+- [TokensView.tsx](TokensView.tsx) — hub de gerenciamento de Design Tokens (extração em 3 níveis: Variables com aliases/modes → Styles locais → valores observados das camadas), detecção estática do repositório, fluxo assistido pelo Devin ACP (sugestão somente leitura com diff revisável e configuração no projeto), edição de vínculos Figma → DS, exportação W3C DTCG/CSS/Tailwind v4 `@theme` e detector de drift.
 
 ## Invariantes críticos
 

@@ -1,3 +1,4 @@
+pub mod chat_history;
 pub mod client;
 pub mod details;
 pub mod inventory;
