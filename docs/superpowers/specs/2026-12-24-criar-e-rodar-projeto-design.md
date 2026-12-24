@@ -150,9 +150,9 @@ Em um perfil personalizado, a página inicial usa HTML simples com o tema. Se o 
 ### Base dos mocks
 
 - A interceptação ocorre dentro da página e cobre `fetch` e `XMLHttpRequest`. Usa `@mswjs/interceptors`, confirmada em um experimento com Vite 8.
-- **Por que não service worker:** em um teste com WKWebView, ele funcionou na página aberta diretamente, mas não assumiu o iframe usado pela prévia de **Componentes**.
+- **Por que não service worker:** em um teste com WKWebView, fora do Figmify, ele funcionou na página aberta diretamente, mas não assumiu um iframe como o da prévia de **Componentes**.
 - **O que foi testado:** `fetch`, `XMLHttpRequest` e Axios funcionaram no Chrome aberto direto no servidor de desenvolvimento e na prévia de **Componentes**, com `base` `/` e `/loja/`. A prévia usou o executor real do Figmify, no Chrome e em um iframe dentro de um WKWebView. Sem os mocks, as mesmas chamadas foram à rede ou falharam. Falta conferir na janela do Figmify (tarefa 12 do plano).
-- Um plugin do Vite insere os mocks no início do `head` e declara a biblioteca em `optimizeDeps.include`. Sem essa declaração, abrir o servidor e a prévia ao mesmo tempo às vezes impediu os mocks de carregar, e as chamadas foram à rede sem aviso.
+- Um plugin do Vite insere os mocks no início do `head` e declara a biblioteca em `optimizeDeps.include`. Sem essa declaração, abrir o servidor e a prévia ao mesmo tempo às vezes impediu os mocks de carregar, e as chamadas foram à rede sem nenhuma mensagem do app: o console do navegador só mostrou um erro 504. Por isso, se os mocks não carregarem, o app avisa no console.
 - Os mocks iniciam antes da primeira renderização, só em desenvolvimento, e ficam fora do build de produção.
 - `VITE_API_MODE=mock` é o padrão em desenvolvimento. `real` desliga a interceptação.
 - No modo `mock`, uma chamada a `/api` ou a outro endereço sem resposta definida falha com uma mensagem clara no console e não vai à rede. Toda chamada da mesma origem fora de `/api` passa, o que inclui o Vite e o inspetor de **Componentes**.

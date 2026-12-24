@@ -114,7 +114,7 @@ fn uses_root_vite(pkg: &Value) -> Result<bool, String> {
     Ok(!has_server || vite)
 }
 
-fn inspect(root: &Path) -> Result<Option<Plan>, String> {
+pub(crate) fn inspect(root: &Path) -> Result<Option<Plan>, String> {
     let Some(path) = file(root, "package.json")? else {
         return Ok(None);
     };

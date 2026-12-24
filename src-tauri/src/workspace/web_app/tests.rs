@@ -232,13 +232,27 @@ fn acme_components_are_scanned_with_the_catalog_props() {
 }
 
 #[test]
+fn fast_refresh_is_already_configured() {
+    for ds in [builtin("acme-ds"), custom("local-custom", "tailwind")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        write_all(&root, &render("Loja", &ds).unwrap());
+        let plan = crate::fast_refresh::inspect(&root);
+        assert!(matches!(plan, Ok(None)), "{}: {plan:?}", ds.id);
+    }
+}
+
+#[test]
 fn each_file_is_written_once_with_its_final_name() {
     let files = render("Loja", &builtin("acme-ds")).unwrap();
     let mut paths: Vec<_> = files.iter().map(|file| file.path.as_str()).collect();
     for path in [
+        ".env.example",
         ".gitignore",
         "AGENTS.md",
         "README.md",
+        "api/openapi.yaml",
+        "src/mocks/handlers.ts",
         "src/project.ts",
         THEME_FILE,
     ] {

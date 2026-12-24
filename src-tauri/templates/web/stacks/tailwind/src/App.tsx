@@ -1,4 +1,5 @@
 import { Examples } from "@/components/Examples";
+import { useExampleItems } from "@/lib/exampleItems";
 import { project } from "@/project";
 
 export default function App() {
@@ -11,6 +12,15 @@ export default function App() {
 
       <Examples />
 
+      <section>
+        <h2 className="font-semibold">Dados de exemplo</h2>
+        <p className="mt-1 mb-4 text-slate-700">
+          Esta lista vem de <code>GET /api/exemplo</code>. Durante o desenvolvimento, quem responde é{" "}
+          <code>src/mocks/handlers.ts</code>.
+        </p>
+        <ExampleList />
+      </section>
+
       <section className="border-l-4 border-brand pl-4">
         <h2 className="font-semibold">Próximo passo</h2>
         <p className="mt-1 text-slate-700">
@@ -19,5 +29,22 @@ export default function App() {
         </p>
       </section>
     </main>
+  );
+}
+
+function ExampleList() {
+  const result = useExampleItems();
+  if (result.status === "loading") return <p role="status">Carregando…</p>;
+  if (result.status === "error") return <p role="alert">Não foi possível carregar os itens.</p>;
+  if (result.items.length === 0) return <p>Nenhum item por enquanto.</p>;
+  return (
+    <ul className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+      {result.items.map((item) => (
+        <li key={item.id} className="px-6 py-4">
+          <p className="font-medium">{item.name}</p>
+          <p className="text-sm text-slate-600">{item.description}</p>
+        </li>
+      ))}
+    </ul>
   );
 }
