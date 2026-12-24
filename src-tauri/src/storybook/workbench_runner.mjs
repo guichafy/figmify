@@ -763,6 +763,32 @@ function placeTag(rect, text, extra, isHover) {
   return tag;
 }
 
+function matchesAppearance(instance, props) {
+  return Object.entries(props || {}).every(([name, value]) => {
+    const prop = instance.fiber.memoizedProps?.[name];
+    return prop == null ? value === "false" && name === "disabled" : String(prop) === value;
+  });
+}
+
+// Read a single React commit without moving the viewport or changing the inspected binding.
+function measureLinks(data) {
+  scanMountedComponents();
+  const results = data.queries.map(({ componentId, comparison }) => {
+    const instances = state.instancesByCompId.get(componentId) || [];
+    if (!instances.length) return { issue: "missing" };
+    const matching = instances.filter((instance) => matchesAppearance(instance, comparison));
+    if (!matching.length) return { issue: "variant" };
+    for (const item of matching) {
+      const host = collectHostMetrics(item.fiber);
+      if (!host.rect) continue;
+      if (!host.singleRoot || !host.primaryEl) return { issue: "root" };
+      return readComponentStyles(host.primaryEl, data.plans[componentId]);
+    }
+    return { issue: "hidden" };
+  });
+  notifyParent({ type: "figmify:linked-results", requestId: data.requestId, results });
+}
+
 function renderOverlayAndNotify(shouldScroll) {
   if (!overlayShadow) overlayShadow = createOverlayRoot();
   const layer = overlayShadow.getElementById("layer");
@@ -772,13 +798,7 @@ function renderOverlayAndNotify(shouldScroll) {
   const compId = state.selectedComponentId;
   const instances = compId ? state.instancesByCompId.get(compId) || [] : [];
   const count = instances.length;
-  const expected = Object.entries(state.comparison || {});
-  function matches(instance) {
-    return expected.every(([name, value]) => {
-      const prop = instance.fiber.memoizedProps?.[name];
-      return prop == null ? value === "false" && name === "disabled" : String(prop) === value;
-    });
-  }
+  const matches = (instance) => matchesAppearance(instance, state.comparison);
   let requested = state.selectedInstanceIndex;
   if (requested < 0) {
     requested = instances.findIndex((item) => matches(item) && collectHostMetrics(item.fiber).rect);
@@ -983,7 +1003,9 @@ window.addEventListener("message", (event) => {
   const data = event.data;
   if (!data || data.token !== TOKEN) return;
 
-  if (data.type === "figmify:inspector-update") {
+  if (data.type === "figmify:measure-links" && state.comparison && Array.isArray(data.queries)) {
+    measureLinks(data);
+  } else if (data.type === "figmify:inspector-update") {
     state.comparison = data.comparison || null;
     state.stylePlan = data.stylePlan || null;
     state.requestId = data.requestId;

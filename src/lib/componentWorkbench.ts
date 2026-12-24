@@ -4,6 +4,7 @@
 
 import type { ComponentColors, StyleEvidence } from "./connectColor.ts";
 import type {
+  ComponentStylePlan,
   DesignSystemProfile,
   MetricValues,
   ScannedComponent,
@@ -14,6 +15,17 @@ export type WorkbenchComponentGroup = "design-system" | "project";
 export type WorkbenchViewportPreset = "desktop" | "tablet" | "mobile";
 export type WorkbenchInspectViewMode = "context" | "focus";
 export type WorkbenchPreviewKind = "live" | "simulated" | "unavailable";
+
+export function appearanceProps(props: Record<string, string>) {
+  return Object.fromEntries(Object.entries(props).filter(([name, value]) =>
+    ["variant", "size", "tone", "color", "disabled", "severity"].includes(name) && value !== ""));
+}
+
+export type LinkedReading = Pick<InspectorStateSnapshot, "colors" | "metrics" | "evidence"> & { issue?: string };
+export type MeasureLinks = (
+  queries: { componentId: string; comparison: Record<string, string> }[],
+  plans: Record<string, ComponentStylePlan>,
+) => Promise<LinkedReading[]>;
 
 export interface InspectorRect {
   left: number;

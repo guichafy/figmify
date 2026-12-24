@@ -281,6 +281,12 @@ export function installTauri() {
           });
           return { ...base, tokens: enrichedTokens };
         }
+        case "plan_linked_styles":
+          return Object.fromEntries(args.componentIds.flatMap((id) =>
+            window.mockLinkedPlans?.[id] ? [[id, window.mockLinkedPlans[id]]] : []));
+        case "apply_linked_styles":
+          if (!window.testLinkedChanges || !args.inputs.length) throw new Error("Nenhum lote configurado.");
+          return window.testLinkedChanges(args.inputs);
         case "plan_component_styles":
           return window.mockComponentStylePlan ?? { revision: "empty", filePath: "", tokens: [], metricTokens: {}, edits: [] };
         case "apply_component_style":

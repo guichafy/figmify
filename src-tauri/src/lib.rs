@@ -1550,6 +1550,8 @@ pub fn run() {
             get_design_tokens,
             scan_repo_tokens,
             code_connect::styles::plan_component_styles,
+            code_connect::styles::plan_linked_styles,
+            code_connect::styles::apply_linked_styles,
             code_connect::styles::apply_component_style,
             code_connect::styles::undo_component_style,
             update_ds_token_config,

@@ -3,7 +3,7 @@ import { ArrowRight, RefreshCw, Undo2 } from "lucide-react";
 import { colorSuggestions, replacementFor, type StyleEvidence, type ComponentColors } from "../lib/connectColor";
 import { api } from "../lib/tauri";
 import { sameValue, metricSuggestions } from "../lib/connectMetrics";
-import type { ComponentStylePlan, MetricValues, StyleChannel } from "../types";
+import type { ComponentStyleChange, ComponentStylePlan, MetricValues, StyleChannel } from "../types";
 
 export type Difference = {
   channel: StyleChannel;
@@ -24,7 +24,7 @@ export type Correction = Difference & {
   fontRelative: boolean;
 };
 
-type Applied = { id: string; instance: string; path: string; items: Correction[]; batch: boolean };
+type Applied = { id: string; paths: string[]; count: number; batch: true } | { id: string; instance: string; path: string; items: Correction[]; batch: boolean };
 
 export function useStyleChanges(componentId: string | undefined, instance: string, onCodeChanged: () => void) {
   const [revision, setRevision] = useState(0);
@@ -50,16 +50,18 @@ export function useStyleChanges(componentId: string | undefined, instance: strin
   }, [componentId, key]);
 
   async function change(action: () => Promise<Applied | null>) {
-    if (busy) return;
+    if (busy) return "Uma alteração já está em andamento.";
     setBusy(true);
     setError("");
     try {
       setLast(await action());
       refresh();
       onCodeChanged();
+      return null;
     } catch (err) {
       setError(String(err));
       setLoaded(null);
+      return String(err);
     } finally {
       setBusy(false);
     }
@@ -74,32 +76,40 @@ export function useStyleChanges(componentId: string | undefined, instance: strin
     });
   }
 
+  function applyLinked(inputs: ComponentStyleChange[], paths: string[]) {
+    return change(async () => ({
+      id: await api.applyLinkedStyles(inputs), paths, count: inputs.length, batch: true,
+    }));
+  }
+
   function undo() {
     if (!last) return;
-    void change(async () => {
+    return change(async () => {
       await api.undoComponentStyle(last.id);
       return null;
     });
   }
 
-  return { plan, instance, error, busy, last, apply, refresh, undo };
+  const linked = last && "paths" in last ? last : null;
+  return { plan, instance, error, busy, last: last && "items" in last ? last : null, linked, apply, applyLinked, refresh, undo };
 }
 
 export type StyleChanges = ReturnType<typeof useStyleChanges>;
 
 export function StyleChangeStatus({ changes, measured }: { changes: StyleChanges; measured: Partial<ComponentColors> & MetricValues }) {
-  const { error, last, busy, undo, refresh, plan } = changes;
+  const { error, last, linked, busy, undo, refresh, plan } = changes;
   const sameInstance = last && last.instance === changes.instance && plan?.filePath === last.path;
   const verified = last?.items.filter(({ channels, target }) =>
     channels.every((key) => measured[key] && sameValue(measured[key], target))).length ?? 0;
   const first = last?.items[0];
   const color = first && ["text", "background", "border"].includes(first.channel);
-  if (!last && !error) return null;
+  if (!last && !linked && !error) return null;
   return <div className="sticky top-2 z-10 space-y-1">
-    {last && (
+    {(last || linked) && (
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-panel px-4 py-2 text-xs text-body">
         <span role="status" className="min-w-0 flex-1 wrap-anywhere">
-          {last.batch ? <>
+          {linked && <>Lote aplicado · {linked.count} {linked.count === 1 ? "correção" : "correções"} em {linked.paths.length} {linked.paths.length === 1 ? "arquivo" : "arquivos"}.</>}
+          {last && (last.batch ? <>
             {last.items.length === 1 ? "1 correção aplicada" : last.items.length + " correções aplicadas"} em <code>{last.path}</code>.
             {sameInstance && <strong className={verified === last.items.length ? "text-success" : "text-warning"}>
               {" "}{verified} de {last.items.length} {last.items.length === 1 ? "conferida" : "conferidas"} no React.
@@ -108,10 +118,10 @@ export function StyleChangeStatus({ changes, measured }: { changes: StyleChanges
             <code>{first.token}</code> aplicado em <code>{last.path}:{first.line}</code>.
             {sameInstance && !verified && <span className="text-muted"> A prévia ainda não confirmou o ajuste.</span>}
             {sameInstance && verified > 0 && <strong className="text-success"> {color ? "Cor conferida no React." : "Medida conferida no React."}</strong>}
-          </>}
+          </>)}
         </span>
         <button className="inline-flex items-center gap-1.5 font-medium text-accent disabled:opacity-50" disabled={busy} onClick={undo}>
-          <Undo2 size={14} /> {last.batch ? "Desfazer tudo" : "Desfazer"}
+          <Undo2 size={14} /> {linked || last?.batch ? "Desfazer tudo" : "Desfazer"}
         </button>
       </div>
     )}

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Play, RefreshCw, Square } from "lucide-react";
 import type { ScannedComponent } from "../types";
-import { isLivePreviewRunning, isRepoScannedComponent, type InspectorStateSnapshot } from "../lib/componentWorkbench";
+import { appearanceProps, type MeasureLinks, isLivePreviewRunning, isRepoScannedComponent, type InspectorStateSnapshot } from "../lib/componentWorkbench";
 import { useStyleChanges } from "./ComponentStyleFix";
 import { LiveComponentPreview } from "./LiveComponentPreview";
 import { useWorkbenchPreview } from "./useWorkbenchPreview";
@@ -14,8 +14,11 @@ export function useConnectPreview(
   props: Record<string, string>,
   overlay: boolean,
   onCodeChanged: () => void,
+  fallback?: ScannedComponent,
 ) {
   const local = component && isRepoScannedComponent(component) ? component : null;
+  const measureRef = useRef<MeasureLinks>(null);
+  const host = local ?? fallback;
   // Tokens hides this view while the user adjusts colors. Preserve the app's route and theme,
   // but never open a frame just because the user went straight to Tokens.
   const [visited, setVisited] = useState(active);
@@ -23,7 +26,7 @@ export function useConnectPreview(
     if (active) setVisited(true);
   }, [active]);
   const { livePreview, liveBusy, requestStartLivePreview, handleStopLivePreview, trustDialog, errorMsg } =
-    useWorkbenchPreview(visited && !!local);
+    useWorkbenchPreview(visited && !!host);
   const running = isLivePreviewRunning(livePreview) ? livePreview : null;
   const [snapshot, setSnapshot] = useState<InspectorStateSnapshot | null>(null);
   const [index, setIndex] = useState(-1);
@@ -32,10 +35,7 @@ export function useConnectPreview(
   const [timedOut, setTimedOut] = useState(false);
 
   // Only compare mapped appearance props. Keep labels and unrelated content out of the app.
-  const comparison = useMemo(() => Object.fromEntries(
-    Object.entries(props).filter(([name, value]) =>
-      ["variant", "size", "tone", "color", "disabled", "severity"].includes(name) && value !== "")
-  ), [props]);
+  const comparison = useMemo(() => local ? appearanceProps(props) : {}, [props, local]);
   const selection = JSON.stringify([local?.id, comparison]);
   useEffect(() => {
     setSnapshot(null);
@@ -84,12 +84,13 @@ export function useConnectPreview(
     </div>
   );
 
-  const stage = local && running ? (
+  const frame = host && running ? (
     <LiveComponentPreview
       key={running.baseUrl}
       baseUrl={running.baseUrl}
       token={running.token}
-      component={local}
+      component={host}
+      measureRef={measureRef}
       comparison={comparison}
       stylePlan={changes.plan}
       instanceIndex={index}
@@ -103,7 +104,8 @@ export function useConnectPreview(
       onInspectorState={setSnapshot}
       onPickComponent={() => {}}
     />
-  ) : (
+  ) : null;
+  const placeholder = local && frame ? null : (
     <div className="flex max-w-xs flex-col items-center gap-3 p-4 text-center text-xs text-muted">
       {!local ? (component ? "Este item existe apenas no perfil. Vincule um export TSX do projeto para inspecioná-lo." :
         "Escolha um componente do repositório.") : <>
@@ -127,7 +129,13 @@ export function useConnectPreview(
       : canMeasure && !current.colors ? "A comparação de cores requer um único elemento opaco." : null)
   );
 
-  return { stage, controls, notice, trustDialog, canMeasure, changes, colors: canMeasure ? current.colors : null,
+  // Keep the same iframe mounted when a link has no local export. The report still needs its route and theme.
+  const stage = <>
+    {placeholder}
+    {frame && <div className={local ? "contents" : "pointer-events-none invisible absolute inset-0"} inert={!local}>{frame}</div>}
+  </>;
+  return { measureRef, running: !!running, start: livePreview?.plan && !liveBusy ? requestStartLivePreview : null,
+    stage, controls, notice, trustDialog, canMeasure, changes, colors: canMeasure ? current.colors : null,
     metrics: canMeasure ? current.metrics : null,
     evidence: canMeasure ? current.evidence : null };
 }

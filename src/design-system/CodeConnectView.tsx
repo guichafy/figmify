@@ -21,6 +21,8 @@ import {
 import { componentJsx, mappedProps, withImport } from "../lib/componentSnippet";
 import { findCodeConnectEntry } from "../lib/figmaGeometry";
 import { useConnectColor, type ColorActions } from "./ConnectColor";
+import { LinkedStylesReport } from "./LinkedStylesReport";
+import { isRepoScannedComponent } from "../lib/componentWorkbench";
 import { StyleChangeStatus } from "./ComponentStyleFix";
 import { useConnectPreview } from "./useConnectPreview";
 import {
@@ -412,7 +414,8 @@ export function CodeConnectView({
   const unmappedCount = catalogItems.filter((i) => i.kind !== "mapped").length;
 
   const canCompare = Boolean(resolvedFigma && existsInCatalog);
-  const live = useConnectPreview(colorActions.active, matchedScannedComp, previewProps, compareMode === "overlay", onCodeChanged);
+  const live = useConnectPreview(colorActions.active, matchedScannedComp, previewProps, compareMode === "overlay", onCodeChanged,
+    registry.entries.length ? componentCatalog.localComponents.find(isRepoScannedComponent) : undefined);
   const panel = useConnectColor({
     measured: live.colors, metrics: live.metrics, changes: live.changes, evidence: live.evidence,
     ...colorActions, node: resolvedFigma?.node, profile: activeDesignSystem,
@@ -450,6 +453,12 @@ export function CodeConnectView({
               <span>Novo</span>
             </button>
           </div>
+
+          {colorActions.active && registry.entries.length > 0 && (
+            <LinkedStylesReport entries={registry.entries} documents={documents} catalog={componentCatalog.localComponents}
+              selection={selection} selectionId={selectedMapping?.id} tokens={colorActions.tokens} profile={activeDesignSystem}
+              live={live} />
+          )}
 
           <div className="relative mt-2.5">
             <Search

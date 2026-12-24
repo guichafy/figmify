@@ -26,7 +26,7 @@ export async function withReactPreview(page, catalog, run) {
     await writeFile(join(dir, "index.html"), `<!doctype html><div id="root"></div><script type="module" src="/main.tsx"></script>`);
     await writeFile(join(dir, "Other.tsx"), `
       import React from "react";
-      export function Button() { return <button>Other module</button>; }
+      export function Button() { return <button style={{ background: "#ff0000" }}>Other module</button>; }
     `);
     await writeFile(join(dir, component.filePath), `
       import React from "react";
@@ -64,7 +64,7 @@ export async function withReactPreview(page, catalog, run) {
         window.workbenchPreviewBaseUrl = baseUrl;
         window.workbenchPreviewToken = token;
       }, { baseUrl, token });
-      await run(join(dir, component.filePath));
+      await run(join(dir, component.filePath), join(dir, "Other.tsx"));
       return;
     }
     throw new Error("Vite exited before becoming ready");

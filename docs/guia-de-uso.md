@@ -143,7 +143,16 @@ Os perfis ficam em `.figmify/design-systems.json`. Esse arquivo tem prioridade s
 7. Em **Fundo no Figma**, escolha um token do código e confira o arquivo e o modo. Mesmo quando o token coincide com o Figma, uma regra CSS ou outra variante pode mudar a cor aplicada. **Vincular cor** salva o mapeamento no perfil. Para uma cor sem variável, use **Criar referência e vincular**. **Ver em Tokens** abre a lista filtrada. Ao voltar para Code Connect, você mantém o rascunho, a rota da prévia e a instância selecionada.
 8. Se a origem do estilo for incerta ou faltar um token compatível, use **Pedir ajuste ao agente**. Revise o pedido no chat de Tokens antes de enviar.
 
-#### Revisar e aplicar um lote
+#### Analisar todos os vínculos
+
+1. Em **Code → Code Connect**, abra a prévia real na página que deseja conferir. Clique em **Analisar todos** na barra lateral. O relatório considera todos os vínculos salvos do perfil ativo, inclusive os ocultos pela busca. Salve um rascunho antes de incluí-lo.
+2. Use **Divergentes** para comparar cores, tipografia, espaçamentos e raios. Pesquise pelo nome no Figma, componente React ou arquivo. Cada vínculo usa a primeira ocorrência visível do export correto com as props visuais mapeadas. Para o vínculo da seleção atual do Canvas, o relatório considera a instância selecionada. Os demais usam uma referência dos documentos abertos.
+3. **Sem diferenças** indica que os valores comparados coincidem. **Incompletos** reúne vínculos sem divergência confirmada que têm medições pendentes, como uma variante ausente, uma camada não encontrada ou um componente fora do catálogo. Se o componente estiver em outra página ou modal, abra-o na prévia e clique em **Analisar todos** outra vez. Cada análise reflete a página atual. A análise não navega pelo app nem simula componentes ausentes.
+4. Clique em **Revisar lote completo**. Os filtros afetam a listagem. A revisão apresenta todas as trocas disponíveis, agrupadas por arquivo. Desmarque o que deseja manter e escolha um token nos casos com várias opções. Se dois vínculos compartilham uma declaração, uma troca compatível aparece uma única vez. Alvos conflitantes ficam fora do lote, inclusive quando outra variante já coincide com o Figma.
+5. Ao confirmar, o Figmify mede novamente, confere as revisões do TSX e valida o lote antes da primeira escrita. Se a proposta mudou, revise o relatório atualizado. Cada arquivo é substituído uma vez, mesmo com vários componentes. Se uma escrita falhar, o app tenta restaurar os anteriores sem sobrescrever alterações externas.
+6. Confira a contagem de correções confirmadas no React após a atualização do Vite. **Analisar novamente** atualiza o relatório. **Desfazer tudo** restaura o último lote inteiro apenas se todos os arquivos continuarem como foram gravados. O histórico de reversão é compartilhado com os ajustes individuais.
+
+#### Revisar e aplicar um lote em um componente
 
 1. Escolha os tokens nas linhas da comparação. **Revisar lote** aparece quando há pelo menos uma correção disponível para o componente selecionado. A janela inclui as correções dos grupos recolhidos. Diferenças sem uma origem segura no TSX ou sem um token definido ficam fora do lote.
 2. Compare o valor medido no React com o alvo do Figma e confira o arquivo, a linha e a substituição prevista. Uma declaração que controla vários lados aparece uma única vez. Desmarque as trocas que quiser deixar para depois. **Cancelar** ou `Esc` fecha a janela sem gravar nada.

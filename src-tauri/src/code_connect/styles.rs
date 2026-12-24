@@ -2,7 +2,10 @@
 //! The client selects an edit and a CSS token, never a path, byte range or replacement string.
 use super::metrics::{self, Metric};
 use crate::acp::files::{scoped_entry, write_scoped_file};
-use crate::design_systems::{tokens_scanner::scan_repository_tokens, DesignSystemProfile};
+use crate::design_systems::{
+    tokens_scanner::{scan_repository_tokens, RepoTokensScan},
+    DesignSystemProfile,
+};
 use crate::error::{AppError, AppResult};
 use crate::storybook::ScannedComponent;
 use crate::workspace::WorkspaceState;
@@ -331,10 +334,14 @@ impl Target {
     }
 
     fn plan(&self) -> AppResult<(StylePlan, String)> {
+        let scan = scan_repository_tokens(&self.repo, &self.profile, &[], &[])?;
+        self.plan_with(&scan)
+    }
+
+    fn plan_with(&self, scan: &RepoTokensScan) -> AppResult<(StylePlan, String)> {
         let file_path = self.component.file_path.clone();
         let source = read(&self.repo, &file_path)?;
         let edits = style_edits(&source, &self.component)?;
-        let scan = scan_repository_tokens(&self.repo, &self.profile, &[], &[])?;
         let revision = Sha256::digest(serde_json::to_vec(&(
             &self.repo,
             &self.profile.id,
@@ -371,7 +378,7 @@ impl Target {
                     .or_insert(Some(kind));
             }
         }
-        for entry in scan.repo_tokens {
+        for entry in &scan.repo_tokens {
             if !valid.is_match(&entry.name)
                 || !(entry.file_path.ends_with(".css") || entry.file_path.ends_with(".scss"))
             {
@@ -383,7 +390,7 @@ impl Target {
             if let Some(kind) = metrics::token_kind(&entry.name)
                 .or_else(|| mapped.get(entry.name.as_str()).copied().flatten())
             {
-                metric_tokens.insert(entry.name, kind);
+                metric_tokens.insert(entry.name.clone(), kind);
             }
         }
         tokens.sort();
@@ -431,9 +438,23 @@ struct Undo {
     id: String,
     repo: PathBuf,
     profile: String,
+    files: Vec<FileChange>,
+}
+
+struct FileChange {
     path: String,
     original: String,
     applied: String,
+}
+
+impl FileChange {
+    fn versions(&self, reverse: bool) -> (&str, &str) {
+        if reverse {
+            (&self.applied, &self.original)
+        } else {
+            (&self.original, &self.applied)
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -469,13 +490,47 @@ fn replace(
     Ok(())
 }
 
-fn apply(
-    workspace: &Mutex<WorkspaceState>,
-    history: &StyleHistory,
-    input: StyleChange,
-) -> AppResult<String> {
-    let target = Target::new(&workspace.lock(), &input.component_id)?;
-    let (plan, original) = target.plan()?;
+// Preflight the entire set on apply and undo. Each replacement is atomic per file.
+// If a later write fails, roll back only files whose bytes still match our write.
+fn commit_files(ws: &mut WorkspaceState, change: &Undo, reverse: bool) -> AppResult<()> {
+    if ws.target_repo_path.as_deref() != Some(&change.repo) || ws.active_ds().id != change.profile {
+        return Err(invalid(CHANGED));
+    }
+    for file in &change.files {
+        if read(&change.repo, &file.path)? != file.versions(reverse).0
+            || !ws
+                .repo_scanned_components
+                .iter()
+                .any(|c| c.file_path == file.path)
+        {
+            return Err(invalid(CHANGED));
+        }
+    }
+    for (index, file) in change.files.iter().enumerate() {
+        let (old, new) = file.versions(reverse);
+        if let Err(error) = replace(ws, &change.repo, &change.profile, &file.path, old, new) {
+            let mut failed = Vec::new();
+            for previous in change.files[..index].iter().rev() {
+                let (old, new) = previous.versions(reverse);
+                if replace(ws, &change.repo, &change.profile, &previous.path, new, old).is_err() {
+                    failed.push(previous.path.as_str());
+                }
+            }
+            if !failed.is_empty() {
+                return Err(invalid(&format!(
+                    "O lote falhou. Confira os arquivos que não puderam ser restaurados — {}.",
+                    failed.join(", ")
+                )));
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+type Replacement = (Range<usize>, String);
+
+fn selections(plan: &StylePlan, input: StyleChange) -> AppResult<Vec<Replacement>> {
     if plan.revision != input.revision
         || input.edits.is_empty()
         || input.edits.len() > plan.edits.len()
@@ -508,6 +563,14 @@ fn apply(
         }
         replacements.push((edit.range.clone(), replacement));
     }
+    Ok(replacements)
+}
+
+fn prepare_file(
+    path: String,
+    original: String,
+    mut replacements: Vec<Replacement>,
+) -> AppResult<FileChange> {
     // Offsets refer to the same immutable TSX. Commit once, after validating every selection.
     replacements.sort_unstable_by_key(|(range, _)| std::cmp::Reverse(range.start));
     let mut applied = original.clone();
@@ -525,23 +588,75 @@ fn apply(
             "As correções excedem o limite de 1 MiB do componente.",
         ));
     }
-    replace(
-        &mut workspace.lock(),
-        &target.repo,
-        &target.profile.id,
-        &plan.file_path,
-        &original,
-        &applied,
-    )?;
-    let id = Uuid::new_v4().to_string();
-    *history.0.lock() = Some(Undo {
-        id: id.clone(),
-        repo: target.repo,
-        profile: target.profile.id,
-        path: plan.file_path,
+    Ok(FileChange {
+        path,
         original,
         applied,
-    });
+    })
+}
+
+fn apply(
+    workspace: &Mutex<WorkspaceState>,
+    history: &StyleHistory,
+    input: StyleChange,
+) -> AppResult<String> {
+    apply_many(workspace, history, vec![input])
+}
+
+fn apply_many(
+    workspace: &Mutex<WorkspaceState>,
+    history: &StyleHistory,
+    inputs: Vec<StyleChange>,
+) -> AppResult<String> {
+    let first = inputs
+        .first()
+        .ok_or_else(|| invalid("Selecione ao menos uma correção."))?;
+    let mut target = Target::new(&workspace.lock(), &first.component_id)?;
+    let scan = scan_repository_tokens(&target.repo, &target.profile, &[], &[])?;
+    let mut grouped = BTreeMap::<String, Vec<StyleChange>>::new();
+    for input in inputs {
+        grouped
+            .entry(input.component_id.clone())
+            .or_default()
+            .push(input);
+    }
+    let mut files = BTreeMap::<String, (String, Vec<Replacement>)>::new();
+    for (component_id, requests) in grouped {
+        target.component = workspace
+            .lock()
+            .repo_scanned_components
+            .iter()
+            .find(|c| c.id == component_id && c.file_path.ends_with(".tsx"))
+            .cloned()
+            .ok_or_else(|| invalid(CHANGED))?;
+        let (plan, source) = target.plan_with(&scan)?;
+        let (original, edits) = files
+            .entry(plan.file_path.clone())
+            .or_insert_with(|| (source.clone(), Vec::new()));
+        if *original != source {
+            return Err(invalid(CHANGED));
+        }
+        for request in requests {
+            edits.extend(selections(&plan, request)?);
+        }
+    }
+    let change = Undo {
+        id: Uuid::new_v4().to_string(),
+        repo: target.repo,
+        profile: target.profile.id,
+        files: files
+            .into_iter()
+            .map(|(path, (source, edits))| prepare_file(path, source, edits))
+            .collect::<AppResult<_>>()?,
+    };
+    let mut last = history.0.lock();
+    let mut ws = workspace.lock();
+    if ws.active_ds().token_config != target.profile.token_config {
+        return Err(invalid(CHANGED));
+    }
+    commit_files(&mut ws, &change, false)?;
+    let id = change.id.clone();
+    *last = Some(change);
     Ok(id)
 }
 
@@ -551,16 +666,59 @@ fn undo(workspace: &Mutex<WorkspaceState>, history: &StyleHistory, id: &str) -> 
         .as_ref()
         .filter(|c| c.id == id)
         .ok_or_else(|| invalid("Este ajuste não está mais disponível."))?;
-    replace(
-        &mut workspace.lock(),
-        &change.repo,
-        &change.profile,
-        &change.path,
-        &change.applied,
-        &change.original,
-    )?;
+    commit_files(&mut workspace.lock(), change, true)?;
     *last = None;
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn plan_linked_styles(
+    component_ids: Vec<String>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<BTreeMap<String, StylePlan>> {
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || {
+        let ids: BTreeSet<_> = component_ids.into_iter().collect();
+        let (mut target, components) = {
+            let ws = workspace.lock();
+            let components: Vec<_> = ws
+                .repo_scanned_components
+                .iter()
+                .filter(|c| ids.contains(&c.id) && c.file_path.ends_with(".tsx"))
+                .cloned()
+                .collect();
+            let Some(first) = components.first() else {
+                return Ok(BTreeMap::new());
+            };
+            (Target::new(&ws, &first.id)?, components)
+        };
+        let scan = scan_repository_tokens(&target.repo, &target.profile, &[], &[])?;
+        let mut plans = BTreeMap::new();
+        for component in components {
+            target.component = component;
+            // An unreadable TSX still allows measurement, but cannot offer automatic fixes.
+            if let Ok((plan, _)) = target.plan_with(&scan) {
+                plans.insert(target.component.id.clone(), plan);
+            }
+        }
+        Ok(plans)
+    })
+    .await
+    .map_err(|_| invalid("Não foi possível analisar os vínculos."))?
+}
+
+#[tauri::command]
+pub(crate) async fn apply_linked_styles(
+    inputs: Vec<StyleChange>,
+    state: State<'_, ManagedAppState>,
+    history: State<'_, StyleHistory>,
+) -> AppResult<String> {
+    let _turn = state.reserve_turn()?;
+    let workspace = state.workspace.clone();
+    let history = history.inner().clone();
+    tokio::task::spawn_blocking(move || apply_many(&workspace, &history, inputs))
+        .await
+        .map_err(|_| invalid("Não foi possível aplicar o lote."))?
 }
 
 #[tauri::command]
@@ -653,6 +811,82 @@ export function Other() { return <button style={{ background: "#123456" }} />; }
             }],
         };
         (dir, Mutex::new(ws), change)
+    }
+
+    #[test]
+    fn rolls_back_prior_writes_when_a_later_compare_and_replace_fails() {
+        let (dir, ws, _) = fixture();
+        let path = "src/Button.tsx";
+        let change = Undo {
+            id: "test".into(),
+            repo: dir.path().to_owned(),
+            profile: ws.lock().active_ds().id.clone(),
+            // Simulate an unexpected change between preflight and the second write.
+            files: ["first", "second"]
+                .map(|value| FileChange {
+                    path: path.into(),
+                    original: SOURCE.into(),
+                    applied: value.into(),
+                })
+                .into(),
+        };
+        assert!(commit_files(&mut ws.lock(), &change, false).is_err());
+        assert_eq!(fs::read_to_string(dir.path().join(path)).unwrap(), SOURCE);
+    }
+
+    #[test]
+    fn edits_two_exports_in_one_file_and_another_file_with_a_single_guarded_undo() {
+        let (dir, ws, _) = fixture();
+        let a = dir.path().join("src/Button.tsx");
+        let b = dir.path().join("src/Label.tsx");
+        let label =
+            "export function Label() { return <span style={{ color: 'white' }}>Texto</span>; }";
+        fs::write(&b, label).unwrap();
+        ws.lock().repo_scanned_components = scan_repository_components(dir.path()).unwrap();
+        let request = |name: &str| {
+            let state = ws.lock();
+            let id = &state
+                .repo_scanned_components
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap()
+                .id;
+            StyleChange {
+                component_id: id.clone(),
+                revision: Target::new(&state, id).unwrap().plan().unwrap().0.revision,
+                edits: vec![Selection {
+                    edit: 0,
+                    token: "--line".into(),
+                }],
+            }
+        };
+        let mut button = request("Button");
+        button.edits[0].token = "--action".into();
+        let inputs = vec![request("Label"), button, request("Other")];
+        let history = StyleHistory::default();
+        fs::write(&b, "// changed").unwrap();
+        assert!(apply_many(&ws, &history, inputs.clone()).is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), SOURCE);
+        fs::write(&b, label).unwrap();
+        let mut duplicated = inputs.clone();
+        duplicated.push(inputs[0].clone());
+        assert!(apply_many(&ws, &history, duplicated).is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), SOURCE);
+        let id = apply_many(&ws, &history, inputs).unwrap();
+        let after_a = SOURCE
+            .replace("? \"#123456\"", "? \"var(--action)\"")
+            .replace("background: \"#123456\"", "background: \"var(--line)\"");
+        let after_b = label.replace("'white'", "'var(--line)'");
+        assert_eq!(fs::read_to_string(&a).unwrap(), after_a);
+        assert_eq!(fs::read_to_string(&b).unwrap(), after_b);
+        fs::write(&b, "// external").unwrap();
+        assert!(undo(&ws, &history, &id).is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), after_a);
+        assert_eq!(fs::read_to_string(&b).unwrap(), "// external");
+        fs::write(&b, after_b).unwrap();
+        undo(&ws, &history, &id).unwrap();
+        assert_eq!(fs::read_to_string(a).unwrap(), SOURCE);
+        assert_eq!(fs::read_to_string(b).unwrap(), label);
     }
 
     #[test]

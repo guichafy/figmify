@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useImperativeHandle, type Ref, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildWorkbenchAppUrl,
   computeInspectorTransform,
   VIEWPORT_WIDTH_BY_PRESET,
   type InspectorStateSnapshot,
+  type MeasureLinks,
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
 } from "../lib/componentWorkbench";
@@ -21,6 +22,7 @@ interface LiveComponentPreviewProps {
   highlight: boolean;
   pickMode: boolean;
   rescanNonce: number;
+  measureRef?: Ref<MeasureLinks>;
   comparison?: Record<string, string>;
   stylePlan?: ComponentStylePlan | null;
   onReset?: () => void;
@@ -40,6 +42,7 @@ export function LiveComponentPreview({
   pickMode,
   rescanNonce,
   comparison,
+  measureRef,
   stylePlan,
   onReset,
   inspectorState,
@@ -79,6 +82,31 @@ export function LiveComponentPreview({
     spotlight: viewMode === "context" && highlight,
     pickMode,
   };
+
+  useImperativeHandle(measureRef, () => (queries, plans) => new Promise((resolve, reject) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!readyRef.current || !win || !targetOrigin) {
+      reject(new Error("Aguarde a prévia do Vite carregar e analise novamente."));
+      return;
+    }
+    const id = crypto.randomUUID();
+    const timer = window.setTimeout(() => {
+      window.removeEventListener("message", receive);
+      reject(new Error("O inspetor não respondeu. Confira a prévia e analise novamente."));
+    }, 8000);
+    function receive(event: MessageEvent) {
+      if (event.origin !== targetOrigin || event.source !== win || event.data?.type !== "figmify:linked-results"
+          || event.data.requestId !== id || !Array.isArray(event.data.results) || event.data.results.length !== queries.length) return;
+      window.clearTimeout(timer);
+      window.removeEventListener("message", receive);
+      resolve(event.data.results.map((result: Record<string, unknown>) => ({
+        colors: readInspectorColors(result?.colors), metrics: readMetrics(result?.metrics),
+        evidence: readEvidence(result?.evidence), issue: typeof result?.issue === "string" ? result.issue : undefined,
+      })));
+    }
+    window.addEventListener("message", receive);
+    win.postMessage({ type: "figmify:measure-links", requestId: id, token, queries, plans }, targetOrigin);
+  }), [targetOrigin, token]);
 
   const sendUpdate = () => {
     const win = iframeRef.current?.contentWindow;

@@ -704,3 +704,113 @@ test("reviews selected style changes and restores the whole batch in one undo", 
     await expect(button(page, "Desfazer tudo")).toHaveCount(0);
   });
 });
+
+test("audits saved links in one Vite page and applies and undoes a reviewed multi-file batch", async ({ page }) => {
+  await setupColorProject(page);
+  await page.evaluate((plan) => {
+    window.workbenchPreviewPlan = plan;
+    const { componentCatalog, codeConnect, documents } = window.projectDocuments;
+    const entries = codeConnect.entries;
+    const layers = documents[0].pages[0].children;
+    const button = componentCatalog.localComponents.find((c) => c.name === "Button");
+    componentCatalog.localComponents.push({ ...button, id: "repo-other", filePath: "Other.tsx", importPath: "@/Other" });
+    entries[0].propMappings = [{ figmaProp: "variant", codeProp: "variant", propType: "enum", fixedValue: "primary" }];
+    for (const [name, component, path] of [
+      ["Button/Other", "Button", "@/Other"],
+      ["Christmas", "ChristmasScene", "@/components/landing/ChristmasScene"],
+      ["Lost layer", "Button", "@/Other"],
+      ["Unknown", "Missing", "@/Missing"],
+      ["Button/Secondary", "Button", "@/components/ui/Button"],
+    ]) {
+      entries.push({ ...entries[0], id: name, figmaNamePattern: name, componentName: component, importPath: path,
+        propMappings: name === "Button/Secondary" ? [{ ...entries[0].propMappings[0], fixedValue: "secondary" }] : [] });
+      if (name !== "Lost layer") layers.push({ ...layers[0], id: name, name });
+    }
+    const stylePlan = (filePath, before) => ({
+      revision: filePath, filePath, tokens: ["--brand-action"], metricTokens: {},
+      edits: [{ channel: "background", tag: "button", property: "background", before, line: 4 }],
+    });
+    window.mockLinkedPlans = {
+      "repo-button-1": stylePlan(button.filePath, "var(--action)"),
+      "repo-other": stylePlan("Other.tsx", "#ff0000"),
+    };
+  }, samplePreviewPlan());
+  await withReactPreview(page, sampleCatalog(), async (first, second) => {
+    const a = await readFile(first, "utf8");
+    const b = await readFile(second, "utf8");
+    const writes = [];
+    await page.exposeFunction("testLinkedChanges", async (inputs) => {
+      writes.push(inputs);
+      await writeFile(first, a.replace("var(--action)", "var(--brand-action)"));
+      await writeFile(second, b.replace("#ff0000", "var(--brand-action)"));
+      return "multi-undo";
+    });
+    await page.exposeFunction("testStyleUndo", async (id) => {
+      expect(id).toBe("multi-undo");
+      await writeFile(first, a);
+      await writeFile(second, b);
+    });
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    const analyze = button(page, "Analisar todos (6)");
+    const dialog = page.getByRole("dialog");
+    await analyze.click();
+    await expect(dialog).toContainText("Inicie a prévia real");
+    await expect(dialog).toContainText("Camada não encontrada");
+    await button(dialog, "Iniciar prévia real").click();
+    await button(dialog, "Confiar e iniciar").click();
+    await expect(page.getByRole("region", { name: "Cores medidas no React" })).toContainText("#6366F1", { timeout: 12000 });
+    const html = page.frameLocator('iframe[title="Prévia real do app: Button"]').locator("html");
+    await html.evaluate((el) => el.style.setProperty("--brand-action", "#CC0000"));
+    await analyze.click();
+    await expect(dialog).toContainText("Divergentes (3)");
+    await expect(dialog).toContainText("Incompletos (3)");
+    await expect(dialog).toContainText("Não montado nesta página");
+    await expect(dialog).toContainText("TSX fora do catálogo");
+    await expect(dialog.getByRole("region", { name: "Button/Other" })).toContainText("#FF0000");
+    await expect(dialog.getByRole("region", { name: "Button/Primary" })).toContainText("#6366F1");
+    await button(dialog, "Divergentes (3)").click();
+    await expect(dialog.getByRole("region")).toHaveCount(3);
+    await dialog.getByLabel("Filtrar relatório").fill("Other.tsx");
+    await expect(dialog.getByRole("region")).toHaveCount(1);
+    await dialog.getByLabel("Filtrar relatório").clear();
+    const review = button(dialog, "Revisar lote completo (2)");
+    await review.click();
+    await expect(dialog).toContainText("2 de 2 selecionadas · 2 arquivos");
+    await expect(dialog).toContainText("Button/Primary · Button/Secondary");
+    await button(dialog, "Limpar seleção").click();
+    await expect(button(dialog, "Aplicar 0 correções")).toBeDisabled();
+    await button(dialog, "Selecionar todas").click();
+    await button(dialog, "Voltar").click();
+    expect(writes).toHaveLength(0);
+    await review.click();
+    await html.evaluate((el) => el.style.setProperty("--brand-action", "#FFFFFF"));
+    await button(dialog, "Aplicar 2 correções").click();
+    await expect(dialog.getByRole("alert")).toContainText("prévia mudou");
+    expect(writes).toHaveLength(0);
+    await html.evaluate((el) => el.style.setProperty("--brand-action", "#CC0000"));
+    await button(dialog, "Analisar novamente").click();
+    await review.click();
+    await button(dialog, "Aplicar 2 correções").click();
+    await expect(dialog).toContainText("Sem diferenças (3)", { timeout: 12000 });
+    await expect(dialog).toContainText("2 de 2 correções confirmadas no React");
+    expect(writes).toEqual([[
+      { componentId: "repo-button-1", revision: "src/components/ui/Button.tsx", edits: [{ edit: 0, token: "--brand-action" }] },
+      { componentId: "repo-other", revision: "Other.tsx", edits: [{ edit: 0, token: "--brand-action" }] },
+    ]]);
+    await button(dialog, "Desfazer tudo").click();
+    await expect(dialog).toContainText("Divergentes (3)");
+    expect(await readFile(first, "utf8")).toBe(a);
+    expect(await readFile(second, "utf8")).toBe(b);
+    await button(dialog, "Fechar relatório").click();
+    await expect(dialog).toHaveCount(0);
+    await html.evaluate(() => history.pushState(null, "", "/active-theme"));
+    await page.getByRole("button", { name: /^Unknown/ }).click();
+    await analyze.click();
+    await expect(dialog).toContainText("Divergentes (3)");
+    await expect(review).toBeVisible();
+    expect(await page.frameLocator('iframe[title^="Prévia real do app:"]').locator("html")
+      .evaluate(() => location.pathname)).toBe("/active-theme");
+  });
+});
