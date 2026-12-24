@@ -171,11 +171,11 @@ export function CodeWorkspace({
             onIssue={onReportIssue}
           />
         </div>
-        <DevServerOutputPanel
-          controller={devServer}
-          onOpenBrowser={page === "browser" ? undefined : () => onPage("browser")}
-        />
       </div>
+      <DevServerOutputPanel
+        controller={devServer}
+        onOpenBrowser={page === "browser" ? undefined : () => onPage("browser")}
+      />
     </section>
   );
 }

@@ -13,7 +13,8 @@ use tokio::process::{Child, Command};
 const MAX_LOG_LINE_CHARS: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum DetectedUrl {
+pub(super) enum ServerSignal {
+    Conflict(super::conflict::Hint),
     Ready { url: String, port: u16 },
     BlockedPort(u16),
 }
@@ -61,7 +62,7 @@ pub(crate) fn sanitize_log_line(raw: &str) -> String {
     redact_secrets(&strip_ansi(raw))
 }
 
-pub(crate) fn extract_local_url(raw_line: &str) -> Option<DetectedUrl> {
+pub(super) fn detect_server_signal(raw_line: &str) -> Option<ServerSignal> {
     static FULL_URL_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
             r"(?i)(https?)://(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|\[::\]):(\d{1,5})(/[^\s'\x22<>)\]]*)?",
@@ -78,6 +79,10 @@ pub(crate) fn extract_local_url(raw_line: &str) -> Option<DetectedUrl> {
         return None;
     }
 
+    // A command-lock URL describes a different server, not a successful launch.
+    if let Some(hint) = super::conflict::Hint::parse(&line) {
+        return Some(ServerSignal::Conflict(hint));
+    }
     if let Some(caps) = FULL_URL_RE.captures(&line) {
         let scheme = caps[1].to_ascii_lowercase();
         let raw_host = caps[2].to_ascii_lowercase();
@@ -96,12 +101,12 @@ pub(crate) fn extract_local_url(raw_line: &str) -> Option<DetectedUrl> {
     None
 }
 
-fn normalize_detected(scheme: &str, raw_host: &str, port: u16, path: &str) -> Option<DetectedUrl> {
+fn normalize_detected(scheme: &str, raw_host: &str, port: u16, path: &str) -> Option<ServerSignal> {
     if port == 0 {
         return None;
     }
     if port == 1420 {
-        return Some(DetectedUrl::BlockedPort(1420));
+        return Some(ServerSignal::BlockedPort(1420));
     }
     let host = match raw_host {
         "0.0.0.0" | "[::]" => "localhost",
@@ -113,7 +118,7 @@ fn normalize_detected(scheme: &str, raw_host: &str, port: u16, path: &str) -> Op
     if url.len() > 8192 {
         return None;
     }
-    Some(DetectedUrl::Ready { url, port })
+    Some(ServerSignal::Ready { url, port })
 }
 
 fn candidate_bin_dirs() -> Vec<PathBuf> {
@@ -303,6 +308,15 @@ pub(crate) fn spawn_dev_server(
 #[cfg(unix)]
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(unix)]
+pub(super) fn terminate_listener(pid: u32) -> bool {
+    if !(2..=i32::MAX as u32).contains(&pid) || pid == std::process::id() {
+        return false;
+    }
+    // SAFETY: a positive PID signals only the verified listener, never its terminal group.
+    unsafe { kill(pid as i32, 15) == 0 }
 }
 
 #[cfg(unix)]

@@ -50,7 +50,7 @@ export function installTauri() {
   };
   let browser;
   let devServer = {
-    repoPath: path, status: "stopped", activeTargetId: null, url: null, port: null, error: null, plan: null, logs: [],
+    repoPath: path, status: "stopped", activeTargetId: null, url: null, port: null, error: null, conflict: null, plan: null, logs: [],
   };
   let workbenchPreview = {
     repoPath: path, status: "stopped", baseUrl: null, port: null, token: null, error: null, unsupportedReason: null, plan: null, logs: [],
@@ -494,6 +494,7 @@ export function installTauri() {
             url: window.devServerStayStarting ? null : url,
             port: window.devServerStayStarting ? null : port,
             error: null,
+            conflict: null,
             plan,
             logs: [
               { id: 1, stream: "system", text: `Iniciando ${target.frameworkLabel} com \`${target.displayCommand}\`…` },
@@ -511,11 +512,22 @@ export function installTauri() {
             url: null,
             port: null,
             error: null,
+            conflict: null,
             logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: "Servidor local encerrado." }],
           };
           return emitDevServer();
+        case "resolve_dev_server_conflict":
         case "restart_dev_server": {
-          window.devServerRequests.push({ command });
+          window.devServerRequests.push({ command, ...args });
+          if (command === "resolve_dev_server_conflict") {
+            if (!devServer.conflict || args.conflictId !== devServer.conflict.id) throw new Error("O processo mudou.");
+            devServer.conflict = null;
+            if (window.devServerConflictError) {
+              devServer.error = window.devServerConflictError;
+              emitDevServer();
+              throw new Error(devServer.error);
+            }
+          }
           const plan = window.devServerPlan;
           const targetId = devServer.activeTargetId ?? plan?.recommendedId;
           const target = plan?.targets?.find((t) => t.id === targetId);
@@ -529,6 +541,7 @@ export function installTauri() {
             url,
             port,
             error: null,
+            conflict: null,
             plan,
             logs: [
               { id: 1, stream: "system", text: `Iniciando ${target.frameworkLabel} com \`${target.displayCommand}\`…` },

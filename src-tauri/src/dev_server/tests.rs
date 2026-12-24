@@ -1,5 +1,5 @@
 use super::detect::{inspect_with_store, FrameworkKind, PackageManager};
-use super::runner::{extract_local_url, redact_secrets, sanitize_log_line, DetectedUrl};
+use super::runner::{detect_server_signal, redact_secrets, sanitize_log_line, ServerSignal};
 use super::trust::TrustStore;
 use serde_json::json;
 use std::fs;
@@ -201,38 +201,35 @@ fn rejects_symlinked_package_json() {
 #[test]
 fn extracts_and_normalizes_local_urls_and_blocks_port_1420() {
     assert_eq!(
-        extract_local_url("\x1b[32m  ➜  Local:   \x1b[36mhttp://localhost:5173/\x1b[0m"),
-        Some(DetectedUrl::Ready {
+        detect_server_signal("\x1b[32m  ➜  Local:   \x1b[36mhttp://localhost:5173/\x1b[0m"),
+        Some(ServerSignal::Ready {
             url: "http://localhost:5173/".into(),
             port: 5173,
         })
     );
     assert_eq!(
-        extract_local_url("▲ Next.js 15.0.0 — Local: http://0.0.0.0:3000"),
-        Some(DetectedUrl::Ready {
+        detect_server_signal("▲ Next.js 15.0.0 — Local: http://0.0.0.0:3000"),
+        Some(ServerSignal::Ready {
             url: "http://localhost:3000/".into(),
             port: 3000,
         })
     );
     assert_eq!(
-        extract_local_url("Listening on http://[::]:4321/app"),
-        Some(DetectedUrl::Ready {
+        detect_server_signal("Listening on http://[::]:4321/app"),
+        Some(ServerSignal::Ready {
             url: "http://localhost:4321/app".into(),
             port: 4321,
         })
     );
     assert_eq!(
-        extract_local_url("  ➜  Local:   http://localhost:1420/"),
-        Some(DetectedUrl::BlockedPort(1420))
+        detect_server_signal("  ➜  Local:   http://localhost:1420/"),
+        Some(ServerSignal::BlockedPort(1420))
     );
     assert_eq!(
-        extract_local_url("  ➜  Network: http://192.168.1.40:5173/"),
+        detect_server_signal("  ➜  Network: http://192.168.1.40:5173/"),
         None
     );
-    assert_eq!(
-        extract_local_url("Docs: https://vite.dev/guide/"),
-        None
-    );
+    assert_eq!(detect_server_signal("Docs: https://vite.dev/guide/"), None);
 }
 
 #[test]
@@ -314,4 +311,121 @@ async fn terminate_child_kills_process_group_descendants() {
 #[cfg(unix)]
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
+}
+
+#[test]
+fn distinguishes_conflicts_from_ready_urls_and_port_fallbacks() {
+    for (line, port) in [
+        ("Error: Found another Vite dev process for this project at http://127.0.0.1:5173/ (PID 57044).", 5173),
+        ("Error: listen EADDRINUSE: address already in use 127.0.0.1:3000", 3000),
+        ("listen EADDRINUSE: address already in use :::4321", 4321),
+        ("listen EADDRINUSE: address already in use ::1:5173", 5173),
+        ("Error: Port 8080 is already in use", 8080),
+    ] {
+        let Some(ServerSignal::Conflict(hint)) = detect_server_signal(line) else {
+            panic!("expected a conflict");
+        };
+        assert!(hint.message(false).contains(&format!("porta {port}")));
+        assert!(hint.message(false).contains("terminal"));
+    }
+    assert_eq!(
+        detect_server_signal("Port 5173 is in use, trying another one..."),
+        None
+    );
+    let Some(ServerSignal::Conflict(unknown)) =
+        detect_server_signal("Found another Vite dev process for this project (PID 123).")
+    else {
+        panic!("expected a diagnostic without a port");
+    };
+    assert!(!unknown.has_port());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires loopback and local process inspection"]
+async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
+    use super::conflict::{inspect, release, Hint};
+    use std::net::TcpListener;
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::process::Command;
+
+    let repo = repo_with(json!({ "scripts": { "dev": "vite" } }));
+    let root = repo.path().canonicalize().unwrap();
+    let target = inspect_with_store(&root, None)
+        .unwrap()
+        .unwrap()
+        .targets
+        .remove(0);
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let cli =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../node_modules/vite/bin/vite.js");
+    let mut child = Command::new("node")
+        .arg(cli)
+        .args([
+            "--host",
+            "127.0.0.1",
+            "--strictPort",
+            "--port",
+            &port.to_string(),
+        ])
+        .current_dir(&root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !lines
+            .next_line()
+            .await
+            .unwrap()
+            .expect("Vite exited")
+            .contains("Local:")
+        {}
+    })
+    .await
+    .unwrap();
+    let pid = child.id().unwrap();
+    let hint = |id: u32| {
+        let address = format!("http://127.0.0.1:{port}/");
+        Hint::parse(&format!(
+            "Found another Vite dev process for this project at {address} (PID {id})."
+        )).unwrap()
+    };
+    assert!(inspect(hint(pid + 1), &target).is_none());
+    let busy = Hint::parse(&format!("Error: Port {port} is already in use")).unwrap();
+    let mut strict = target.clone();
+    strict.default_port = Some(port);
+    assert_eq!(inspect(busy, &strict).unwrap().pid, pid);
+    strict.default_port = Some(1420);
+    assert!(inspect(busy, &strict).is_none());
+    let mut other = target.clone();
+    other.working_dir = root.join("other");
+    assert!(inspect(hint(pid), &other).is_none());
+    let conflict = inspect(hint(pid), &target).expect("verified temporary Vite listener");
+    assert_eq!(
+        serde_json::to_value(&conflict).unwrap(),
+        json!({
+            "id": conflict.id, "pid": pid, "port": port,
+        })
+    );
+    let mut stale = conflict.clone();
+    stale.revision.push('x');
+    assert!(release(stale, &target).is_err());
+    assert!(release(conflict.clone(), &other).is_err());
+    assert!(child.try_wait().unwrap().is_none());
+    release(conflict.clone(), &target).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    let _replacement = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    assert!(release(conflict, &target).is_err());
 }

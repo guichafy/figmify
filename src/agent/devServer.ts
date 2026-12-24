@@ -57,6 +57,7 @@ export interface DevServerSnapshot {
   url: string | null;
   port: number | null;
   error: string | null;
+  conflict: { id: string; port: number; pid: number } | null;
   plan: DevServerPlan | null;
   logs: DevServerLogLine[];
 }

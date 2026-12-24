@@ -372,6 +372,8 @@ interface OutputProps {
 export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps) {
   const { snapshot, selectedTarget, logsOpen, setLogsOpen, clearLogs } = controller;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const releaseDialog = useRef<HTMLDialogElement>(null);
+  const conflict = snapshot.status === "error" ? snapshot.conflict : null;
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -430,10 +432,65 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
       {snapshot.error && (
         <div
           role="alert"
-          className="border-b border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger"
+          className="flex items-center justify-between gap-3 border-b border-danger/25 bg-danger/10 px-3 py-2 text-xs text-danger"
         >
-          {snapshot.error}
+          <span>{snapshot.error}</span>
+          {conflict && (
+            <button
+              type="button"
+              disabled={controller.pending}
+              className="shrink-0 rounded-md border border-danger/40 px-3 py-1.5 font-medium hover:bg-danger/10"
+              onClick={() => releaseDialog.current?.showModal()}
+            >
+              Liberar porta…
+            </button>
+          )}
         </div>
+      )}
+
+      {conflict && (
+        <dialog
+          key={conflict.id}
+          ref={releaseDialog}
+          className="figmify-dialog"
+          aria-labelledby="release-port-title"
+          aria-describedby="release-port-description"
+          onCancel={(event) => { if (controller.pending) event.preventDefault(); }}
+        >
+          <div className="space-y-3 p-6 text-[13px] leading-relaxed text-body">
+            <h2 id="release-port-title" className="flex items-center gap-2 text-base font-semibold text-ink">
+              <ShieldAlert className="text-warning" size={18} aria-hidden="true" />
+              Liberar a porta {conflict.port}?
+            </h2>
+            <p id="release-port-description">
+              O Figmify vai encerrar o processo Node.js <strong>(PID {conflict.pid})</strong> deste
+              projeto e executar <code>{selectedTarget?.displayCommand}</code> novamente.
+              Outras abas e ferramentas que usam esse servidor perderão a conexão.
+            </p>
+            <p className="font-mono text-xs wrap-anywhere text-muted">
+              {snapshot.repoPath}{selectedTarget?.cwdRelative && `/${selectedTarget.cwdRelative}`}
+            </p>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-line px-6 py-4 text-[13px] font-medium">
+            <button
+              type="button"
+              className="rounded-lg px-4 py-2 hover:bg-hover"
+              disabled={controller.pending}
+              onClick={() => releaseDialog.current?.close()}
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              className="flex items-center gap-2 rounded-lg border border-danger/40 bg-danger/10 px-4 py-2 text-danger hover:bg-danger/20"
+              disabled={controller.pending}
+              onClick={() => void controller.resolveConflict(conflict.id)}
+            >
+              {controller.pending && <LoaderCircle className="animate-spin" size={15} aria-hidden="true" />}
+              {controller.pending ? "Liberando porta…" : "Encerrar e iniciar"}
+            </button>
+          </div>
+        </dialog>
       )}
 
       <div

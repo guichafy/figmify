@@ -13,6 +13,7 @@ const EMPTY_SNAPSHOT: DevServerSnapshot = {
   url: null,
   port: null,
   error: null,
+  conflict: null,
   plan: null,
   logs: [],
 };
@@ -29,6 +30,7 @@ export interface DevServerController {
   dismissConfirm: () => void;
   requestStart: (target?: DevServerTarget) => void;
   confirmAndStart: () => Promise<void>;
+  resolveConflict: (id: string) => Promise<void>;
   stop: () => Promise<void>;
   restart: () => Promise<void>;
   clearLogs: () => Promise<void>;
@@ -151,6 +153,19 @@ export function useDevServer(
     await runStart(confirmTarget, true);
   }, [confirmTarget, runStart]);
 
+  const resolveConflict = useCallback(async (id: string) => {
+    if (pending || snapshot.conflict?.id !== id) return;
+    setPending(true);
+    try {
+      setSnapshot(await api.resolveDevServerConflict(id));
+    } catch (err) {
+      const updated = await refresh();
+      if (!updated?.error || updated.conflict) notify(String(err).replace(/^Invalid input:\s*/i, ""));
+    } finally {
+      setPending(false);
+    }
+  }, [pending, snapshot.conflict?.id, refresh, notify]);
+
   const stop = useCallback(async () => {
     if (pending) return;
     setPending(true);
@@ -208,6 +223,7 @@ export function useDevServer(
     dismissConfirm,
     requestStart,
     confirmAndStart,
+    resolveConflict,
     stop,
     restart,
     clearLogs,

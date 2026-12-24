@@ -26,6 +26,8 @@ A suíte roda sem Figma Desktop, arquivos privados ou credenciais do Devin. Os t
 | `pnpm test:ci` | `check:harness`, `test`, `test:studio`, `test:rust` e testes locais da ponte MCP |
 | `pnpm test:browser` | Testes opcionais com Chrome, servidor local temporário e DevTools MCP reais. Verificam navegação, comparação na origem com animações estabilizadas, restauração da página ao cancelar, suspensão de medições instáveis, prévias após edição pelo terminal, limpeza do perfil, recarga lenta e isolamento da referência 1× |
 
+Os [testes do servidor local](../tests/studio/dev-server.spec.mjs) cobrem o aviso de porta ocupada em Code Connect, o cancelamento, a confirmação e a rejeição de uma tentativa desatualizada com IPC simulado. No macOS, a etapa de testes Rust com `--ignored` inicia um Vite real em pasta temporária e porta aleatória. Verifica PID, pasta, revisão, encerramento e reutilização da porta.
+
 ### Comandos Rust opcionais
 
 ```bash

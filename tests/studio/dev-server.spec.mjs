@@ -186,3 +186,49 @@ test("allows stop/restart while Code agent is busy and integrates with Fast Refr
   await button(output, "Fechar saída do servidor").click();
   await expect(output).toBeHidden();
 });
+
+test("confirms a verified Vite conflict in Code Connect and retries only the approved attempt", async ({ page }) => {
+  await page.evaluate((plan) => {
+    plan.targets[0].trusted = true;
+    window.devServerPlan = plan;
+  }, samplePlan());
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Code Connect").click();
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
+  const conflict = {
+    status: "error", activeTargetId: "root:dev", url: null, port: null,
+    error: "O Vite deste projeto já está em execução na porta 5173.",
+    conflict: { id: "first", port: 5173, pid: 57044 },
+  };
+  await page.evaluate((patch) => window.emitDevServerUpdate(patch), conflict);
+  const output = page.getByRole("region", { name: "Saída do servidor local" });
+  const open = button(output, "Liberar porta…");
+  await expect(open).toBeInViewport({ ratio: 1 });
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "Liberar a porta 5173?" });
+  await expect(dialog).toContainText("PID 57044");
+  await expect(dialog).toContainText("pnpm run dev");
+  await button(dialog, "Cancelar").click();
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([]);
+
+  await open.click();
+  await page.evaluate(() => { window.devServerConflictError = "O processo ou o projeto mudou."; });
+  await button(dialog, "Encerrar e iniciar").click();
+  await expect(output.getByRole("alert")).toContainText("O processo ou o projeto mudou.");
+  await expect(open).toBeHidden();
+
+  conflict.conflict.id = "second";
+  await page.evaluate((patch) => {
+    window.devServerConflictError = null;
+    window.emitDevServerUpdate(patch);
+  }, conflict);
+  await open.click();
+  await button(dialog, "Encerrar e iniciar").click();
+  await expect(dialog).toBeHidden();
+  await expect(button(tools(page), "Vite · :5173")).toBeVisible();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([
+    { command: "resolve_dev_server_conflict", conflictId: "first" },
+    { command: "resolve_dev_server_conflict", conflictId: "second" },
+  ]);
+});

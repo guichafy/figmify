@@ -1,6 +1,7 @@
 //! Local development server detection and lifecycle management for the Code tab.
 //! Tied to the active target repository path (never torn down by Design System or ACP config switches).
 
+mod conflict;
 mod detect;
 pub(crate) mod runner;
 mod trust;
@@ -9,8 +10,8 @@ use crate::error::{AppError, AppResult};
 use crate::ManagedAppState;
 use detect::{DevServerPlan, DevServerTarget};
 use runner::{
-    extract_local_url, sanitize_log_line, signal_process_group, spawn_dev_server, terminate_child,
-    DetectedUrl,
+    detect_server_signal, sanitize_log_line, signal_process_group, spawn_dev_server,
+    terminate_child, ServerSignal,
 };
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -52,6 +53,7 @@ pub struct DevServerSnapshot {
     pub url: Option<String>,
     pub port: Option<u16>,
     pub error: Option<String>,
+    conflict: Option<conflict::Conflict>,
     pub plan: Option<DevServerPlan>,
     pub logs: Vec<DevServerLogLine>,
 }
@@ -95,6 +97,8 @@ struct InnerState {
     url: Option<String>,
     port: Option<u16>,
     error: Option<String>,
+    hint: Option<conflict::Hint>,
+    conflict: Option<conflict::Conflict>,
     plan: Option<DevServerPlan>,
     logs: VecDeque<DevServerLogLine>,
     process: Option<RunningProcess>,
@@ -113,6 +117,8 @@ impl Default for InnerState {
             url: None,
             port: None,
             error: None,
+            hint: None,
+            conflict: None,
             plan: None,
             logs: VecDeque::new(),
             process: None,
@@ -147,6 +153,7 @@ impl InnerState {
             url: self.url.clone(),
             port: self.port,
             error: self.error.clone(),
+            conflict: self.conflict.clone(),
             plan: self.plan.clone(),
             logs: self.logs.iter().cloned().collect(),
         }
@@ -160,6 +167,8 @@ impl InnerState {
         self.url = None;
         self.port = None;
         self.error = None;
+        self.conflict = None;
+        self.hint = None;
         if clear_logs {
             self.logs.clear();
         }
@@ -225,9 +234,9 @@ impl DevServerManager {
         let taken = {
             let mut state = self.inner.lock().await;
             let process = state.process.take();
+            // Also invalidate a waiter that has already taken the child to diagnose its exit.
+            state.run_seq += 1;
             if process.is_some() {
-                // Bump run_seq so any in-flight reader or waiter from the stopped run becomes inert.
-                state.run_seq += 1;
                 state.status = DevServerStatus::Stopping;
                 let snap = state.snapshot();
                 if let Some(app) = emit_to {
@@ -307,6 +316,16 @@ impl DevServerManager {
         } else if state.repo_path.is_none() {
             state.repo_path = Some(canonical);
         }
+        if let Some(ticket) = &state.conflict {
+            if !plan.as_ref().is_some_and(|p| {
+                p.targets
+                    .iter()
+                    .any(|t| t.revision == ticket.revision && t.trusted)
+            }) {
+                state.conflict = None;
+                state.error = Some(conflict::STALE.to_owned());
+            }
+        }
         state.plan = plan;
         if let Some(warn) = inspect_warning {
             if state.status == DevServerStatus::Stopped && state.error.is_none() {
@@ -316,16 +335,15 @@ impl DevServerManager {
         Ok(state.snapshot())
     }
 
-    async fn start_target(
+    async fn start_target_locked(
         &self,
         repo: PathBuf,
         target_id: String,
         revision: Option<String>,
         trust: bool,
+        conflict: Option<conflict::Conflict>,
         app: AppHandle,
     ) -> AppResult<DevServerSnapshot> {
-        let _op = self.op_lock.lock().await;
-
         let repo_for_inspect = repo.clone();
         let (canonical, plan) = tokio::task::spawn_blocking(move || {
             let canonical = repo_for_inspect
@@ -380,6 +398,27 @@ impl DevServerManager {
             .map_err(|_| AppError::InvalidInput("Falha ao registrar confiança do projeto.".into()))??;
         }
 
+        if let Some(ticket) = conflict {
+            let checked = target.clone();
+            let root = canonical.clone();
+            tokio::task::spawn_blocking(move || {
+                conflict::release(ticket, &checked).map_err(str::to_owned)?;
+                // Shutdown can take several seconds. Do not run a script edited during that wait.
+                let current = detect::inspect(&root)?;
+                if !current.is_some_and(|plan| {
+                    plan.targets.iter().any(|item| {
+                        item.id == checked.id && item.revision == checked.revision && item.trusted
+                    })
+                }) {
+                    return Err("O comando mudou. Revise o projeto antes de iniciar.".to_owned());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|_| AppError::InvalidInput("Falha ao verificar a porta.".into()))?
+            .map_err(AppError::InvalidInput)?;
+        }
+
         // Stop any existing server cleanly (and wait for its port to close) before starting.
         let had_process = self.inner.lock().await.process.is_some();
         if had_process {
@@ -419,6 +458,8 @@ impl DevServerManager {
             state.url = None;
             state.port = None;
             state.error = None;
+            state.hint = None;
+            state.conflict = None;
             state.logs.clear();
             state.push_log(
                 "system",
@@ -497,6 +538,13 @@ impl DevServerManager {
                         };
                         let _ = tokio::time::timeout(std::time::Duration::from_millis(300), drain).await;
 
+                        let hint = inner_for_wait.lock().await.hint;
+                        let conflict = if let Some(hint) = hint {
+                            tokio::task::spawn_blocking(move || conflict::inspect(hint, &target))
+                                .await.ok().flatten()
+                        } else {
+                            None
+                        };
                         let snap_to_emit = {
                             let mut state = inner_for_wait.lock().await;
                             if state.run_seq != run_id {
@@ -509,7 +557,9 @@ impl DevServerManager {
                                         .unwrap_or_else(|| "sinal do sistema".into()),
                                     Err(_) => "erro de processo".into(),
                                 };
-                                let diagnosis = diagnose_failure(&state.logs, deps_installed);
+                                let diagnosis = hint.map(|hint| hint.message(conflict.is_some()))
+                                    .or_else(|| diagnose_failure(&state.logs, deps_installed));
+                                state.conflict = conflict;
                                 let message = diagnosis.unwrap_or_else(|| {
                                     format!("O servidor encerrou inesperadamente ({code_label}). Confira a saída.")
                                 });
@@ -565,7 +615,7 @@ where
                 buf.truncate(32 * 1024);
             }
             let raw = String::from_utf8_lossy(&buf);
-            let detected = extract_local_url(&raw);
+            let detected = detect_server_signal(&raw);
             let sanitized = sanitize_log_line(&raw);
             let snap_to_emit = {
                 let mut state = inner.lock().await;
@@ -577,29 +627,32 @@ where
                     state.push_log(label, sanitized);
                     changed = true;
                 }
-                if state.url.is_none() {
+                if state.status == DevServerStatus::Starting {
                     if let Some(found) = detected {
                         match found {
-                            DetectedUrl::Ready { url, port } => {
+                            ServerSignal::Conflict(hint) => {
+                                if state.hint.is_none() || hint.has_port() {
+                                    state.hint = Some(hint);
+                                }
+                            }
+                            ServerSignal::Ready { url, port } => {
                                 state.status = DevServerStatus::Running;
+                                state.hint = None;
                                 state.url = Some(url);
                                 state.port = Some(port);
                                 state.error = None;
                                 changed = true;
                             }
-                            DetectedUrl::BlockedPort(port) => {
+                            ServerSignal::BlockedPort(port) => {
                                 let msg = format!(
                                     "O servidor iniciou na porta {port}, reservada ao Figmify. Configure outra porta para abrir no Navegador."
                                 );
-                                if state.status == DevServerStatus::Starting
-                                    || state.error.as_deref() != Some(msg.as_str())
-                                {
-                                    state.status = DevServerStatus::Running;
-                                    state.port = Some(port);
-                                    state.url = None;
-                                    state.error = Some(msg);
-                                    changed = true;
-                                }
+                                state.hint = None;
+                                state.status = DevServerStatus::Running;
+                                state.port = Some(port);
+                                state.url = None;
+                                state.error = Some(msg);
+                                changed = true;
                             }
                         }
                     }
@@ -647,6 +700,7 @@ fn current_repo(state: &ManagedAppState) -> Option<PathBuf> {
 pub(crate) async fn dev_server_state(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
+    let _op = state.dev_server.op_lock.lock().await;
     let repo = current_repo(&state);
     state.dev_server.refresh_plan(repo).await
 }
@@ -659,12 +713,57 @@ pub(crate) async fn start_dev_server(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
+    let _op = state.dev_server.op_lock.lock().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
     state
         .dev_server
-        .start_target(repo, target_id, Some(revision), trust, app)
+        .start_target_locked(repo, target_id, Some(revision), trust, None, app)
         .await
+}
+
+#[tauri::command]
+pub(crate) async fn resolve_dev_server_conflict(
+    conflict_id: String,
+    app: AppHandle,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<DevServerSnapshot> {
+    let _op = state.dev_server.op_lock.lock().await;
+    let repo = current_repo(&state)
+        .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
+    let (target_id, ticket) = {
+        let mut inner = state.dev_server.inner.lock().await;
+        let stale = || AppError::InvalidInput(conflict::STALE.into());
+        if inner.status != DevServerStatus::Error
+            || !inner.conflict.as_ref().is_some_and(|c| c.id == conflict_id)
+        {
+            return Err(stale());
+        }
+        let target = inner.active_target_id.clone().ok_or_else(stale)?;
+        (target, inner.conflict.take().ok_or_else(stale)?)
+    };
+    let result = state
+        .dev_server
+        .start_target_locked(
+            repo,
+            target_id,
+            Some(ticket.revision.clone()),
+            false,
+            Some(ticket),
+            app.clone(),
+        )
+        .await;
+    if let Err(err) = &result {
+        let mut inner = state.dev_server.inner.lock().await;
+        let message = match err {
+            AppError::InvalidInput(text) => text.clone(),
+            _ => "Não foi possível reiniciar o servidor.".to_owned(),
+        };
+        inner.error = Some(message.clone());
+        inner.push_log("system", message);
+        let _ = app.emit(DEV_SERVER_EVENT, inner.snapshot());
+    }
+    result
 }
 
 #[tauri::command]
@@ -681,6 +780,7 @@ pub(crate) async fn restart_dev_server(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
+    let _op = state.dev_server.op_lock.lock().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
     let active_target = {
@@ -698,7 +798,7 @@ pub(crate) async fn restart_dev_server(
     // Restart re-checks trust on disk without bypassing confirmation if the script changed.
     state
         .dev_server
-        .start_target(repo, active_target, None, false, app)
+        .start_target_locked(repo, active_target, None, false, None, app)
         .await
 }
 
