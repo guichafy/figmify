@@ -300,6 +300,32 @@ test("opens repository component code and node_modules dependency code directly 
 
 const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Code" });
 
+test("previews a card that takes only children without inventing a value", async ({ page }) => {
+  await page.evaluate((catalog) => {
+    window.projectDocuments = { componentCatalog: catalog };
+  }, {
+    localComponents: [
+      {
+        id: "profile-mui-card",
+        name: "Card",
+        filePath: "",
+        importPath: "@mui/material/Card",
+        exportType: "default",
+        description: null,
+        props: [
+          { name: "children", propType: "ReactNode", required: true, options: [], defaultValue: "Pedidos no mês" },
+        ],
+        sourcePreview: "",
+      },
+    ],
+  });
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Componentes").click();
+  await page.getByRole("list", { name: /Design System/ }).getByRole("button", { name: /Card/ }).click();
+  await expect(page.getByRole("article")).toHaveText("Pedidos no mês");
+});
+
 test("saves a composition with edited props and restores its imports from the catalog", async ({ page }) => {
   await page.evaluate((catalog) => {
     window.projectDocuments = { componentCatalog: catalog };
