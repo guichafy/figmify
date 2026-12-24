@@ -34,7 +34,28 @@ export async function withReactPreview(page, catalog, run) {
       await writeFile(join(dir, "Lazy.tsx"), `
         import React from "react";
         import "./lazy.css";
-        export function WithProvider() { throw new Error("Missing provider"); }
+        const Theme = React.createContext(null);
+        const Route = React.createContext(null);
+        const Store = React.createContext(null);
+        export function ThemeProvider({ theme, children }) {
+          return <Theme.Provider value={theme}><section style={{ background: "#111111", padding: 40 }}>
+            <span>Outside the component</span>{children}</section></Theme.Provider>;
+        }
+        export function ProjectProvider({ initialEntries, initialState, children }) {
+          const theme = React.useContext(Theme);
+          const [cart] = React.useState(initialState.cart);
+          if (!theme) throw new Error("Missing theme");
+          return <Store.Provider value={cart}><Route.Provider value={initialEntries[0]}>{children}</Route.Provider></Store.Provider>;
+        }
+        export function WithProvider() {
+          const theme = React.useContext(Theme);
+          const route = React.useContext(Route);
+          const cart = React.useContext(Store);
+          if (theme !== "dark" || route !== "/shop" || cart?.length !== 2) throw new Error("Missing provider");
+          return <div style={{ background: "#CC0000", display: "flex", alignItems: "center", height: 40 }}>
+            <span style={{ height: 20 }}>Offers</span>
+          </div>;
+        }
         export default function Lazy({ children, count, active, tone }) {
           if (window.parent.holdLazyRender) throw new Promise(() => {});
           if (children !== "Comprar" || count !== 3 || active !== false || tone !== "sale") throw new Error("Wrong props");

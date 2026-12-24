@@ -903,3 +903,88 @@ test("measures unmounted exports and variants in isolated Vite frames with mappe
       .toEqual(["/offers", "", 0]);
   });
 });
+
+test("configures ordered React providers and distinguishes inherited values and centered content from confirmed findings", async ({ page }) => {
+  await setupColorProject(page);
+  const catalog = sampleCatalog();
+  for (const name of ["WithProvider", "ProjectProvider", "ThemeProvider"]) {
+    catalog.localComponents.push({
+      id: "repo-" + name, name, filePath: "Lazy.tsx", importPath: "@/Lazy",
+      exportType: "named", props: [], description: null, sourcePreview: "",
+    });
+  }
+  await page.evaluate(({ catalog, plan }) => {
+    window.workbenchPreviewPlan = plan;
+    const project = window.projectDocuments;
+    project.componentCatalog = catalog;
+    const { entries } = project.codeConnect;
+    entries[0].propMappings = [{ figmaProp: "label", codeProp: "children", propType: "string", fixedValue: "Comprar" }];
+    entries.push({ ...entries[0], id: "dependent", figmaNamePattern: "Offers", componentName: "WithProvider", importPath: "@/Lazy" });
+    const layers = project.documents[0].pages[0].children;
+    layers.push({ ...layers[0], id: "offers", name: "Offers",
+      autoLayout: { mode: "HORIZONTAL", paddingTop: 10, paddingBottom: 10, paddingLeft: 0, paddingRight: 0 },
+      children: [{ ...layers[0], nodeType: "TEXT", name: "Label", id: "label", fills: [], text: {
+        characters: "Offers", fontSize: 14, fontWeight: 600, fontFamily: "Arial", lineHeight: 20,
+      } }] });
+  }, { catalog, plan: samplePreviewPlan() });
+  await withReactPreview(page, catalog, async () => {
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    const dialog = page.getByRole("dialog");
+    await button(page, "Iniciar prévia real").click();
+    await button(dialog, "Confiar e iniciar").click();
+    await expect(page.getByRole("region", { name: "Cores medidas no React" })).toContainText("#6366F1", { timeout: 12000 });
+    const html = page.frameLocator('iframe[title="Prévia real do app: Button"]').locator("html");
+    await html.evaluate((el) => {
+      el.style.font = "400 16px/24px Arial";
+      document.querySelector("#secondary").style.background = "#00FF00";
+    });
+    await button(page, "Analisar todos (2)").click();
+    const offers = dialog.getByRole("region", { name: "Offers" });
+    const primary = dialog.getByRole("region", { name: "Button/Primary" });
+    await expect(offers).toContainText("Falha ao renderizar");
+    await expect(primary).toContainText("Instâncias com estilos diferentes");
+    await expect(dialog).toContainText("Divergentes (0)");
+    await button(dialog, "Contexto").click();
+    await button(dialog, "Adicionar provider").click();
+    await dialog.getByLabel("Provider 1", { exact: true }).selectOption({ label: "ProjectProvider · Lazy.tsx" });
+    await dialog.getByLabel("Props do provider 1").fill("{");
+    await button(dialog, "Salvar e analisar").click();
+    await expect(dialog.getByRole("alert")).toContainText("JSON");
+    await dialog.getByLabel("Props do provider 1").fill('{"initialEntries":["/shop"],"initialState":{"cart":[1,2]}}');
+    await button(dialog, "Adicionar provider").click();
+    await dialog.getByLabel("Provider 2", { exact: true }).selectOption({ label: "ThemeProvider · Lazy.tsx" });
+    await dialog.getByLabel("Props do provider 2").fill('{"theme":"dark"}');
+    await button(dialog, "Salvar e analisar").click();
+    await expect(offers).toContainText("Confira a ordem");
+    await button(dialog, "Contexto").click();
+    await button(dialog, "Subir provider 2").click();
+    await dialog.getByLabel("Isolar todos os vínculos").check();
+    await button(dialog, "Salvar e analisar").click();
+    await expect(primary).toContainText("Isolado via Vite");
+    await expect(primary).toContainText("#6366F1");
+    await expect(offers).toContainText("A conferir");
+    await expect(offers).toContainText("5 medidas");
+    await expect(offers).toContainText("Conteúdo centralizado");
+    await expect(offers).toContainText("tipografia herdada");
+    await expect(offers).not.toContainText("#111111");
+    await expect(dialog).toContainText("Divergentes (1)");
+    await expect(dialog).toContainText("Incompletos (1)");
+    await button(dialog, "Contexto").click();
+    await button(dialog, "Restaurar padrão").click();
+    await button(dialog, "Cancelar").click();
+    await expect(offers).toContainText("5 medidas");
+    await button(offers, "Rever vínculo").click();
+    await expect(dialog).toHaveCount(0);
+    await button(tools(page), "Tokens").click();
+    await button(tools(page), "Code Connect").click();
+    await button(page, "Contexto das prévias (2)").click();
+    await expect(dialog.getByLabel("Props do provider 1")).toHaveValue('{"theme":"dark"}');
+    await button(dialog, "Restaurar padrão").click();
+    await button(dialog, "Salvar e analisar").click();
+    await expect(offers).toContainText("Falha ao renderizar");
+    await button(primary, "Abrir TSX").click();
+    await expect(page.getByRole("region", { name: "Arquivos do repositório" })).toBeVisible();
+  });
+});

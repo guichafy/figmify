@@ -12,6 +12,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [MetricComparison.tsx](MetricComparison.tsx) — medidas de tipografia, espaçamentos e raios agrupadas por propriedade e declaração no TSX.
 - [ComponentStyleFix.tsx](ComponentStyleFix.tsx) — sugestão de variáveis CSS medidas na instância React, revisão da troca, aplicação direta no TSX e reversão do último ajuste.
 - [LinkedStylesReport.tsx](LinkedStylesReport.tsx) e [linkedStyles.ts](../lib/linkedStyles.ts) — relatório dos vínculos salvos na página e em montagens isoladas via Vite, detecção de declarações compartilhadas e revisão do lote por arquivo.
+- [PreviewContextForm.tsx](PreviewContextForm.tsx) e [previewContext.ts](../lib/previewContext.ts) — ordem e props JSON dos providers TSX das prévias isoladas por repositório e perfil.
 - [StyleBatchReview.tsx](StyleBatchReview.tsx) — revisão das alterações do componente ativo, seleção parcial, bloqueio de prévia desatualizada e confirmação do lote.
 - [ConnectColor.tsx](ConnectColor.tsx) — comparação de fundo, texto e borda com a instância React e vínculo do fundo com tokens do código.
 - [TokensView.tsx](TokensView.tsx) — hub de gerenciamento de Design Tokens (extração em 3 níveis: Variables com aliases/modes → Styles locais → valores observados das camadas), detecção estática do repositório, fluxo assistido pelo Devin ACP (sugestão somente leitura com diff revisável e configuração no projeto), edição de vínculos Figma → DS, exportação W3C DTCG/CSS/Tailwind v4 `@theme` e detector de drift.

@@ -42,6 +42,8 @@ import type {
 } from "../types";
 
 interface CodeConnectViewProps extends ColorActions {
+  contextKey: string;
+  onOpenComponentCode: (component: ScannedComponent) => void;
   activeDesignSystem: DesignSystemProfile | null;
   documents: ParsedFigDocument[];
   registry: CodeConnectRegistry;
@@ -95,6 +97,8 @@ type BindingHealth =
   | "unmapped";
 
 export function CodeConnectView({
+  contextKey,
+  onOpenComponentCode,
   activeDesignSystem,
   documents,
   registry,
@@ -456,6 +460,13 @@ export function CodeConnectView({
 
           {colorActions.active && registry.entries.length > 0 && (
             <LinkedStylesReport entries={registry.entries} documents={documents} catalog={componentCatalog.localComponents}
+              storageKey={contextKey} onOpenComponentCode={onOpenComponentCode}
+              onInspect={(id) => {
+                if (id === editing.id) return;
+                const item = catalogItems.find((item) => item.kind === "mapped" && item.entry?.id === id);
+                if (item) selectCatalogItem(item);
+              }}
+              hasDraft={JSON.stringify(editing) !== JSON.stringify(registry.entries.find((item) => item.id === editing.id))}
               selection={selection} selectionId={selectedMapping?.id} tokens={colorActions.tokens} profile={activeDesignSystem}
               live={live} />
           )}

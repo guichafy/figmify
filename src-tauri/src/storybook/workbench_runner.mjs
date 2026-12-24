@@ -366,48 +366,180 @@ async function copyProjectTheme() {
   return mount;
 }
 
+function collectHostMetrics(componentFiber) {
+  const rects = [];
+  let primaryEl = null;
+  let hostCount = 0;
+  let singleRoot = true;
+  const stack = [componentFiber.child];
+
+  while (stack.length > 0) {
+    const f = stack.pop();
+    if (!f) continue;
+    if (f.sibling) stack.push(f.sibling);
+    if (f.tag === 5 && f.stateNode instanceof Element) {
+      hostCount++;
+      const el = f.stateNode;
+      const style = window.getComputedStyle(el);
+      if (style.display !== "none" && style.visibility !== "hidden") {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          rects.push(r);
+          if (!primaryEl) primaryEl = el;
+          else if (!primaryEl.contains(el)) singleRoot = false;
+        }
+      }
+    } else if (f.tag === 6 && f.stateNode instanceof Text && f.stateNode.textContent?.trim()) {
+      const range = document.createRange();
+      range.selectNodeContents(f.stateNode);
+      const r = range.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        rects.push(r);
+        if (!primaryEl || !primaryEl.contains(f.stateNode)) singleRoot = false;
+        if (!primaryEl && f.stateNode.parentElement) {
+          primaryEl = f.stateNode.parentElement;
+        }
+      }
+    }
+    if (f.child) stack.push(f.child);
+  }
+
+  if (rects.length === 0) {
+    return { rect: null, primaryEl: null, hostCount };
+  }
+
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const r of rects) {
+    if (r.left < left) left = r.left;
+    if (r.top < top) top = r.top;
+    if (r.right > right) right = r.right;
+    if (r.bottom > bottom) bottom = r.bottom;
+  }
+  return {
+    rect: {
+      left: Math.round(left),
+      top: Math.round(top),
+      width: Math.max(1, Math.round(right - left)),
+      height: Math.max(1, Math.round(bottom - top)),
+    },
+    primaryEl,
+    singleRoot,
+    hostCount,
+  };
+}
+
+// Only the report needs context diagnostics. These measurements never become
+// edit evidence: visible insets can include centering, borders or free space.
+function readLinkedStyles(root, plan) {
+  const result = readComponentStyles(root, plan);
+  const css = getComputedStyle(root);
+  const inherited = [];
+  if (root.parentElement) {
+    const parent = getComputedStyle(root.parentElement);
+    for (const key of ["fontSize", "fontFamily", "lineHeight", "fontWeight", "letterSpacing"]) {
+      if (css[key] === parent[key] && !root.style[key] && result.metrics[key] === css[key]) inherited.push(key);
+    }
+  }
+  const insets = {};
+  if (css.display.includes("flex") && css.transform === "none") {
+    const row = css.flexDirection.startsWith("row");
+    const vertical = (row ? css.alignItems : css.justifyContent) === "center";
+    const horizontal = (row ? css.justifyContent : css.alignItems) === "center";
+    const items = [];
+    for (const child of root.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE && child.textContent.trim()) {
+        const range = document.createRange();
+        range.selectNodeContents(child);
+        const rects = range.getClientRects();
+        if (rects.length !== 1 || !css.lineHeight.endsWith("px")) return { ...result, inherited, insets };
+        const rect = rects[0];
+        const center = (rect.top + rect.bottom) / 2;
+        const half = parseFloat(css.lineHeight) / 2;
+        items.push({ top: center - half, bottom: center + half, left: rect.left, right: rect.right });
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const style = getComputedStyle(child);
+        if (style.visibility !== "visible" || style.opacity === "0" || /^(absolute|fixed)$/.test(style.position)) continue;
+        if (child.getClientRects().length) items.push(child.getBoundingClientRect());
+      }
+    }
+    if (items.length) {
+      const rect = root.getBoundingClientRect();
+      if (vertical) {
+        insets.paddingTop = Math.min(...items.map((item) => item.top)) - rect.top;
+        insets.paddingBottom = rect.bottom - Math.max(...items.map((item) => item.bottom));
+      }
+      if (horizontal) {
+        insets.paddingLeft = Math.min(...items.map((item) => item.left)) - rect.left;
+        insets.paddingRight = rect.right - Math.max(...items.map((item) => item.right));
+      }
+    }
+  }
+  return { ...result, inherited, insets };
+}
+
 async function renderIsolated(job, React, createRoot) {
   let mount, Component;
+  const providers = [];
+  async function load(entry) {
+    const module = await import(/* @vite-ignore */ entry.path);
+    const value = module[entry.exportName];
+    if (!value) throw new Error();
+    return value;
+  }
   try {
     mount = await copyProjectTheme();
-    const module = await import(/* @vite-ignore */ job.path);
-    Component = module[job.exportName];
-    if (!Component) return { issue: "load" };
+    Component = await load(job);
   } catch {
     return { issue: "load" };
   }
+  try {
+    for (const entry of job.providers) providers.push(await load(entry));
+  } catch {
+    return { issue: "provider" };
+  }
   return new Promise((resolve) => {
-    const fail = () => resolve({ issue: "render" });
+    const fail = () => resolve({ issue: providers.length ? "context" : "render" });
     class Boundary extends React.Component {
       state = { failed: false };
       static getDerivedStateFromError() { return { failed: true }; }
       componentDidCatch() { fail(); }
+      render() { return this.state.failed ? null : this.props.children; }
+    }
+    // A provider can render wrappers, siblings or a loading state. Locate the
+    // target in the committed tree without inserting a DOM node around it.
+    class Target extends React.Component {
       componentDidMount() {
-        // Offscreen documents may throttle animation frames. Wait for effects,
-        // layout and fonts after the React commit, including suspended imports.
         setTimeout(async () => {
           try {
             mount.getBoundingClientRect();
             await document.fonts.ready;
-            const roots = [...mount.children].filter((el) => !el.matches("style, link, script"));
-            const root = roots[0];
-            const rect = root?.getBoundingClientRect();
-            const extraText = [...mount.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent.trim());
-            if (roots.length !== 1 || extraText || !rect.width || !rect.height || getComputedStyle(root).visibility !== "visible") {
-              resolve({ issue: "root" });
-            } else {
-              resolve(readComponentStyles(root, job.plan));
+            const stack = [root._internalRoot?.current];
+            const targets = [];
+            while (stack.length) {
+              const fiber = stack.pop();
+              if (!fiber) continue;
+              if (fiber.type === Target) targets.push(fiber);
+              else if (fiber.child) stack.push(fiber.child);
+              if (fiber.sibling) stack.push(fiber.sibling);
             }
+            const host = targets.length === 1 && collectHostMetrics(targets[0]);
+            if (!host?.singleRoot || !host.primaryEl || !host.rect) resolve({ issue: "root" });
+            else resolve(readLinkedStyles(host.primaryEl, job.plan));
           } catch {
             fail();
           }
         }, 50);
       }
-      render() { return this.state.failed ? null : React.createElement(Component, job.props); }
+      render() { return React.createElement(Component, job.props); }
     }
     const root = createRoot(mount, { onCaughtError: fail, onUncaughtError: fail });
     job.unmount = () => root.unmount();
-    root.render(React.createElement(Boundary));
+    const tree = providers.reduceRight((children, Provider, index) =>
+      React.createElement(Provider, job.providers[index].props, children), React.createElement(Target));
+    root.render(React.createElement(Boundary, null, tree));
   });
 }
 
@@ -418,6 +550,8 @@ import { createRoot } from "react-dom/client";
 ${readComponentColors.toString()}
 ${readComponentMetrics.toString()}
 ${readComponentStyles.toString()}
+${readLinkedStyles.toString()}
+${collectHostMetrics.toString()}
 ${copyProjectTheme.toString()}
 ${renderIsolated.toString()}
 const job = window.frameElement?.figmifyJob;
@@ -427,8 +561,12 @@ if (job) renderIsolated(job, React, createRoot).then(job.finish, () => job.finis
 
 // Runs in the inspected page. Only the authenticated manifest supplies module
 // paths. No props or project paths are interpolated into the HTML or JS source.
-function measureIsolated(shell, component, query, plan, signal) {
+function moduleEntry(component) {
   const path = CONFIG.basePrefix + component.modulePath.split("/").map(encodeURIComponent).join("/").replace("/%40fs/", "/@fs/");
+  return { path, exportName: component.exportType === "default" ? "default" : component.name };
+}
+
+function measureIsolated(shell, component, query, plan, providers, signal) {
   return new Promise((resolve) => {
     const frame = document.createElement("iframe");
     frame.tabIndex = -1;
@@ -436,7 +574,7 @@ function measureIsolated(shell, component, query, plan, signal) {
     frame.style.cssText = "position:fixed;inset:0;opacity:0;pointer-events:none;border:0";
     frame.width = window.innerWidth;
     frame.height = window.innerHeight;
-    const cancel = () => finish({ issue: "timeout" });
+    const cancel = () => finish({ issue: providers.length ? "providerTimeout" : "timeout" });
     const timer = setTimeout(cancel, 5000);
     signal.addEventListener("abort", cancel, { once: true });
     function finish(result) {
@@ -450,7 +588,7 @@ function measureIsolated(shell, component, query, plan, signal) {
       resolve(result);
     }
     frame.figmifyJob = {
-      path, exportName: component.exportType === "default" ? "default" : component.name,
+      ...moduleEntry(component), providers,
       props: query.props, plan, finish,
     };
     frame.srcdoc = shell;
@@ -465,17 +603,39 @@ async function measureLinks(data) {
   activeScan = { controller, requestId: data.requestId };
   scanMountedComponents();
   const components = new Map(state.components.map((item) => [item.id, item]));
+  const providers = (data.context?.providers ?? []).map(({ componentId, key, props }) => {
+    const item = components.get(componentId);
+    if (!item?.modulePath?.endsWith(".tsx") || JSON.stringify([item.filePath, item.name, item.exportType]) !== key) return null;
+    return { ...moduleEntry(item), props };
+  });
   const queue = [];
   // Read mounted instances in one React commit before starting any imports.
   const results = data.queries.map(({ componentId, comparison }, index) => {
-    const instances = state.instancesByCompId.get(componentId) || [];
+    const instances = data.context?.isolated ? [] : state.instancesByCompId.get(componentId) || [];
+    const candidates = [];
     for (const item of instances) {
       if (!matchesAppearance(item, comparison)) continue;
       const host = collectHostMetrics(item.fiber);
       if (!host.rect) continue;
       if (!host.singleRoot || !host.primaryEl) return { issue: "root" };
-      return readComponentStyles(host.primaryEl, data.plans[componentId]);
+      candidates.push({ item, element: host.primaryEl });
     }
+    if (candidates.length) {
+      // With several instances, prefer an exact label/prop match. Never infer a
+      // style from DOM order when the remaining instances disagree.
+      const props = data.queries[index].props;
+      const exact = candidates.length > 1 && props ? candidates.filter(({ item }) =>
+        Object.entries(props).every(([key, value]) => item.fiber.memoizedProps?.[key] === value)) : [];
+      const matches = exact.length ? exact : candidates;
+      const read = (entry) => readLinkedStyles(entry.element, data.plans[componentId]);
+      const first = read(matches[0]);
+      if (matches.length > 1) {
+        const signature = JSON.stringify(first);
+        if (matches.slice(1).some((entry) => JSON.stringify(read(entry)) !== signature)) return { issue: "instances" };
+      }
+      return first;
+    }
+    if (providers.includes(null)) return { isolated: true, issue: "provider" };
     const comp = components.get(componentId);
     if (!comp?.modulePath?.endsWith(".tsx")) return { issue: "missing" };
     if (!data.queries[index].props) return { issue: "props" };
@@ -499,7 +659,7 @@ async function measureLinks(data) {
           const query = data.queries[index];
           const component = components.get(query.componentId);
           try {
-            const reading = await measureIsolated(shell, component, query, data.plans[component.id], signal);
+            const reading = await measureIsolated(shell, component, query, data.plans[component.id], providers, signal);
             results[index] = { ...reading, isolated: true };
           } catch { /* Keep the individual load issue and continue. */ }
           done++;
@@ -523,6 +683,7 @@ const CONFIG = ${configJson};
 ${readComponentColors.toString()}
 ${readComponentMetrics.toString()}
 ${readComponentStyles.toString()}
+${readLinkedStyles.toString()}
 const TOKEN_STORAGE_KEY = "__figmify_workbench_token";
 
 function readAndCleanToken() {
@@ -650,70 +811,7 @@ function findRootFibers() {
   return Array.from(roots);
 }
 
-function collectHostMetrics(componentFiber) {
-  const rects = [];
-  let primaryEl = null;
-  let hostCount = 0;
-  let singleRoot = true;
-  const stack = [componentFiber.child];
-
-  while (stack.length > 0) {
-    const f = stack.pop();
-    if (!f) continue;
-    if (f.sibling) stack.push(f.sibling);
-    if (f.tag === 5 && f.stateNode instanceof Element) {
-      hostCount++;
-      const el = f.stateNode;
-      const style = window.getComputedStyle(el);
-      if (style.display !== "none" && style.visibility !== "hidden") {
-        const r = el.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
-          rects.push(r);
-          if (!primaryEl) primaryEl = el;
-          else if (!primaryEl.contains(el)) singleRoot = false;
-        }
-      }
-    } else if (f.tag === 6 && f.stateNode instanceof Text && f.stateNode.textContent?.trim()) {
-      const range = document.createRange();
-      range.selectNodeContents(f.stateNode);
-      const r = range.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) {
-        rects.push(r);
-        if (!primaryEl || !primaryEl.contains(f.stateNode)) singleRoot = false;
-        if (!primaryEl && f.stateNode.parentElement) {
-          primaryEl = f.stateNode.parentElement;
-        }
-      }
-    }
-    if (f.child) stack.push(f.child);
-  }
-
-  if (rects.length === 0) {
-    return { rect: null, primaryEl: null, hostCount };
-  }
-
-  let left = Infinity;
-  let top = Infinity;
-  let right = -Infinity;
-  let bottom = -Infinity;
-  for (const r of rects) {
-    if (r.left < left) left = r.left;
-    if (r.top < top) top = r.top;
-    if (r.right > right) right = r.right;
-    if (r.bottom > bottom) bottom = r.bottom;
-  }
-  return {
-    rect: {
-      left: Math.round(left),
-      top: Math.round(top),
-      width: Math.max(1, Math.round(right - left)),
-      height: Math.max(1, Math.round(bottom - top)),
-    },
-    primaryEl,
-    singleRoot,
-    hostCount,
-  };
-}
+${collectHostMetrics.toString()}
 
 function formatPropValue(value, depth = 0) {
   if (value === null) return "null";
@@ -980,6 +1078,7 @@ function matchesAppearance(instance, props) {
   });
 }
 
+${moduleEntry.toString()}
 ${measureIsolated.toString()}
 let activeScan;
 ${measureLinks.toString()}

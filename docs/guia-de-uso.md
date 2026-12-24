@@ -146,13 +146,60 @@ Os perfis ficam em `.figmify/design-systems.json`. Esse arquivo tem prioridade s
 #### Analisar todos os vínculos
 
 1. Em **Code → Code Connect**, abra a prévia real na página que deseja conferir. Clique em **Analisar todos** na barra lateral. O relatório considera todos os vínculos salvos do perfil ativo, inclusive os ocultos pela busca. Salve um rascunho antes de incluí-lo.
-2. Use **Divergentes** para comparar cores, tipografia, espaçamentos e raios. Pesquise pelo nome no Figma, componente React ou arquivo. O selo **Na página** indica a primeira ocorrência visível do export correto com as props visuais mapeadas. Para o vínculo da seleção atual do Canvas, o relatório considera a instância selecionada. Os demais usam uma referência dos documentos abertos.
-3. **Isolado via Vite** indica que o componente ou a variante estava ausente ou oculto. O Figmify monta o export real em uma prévia temporária com os estilos do projeto, o tema CSS ativo e as props mapeadas no vínculo. A prioridade é valor fixo, override do Figma, variante e valor padrão do vínculo. São aceitos textos, inclusive `children`, números e booleanos. Fechar o relatório durante a análise cancela as montagens pendentes.
-   - O código do componente pode executar efeitos ao montar. A prévia isolada tem DOM próprio e não recria o roteador, providers React nem dados da página. Se o componente depender desse contexto, abra a tela correspondente e clique em **Analisar novamente** para medir a instância real no app.
+2. Use **Divergentes** para comparar cores, tipografia, espaçamentos e raios. Pesquise pelo nome no Figma, componente React ou arquivo. O selo **Na página** indica uma ocorrência visível do export correto com as props visuais mapeadas. Para o vínculo da seleção atual do Canvas, o relatório considera a instância selecionada. Os demais usam uma referência dos documentos abertos.
+3. **Isolado via Vite** indica uma montagem temporária por ausência de uma ocorrência visível ou por escolha em **Contexto**. O Figmify monta o export real em uma prévia temporária com os estilos do projeto, o tema CSS ativo e as props mapeadas no vínculo. A prioridade é valor fixo, override do Figma, variante e valor padrão do vínculo. São aceitos textos, inclusive `children`, números e booleanos. Fechar o relatório durante a análise cancela as montagens pendentes.
+   - O código do componente pode executar efeitos ao montar. A prévia isolada tem DOM próprio. Para reproduzir o tema React, a rota e o estado da aplicação, [configure os providers](#configurar-providers-e-contexto).
    - **Sem diferenças** indica que os valores comparados coincidem. **Incompletos** reúne vínculos sem divergência confirmada que têm medições pendentes. Confira as props obrigatórias, o arquivo e a camada do Figma. Falhas de montagem ficam fora das sugestões de correção.
 4. Clique em **Revisar lote completo**. Os filtros afetam a listagem. A revisão apresenta todas as trocas disponíveis, agrupadas por arquivo. Desmarque o que deseja manter e escolha um token nos casos com várias opções. Se dois vínculos compartilham uma declaração, uma troca compatível aparece uma única vez. Alvos conflitantes ficam fora do lote, inclusive quando outra variante já coincide com o Figma.
 5. Ao confirmar, o Figmify mede novamente, confere as revisões do TSX e valida o lote antes da primeira escrita. Se a proposta mudou, revise o relatório atualizado. Cada arquivo é substituído uma vez, mesmo com vários componentes. Se uma escrita falhar, o app tenta restaurar os anteriores sem sobrescrever alterações externas.
 6. Confira a contagem de correções confirmadas no React após a atualização do Vite. **Analisar novamente** atualiza o relatório. **Desfazer tudo** restaura o último lote inteiro apenas se todos os arquivos continuarem como foram gravados. O histórico de reversão é compartilhado com os ajustes individuais.
+
+#### Configurar providers e contexto
+
+Em **Code → Code Connect → Contexto das prévias** ou no botão **Contexto** do relatório, escolha **Adicionar provider**. Selecione um export TSX do repositório que receba `children`. Adicione quantos forem necessários, do mais externo ao mais interno. Use a seta para alterar a ordem. Por exemplo, se o provider da loja lê o tema, coloque o provider de tema acima dele.
+
+As props opcionais de cada provider recebem um objeto JSON. Use o contrato que o componente do projeto já aceita. Um exemplo para um componente que prepara tema, rota e carrinho é `{"theme":"dark","initialEntries":["/ofertas"],"initialState":{"cart":[]}}`. Esses nomes dependem do projeto. O Figmify fornece `children` automaticamente. Funções, instâncias de stores e objetos de bibliotecas devem ser criados pelo TSX.
+
+Se a aplicação só configura os providers no arquivo de entrada, extraia um componente exportado que envolva os filhos. Em um projeto que já usa React Router e Redux, um exemplo de adaptação seria o seguinte. Ajuste os imports e a fábrica da store ao projeto.
+
+```tsx
+import { useState, type ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { Provider } from "react-redux";
+import { ThemeProvider } from "./theme";
+import { createAppStore, type InitialState } from "./store";
+
+type PreviewProps = {
+  children: ReactNode;
+  theme: string;
+  initialEntries: string[];
+  initialState: InitialState;
+};
+
+export function PreviewProviders({ children, theme, initialEntries, initialState }: PreviewProps) {
+  const [store] = useState(() => createAppStore(initialState));
+  return (
+    <ThemeProvider theme={theme}>
+      <MemoryRouter initialEntries={initialEntries}>
+        <Provider store={store}>{children}</Provider>
+      </MemoryRouter>
+    </ThemeProvider>
+  );
+}
+```
+
+Use uma rota em memória e uma nova store por montagem. O Figmify não importa a sessão aberta na página. O componente e os providers podem executar efeitos e acessar recursos da mesma origem. Use dados de exemplo, sem informações pessoais ou credenciais. A configuração fica no dispositivo por repositório e perfil, fora do `figmify.connect.json`.
+
+- **Salvar e analisar** valida as props e refaz as medições. **Cancelar** descarta as mudanças. Para remover a configuração, clique em **Restaurar padrão** e salve.
+- **Isolar todos os vínculos** aplica o mesmo contexto até aos componentes visíveis na página. Use essa opção para conferir uma variante em outra rota ou tema.
+- Se um export desaparecer, um provider falhar ou o componente não aparecer em cinco segundos, confira a ordem, as props, a renderização de `children` e os dados iniciais. As demais medições continuam disponíveis.
+
+#### Interpretar as medidas do relatório
+
+- **Divergentes** indica diferenças medidas. Quando o relatório identifica uma declaração única e um token compatível, a correção pode entrar na revisão do lote. Sem uma troca segura, o relatório explica se faltou um token ou uma declaração direta, se há mais de uma origem ou se uma mudança afetaria outras medidas.
+- **A conferir** separa valores que exigem contexto. Um botão com `padding-top: 0` pode ter o recuo previsto no Figma por causa da altura e da centralização em flex. O relatório compara o recuo visual com tolerância de meio pixel. Também destaca valores tipográficos iguais aos do pai sem declaração direta confirmada. Essas medidas continuam visíveis e ficam fora da soma de diferenças e do lote automático.
+- Se houver várias instâncias visíveis, o relatório prioriza as que correspondem às props mapeadas. Quando as candidatas restantes têm estilos diferentes, o vínculo fica incompleto. Revise suas props ou isole todos os vínculos antes de aplicar alterações nesse export.
+- **Rever vínculo** abre o mapeamento para ajustar a referência e as props. **Abrir TSX** leva ao arquivo em **Code → Arquivos**. Salve eventuais rascunhos antes de sair. Depois de ajustar, use **Analisar novamente**.
 
 #### Revisar e aplicar um lote em um componente
 

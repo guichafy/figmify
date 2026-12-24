@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, ClipboardCheck, RefreshCw, Undo2, X } from "lucide-react";
+import { ArrowRight, ClipboardCheck, RefreshCw, SlidersHorizontal, Undo2, X } from "lucide-react";
 import type { CodeConnectEntry, ComponentStylePlan, DesignSystemProfile, DesignToken, FigNode, ParsedFigDocument, ScannedComponent } from "../types";
 import { findFigmaNodeForPreview } from "../editor/FigmaMiniPreview";
 import { mappedProps } from "../lib/componentSnippet";
 import { appearanceProps, isolatedProps, isRepoScannedComponent, type LinkedReading } from "../lib/componentWorkbench";
 import { analyzeLinks, confirmedFixes, linkedSelection, type LinkedReport, type ReportRow } from "../lib/linkedStyles";
+import { providerKey, readContext, resolveContext, type PreviewContext } from "../lib/previewContext";
+import { PreviewContextForm } from "./PreviewContextForm";
 import { api } from "../lib/tauri";
 import type { useConnectPreview } from "./useConnectPreview";
 
 interface Props {
+  storageKey: string;
+  onOpenComponentCode: (component: ScannedComponent) => void;
+  onInspect: (id: string) => void;
+  hasDraft: boolean;
   entries: CodeConnectEntry[];
   documents: ParsedFigDocument[];
   catalog: ScannedComponent[];
@@ -25,7 +31,7 @@ const action = "rounded-lg bg-action px-4 py-2 font-semibold text-white hover:bg
 const filters = ["Todos", "Divergentes", "Sem diferenças", "Incompletos"] as const;
 
 function group(row: ReportRow) {
-  return row.differences.length ? 1 : row.issue || row.unknown.length ? 3 : 2;
+  return row.differences.length ? 1 : row.issue || row.unknown.length || row.check.length ? 3 : 2;
 }
 
 function Reading({ value }: { value: string }) {
@@ -35,7 +41,30 @@ function Reading({ value }: { value: string }) {
   </code>;
 }
 
-export function LinkedStylesReport({ entries, documents, catalog, selection, selectionId, tokens, profile, live }: Props) {
+function Findings({ items }: { items: ReportRow["differences"] }) {
+  const groups = new Map<string, typeof items>();
+  for (const item of items) {
+    const reason = item.reason ?? "";
+    if (!groups.has(reason)) groups.set(reason, []);
+    groups.get(reason)!.push(item);
+  }
+  return [...groups].map(([reason, findings]) => (
+    <div key={reason} className="rounded-lg bg-surface px-3 py-2">
+      {reason && <p className="mb-1.5 text-muted">{reason}</p>}
+      {findings.map((diff, i) => <div key={i} className="grid grid-cols-[1.2fr_1fr_1fr] items-center gap-2 py-1 text-body">
+        <span>{diff.label}</span><span>React <Reading value={diff.actual} /></span>
+        <span>Figma <Reading value={diff.target} /></span>
+      </div>)}
+    </div>
+  ));
+}
+
+export function LinkedStylesReport({ entries, documents, catalog, selection, selectionId, tokens, profile, live,
+  storageKey, onOpenComponentCode, onInspect, hasDraft }: Props) {
+  const [context, setContext] = useState(() => {
+    try { return readContext(storageKey); } catch { return null; }
+  });
+  const [configuring, setConfiguring] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [review, setReview] = useState(false);
@@ -52,7 +81,8 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
   const scanController = useRef<AbortController | null>(null);
   useEffect(() => () => scanController.current?.abort(), []);
 
-  async function scan(signal: AbortSignal, verify = false): Promise<Result> {
+  async function scan(signal: AbortSignal, config: PreviewContext, verify = false): Promise<Result> {
+    const runtime = resolveContext(config, catalog, true);
     const targets = entries.map((entry) => {
       const node = (selectionId === entry.id && selection) ||
         findFigmaNodeForPreview(documents, entry.figmaComponentKey, entry.figmaNamePattern)?.node;
@@ -79,7 +109,7 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
       if (pending.length) {
         const measure = live.measureRef.current;
         if (!measure) throw new Error("Aguarde a prévia real e analise novamente.");
-        const values = await measure(pending.map((item) => item.query), plans, signal, (done) => {
+        const values = await measure(pending.map((item) => item.query), plans, runtime, signal, (done) => {
           setBusy(`Medindo vínculos no Vite · ${done} de ${pending.length}`);
         });
         pending.forEach(({ index }, i) => { readings[index] = values[i]; });
@@ -110,8 +140,9 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
     setExcluded(new Set());
   }
 
-  async function run(mode: "scan" | "apply" | "undo") {
+  async function run(mode: "scan" | "apply" | "undo", config = context) {
     if (loading) return;
+    if (!config) { setConfiguring(true); return; }
     scanController.current = new AbortController();
     const { signal } = scanController.current;
     if (mode === "scan") { setReview(false); setResult(null); }
@@ -120,7 +151,7 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
     setBusy(mode === "undo" ? "Restaurando arquivos…" : mode === "apply" ? "Conferindo a prévia…" : "Analisando vínculos…");
     try {
       if (mode === "apply" && result && batch && !batch.conflict && batch.inputs.length) {
-        const fresh = await scan(signal);
+        const fresh = await scan(signal, config);
         signal.throwIfAborted();
         if (JSON.stringify(fresh.report) !== JSON.stringify(result.report)) {
           show(fresh);
@@ -143,7 +174,7 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
         // Vite may remount the iframe or refresh individual exports after the write.
         await new Promise((resolve) => setTimeout(resolve, 550));
       }
-      show(await scan(signal, mode === "apply"));
+      show(await scan(signal, config, mode === "apply"));
     } catch (err) {
       if (signal.aborted) return;
       setError(String(err).replace(/^(Error: |Invalid input: )+/, ""));
@@ -155,32 +186,49 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
   }
 
   const rows = result?.report.rows ?? [];
+  const checkCount = rows.reduce((count, row) => count + row.check.length, 0);
+  const differences = rows.reduce((count, row) => count + row.differences.length, 0);
   const batch = result && linkedSelection(result.report, choices, excluded, result.plans);
   const visible = rows.filter((row) => (!filter || group(row) === filter) &&
     [row.label, row.component, row.path].join(" ").toLowerCase().includes(search.trim().toLowerCase()));
   const labels = new Map(rows.map((row) => [row.id, row.label]));
   const canClose = !loading || !review && !changes.busy;
   const close = () => dialog.current?.close();
+  function configure() {
+    setConfiguring(true);
+    if (!dialog.current?.open) dialog.current?.showModal();
+  }
+  const contextTitle = context?.providers.length ? context.providers.map(({ key }) =>
+    catalog.find((item) => providerKey(item) === key)?.name ?? "Indisponível").join(" → ") : "";
   const fixByKey = new Map(batch?.items.map((item) => [item.key, item]));
   return <>
     <button type="button" className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-accent/35 bg-selected px-3 py-2 text-xs font-semibold text-accent hover:bg-accent/15 disabled:opacity-50"
-      title="Mede a página atual e executa os componentes ausentes com as props mapeadas no Vite"
+      title={context?.isolated ? "Monta todos os vínculos no Vite com o contexto escolhido"
+        : "Mede a página atual e executa os componentes ausentes com as props mapeadas no Vite"}
       disabled={loading} onClick={() => { dialog.current?.showModal(); void run("scan"); }}>
       <ClipboardCheck size={15} /> Analisar todos ({entries.length})
     </button>
+    <button type="button" className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] text-muted hover:bg-hover hover:text-ink"
+      disabled={loading} onClick={configure}><SlidersHorizontal size={13} /> Contexto das prévias{contextTitle && ` (${context?.providers.length})`}</button>
     <dialog className="figmify-dialog text-xs" style={{ maxWidth: "min(860px, calc(100vw - 32px))" }}
-      ref={dialog} aria-labelledby="linked-styles-title" onClose={() => scanController.current?.abort()}
+      ref={dialog} aria-labelledby="linked-styles-title" onClose={() => { scanController.current?.abort(); setConfiguring(false); }}
       onCancel={(e) => { if (!canClose) e.preventDefault(); }}>
+      {configuring ? <PreviewContextForm initial={context} storageKey={storageKey} catalog={catalog}
+        onCancel={() => { if (result || error) setConfiguring(false); else close(); }}
+        onSave={(config) => { setContext(config); setConfiguring(false); void run("scan", config); }} /> : <>
       <header className="shrink-0 space-y-3 border-b border-line px-5 py-4">
         <div className="flex items-center gap-3">
           <h2 id="linked-styles-title" className="mr-auto text-sm font-semibold">
             {review ? "Revisar correções dos vínculos" : "Relatório do Code Connect"}
           </h2>
+          {!review && <button type="button" disabled={loading} className={control} onClick={configure}><SlidersHorizontal size={13} /> Contexto</button>}
           {!review && <button type="button" disabled={loading} className={control} onClick={() => void run("scan")}><RefreshCw size={13} /> Analisar novamente</button>}
           <button type="button" aria-label="Fechar relatório" disabled={!canClose} className="rounded p-1 text-muted hover:bg-hover" onClick={close}><X size={16} /></button>
         </div>
         <p className="text-muted">{review ? "Confira cada troca. Uma declaração compartilhada altera todos os seus usos."
-          : "O relatório prioriza a página atual. O Vite monta os demais componentes isoladamente com as props do vínculo e o tema CSS da página."}</p>
+          : context?.isolated ? "Todos os vínculos usam prévias isoladas com as props mapeadas."
+          : "O Vite monta em prévias isoladas apenas os componentes e variantes ausentes da página."}
+          {contextTitle && <span className="block truncate text-accent" title={contextTitle}>Providers · {contextTitle}</span>}</p>
         {message && <p role="status" className="font-medium text-success">{message}</p>}
         {error && <p role="alert" className="text-warning">{error}</p>}
         {busy && <p role="status" className="text-accent">{busy}</p>}
@@ -208,13 +256,22 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
               {row.source && <span className={`rounded-full px-2 py-0.5 text-[11px] ${row.source === "isolated" ? "bg-selected text-accent" : "bg-surface text-muted"}`}>
                 {row.source === "isolated" ? "Isolado via Vite" : "Na página"}
               </span>}
-              <span className={`ml-auto font-medium ${group(row) === 1 ? "text-warning" : group(row) === 2 ? "text-success" : "text-muted"}`}>
+              <span className={`ml-auto max-w-full font-medium ${group(row) === 1 ? "text-warning" : group(row) === 2 ? "text-success" : "text-muted"}`}>
                 {row.issue || (row.differences.length ? row.differences.length + (row.differences.length === 1 ? " diferença" : " diferenças")
-                  : row.unknown.length ? "Comparação parcial" : "Sem diferenças")}
+                  : row.check.length ? "A conferir" : row.unknown.length ? "Comparação parcial" : "Sem diferenças")}
               </span>
             </div>
-            {row.path && <code className="block break-all text-[11px] text-muted">{row.path}</code>}
-            {row.differences.map((diff, i) => {
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              <code className="mr-auto break-all text-muted">{row.path}</code>
+              {hasDraft ? <span className="text-muted">Salve o rascunho para navegar.</span> : <>
+                <button type="button" className="text-accent hover:underline" onClick={() => { close(); onInspect(row.id); }}>Rever vínculo</button>
+                {row.path && <button type="button" className="text-accent hover:underline" onClick={() => {
+                  const component = catalog.find((item) => item.filePath === row.path && item.name === row.component);
+                  if (component) { close(); onOpenComponentCode(component); }
+                }}>Abrir TSX</button>}
+              </>}
+            </div>
+            {row.differences.filter((diff) => !diff.reason).map((diff, i) => {
               const fix = diff.key ? fixByKey.get(diff.key) : undefined;
               return <div key={i} className="grid grid-cols-[1fr_1fr_1fr_1.35fr] items-center gap-2 rounded-lg bg-surface px-3 py-2 text-body">
                 <span>{diff.label}</span><span>React <Reading value={diff.actual} /></span>
@@ -222,6 +279,11 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
                 <code className="wrap-anywhere text-accent">{diff.reason || fix?.token || "Escolher token na revisão"}</code>
               </div>;
             })}
+            <Findings items={row.differences.filter((diff) => diff.reason)} />
+            {row.check.length > 0 && <>
+              <p className="text-muted">A conferir · {row.check.length} {row.check.length === 1 ? "medida" : "medidas"} fora da contagem de diferenças e do lote</p>
+              <Findings items={row.check} />
+            </>}
             {row.unknown.length > 0 && <p className="text-muted">Sem medição · {row.unknown.join(", ")}</p>}
           </section>
         ))}
@@ -263,7 +325,8 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
         {!live.running && live.start && <button type="button" className={action} onClick={() => { close(); live.start?.(); }}>Iniciar prévia real</button>}
         {review && batch?.conflict && <p role="alert" className="mr-auto max-w-sm text-warning">Desmarque as medidas relativas à fonte nos componentes que também mudarão de tamanho de fonte.</p>}
         {!review && result && <span className="mr-auto text-muted">
-          {rows.length} {rows.length === 1 ? "vínculo analisado" : "vínculos analisados"} · {rows.reduce((n, row) => n + row.differences.length, 0)} diferenças
+          {rows.length} {rows.length === 1 ? "vínculo analisado" : "vínculos analisados"} · {differences} {differences === 1 ? "diferença" : "diferenças"}
+          {checkCount > 0 && ` · ${checkCount} a conferir`}
         </span>}
         {!review && batch && batch.items.length > 0 && <button type="button" className={action} disabled={loading}
           onClick={() => setReview(true)}>Revisar lote completo ({batch.items.length})</button>}
@@ -273,6 +336,7 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
             onClick={() => void run("apply")}>Aplicar {batch.selected.length} {batch.selected.length === 1 ? "correção" : "correções"}</button>
         </>}
       </footer>
+      </>}
     </dialog>
   </>;
 }

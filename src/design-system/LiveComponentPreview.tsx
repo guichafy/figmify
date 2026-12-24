@@ -8,7 +8,7 @@ import {
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
 } from "../lib/componentWorkbench";
-import { readMetrics } from "../lib/connectMetrics";
+import { paddingKeys, readMetrics, textKeys } from "../lib/connectMetrics";
 import { readInspectorColors, readEvidence } from "../lib/connectColor";
 import type { ComponentStylePlan, ScannedComponent } from "../types";
 
@@ -83,7 +83,7 @@ export function LiveComponentPreview({
     pickMode,
   };
 
-  useImperativeHandle(measureRef, () => (queries, plans, signal, onProgress) => new Promise((resolve, reject) => {
+  useImperativeHandle(measureRef, () => (queries, plans, context, signal, onProgress) => new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const win = iframeRef.current?.contentWindow;
     if (!readyRef.current || !win || !targetOrigin) {
@@ -123,10 +123,15 @@ export function LiveComponentPreview({
         colors: readInspectorColors(result?.colors), metrics: readMetrics(result?.metrics),
         evidence: readEvidence(result?.evidence), issue: typeof result?.issue === "string" ? result.issue : undefined,
         isolated: result?.isolated === true,
+        inherited: textKeys.filter((key) => Array.isArray(result?.inherited) && result.inherited.includes(key)),
+        insets: Object.fromEntries(paddingKeys.flatMap((key) => {
+          const value = (result?.insets as Record<string, unknown> | undefined)?.[key];
+          return typeof value === "number" && Number.isFinite(value) ? [[key, value]] : [];
+        })),
       })));
     }
     window.addEventListener("message", receive);
-    win.postMessage({ type: "figmify:measure-links", requestId: id, token, queries, plans }, targetOrigin);
+    win.postMessage({ type: "figmify:measure-links", requestId: id, token, queries, plans, context }, targetOrigin);
   }), [targetOrigin, token]);
 
   const sendUpdate = () => {

@@ -1183,6 +1183,8 @@ export default function App() {
             <div className={codePage === "connect" ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
               <CodeConnectView
                 key={catalogKey}
+                contextKey={`figmify.previewContext.${catalogKey}`}
+                onOpenComponentCode={handleOpenComponentCode}
                 tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
                 active={codePage === "connect"}
                 onCodeChanged={() => setColorRevision((n) => n + 1)}

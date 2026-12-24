@@ -3,6 +3,7 @@
 // Tested directly with `node --experimental-strip-types` (no JSX, no enum).
 
 import type { ComponentColors, StyleEvidence } from "./connectColor.ts";
+import type { ResolvedContext } from "./previewContext.ts";
 import type {
   ComponentStylePlan,
   DesignSystemProfile,
@@ -51,10 +52,16 @@ export function isolatedProps(values: Record<string, string>, mappings: PropMapp
   return props;
 }
 
-export type LinkedReading = Pick<InspectorStateSnapshot, "colors" | "metrics" | "evidence"> & { issue?: string; isolated?: boolean };
+export type LinkedReading = Pick<InspectorStateSnapshot, "colors" | "metrics" | "evidence"> & {
+  issue?: string;
+  isolated?: boolean;
+  inherited?: string[];
+  insets?: Record<string, number>;
+};
 export type MeasureLinks = (
   queries: { componentId: string; comparison: Record<string, string>; props: RenderProps | null }[],
   plans: Record<string, ComponentStylePlan>,
+  context: ResolvedContext,
   signal: AbortSignal,
   onProgress: (done: number) => void,
 ) => Promise<LinkedReading[]>;
