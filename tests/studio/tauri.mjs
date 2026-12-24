@@ -544,7 +544,8 @@ export function installTauri() {
             if (!ticket) throw new Error("O processo mudou.");
             devServer.candidates = [];
             if (window.devServerConflictError) {
-              devServer.status = "error";
+              devServer.status = args.action === "connect" ? "stopped" : "error";
+              if (args.action === "connect") devServer.activeTargetId = null;
               devServer.error = window.devServerConflictError;
               emitDevServer();
               throw new Error(devServer.error);

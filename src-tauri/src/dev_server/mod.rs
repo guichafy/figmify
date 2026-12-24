@@ -424,7 +424,7 @@ impl DevServerManager {
         let mut state = self.inner.lock().await;
         if state.run_seq == run && state.external {
             state.reset_runtime(false);
-            let message = "A conexão com o Vite externo foi perdida. Inicie o servidor novamente.";
+            let message = "A conexão com o Vite externo foi perdida. Confira o terminal de origem.";
             state.error = Some(message.into());
             state.push_log("system", message.into());
             if let Some(app) = emit_to {
@@ -892,7 +892,13 @@ pub(crate) async fn resolve_dev_server_conflict(
             AppError::InvalidInput(text) => text.clone(),
             _ => "Não foi possível reiniciar o servidor.".to_owned(),
         };
-        inner.status = DevServerStatus::Error;
+        // A Vite instance may exit between discovery and attachment. Keep
+        // discovery available without retrying a failed start or restart.
+        if action == ConflictAction::Connect {
+            inner.reset_runtime(false);
+        } else {
+            inner.status = DevServerStatus::Error;
+        }
         inner.error = Some(message.clone());
         inner.push_log("system", message);
         let _ = app.emit(DEV_SERVER_EVENT, inner.snapshot());

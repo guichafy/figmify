@@ -22,6 +22,7 @@ const pages = [
 export type CodePage = (typeof pages)[number][0];
 
 interface Props {
+  projectPath: string;
   workspace: WorkspaceSnapshot;
   agent: AgentController;
   docId: string | null;
@@ -43,6 +44,7 @@ interface Props {
 }
 
 export function CodeWorkspace({
+  projectPath,
   workspace,
   agent,
   docId,
@@ -70,6 +72,7 @@ export function CodeWorkspace({
   const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
   const locked = busy || busyElsewhere;
   const devServer = useDevServer(
+    projectPath,
     workspace.targetRepoPath,
     visible,
     lastTurn + "/" + configRevision,

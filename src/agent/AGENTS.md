@@ -12,7 +12,7 @@ Concentra a experiência de colaboração com o agente nas duas áreas (**Canvas
 - [SessionPanel.tsx](SessionPanel.tsx) e [session.ts](session.ts) — inspeção de modelo, janela de contexto, opções anunciadas e inventário local do Devin CLI.
 - [PermissionActions.tsx](PermissionActions.tsx) — cartões de permissão (incluindo expansão sob demanda de comandos longos e JS de `evaluate_script`).
 - [FastRefresh.tsx](FastRefresh.tsx) — banner e diálogo de aprovação de plano do Fast Refresh (com atalho para reiniciar o servidor local gerenciado).
-- [DevServerControl.tsx](DevServerControl.tsx), [useDevServer.ts](useDevServer.ts) e [devServer.ts](devServer.ts) — controle estilo VS Code para iniciar, parar e reiniciar o servidor local na aba Code, diálogo de confiança na primeira execução e painel recolhível de saída.
+- [DevServerControl.tsx](DevServerControl.tsx), [useDevServer.ts](useDevServer.ts) e [devServer.ts](devServer.ts) — controle estilo VS Code para iniciar, parar e reiniciar o servidor local na aba Code, diálogo de confiança na primeira execução, painel recolhível de saída e reconexão ao Vite externo. A preferência por projeto e repositório seleciona apenas um identificador recém-validado para o mesmo script aprovado, host e porta. Desconectar pausa a reconexão.
 - [RepositoryFiles.tsx](RepositoryFiles.tsx) — árvore somente leitura do repositório e atalho "Pedir ao agente".
 - [turn.ts](turn.ts) — estado puro de turnos, extração de artefatos e histórico de prévias por seleção.
 

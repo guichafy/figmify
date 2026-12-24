@@ -2,10 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { pagePoint, queueAction } from "../src/agent/browser.ts";
 import {
+  connectedVite,
   formatRunningLabel,
   formatServerActionLabel,
+  parseVitePreference,
+  rememberedViteId,
   resolveSelectedTarget,
   shouldAutoFillAddress,
+  vitePreferenceKey,
 } from "../src/agent/devServer.ts";
 import { announcedMode, contextWindow, launchOptions, modelName, permissionSettings, sessionEvent } from "../src/agent/session.ts";
 import {
@@ -216,6 +220,46 @@ test("preview coalesces motion while preserving clicks, scroll distance and keyb
     mouse("mouseWheel", 35, 3), mouse("mouseWheel", 36, 7), key,
   ]) queueAction(queue, action);
   assert.deepEqual(queue, [mouse("mouseMoved", 34), click, mouse("mouseWheel", 36, 10), key]);
+});
+
+test("Vite preferences are isolated by project and repository and exclude process details", () => {
+  const key = vitePreferenceKey("/projects/Store", "/repos/UI");
+  assert.match(key, /^figmify\.vite\.v1\.[a-f0-9]{16}$/);
+  assert.equal(key, vitePreferenceKey("/projects/Store", "/repos/UI"));
+  assert.notEqual(key, vitePreferenceKey("/projects/Admin", "/repos/UI"));
+  assert.notEqual(key, vitePreferenceKey("/projects/Store", "/repos/Other"));
+  const snapshot = {
+    external: true, status: "running", port: 6000, url: "http://[::1]:6000/",
+    activeTargetId: "web:dev", candidates: [], logs: [], repoPath: "/repos/UI",
+  };
+  const saved = connectedVite(snapshot);
+  assert.deepEqual(saved, { targetId: "web:dev", host: "[::1]", port: 6000, enabled: true });
+  assert.deepEqual(parseVitePreference(JSON.stringify(saved)), saved);
+  assert.equal(connectedVite({ ...snapshot, external: false }), null);
+  assert.equal(parseVitePreference("{"), null);
+  for (const patch of [{ host: "example.org" }, { port: 1420 }, { port: 70000 }, { enabled: "yes" }]) {
+    assert.equal(parseVitePreference(JSON.stringify({ ...saved, ...patch })), null);
+  }
+});
+
+test("a saved Vite endpoint selects only a current verified ticket for the approved target", () => {
+  const target = { id: "root:dev", trusted: true, framework: "vite" };
+  const saved = { targetId: target.id, host: "127.0.0.1", port: 6210, enabled: true };
+  const snapshot = {
+    status: "available", activeTargetId: target.id, plan: { targets: [target] },
+    candidates: [
+      { id: "other-port", port: 5173, url: "http://127.0.0.1:5173/" },
+      { id: "other-host", port: 6210, url: "http://[::1]:6210/" },
+      { id: "unverified", port: 6210, url: null },
+    ],
+  };
+  assert.equal(rememberedViteId(snapshot, saved), null);
+  snapshot.candidates.push({ id: "fresh", port: 6210, url: "http://127.0.0.1:6210/" });
+  assert.equal(rememberedViteId(snapshot, saved), "fresh");
+  assert.equal(rememberedViteId({ ...snapshot, status: "error" }, saved), null);
+  assert.equal(rememberedViteId({ ...snapshot, activeTargetId: "other" }, saved), null);
+  target.trusted = false;
+  assert.equal(rememberedViteId(snapshot, saved), null);
 });
 
 test("dev server helpers resolve active, preferred, and recommended targets and preserve user-edited URLs", () => {

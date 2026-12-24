@@ -324,3 +324,106 @@ test("refreshes external instances on focus and never launches the script when t
   await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
   expect(await page.evaluate(() => window.devServerRequests)).toEqual([]);
 });
+
+const primaryVite = { id: "primary", port: 5173, pid: 10001, url: "http://127.0.0.1:5173/" };
+const alternateVite = { id: "alternate", port: 6210, pid: 10002, url: "http://[::1]:6210/" };
+
+async function enterWithInstances(page, instances, recommendedId = "root:dev") {
+  await page.evaluate(({ plan, instances, recommendedId }) => {
+    plan.targets[0].trusted = true;
+    plan.recommendedId = recommendedId;
+    window.devServerPlan = plan;
+    window.viteInstances = instances;
+  }, { plan: samplePlan(), instances, recommendedId });
+  await button(areas(page), "Code").click();
+}
+
+test("restores the chosen Vite after reopening and keeps manual disconnect paused across reloads", async ({ page }) => {
+  await enterWithInstances(page, [primaryVite, alternateVite]);
+  const output = page.getByRole("region", { name: "Saída do servidor local" });
+  await output.getByRole("radio", { name: /6210/ }).check();
+  await button(output, "Conectar ao servidor").click();
+  const connected = button(tools(page), "Vite · :6210 · externo");
+  await expect(connected).toBeVisible();
+
+  const instances = [primaryVite, { ...alternateVite, id: "new-ticket", pid: 10003 }];
+  await page.reload();
+  await button(page, "Abrir projeto").click();
+  await enterWithInstances(page, instances, "apps/web:dev");
+  await expect(connected).toBeVisible();
+  await expect(output).toBeHidden();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([
+    { command: "resolve_dev_server_conflict", conflictId: "new-ticket", action: "connect" },
+  ]);
+  expect(await page.evaluate(() => window.browserRequests)).toEqual([]);
+
+  await button(tools(page), "Desconectar do Vite").click();
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
+  await page.reload();
+  await button(page, "Abrir projeto").click();
+  await enterWithInstances(page, instances);
+  await expect(output.getByRole("radio", { name: /6210.*Última conexão/ })).toBeChecked();
+  const reconnect = output.getByRole("checkbox", { name: "Reconectar automaticamente à porta 6210" });
+  await expect(reconnect).not.toBeChecked();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([]);
+  // Reconnecting closes the panel and unmounts the checkbox.
+  await reconnect.click();
+  await expect(connected).toBeVisible();
+  await expect(output).toBeHidden();
+});
+
+test("waits for the saved endpoint after loss, recovers from stale tickets and never starts another server", async ({ page }) => {
+  await page.clock.install();
+  await enterWithInstances(page, [alternateVite]);
+  await button(page, "Conectar ao servidor").click();
+  const connected = button(tools(page), "Vite · :6210 · externo");
+  await expect(connected).toBeVisible();
+  await page.evaluate((other) => {
+    window.viteInstances = [other];
+    window.emitDevServerUpdate({
+      status: "stopped", external: false, activeTargetId: null, url: null, port: null,
+      error: "A conexão com o Vite externo foi perdida.",
+    });
+  }, primaryVite);
+  await expect(page.getByText("Aguardando o Vite deste projeto.")).toBeVisible();
+  await page.clock.fastForward(5500);
+  await expect(button(tools(page), "Vite disponível")).toBeVisible();
+  expect(await page.evaluate(() => window.devServerRequests)).toHaveLength(1);
+
+  await page.evaluate((instance) => {
+    window.viteInstances.push({ ...instance, id: "stale" });
+    window.devServerConflictError = "O processo mudou.";
+  }, alternateVite);
+  await page.clock.fastForward(5500);
+  await expect(page.getByRole("alert")).toContainText("O processo mudou.");
+  await page.evaluate((instance) => {
+    window.viteInstances = [{ ...instance, id: "returned", pid: 10004 }];
+    window.devServerConflictError = null;
+  }, alternateVite);
+  await page.clock.fastForward(5500);
+  await expect(connected).toBeVisible();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual(
+    ["alternate", "stale", "returned"].map(conflictId => ({
+      command: "resolve_dev_server_conflict", conflictId, action: "connect",
+    })),
+  );
+});
+
+test("does not reconnect a remembered Vite if the script needs approval again", async ({ page }) => {
+  await enterWithInstances(page, [primaryVite]);
+  await button(page, "Conectar ao servidor").click();
+  await expect(button(tools(page), "Vite · :5173 · externo")).toBeVisible();
+  await page.reload();
+  await button(page, "Abrir projeto").click();
+  await page.evaluate(({ plan, instance }) => {
+    plan.targets[0].revision = "new-script";
+    window.devServerPlan = plan;
+    window.viteInstances = [instance];
+  }, { plan: samplePlan(), instance: primaryVite });
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Iniciar Vite").click();
+  const dialog = page.getByRole("dialog", { name: /Iniciar servidor de desenvolvimento/ });
+  await expect(dialog).toBeVisible();
+  await button(dialog, "Cancelar").click();
+  expect(await page.evaluate(() => window.devServerRequests)).toEqual([]);
+});

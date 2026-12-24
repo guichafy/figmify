@@ -1155,6 +1155,7 @@ export default function App() {
 
         <CodeWorkspace
           key={scope}
+          projectPath={projectPath}
           workspace={workspace}
           agent={code}
           docId={selectedDocId}

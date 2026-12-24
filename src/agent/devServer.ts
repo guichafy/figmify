@@ -65,6 +65,54 @@ export interface DevServerSnapshot {
   logs: DevServerLogLine[];
 }
 
+export interface VitePreference {
+  targetId: string;
+  host: "127.0.0.1" | "[::1]";
+  port: number;
+  enabled: boolean;
+}
+
+// FNV-1a keeps paths out of storage keys and works in WebViews without
+// SubtleCrypto. The backend independently verifies trust and process identity.
+export function vitePreferenceKey(project: string, repo: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(JSON.stringify([project, repo]))) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return "figmify.vite.v1." + hash.toString(16).padStart(16, "0");
+}
+
+export function parseVitePreference(raw: string | null): VitePreference | null {
+  if (!raw) return null;
+  try {
+    const { targetId, host, port, enabled } = JSON.parse(raw);
+    if (typeof targetId !== "string" || !targetId || typeof enabled !== "boolean"
+      || (host !== "127.0.0.1" && host !== "[::1]")
+      || !Number.isInteger(port) || port < 1024 || port > 65535 || port === 1420 || port === 9222) return null;
+    return { targetId, host, port, enabled };
+  } catch {
+    return null;
+  }
+}
+
+export function connectedVite(snapshot: DevServerSnapshot): VitePreference | null {
+  const { activeTargetId, port, url } = snapshot;
+  if (!snapshot.external || snapshot.status !== "running" || !activeTargetId || !port) return null;
+  for (const host of ["127.0.0.1", "[::1]"] as const) {
+    if (url === `http://${host}:${port}/`) return { targetId: activeTargetId, host, port, enabled: true };
+  }
+  return null;
+}
+
+// A saved endpoint can only select a fresh ticket issued by the backend.
+export function rememberedViteId(snapshot: DevServerSnapshot, saved: VitePreference): string | null {
+  if (snapshot.status !== "available" || snapshot.activeTargetId !== saved.targetId
+    || !snapshot.plan?.targets.some((t) => t.id === saved.targetId && t.framework === "vite" && t.trusted)) return null;
+  return snapshot.candidates.find((item) =>
+    item.port === saved.port && item.url === `http://${saved.host}:${saved.port}/`
+  )?.id ?? null;
+}
+
 export function resolveSelectedTarget(
   plan: DevServerPlan | null,
   preferredId: string | null,

@@ -50,7 +50,8 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
   const isStarting = status === "starting";
   const isStopping = status === "stopping";
   const isError = status === "error";
-  const showLogsToggle = logs.length > 0 || status !== "stopped" || Boolean(error);
+  const waiting = status === "stopped" && controller.remembered?.enabled;
+  const showLogsToggle = logs.length > 0 || status !== "stopped" || Boolean(error) || controller.remembered;
 
   return (
     <div
@@ -95,7 +96,7 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
                 type="button"
                 disabled={pending}
                 onClick={() => void stop()}
-                title="Desconectar sem encerrar o Vite"
+                title="Desconectar e pausar a reconexão automática sem encerrar o Vite"
                 aria-label="Desconectar do Vite"
                 className="rounded p-1 text-body hover:bg-hover hover:text-ink"
               >
@@ -204,11 +205,15 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
             type="button"
             aria-label="Saída do servidor local"
             aria-pressed={logsOpen}
-            title={logsOpen ? "Ocultar saída do servidor" : "Exibir saída do servidor"}
+            title={waiting ? `Aguardando o Vite na porta ${controller.remembered?.port}` : logsOpen ? "Ocultar saída do servidor" : "Exibir saída do servidor"}
             onClick={() => setLogsOpen(!logsOpen)}
             className="relative rounded border-l border-line px-1.5 py-1 text-muted hover:bg-hover hover:text-ink aria-pressed:bg-selected aria-pressed:text-accent"
           >
-            <Terminal size={13} aria-hidden="true" />
+            {waiting ? (
+              <span className="flex items-center gap-1 text-accent">
+                <RotateCw size={13} aria-hidden="true" /> :{controller.remembered?.port}
+              </span>
+            ) : <Terminal size={13} aria-hidden="true" />}
             {isError && !logsOpen && (
               <span
                 className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-danger"
@@ -402,9 +407,14 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const candidates = snapshot.candidates;
-  const conflict = candidates.find((item) => item.id === selectedId) ?? candidates[0];
+  const conflict = candidates.find((item) => item.id === selectedId)
+    ?? candidates.find((item) => item.id === controller.rememberedId) ?? candidates[0];
   const available = snapshot.status === "available";
   const multiple = available && candidates.length > 1;
+
+  useEffect(() => {
+    if (!available) setSelectedId(null);
+  }, [available]);
 
   async function refreshInstances() {
     setRefreshing(true);
@@ -482,6 +492,26 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
         </div>
       </div>
 
+      {controller.remembered && (snapshot.external || available || snapshot.status === "stopped") && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line px-4 py-2">
+          <label className="flex cursor-pointer items-center gap-2 text-ink">
+            <input
+              type="checkbox"
+              checked={controller.remembered.enabled}
+              disabled={controller.pending || refreshing}
+              onChange={(event) => controller.setReconnect(event.target.checked)}
+              className="accent-action"
+            />
+            Reconectar automaticamente à porta {controller.remembered.port}
+          </label>
+          <span className="text-muted">
+            {controller.remembered.enabled && !snapshot.external && !controller.rememberedId
+              ? "Aguardando o Vite deste projeto."
+              : "Preferência deste projeto."}
+          </span>
+        </div>
+      )}
+
       {available && conflict?.url && (
         <div className="flex flex-wrap items-center justify-between gap-4 bg-workspace px-4 py-3">
           <div className="min-w-0 flex-1 basis-96 space-y-2">
@@ -504,6 +534,9 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
                         className="accent-action"
                       />
                       <span className="font-mono text-ink">{item.url}</span>
+                      {item.id === controller.rememberedId && (
+                        <span className="text-[11px] font-medium text-accent">Última conexão</span>
+                      )}
                       {item.port === selectedTarget?.defaultPort && (
                         <span className="text-[11px] font-medium text-accent">Porta configurada</span>
                       )}
@@ -518,7 +551,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
                 <p className="font-mono text-[11px] text-muted">{conflict.url} · PID {conflict.pid}</p>
               </>
             )}
-            <p className="text-body">Ao conectar, o terminal de origem mantém o controle do servidor.</p>
+            <p className="text-body">Ao conectar, o Figmify lembrará esta instância e ativará a reconexão automática. O terminal mantém o controle do Vite.</p>
           </div>
           <div className="flex items-center gap-2 font-medium">
             <button
