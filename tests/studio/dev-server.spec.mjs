@@ -535,12 +535,15 @@ async function holdAnswer(page, command) {
   return {
     held: () => expect.poll(() => gate.evaluate(({ asked }) => asked)).toBe(true),
     // Two frames let every follow-up of the answer reach the screen.
-    release: () => gate.evaluate(async ({ release }) => {
-      release();
-      for (let i = 0; i < 2; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
-    }),
+    release: async () => {
+      await gate.evaluate(({ release }) => release());
+      await twoFrames(page);
+    },
   };
 }
+const twoFrames = (page) => page.evaluate(async () => {
+  for (let i = 0; i < 2; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+});
 const savedPreferences = (page) => page.evaluate(() => Object.fromEntries(
   Object.entries(localStorage).filter(([key]) => key.startsWith("figmify.vite.")),
 ));
@@ -630,6 +633,14 @@ const lateAnswers = [
     act: (page) => button(tools(page), "Parar servidor local").click(),
   },
   {
+    name: "refused stop", command: "stop_dev_server",
+    before: async (page) => {
+      await startFirst(page);
+      await page.evaluate(() => { window.devServerStopError = "O processo não respondeu."; });
+    },
+    act: (page) => button(tools(page), "Parar servidor local").click(),
+  },
+  {
     name: "restart", command: "restart_dev_server", before: startFirst,
     act: (page) => button(tools(page), "Reiniciar servidor local").click(),
   },
@@ -646,6 +657,15 @@ const lateAnswers = [
     before: async (page) => {
       await startFirst(page);
       await button(tools(page), "Saída do servidor local").click();
+    },
+    act: (page) => button(page, "Limpar saída do servidor").click(),
+  },
+  {
+    name: "refused cleared output", command: "clear_dev_server_logs",
+    before: async (page) => {
+      await startFirst(page);
+      await button(tools(page), "Saída do servidor local").click();
+      await page.evaluate(() => { window.devServerClearError = "A saída não pôde ser limpa."; });
     },
     act: (page) => button(page, "Limpar saída do servidor").click(),
   },
@@ -862,30 +882,30 @@ test("an error or an available Vite waits for Code and stays closed once dismiss
 });
 
 test("an announcement of the opened project never erases what was found in it", async ({ page }) => {
+  // Without the two frames, the check below could still see the screen from before it.
+  const announce = async () => {
+    await page.evaluate(() => {
+      const plan = window.devServerPlan;
+      window.devServerPlan = null;
+      window.emitDevServerUpdate({});
+      window.devServerPlan = plan;
+    });
+    await twoFrames(page);
+  };
   await usePlans(page);
   await countCommands(page);
   await openProject(page, blog);
   await expect.poll(() => commandCount(page, "dev_server_state")).toBe(1);
   await button(areas(page), "Code").click();
   await expect(button(tools(page), "Iniciar Next.js")).toBeVisible();
-  await page.evaluate(() => {
-    const plan = window.devServerPlan;
-    window.devServerPlan = null;
-    window.emitDevServerUpdate({});
-    window.devServerPlan = plan;
-  });
+  await announce();
   await expect(button(tools(page), "Iniciar Next.js")).toBeVisible();
 
   // The same announcement while the project is still being read.
   const discovery = await holdAnswer(page, "dev_server_state");
   await openProject(page, shop);
   await discovery.held();
-  await page.evaluate(() => {
-    const plan = window.devServerPlan;
-    window.devServerPlan = null;
-    window.emitDevServerUpdate({});
-    window.devServerPlan = plan;
-  });
+  await announce();
   await discovery.release();
   await expect(hiddenTools(page)).toContainText("Iniciar Vite");
 });
@@ -900,4 +920,138 @@ test("keeps following a live server whose project became unreadable", async ({ p
   });
   await expect(serverOutput(page).getByRole("alert")).toContainText("O processo parou.");
   await expect(button(tools(page), "Vite · :5173")).toHaveCount(0);
+});
+
+// React gives an element new props on every render, even when nothing changed on screen.
+const watchCanvasRenders = (page) => page.evaluate(() => {
+  const layers = document.querySelector("aside[aria-label^='Arquivos Figma']");
+  const key = Object.keys(layers).find((name) => name.startsWith("__reactProps$"));
+  let last = layers[key];
+  window.canvasRenders = 0;
+  window.countCanvasRender = () => {
+    if (layers[key] !== last) window.canvasRenders++;
+    last = layers[key];
+  };
+});
+
+test("server output never renders the Canvas again", async ({ page }) => {
+  await usePlans(page);
+  await countCommands(page);
+  await openProject(page, blog);
+  await openProject(page, shop);
+  await expect(hiddenTools(page)).toContainText("Iniciar Vite");
+  const emit = (patches) => page.evaluate(async (list) => {
+    for (const patch of list) {
+      window.emitDevServerUpdate(patch);
+      for (let i = 0; i < 2; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      window.countCanvasRender();
+    }
+    return window.canvasRenders;
+  }, patches);
+  const line = (id) => ({ id, stream: "stdout", text: `linha ${id}` });
+  const installing = { status: "installing", activeTargetId: "root:dev", logs: [line(1)] };
+  await watchCanvasRenders(page);
+  // The status is news for the whole screen, and proves that the count works.
+  expect(await emit([installing])).toBe(1);
+  expect(await emit(Array.from({ length: 20 }, (_, i) => ({ logs: [line(i + 1), line(i + 2)] })))).toBe(1);
+  // The other way around: a change that is not output still arrives.
+  expect(await emit([{ status: "error", error: "O processo parou." }])).toBe(2);
+
+  await button(areas(page), "Code").click();
+  await expect(serverOutput(page)).toContainText("linha 20");
+  await expect(serverOutput(page)).toContainText("linha 21");
+  await page.evaluate((next) => window.emitDevServerUpdate({ logs: [next] }), line(22));
+  await expect(serverOutput(page)).toContainText("linha 22");
+  await expect(serverOutput(page)).not.toContainText("linha 21");
+});
+
+// The controller that the last committed frame gave to Code.
+const exposeController = (page) => page.evaluate(() => {
+  const root = document.getElementById("root");
+  const container = root[Object.keys(root).find((name) => name.startsWith("__reactContainer$"))];
+  const find = (fiber) => {
+    for (let item = fiber; item; item = item.sibling) {
+      const found = item.memoizedProps?.devServer ?? find(item.child);
+      if (found) return found;
+    }
+  };
+  window.serverController = () => find(container.stateNode.current);
+});
+
+test("the output of the previous repository is gone from the first frame of the next one", async ({ page }) => {
+  await usePlans(page);
+  await button(areas(page), "Code").click();
+  await startFirst(page);
+  await button(tools(page), "Saída do servidor local").click();
+  await expect(serverOutput(page)).toContainText("Iniciando Vite");
+  await exposeController(page);
+  await page.evaluate(() => {
+    window.leakedFrames = [];
+    new MutationObserver(() => {
+      if (!document.querySelector("[title$='/projects/Blog']")) return;
+      window.frames++;
+      const output = document.querySelector("[aria-label='Saída do servidor local']");
+      if (output) window.leakedFrames.push(output.outerHTML);
+      window.leakedFrames.push(...window.serverController().logs.read());
+    }).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    window.frames = 0;
+    window.dialogPath = "/projects/Blog";
+  });
+  // Stays in Code, so nothing hides the output but the change of repository.
+  await page.getByTitle(/^Trocar repositório de código/).click();
+  await expect(button(tools(page), "Iniciar Next.js")).toBeVisible();
+  expect(await page.evaluate(() => window.frames)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.leakedFrames)).toEqual([]);
+});
+
+test("a control kept from the previous project asks for nothing", async ({ page }) => {
+  await usePlans(page);
+  await page.evaluate((instance) => { window.viteInstances = [instance]; }, alternateVite);
+  await button(areas(page), "Code").click();
+  // The interface drops these controls. A request waiting for the agent may keep one.
+  await exposeController(page);
+  const keepController = () => page.evaluate(() => {
+    (window.keptControllers ??= []).push(window.serverController());
+  });
+  await expect(button(page, "Conectar ao servidor")).toBeVisible();
+  await keepController();
+  await button(page, "Conectar ao servidor").click();
+  await expect(button(tools(page), "Vite · :6210 · externo")).toBeVisible();
+  await expect(button(tools(page), "Desconectar do Vite")).toBeEnabled();
+  await keepController();
+  await page.evaluate(() => { window.viteInstances = []; });
+  await button(tools(page), "Desconectar do Vite").click();
+  await expect(button(tools(page), "Iniciar Vite")).toBeEnabled();
+  await keepController();
+
+  await openProject(page, blog);
+  await button(areas(page), "Code").click();
+  await expectOnlyBlog(page);
+  const saved = await savedPreferences(page);
+  await page.evaluate(() => { window.devServerRequests = []; });
+  await countCommands(page);
+  for (const index of [0, 1, 2]) {
+    for (const action of ["start", "confirm", "stop", "restart", "conflict", "clear", "reconnect", "select", "refresh"]) {
+      await page.evaluate(([kept, name]) => {
+        const old = window.keptControllers[kept];
+        const target = old.snapshot.plan.targets[0];
+        ({
+          start: () => old.requestStart(target),
+          confirm: () => old.requestStart({ ...target, trusted: false }),
+          stop: () => old.stop(),
+          restart: () => old.restart(),
+          conflict: () => old.resolveConflict("alternate", "restart"),
+          clear: () => old.clearLogs(),
+          reconnect: () => old.setReconnect(true),
+          select: () => old.selectTarget("apps/web:dev"),
+          refresh: () => old.refresh(),
+        })[name]();
+      }, [index, action]);
+      await twoFrames(page);
+      expect(await page.evaluate(() => window.devServerRequests), action).toEqual([]);
+      expect(await commandCount(page, "dev_server_state"), action).toBe(0);
+      expect(await savedPreferences(page), action).toEqual(saved);
+      await expectOnlyBlog(page);
+    }
+  }
 });

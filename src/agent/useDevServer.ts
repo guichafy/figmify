@@ -2,17 +2,21 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, isTauriRuntime } from "../lib/tauri";
 import {
   connectedVite,
+  createServerLogs,
+  keepUnchanged,
   parseVitePreference,
   rememberedViteId,
   resolveSelectedTarget,
   vitePreferenceKey,
   type ConflictAction,
   type DevServerSnapshot,
+  type DevServerState,
   type DevServerTarget,
+  type ServerLogs,
   type VitePreference,
 } from "./devServer";
 
-const EMPTY_SNAPSHOT: DevServerSnapshot = {
+const EMPTY_STATE: DevServerState = {
   repoPath: null,
   status: "stopped",
   external: false,
@@ -23,11 +27,12 @@ const EMPTY_SNAPSHOT: DevServerSnapshot = {
   suggestInstall: false,
   candidates: [],
   plan: null,
-  logs: [],
 };
 
 export interface DevServerController {
-  snapshot: DevServerSnapshot;
+  snapshot: DevServerState;
+  // Read with `useSyncExternalStore`, only where the output is shown.
+  logs: ServerLogs;
   selectedTarget: DevServerTarget | null;
   remembered: VitePreference | null;
   rememberedId: string | null;
@@ -53,6 +58,9 @@ interface Visit {
   projectPath: string | null;
   repoPath: string | null;
   storageKey: string | null;
+  logs: ServerLogs;
+  // Last state sent to React, to tell news from repetition as soon as it arrives.
+  known: DevServerState;
 }
 
 function startVisit(projectPath: string | null, repoPath: string | null): Visit {
@@ -60,6 +68,8 @@ function startVisit(projectPath: string | null, repoPath: string | null): Visit 
     projectPath,
     repoPath,
     storageKey: projectPath && repoPath && vitePreferenceKey(projectPath, repoPath),
+    logs: createServerLogs(),
+    known: EMPTY_STATE,
   };
 }
 
@@ -82,7 +92,7 @@ export function useDevServer(
   revisionKey: string,
   notify: (message: string) => void,
 ): DevServerController {
-  const [snapshot, setSnapshot] = useState<DevServerSnapshot>(EMPTY_SNAPSHOT);
+  const [snapshot, setSnapshot] = useState(EMPTY_STATE);
   const [pending, setPending] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<DevServerTarget | null>(null);
@@ -95,7 +105,7 @@ export function useDevServer(
   const shownOffer = useRef(false);
   const refreshSeq = useRef(0);
   const connecting = useRef(false);
-  const attempted = useRef<DevServerSnapshot | null>(null);
+  const attempted = useRef<DevServerState | null>(null);
 
   // Start over during render, not in an effect: React discards this pass, so no frame
   // shows the new project with the state of the previous one.
@@ -105,7 +115,7 @@ export function useDevServer(
     setVisit(next);
     setPreference(saved);
     setPreferredTargetId(saved?.targetId ?? null);
-    setSnapshot(EMPTY_SNAPSHOT);
+    setSnapshot(EMPTY_STATE);
     setPending(false);
     setLogsOpen(false);
     setConfirmTarget(null);
@@ -123,7 +133,17 @@ export function useDevServer(
   }, [visit]);
   const hasLeft = useCallback(() => currentVisit.current !== visit, [visit]);
 
+  // React skips a state it already has. `again` renders even a repeated one, so that effects
+  // look at it once more.
+  const show = useCallback((owner: Visit, { logs, ...next }: DevServerSnapshot, again = false) => {
+    owner.logs.write(logs);
+    const state = keepUnchanged(owner.known, next);
+    owner.known = again ? { ...state } : state;
+    setSnapshot(owner.known);
+  }, []);
+
   const savePreference = useCallback((value: VitePreference | null) => {
+    if (hasLeft()) return;
     setPreference(value);
     if (!visit.storageKey) return;
     try {
@@ -132,7 +152,7 @@ export function useDevServer(
     } catch {
       notify("Não foi possível salvar a preferência do Vite neste dispositivo.");
     }
-  }, [visit, notify]);
+  }, [visit, hasLeft, notify]);
 
   const refresh = useCallback(async (): Promise<DevServerSnapshot | null> => {
     if (hasLeft() || !isTauriRuntime() || !visit.repoPath) return null;
@@ -140,12 +160,13 @@ export function useDevServer(
     try {
       const next = await api.devServerState(preferredTargetId);
       if (hasLeft() || seq !== refreshSeq.current || next.repoPath !== visit.repoPath) return null;
-      setSnapshot(next);
+      // An instance already tried, or known before entering Code, may be tried again now.
+      show(visit, next, attempted.current === visit.known);
       return next;
     } catch {
       return null;
     }
-  }, [visit, hasLeft, preferredTargetId]);
+  }, [visit, hasLeft, show, preferredTargetId]);
 
   // `refresh` changes with the project and the target. An empty revision only means that
   // the conversation was cleared, as when a project opens.
@@ -164,18 +185,20 @@ export function useDevServer(
     if (!isTauriRuntime()) return;
     let disposed = false;
     const subscription = api.listenDevServerUpdates((next) => {
-      if (disposed || !next.repoPath || next.repoPath !== currentVisit.current.repoPath) return;
+      const open = currentVisit.current;
+      if (disposed || !next.repoPath || next.repoPath !== open.repoPath) return;
       // Opening a project announces it before reading its plan, and that can arrive after
       // the first discovery. A live server may also lose its plan, but it has other news.
       const opening = !next.plan && next.status === "stopped" && !next.error && !next.logs.length;
+      if (opening && open.known.plan) return;
       if (!opening) refreshSeq.current++;
-      setSnapshot((known) => (opening && known.plan ? known : next));
+      show(open, next);
     });
     return () => {
       disposed = true;
       void subscription.then((unlisten) => unlisten());
     };
-  }, []);
+  }, [show]);
 
   // In Canvas, a new error waits for Code. One already shown in Code does not open again.
   useEffect(() => {
@@ -226,8 +249,8 @@ export function useDevServer(
   }, [codeVisible, pending, confirmTarget, selectedTarget, snapshot.status, refresh, remembered]);
 
   const selectTarget = useCallback((targetId: string) => {
-    setPreferredTargetId(targetId);
-  }, []);
+    if (!hasLeft()) setPreferredTargetId(targetId);
+  }, [hasLeft]);
 
   const dismissConfirm = useCallback(() => {
     if (pending) return;
@@ -237,14 +260,14 @@ export function useDevServer(
 
   const runStart = useCallback(
     async (target: DevServerTarget, trust: boolean) => {
-      if (pending) return;
+      if (hasLeft() || pending) return;
       setPending(true);
       setConfirmError("");
       try {
         const next = await api.startDevServer(target.id, target.revision, trust);
         if (hasLeft()) return;
         if (next.status === "starting" || next.status === "running") setReconnect(false);
-        setSnapshot(next);
+        show(visit, next);
         setConfirmTarget(null);
       } catch (err) {
         const message = String(err).replace(/^Invalid input:\s*/i, "");
@@ -266,13 +289,13 @@ export function useDevServer(
         if (!hasLeft()) setPending(false);
       }
     },
-    [pending, hasLeft, refresh, notify, setReconnect],
+    [pending, hasLeft, show, refresh, notify, setReconnect],
   );
 
   const requestStart = useCallback(
     (target?: DevServerTarget) => {
       const chosen = target ?? selectedTarget;
-      if (!chosen || pending || snapshot.external) return;
+      if (hasLeft() || !chosen || pending || snapshot.external) return;
       if (snapshot.status === "available" && snapshot.activeTargetId === chosen.id) {
         setLogsOpen(true);
         return;
@@ -284,7 +307,7 @@ export function useDevServer(
         setConfirmTarget(chosen);
       }
     },
-    [selectedTarget, pending, runStart, snapshot.status, snapshot.activeTargetId, snapshot.external],
+    [hasLeft, selectedTarget, pending, runStart, snapshot.status, snapshot.activeTargetId, snapshot.external],
   );
 
   const confirmAndStart = useCallback(async () => {
@@ -293,14 +316,14 @@ export function useDevServer(
   }, [confirmTarget, runStart]);
 
   const resolveConflict = useCallback(async (id: string, action: ConflictAction, automatic = false) => {
-    if (pending || connecting.current || !snapshot.candidates.some((item) => item.id === id)) return;
+    if (hasLeft() || pending || connecting.current || !snapshot.candidates.some((item) => item.id === id)) return;
     connecting.current = true;
     refreshSeq.current++;
     setPending(true);
     try {
       const next = await api.resolveDevServerConflict(id, action);
       if (hasLeft()) return;
-      setSnapshot(next);
+      show(visit, next);
       if (next.external) {
         if (!automatic && next.repoPath === visit.repoPath) savePreference(connectedVite(next));
         setLogsOpen(false);
@@ -321,7 +344,7 @@ export function useDevServer(
         setPending(false);
       }
     }
-  }, [pending, snapshot.candidates, visit, hasLeft, refresh, notify, savePreference, setReconnect]);
+  }, [pending, snapshot.candidates, visit, hasLeft, show, refresh, notify, savePreference, setReconnect]);
 
   useEffect(() => {
     if (!reconnectId || pending || !codeVisible || confirmTarget || document.hidden
@@ -331,26 +354,26 @@ export function useDevServer(
   }, [snapshot, reconnectId, pending, codeVisible, confirmTarget, resolveConflict]);
 
   const stop = useCallback(async () => {
-    if (pending) return;
+    if (hasLeft() || pending) return;
     setPending(true);
     try {
       const next = await api.stopDevServer();
       if (hasLeft()) return;
       setReconnect(false);
-      setSnapshot(next);
+      show(visit, next);
     } catch (err) {
       if (!hasLeft()) notify(String(err));
     } finally {
       if (!hasLeft()) setPending(false);
     }
-  }, [pending, hasLeft, notify, setReconnect]);
+  }, [pending, hasLeft, show, notify, setReconnect]);
 
   const restart = useCallback(async () => {
-    if (pending) return;
+    if (hasLeft() || pending) return;
     setPending(true);
     try {
       const next = await api.restartDevServer();
-      if (!hasLeft()) setSnapshot(next);
+      if (!hasLeft()) show(visit, next);
     } catch (err) {
       const message = String(err).replace(/^Invalid input:\s*/i, "");
       const updated = await refresh();
@@ -367,19 +390,21 @@ export function useDevServer(
     } finally {
       if (!hasLeft()) setPending(false);
     }
-  }, [pending, hasLeft, refresh, selectedTarget?.id, notify]);
+  }, [pending, hasLeft, show, refresh, selectedTarget?.id, notify]);
 
   const clearLogs = useCallback(async () => {
+    if (hasLeft()) return;
     try {
       const next = await api.clearDevServerLogs();
-      if (!hasLeft()) setSnapshot(next);
+      if (!hasLeft()) show(visit, next);
     } catch (err) {
       if (!hasLeft()) notify(String(err));
     }
-  }, [hasLeft, notify]);
+  }, [hasLeft, show, notify]);
 
   return {
     snapshot,
+    logs: visit.logs,
     selectedTarget,
     remembered,
     rememberedId,

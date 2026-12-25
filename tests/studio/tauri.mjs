@@ -795,6 +795,7 @@ export function installTauri() {
         }
         case "stop_dev_server":
           window.devServerRequests.push({ command });
+          if (window.devServerStopError) throw new Error(window.devServerStopError);
           pendingInstall = null;
           devServer = {
             ...devServer,
@@ -857,6 +858,7 @@ export function installTauri() {
         }
         case "clear_dev_server_logs":
           window.devServerRequests.push({ command });
+          if (window.devServerClearError) throw new Error(window.devServerClearError);
           devServer = { ...devServer, logs: [] };
           return emitDevServer();
         case "workbench_preview_state":

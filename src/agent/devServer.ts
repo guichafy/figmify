@@ -89,6 +89,44 @@ export interface DevServerSnapshot {
   logs: DevServerLogLine[];
 }
 
+// What the whole screen follows. The output changes much more often and is kept apart.
+export type DevServerState = Omit<DevServerSnapshot, "logs">;
+
+// Every update brings new objects. Keeping the known ones avoids rendering the Canvas again.
+export function keepUnchanged(known: DevServerState, next: DevServerState): DevServerState {
+  const kept = { ...next };
+  let changed = false;
+  const keep = <K extends keyof DevServerState>(key: K) => {
+    if (JSON.stringify(known[key]) === JSON.stringify(next[key])) kept[key] = known[key];
+    else changed = true;
+  };
+  (Object.keys(next) as (keyof DevServerState)[]).forEach(keep);
+  return changed ? kept : known;
+}
+
+export interface ServerLogs {
+  read: () => DevServerLogLine[];
+  write: (lines: DevServerLogLine[]) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+export function createServerLogs(): ServerLogs {
+  let lines: DevServerLogLine[] = [];
+  const listeners = new Set<() => void>();
+  return {
+    read: () => lines,
+    write: (next) => {
+      if (!lines.length && !next.length) return;
+      lines = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
 export interface ToolStatus {
   name: string;
   ok: boolean;
@@ -133,7 +171,7 @@ export function parseVitePreference(raw: string | null): VitePreference | null {
   }
 }
 
-export function connectedVite(snapshot: DevServerSnapshot): VitePreference | null {
+export function connectedVite(snapshot: DevServerState): VitePreference | null {
   const { activeTargetId, port, url } = snapshot;
   if (!snapshot.external || snapshot.status !== "running" || !activeTargetId || !port) return null;
   for (const host of ["127.0.0.1", "[::1]"] as const) {
@@ -143,7 +181,7 @@ export function connectedVite(snapshot: DevServerSnapshot): VitePreference | nul
 }
 
 // A saved endpoint can only select a fresh ticket issued by the backend.
-export function rememberedViteId(snapshot: DevServerSnapshot, saved: VitePreference): string | null {
+export function rememberedViteId(snapshot: DevServerState, saved: VitePreference): string | null {
   if (snapshot.status !== "available" || snapshot.activeTargetId !== saved.targetId
     || !snapshot.plan?.targets.some((t) => t.id === saved.targetId && t.framework === "vite" && t.trusted)) return null;
   return snapshot.candidates.find((item) =>

@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { pagePoint, queueAction } from "../src/agent/browser.ts";
 import {
   connectedVite,
+  createServerLogs,
   formatPreparingLabel,
   formatRunningLabel,
   formatServerActionLabel,
   isPreparing,
+  keepUnchanged,
   parseVitePreference,
   rememberedViteId,
   resolveSelectedTarget,
@@ -593,4 +595,38 @@ test("hasModelArg detects explicit --model flags only for Devin", () => {
   assert.equal(hasModelArg({ provider: "claude_code", binary: "", args: ["--model", "sonnet"] }), false);
   assert.equal(hasModelArg({ provider: "codex", binary: "", args: ["--model=gpt-5"] }), false);
   assert.equal(hasModelArg({ provider: "custom", binary: "my-agent", args: ["--model", "m"] }), false);
+});
+
+test("keeps the known server state when an update only repeats it", () => {
+  const state = (patch = {}) => ({
+    repoPath: "/p", status: "running", external: false, activeTargetId: "root:dev", url: "http://localhost:5173/",
+    port: 5173, error: null, suggestInstall: false, candidates: [],
+    plan: { repoPath: "/p", recommendedId: "root:dev", warnings: [], targets: [{ id: "root:dev", trusted: true }] },
+    ...patch,
+  });
+  const known = state();
+  assert.equal(keepUnchanged(known, state()), known);
+
+  const stopped = keepUnchanged(known, state({ status: "stopped", url: null }));
+  assert.equal(stopped.status, "stopped");
+  assert.equal(stopped.url, null);
+  assert.equal(stopped.plan, known.plan);
+
+  const plan = { ...known.plan, targets: [{ id: "root:dev", trusted: false }] };
+  assert.equal(keepUnchanged(known, state({ plan })).plan, plan);
+  assert.equal(keepUnchanged(known, state({ plan: null })).plan, null);
+});
+
+test("announces server output only while someone listens", () => {
+  const logs = createServerLogs();
+  const seen = [];
+  const stop = logs.subscribe(() => seen.push(logs.read().length));
+  const empty = logs.read();
+  logs.write([]);
+  assert.equal(logs.read(), empty);
+  logs.write([{ id: 1, stream: "stdout", text: "a" }]);
+  stop();
+  logs.write([]);
+  assert.deepEqual(seen, [1]);
+  assert.deepEqual(logs.read(), []);
 });
