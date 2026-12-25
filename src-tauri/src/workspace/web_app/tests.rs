@@ -934,25 +934,22 @@ fn a_token_mapped_to_the_brand_becomes_the_brand_of_the_app() {
     }
 }
 
+// `primary` mixes the brand with the text. This text is barely legible, so only a dark brand fits.
 #[test]
 fn the_brand_tone_of_material_follows_the_exported_brand() {
     let share = |brand: &str| {
+        let mut ds = with_brand_token("material-design-3", brand, brand);
+        ds.reference_tokens
+            .retain(|token| token.css_var != "--md-sys-color-on-surface");
+        ds.reference_tokens
+            .push(token("--md-sys-color-on-surface", "color", "#6B6B6B"));
         let dir = app(&synced_light("material-design-3"));
-        let css = exported(
-            dir.path(),
-            &with_brand_token("material-design-3", brand, brand),
-            "css",
-        );
+        let css = exported(dir.path(), &ds, "css");
         values(&css, &LIGHT_PAGE).get("--brand-tone-share").cloned()
     };
+    // Without a value, the theme uses its own, 30%.
     assert_eq!(share("#000080"), None);
-    let mut ds = synced_light("material-design-3");
-    ds.brand_color = "#FFFDE7".into();
-    let expected = scheme::theme(&ds, Stack::Mui).tokens;
-    let expected = expected
-        .iter()
-        .find(|token| token.css_var == "--brand-tone-share");
-    assert_eq!(share("#FFFDE7"), expected.map(|token| token.value.clone()));
+    assert_eq!(share("#FFFDE7").as_deref(), Some("0%"));
 }
 
 // The theme may have been written before it read the brand from the styles.
