@@ -1,4 +1,4 @@
-import type { BrowserAction, BrowserFrame, OpenBrowser } from "../agent/browser";
+import type { BrowserAction, BrowserFrame, InspectedElement, OpenBrowser } from "../agent/browser";
 import type { ConflictAction, DevServerSnapshot, EnvironmentReport } from "../agent/devServer";
 import type { VisualCapture, VisualReference } from "../agent/visualReview";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -46,6 +46,14 @@ import type {
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  await openUrl(url);
 }
 
 export async function pickFigFileDialog(title = "Abrir arquivo .fig"): Promise<string | null> {
@@ -293,6 +301,13 @@ export const api = {
   shareCodeBrowser: (id: string) => invoke<OpenBrowser>("share_code_browser", { id }),
   codeBrowserAction: (id: string, action: BrowserAction) =>
     invoke<BrowserFrame>("code_browser_action", { id, action }),
+  inspectCodeBrowserElement: (id: string, x: number, y: number, ancestorDepth = 0) =>
+    invoke<InspectedElement | null>("inspect_code_browser_element", {
+      id,
+      x,
+      y,
+      ancestorDepth,
+    }),
   compareCodeBrowser: (id: string, reference: VisualReference) =>
     invoke<VisualCapture>("compare_code_browser", { id, reference }),
   closeCodeBrowser: (id: string) => invoke<void>("close_code_browser", { id }),

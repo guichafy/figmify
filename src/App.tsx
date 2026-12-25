@@ -3,6 +3,7 @@ import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
 import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
+import { buildInspectPrompt, type InspectedElement } from "./agent/browser";
 import { useDevServer } from "./agent/useDevServer";
 import { useRunProject } from "./agent/useRunProject";
 import { selectionSize } from "./agent/visualReview";
@@ -124,6 +125,7 @@ export default function App() {
   const [agentPrefillOptions, setAgentPrefillOptions] = useState<AgentPrefillOptions | null>(null);
   const [codeAttached, setCodeAttached] = useState(true);
   const [codeBrowserShared, setCodeBrowserShared] = useState(false);
+  const [inspectRequestNonce, setInspectRequestNonce] = useState(0);
   const [tokensChatOpen, setTokensChatOpen] = useState(false);
   const [colorRevision, setColorRevision] = useState(0);
   const [requestedCodeFile, setRequestedCodeFile] = useState<RequestedRepositoryFile | null>(null);
@@ -876,26 +878,24 @@ export default function App() {
     prepareCodePrompt(text);
   };
 
-  const handleInspectSite = () => {
+  const handleInspectSite = (element?: InspectedElement | null) => {
     setCodePage("browser");
     setActiveTab("code");
     if (codeBrowserShared) {
       const live = code.session.connected
         ? code.session.mcpLive
         : workspace?.acpConfig.attachMcpServer;
-      const measure = live && codeAttached && selectionSize(selectedNode);
+      const measure = Boolean(live && codeAttached && selectionSize(selectedNode));
       setAgentPrefillOptions({ attach: true, taskKind: "general" });
-      setAgentPrefillPrompt(
-        [
-          "Inspecione a página aberta com o Chrome DevTools MCP. Compare o layout com a seleção do Figma, se anexada.",
-          "Corrija apenas diferenças visuais estáveis e confirmadas. Ignore variações causadas por rolagem e animações.",
-          "Se a medição for suspensa, interrompa os ajustes e informe o motivo. Preserve os componentes do Code Connect.",
-          "Após cada ajuste, aguarde o Fast Refresh ou a atualização automática. Confirme a mudança na mesma aba pelo MCP, preservando a rolagem e as animações.",
-          "Se não conseguir confirmar, suspenda as correções e peça autorização antes de recarregar.",
-          ...(measure ? ["Use compare_preview_to_figma após confirmar cada atualização."] : []),
-          "Verifique o console e a rede e informe o resultado antes e depois.",
-        ].join(" "),
-      );
+      setAgentPrefillPrompt(buildInspectPrompt({ measure, element }));
+    }
+  };
+
+  const handleOpenBrowserOrInspect = () => {
+    setCodePage("browser");
+    setActiveTab("code");
+    if (codeBrowserShared) {
+      setInspectRequestNonce((n) => n + 1);
     }
   };
 
@@ -1230,6 +1230,7 @@ export default function App() {
           }}
           onSelectRepo={handleSelectRepo}
           onInspectSite={handleInspectSite}
+          inspectRequestNonce={inspectRequestNonce}
           onReportIssue={(issue) => void handleReportVisualIssue(issue)}
           colorRevision={colorRevision}
           requestedFile={requestedCodeFile}
@@ -1367,7 +1368,7 @@ export default function App() {
               setAgentPrefillOptions(null);
             }}
             onAttach={setCodeAttached}
-            onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleInspectSite}
+            onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleOpenBrowserOrInspect}
             browserOpen={codeBrowserShared}
             onMappings={openMappings}
             onOpenTokens={inTokens ? undefined : () => {

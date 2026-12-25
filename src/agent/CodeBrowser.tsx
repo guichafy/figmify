@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
+  Crosshair,
   Globe,
   Layers2,
   Link2,
@@ -9,6 +11,7 @@ import {
   Play,
   RefreshCw,
   ScanEye,
+  Send,
   Square,
   Terminal,
   X,
@@ -26,7 +29,16 @@ import type { RunController } from "./useRunProject";
 import { localPreviewUrl } from "./turn";
 import { canShareCodeBrowser } from "./providers";
 import { BrowserComparison, makeReference, selectionSize, type VisualCapture } from "./visualReview";
-import { pagePoint, queueAction, sameOrigin, type BrowserAction, type OpenBrowser } from "./browser";
+import {
+  elementOverlayBox,
+  formatElementLabel,
+  pagePoint,
+  queueAction,
+  sameOrigin,
+  type BrowserAction,
+  type InspectedElement,
+  type OpenBrowser,
+} from "./browser";
 
 const FRAME_RETRY_DELAYS = [500, 1000, 2000];
 
@@ -41,8 +53,9 @@ interface Props {
   canvasBusy?: boolean;
   devServer: DevServerController;
   runner: RunController;
+  inspectRequestNonce?: number;
   onShared: (shared: boolean) => void;
-  onInspect: () => void;
+  onInspect: (element?: InspectedElement | null) => void;
   onIssue: (issue: VisualIssue) => void;
 }
 
@@ -57,6 +70,7 @@ export function CodeBrowser({
   canvasBusy = false,
   devServer,
   runner,
+  inspectRequestNonce = 0,
   onShared,
   onInspect,
   onIssue,
@@ -71,15 +85,36 @@ export function CodeBrowser({
   const [retrying, setRetrying] = useState(false);
   const [comparisonWarning, setComparisonWarning] = useState("");
   const [comparisonCapture, setComparisonCapture] = useState<VisualCapture | null>(null);
+  const [inspectMode, setInspectMode] = useState(false);
+  const [hoveredElement, setHoveredElement] = useState<InspectedElement | null>(null);
+  const [selectedElement, setSelectedElement] = useState<InspectedElement | null>(null);
+  const [pickedPoint, setPickedPoint] = useState<{ x: number; y: number } | null>(null);
+  const [inspectPending, setInspectPending] = useState(false);
+  const [stageBox, setStageBox] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
   const queue = useRef<BrowserAction[]>([]);
   const running = useRef(false);
   const current = useRef("");
   const field = useRef<HTMLInputElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const imageRef = useRef<HTMLImageElement>(null);
+  const hoverBusy = useRef(false);
+  const pendingHoverPoint = useRef<{ x: number; y: number } | null>(null);
+  const inspectGeneration = useRef(0);
   const card = useRef<HTMLDivElement>(null);
   const lastAutoUrl = useRef<string | null>(null);
   const takenRequest = useRef<number | null>(null);
   const frame = browser?.frame;
   const comparing = Boolean(browser && frame && node && comparisonCapture);
+  const activeOverlayElement = selectedElement ?? hoveredElement;
+  const overlayBox =
+    inspectMode && activeOverlayElement && frame
+      ? elementOverlayBox(activeOverlayElement.rect, frame)
+      : null;
   const frameDelay = frameFailure ? FRAME_RETRY_DELAYS.at(frameFailure.count - 1) : 220;
   const framePaused = frameDelay === undefined;
   const localAgent = canShareCodeBrowser(config);
@@ -184,14 +219,146 @@ export function CodeBrowser({
     setComparisonCapture(null);
   }, [docId, node?.id, browser?.id]);
 
+  const exitInspectMode = useCallback(() => {
+    inspectGeneration.current++;
+    pendingHoverPoint.current = null;
+    setInspectMode(false);
+    setHoveredElement(null);
+    setSelectedElement(null);
+    setPickedPoint(null);
+    setInspectPending(false);
+  }, []);
+
+  const syncStageBox = useCallback(() => {
+    const img = imageRef.current;
+    if (!img || !img.clientWidth || !img.clientHeight) {
+      setStageBox(null);
+      return;
+    }
+    const next = {
+      left: img.offsetLeft,
+      top: img.offsetTop,
+      width: img.clientWidth,
+      height: img.clientHeight,
+    };
+    setStageBox((prev) =>
+      prev &&
+      prev.left === next.left &&
+      prev.top === next.top &&
+      prev.width === next.width &&
+      prev.height === next.height
+        ? prev
+        : next,
+    );
+  }, []);
+
+  async function inspectHover(point: { x: number; y: number }) {
+    const id = current.current;
+    if (!id || !inspectMode || selectedElement) return;
+    pendingHoverPoint.current = point;
+    if (hoverBusy.current) return;
+    hoverBusy.current = true;
+    const gen = inspectGeneration.current;
+    try {
+      while (pendingHoverPoint.current && gen === inspectGeneration.current && current.current === id) {
+        const nextPoint = pendingHoverPoint.current;
+        pendingHoverPoint.current = null;
+        try {
+          const found = await api.inspectCodeBrowserElement(id, nextPoint.x, nextPoint.y, 0);
+          if (gen === inspectGeneration.current && current.current === id) {
+            setHoveredElement(found);
+          }
+        } catch {
+          // Hover inspection is best-effort; ignore transient transport misses.
+        }
+      }
+    } finally {
+      hoverBusy.current = false;
+    }
+  }
+
+  async function pickElementAt(point: { x: number; y: number }, depth = 0) {
+    const id = current.current;
+    if (!id) return;
+    const gen = ++inspectGeneration.current;
+    pendingHoverPoint.current = null;
+    setInspectPending(true);
+    setError("");
+    try {
+      const found = await api.inspectCodeBrowserElement(id, point.x, point.y, depth);
+      if (gen !== inspectGeneration.current || current.current !== id) return;
+      if (found) {
+        setPickedPoint(point);
+        setSelectedElement(found);
+        setHoveredElement(null);
+      } else {
+        setError("Nenhum elemento identificável neste ponto. Clique diretamente em um elemento da página.");
+      }
+    } catch (err) {
+      if (gen === inspectGeneration.current && current.current === id) {
+        setError(String(err));
+      }
+    } finally {
+      if (gen === inspectGeneration.current) {
+        setInspectPending(false);
+      }
+    }
+  }
+
+  useEffect(() => {
+    if (!inspectRequestNonce) return;
+    if (browser?.devtools && !busy && !pending && (!node || matches)) {
+      exitComparison();
+      setInspectMode(true);
+      setHoveredElement(null);
+      setSelectedElement(null);
+      setPickedPoint(null);
+    }
+  }, [inspectRequestNonce]);
+
+  useEffect(() => {
+    exitInspectMode();
+  }, [browser?.id, frame?.url, frame?.width, frame?.height, exitInspectMode]);
+
+  // Only when a comparison opens: one that closes may be giving its place to the selection.
+  useEffect(() => {
+    if (comparing) exitInspectMode();
+  }, [comparing, exitInspectMode]);
+
+  useEffect(() => {
+    if (busy) exitInspectMode();
+  }, [busy, exitInspectMode]);
+
+  useEffect(() => {
+    if (!active || !inspectMode) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        exitInspectMode();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active, inspectMode, exitInspectMode]);
+
+  useEffect(() => {
+    if (!active || !browser || comparing) return;
+    syncStageBox();
+    const observer = new ResizeObserver(syncStageBox);
+    if (stageRef.current) observer.observe(stageRef.current);
+    if (imageRef.current) observer.observe(imageRef.current);
+    return () => observer.disconnect();
+  }, [active, browser?.id, comparing, frame?.width, frame?.height, inspectMode, syncStageBox]);
+
   useEffect(() => {
     // After the last retry, wait for an explicit request without navigating the tab.
-    if (!active || !browser || comparing || frameDelay === undefined || pending) return;
+    // Pause screenshot polling during element picking to keep hover queries instant.
+    if (!active || !browser || comparing || inspectMode || frameDelay === undefined || pending) return;
     const timer = setInterval(() => {
       if (!document.hidden && !document.querySelector("dialog[open]")) void send({ kind: "frame" });
     }, frameDelay);
     return () => clearInterval(timer);
-  }, [active, browser?.id, comparing, frameDelay, pending]);
+  }, [active, browser?.id, comparing, inspectMode, frameDelay, pending]);
 
   function exitComparison() {
     setComparisonCapture(null);
@@ -321,11 +488,20 @@ export function CodeBrowser({
     event: "mousePressed" | "mouseReleased" | "mouseMoved",
   ) {
     if (!frame || e.button > 0) return;
+    const point = pagePoint(e.currentTarget.getBoundingClientRect(), frame, e.clientX, e.clientY);
+    if (inspectMode) {
+      if (event === "mouseMoved" && !selectedElement) {
+        void inspectHover(point);
+      } else if (event === "mousePressed") {
+        e.preventDefault();
+        void pickElementAt(point, 0);
+      }
+      return;
+    }
     if (event === "mousePressed") {
       e.currentTarget.focus();
       e.currentTarget.setPointerCapture(e.pointerId);
     }
-    const point = pagePoint(e.currentTarget.getBoundingClientRect(), frame, e.clientX, e.clientY);
     void send({
       kind: "mouse",
       event,
@@ -336,6 +512,8 @@ export function CodeBrowser({
   }
 
   function keyboard(e: KeyboardEvent<HTMLImageElement>) {
+    // Choosing an element must not act on the page. Escape is handled by the window.
+    if (inspectMode) return;
     // Escape returns to the address bar. Keep native paste and backwards focus traversal.
     if (e.key === "Escape") {
       field.current?.focus();
@@ -498,10 +676,109 @@ export function CodeBrowser({
               void send({ kind: "resize", width: selection[0], height: selection[1] });
             }}
             onIssue={onIssue}
-            onInspect={onInspect}
+            onInspect={() => onInspect(null)}
           />
         ) : (
           <>
+            {inspectMode && (
+              <div className="agent-bar agent-inspect-bar" aria-label="Seletor de elemento na página">
+                <Crosshair className="shrink-0 text-accent" aria-hidden="true" />
+                {selectedElement ? (
+                  <>
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" role="status">
+                      <strong className="truncate text-ink">{formatElementLabel(selectedElement)}</strong>
+                      {selectedElement.sourceLocation && (
+                        <code className="truncate rounded bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted">
+                          {selectedElement.sourceLocation}
+                        </code>
+                      )}
+                      <span className="shrink-0 font-mono text-[11px] text-muted">
+                        {Math.round(selectedElement.rect.width)} × {Math.round(selectedElement.rect.height)} px
+                      </span>
+                    </div>
+                    <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={!selectedElement.hasParent || inspectPending}
+                        onClick={() => {
+                          if (pickedPoint) {
+                            void pickElementAt(pickedPoint, selectedElement.ancestorDepth + 1);
+                          }
+                        }}
+                        title="Expandir seleção para o elemento pai"
+                      >
+                        <ArrowUp />
+                        Subir ao pai
+                      </button>
+                      <button
+                        type="button"
+                        disabled={inspectPending}
+                        onClick={() => {
+                          inspectGeneration.current++;
+                          setSelectedElement(null);
+                          setPickedPoint(null);
+                          setHoveredElement(null);
+                        }}
+                      >
+                        Escolher outro
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={inspectPending}
+                        onClick={() => {
+                          const chosen = selectedElement;
+                          exitInspectMode();
+                          onInspect(chosen);
+                        }}
+                      >
+                        <Send />
+                        Enviar para o chat
+                      </button>
+                      <button
+                        type="button"
+                        onClick={exitInspectMode}
+                        title="Cancelar seleção"
+                        aria-label="Cancelar seleção"
+                      >
+                        <X />
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-xs text-body" role="status">
+                      {hoveredElement ? (
+                        <>
+                          <strong className="text-ink">{formatElementLabel(hoveredElement)}</strong>
+                          <span className="ml-2 font-mono text-[11px] text-muted">
+                            {Math.round(hoveredElement.rect.width)} × {Math.round(hoveredElement.rect.height)} px
+                          </span>
+                          <span className="ml-2 text-muted">· Clique para selecionar</span>
+                        </>
+                      ) : (
+                        "Clique em um componente na página para selecionar · Esc cancela"
+                      )}
+                    </span>
+                    <div className="ml-auto flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          exitInspectMode();
+                          onInspect(null);
+                        }}
+                        title="Preparar inspeção da página inteira no chat sem selecionar um elemento"
+                      >
+                        Página inteira
+                      </button>
+                      <button type="button" onClick={exitInspectMode}>
+                        Cancelar
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
             {frameFailure && (
               <div className="agent-bar" role={framePaused ? "alert" : "status"}>
                 {framePaused ? (
@@ -522,17 +799,38 @@ export function CodeBrowser({
                 )}
               </div>
             )}
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas">
+            <div
+              ref={stageRef}
+              className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-canvas"
+            >
               <img
+                ref={imageRef}
                 tabIndex={0}
-                className="max-h-full max-w-full select-none focus-visible:outline-offset-[-2px]"
+                className={`max-h-full max-w-full select-none focus-visible:outline-offset-[-2px] ${
+                  inspectMode && !selectedElement ? "cursor-crosshair" : ""
+                }`}
                 draggable={false}
                 src={frame.image}
-                alt="Página interativa do Chrome. Escape volta ao endereço."
+                alt={
+                  inspectMode
+                    ? "Página do Chrome em modo de seleção de componente. Clique em um elemento ou pressione Escape para cancelar."
+                    : "Página interativa do Chrome. Escape volta ao endereço."
+                }
+                onLoad={syncStageBox}
                 onPointerDown={(e) => pointer(e, "mousePressed")}
                 onPointerUp={(e) => pointer(e, "mouseReleased")}
                 onPointerMove={(e) => pointer(e, "mouseMoved")}
+                onPointerLeave={() => {
+                  if (inspectMode && !selectedElement) {
+                    inspectGeneration.current++;
+                    pendingHoverPoint.current = null;
+                    setHoveredElement(null);
+                  }
+                }}
                 onWheel={(e) => {
+                  // The outline and "Subir ao pai" depend on where the chosen element is.
+                  if (inspectMode && (selectedElement || inspectPending)) return;
+                  if (inspectMode) setHoveredElement(null);
                   const point = pagePoint(
                     e.currentTarget.getBoundingClientRect(),
                     frame,
@@ -551,9 +849,48 @@ export function CodeBrowser({
                 onKeyUp={keyboard}
                 onPaste={(e) => {
                   e.preventDefault();
+                  if (inspectMode) return;
                   void send({ kind: "insert", text: e.clipboardData.getData("text/plain") });
                 }}
               />
+              {inspectMode && stageBox && overlayBox && activeOverlayElement && (
+                <div
+                  className="pointer-events-none absolute"
+                  aria-hidden="true"
+                  style={{
+                    left: stageBox.left,
+                    top: stageBox.top,
+                    width: stageBox.width,
+                    height: stageBox.height,
+                  }}
+                >
+                  <div
+                    className={
+                      selectedElement
+                        ? "agent-inspect-box agent-inspect-box-locked"
+                        : "agent-inspect-box"
+                    }
+                    style={{
+                      left: `${overlayBox.leftPct}%`,
+                      top: `${overlayBox.topPct}%`,
+                      width: `${overlayBox.widthPct}%`,
+                      height: `${overlayBox.heightPct}%`,
+                    }}
+                  >
+                    <span
+                      className={
+                        overlayBox.topPct < 10
+                          ? "agent-inspect-tag agent-inspect-tag-inside"
+                          : "agent-inspect-tag"
+                      }
+                    >
+                      {formatElementLabel(activeOverlayElement)} ·{" "}
+                      {Math.round(activeOverlayElement.rect.width)}×
+                      {Math.round(activeOverlayElement.rect.height)}
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
             {node && !matches && (
               <div className="agent-bar border-t border-line">
@@ -607,7 +944,19 @@ export function CodeBrowser({
                 Comparar com Figma
               </button>
               {browser.devtools && (
-                <button className="primary shrink-0" disabled={busy || pending || (!!node && !matches)} onClick={onInspect}>
+                <button
+                  type="button"
+                  className={inspectMode ? "shrink-0" : "primary shrink-0"}
+                  aria-pressed={inspectMode}
+                  disabled={busy || pending || (!!node && !matches)}
+                  onClick={() => {
+                    if (inspectMode) exitInspectMode();
+                    else {
+                      setError("");
+                      setInspectMode(true);
+                    }
+                  }}
+                >
                   <ScanEye />
                   Inspecionar e corrigir
                 </button>

@@ -33,6 +33,21 @@
   --scrollbar-thumb: #848e9f;
   --scrollbar-track: transparent;
   --backdrop: rgb(17 22 46 / 30%);
+  /* Syntax highlighting tokens calibrated for >= 4.5:1 contrast on light surfaces */
+  --syntax-keyword: #a626a4;
+  --syntax-string: #0a6c44;
+  --syntax-number: #0550ae;
+  --syntax-title: #6639ba;
+  --syntax-attr: #953800;
+  --syntax-tag: #116329;
+  --syntax-comment: #57606a;
+  --syntax-variable: #9a4600;
+  --syntax-meta: #0550ae;
+  --syntax-addition: #0a6c44;
+  --syntax-addition-bg: #dafbe1;
+  --syntax-deletion: #b42318;
+  --syntax-deletion-bg: #ffebe9;
+  --syntax-punctuation: #4b5563;
 }
 
 :root[data-theme="dark"] {
@@ -60,6 +75,21 @@
   --shadow-control: 0 1px 3px #0004, 0 0 0 1px #ffffff0a;
   --scrollbar-thumb: #778090;
   --backdrop: rgb(0 0 0 / 54%);
+  /* Syntax highlighting tokens calibrated for >= 4.5:1 contrast on dark surfaces */
+  --syntax-keyword: #d2a8ff;
+  --syntax-string: #7ee787;
+  --syntax-number: #79c0ff;
+  --syntax-title: #a5d6ff;
+  --syntax-attr: #ffa657;
+  --syntax-tag: #7ee787;
+  --syntax-comment: #9ca3af;
+  --syntax-variable: #ffa657;
+  --syntax-meta: #79c0ff;
+  --syntax-addition: #7ee787;
+  --syntax-addition-bg: rgb(46 160 67 / 20%);
+  --syntax-deletion: #ffa198;
+  --syntax-deletion-bg: rgb(248 81 73 / 20%);
+  --syntax-punctuation: #adb5c4;
 }
 
 html,
@@ -205,4 +235,97 @@ dialog.figmify-dialog::backdrop {
 
 .figmify-cursor-zoom-out {
   cursor: zoom-out;
+}
+
+/* Shared syntax highlighting styles (lowlight / highlight.js token classes) */
+.figmify-code {
+  color: var(--color-ink);
+}
+
+.figmify-code .hljs-comment,
+.figmify-code .hljs-quote {
+  color: var(--syntax-comment);
+  font-style: italic;
+}
+
+.figmify-code .hljs-keyword,
+.figmify-code .hljs-selector-tag,
+.figmify-code .hljs-type,
+.figmify-code .hljs-doctag,
+.figmify-code .hljs-template-tag {
+  color: var(--syntax-keyword);
+}
+
+.figmify-code .hljs-string,
+.figmify-code .hljs-regexp,
+.figmify-code .hljs-selector-attr,
+.figmify-code .hljs-selector-pseudo {
+  color: var(--syntax-string);
+}
+
+.figmify-code .hljs-number,
+.figmify-code .hljs-literal,
+.figmify-code .hljs-symbol,
+.figmify-code .hljs-bullet,
+.figmify-code .hljs-link {
+  color: var(--syntax-number);
+}
+
+.figmify-code .hljs-title,
+.figmify-code .hljs-section,
+.figmify-code .hljs-selector-id,
+.figmify-code .hljs-selector-class {
+  color: var(--syntax-title);
+}
+
+.figmify-code .hljs-attr,
+.figmify-code .hljs-attribute,
+.figmify-code .hljs-property,
+.figmify-code .hljs-built_in {
+  color: var(--syntax-attr);
+}
+
+.figmify-code .hljs-name,
+.figmify-code .hljs-tag {
+  color: var(--syntax-tag);
+}
+
+.figmify-code .hljs-variable,
+.figmify-code .hljs-template-variable,
+.figmify-code .hljs-params {
+  color: var(--syntax-variable);
+}
+
+.figmify-code .hljs-meta {
+  color: var(--syntax-meta);
+}
+
+.figmify-code .hljs-punctuation,
+.figmify-code .hljs-operator {
+  color: var(--syntax-punctuation);
+}
+
+.figmify-code .hljs-addition {
+  color: var(--syntax-addition);
+  background: var(--syntax-addition-bg);
+}
+
+.figmify-code .hljs-deletion {
+  color: var(--syntax-deletion);
+  background: var(--syntax-deletion-bg);
+}
+
+.figmify-code .hljs-emphasis {
+  font-style: italic;
+}
+
+.figmify-code .hljs-strong {
+  font-weight: 600;
+}
+
+@media (forced-colors: active) {
+  .figmify-code .hljs-addition,
+  .figmify-code .hljs-deletion {
+    background: transparent;
+  }
 }

@@ -1460,6 +1460,14 @@ mod tests {
         let mut child = cmd.current_dir(&plan.project_root).spawn().unwrap();
         let pid = child.id();
         let stdin = child.stdin.take();
+        // Read as in the app: Node stops at a full pipe, and then it cannot even end. Closing
+        // Vite during its first scan prints a long error.
+        let mut errors = child.stderr.take().unwrap();
+        let errors = tokio::spawn(async move {
+            let mut text = String::new();
+            let _ = tokio::io::AsyncReadExt::read_to_string(&mut errors, &mut text).await;
+            text
+        });
         let stdout = child.stdout.take().unwrap();
         let mut lines = BufReader::new(stdout).lines();
         let ready = tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -1476,8 +1484,9 @@ mod tests {
 
         let Some(ready) = ready else {
             terminate_child(child, pid).await;
-            panic!("Vite workbench runner did not emit ready marker in time");
+            panic!("Vite workbench runner did not emit ready marker in time: {}", errors.await.unwrap());
         };
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
 
         let client = reqwest::Client::new();
         let base = format!(
@@ -1532,7 +1541,7 @@ mod tests {
         let ended = tokio::time::timeout(wait(10), child.wait()).await;
         if ended.is_err() {
             terminate_child(child, pid).await;
-            panic!("the runner outlived Figmify");
+            panic!("the runner outlived Figmify: {}", errors.await.unwrap());
         }
     }
 }

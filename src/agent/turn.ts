@@ -1,5 +1,4 @@
 import type { AcpUiEvent, AgentResult, AgentMode } from "../types/index.ts";
-import { TOKEN_PROPOSAL_FENCE } from "../lib/tokenConfig.ts";
 
 export interface Target {
   docId: string;
@@ -20,10 +19,6 @@ export interface Turn {
   result?: AgentResult;
   error?: string;
 }
-
-export type MessagePart =
-  | { kind: "text"; text: string }
-  | { kind: "code"; language: string; code: string };
 
 export function applyUpdate(turn: Turn, event: AcpUiEvent): Turn {
   if (event.eventType === "file_written") {
@@ -79,36 +74,6 @@ export function responseText(text: string) {
     .replace(/^`{3}[^\n]*\n[\s\S]*?(?:^`{3}[ \t]*\r?$|(?![\s\S]))/gm, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-}
-
-/**
- * Split an agent response into visible prose and closed code blocks for inline chat rendering.
- * Internal structured proposal fences (`figmify-token-proposal`) and unclosed streaming fences
- * are omitted from inline display.
- */
-export function messageParts(text: string): MessagePart[] {
-  const parts: MessagePart[] = [];
-  const fence = /^`{3}([\w+-]*)[^\n]*\n([\s\S]*?)(?:^`{3}[ \t]*\r?$|(?![\s\S]))/gm;
-  let cursor = 0;
-
-  for (const match of text.matchAll(fence)) {
-    const start = match.index ?? 0;
-    const before = text.slice(cursor, start).replace(/\n{3,}/g, "\n\n").trim();
-    if (before) parts.push({ kind: "text", text: before });
-
-    const full = match[0];
-    const closed = /^`{3}[ \t]*\r?$/m.test(full.slice(full.indexOf("\n") + 1));
-    const language = (match[1] || "").toLowerCase();
-    const code = match[2].trim();
-    if (closed && code && language !== TOKEN_PROPOSAL_FENCE) {
-      parts.push({ kind: "code", language: language || "text", code });
-    }
-    cursor = start + full.length;
-  }
-
-  const tail = text.slice(cursor).replace(/\n{3,}/g, "\n\n").trim();
-  if (tail) parts.push({ kind: "text", text: tail });
-  return parts;
 }
 
 export function outputsFor(turns: Turn[], target: Target | null) {

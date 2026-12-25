@@ -1,7 +1,7 @@
 //! Keep the CDP port and server executable on the native side. The UI identifies
 //! its own preview by an opaque ID so late requests cannot control a new project.
 use crate::acp::protocol::AcpHarnessConfig;
-use crate::browser::{Browser, BrowserAction, BrowserFrame};
+use crate::browser::{inspect::InspectedElement, Browser, BrowserAction, BrowserFrame};
 use crate::error::{AppError, AppResult};
 use crate::ManagedAppState;
 use serde::Serialize;
@@ -324,6 +324,30 @@ pub async fn code_browser_action(
         AppError::InvalidInput("Preview encerrado. Abra o site novamente.".into())
     })?;
     session.browser.action(action).await
+}
+
+#[tauri::command]
+pub async fn inspect_code_browser_element(
+    id: String,
+    x: f64,
+    y: f64,
+    ancestor_depth: Option<u32>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<Option<InspectedElement>> {
+    let repo_root = state
+        .workspace
+        .lock()
+        .target_repo_path
+        .as_ref()
+        .map(PathBuf::from);
+    let mut preview = state.preview.lock().await;
+    let session = preview.as_mut().filter(|p| p.id == id).ok_or_else(|| {
+        AppError::InvalidInput("Preview encerrado. Abra o site novamente.".into())
+    })?;
+    session
+        .browser
+        .inspect_element(x, y, ancestor_depth.unwrap_or(0), repo_root.as_deref())
+        .await
 }
 
 #[tauri::command]
