@@ -1,4 +1,6 @@
 //! Turns profile values into text that is safe inside the generated files.
+use super::color::Color;
+use super::scheme::Theme;
 use crate::design_systems::DesignSystemProfile;
 use regex::Regex;
 use std::collections::HashSet;
@@ -25,32 +27,15 @@ pub(super) fn brand(ds: &DesignSystemProfile) -> &str {
 
 /// Black or white, whichever has the higher WCAG contrast. Ignores transparency.
 pub(crate) fn readable_on(hex: &str) -> &'static str {
-    let digits: Vec<u32> = hex.chars().filter_map(|c| c.to_digit(16)).collect();
-    let channel = |index: usize| {
-        let value = match digits.len() {
-            3 | 4 => digits[index] * 17,
-            _ => digits[index * 2] * 16 + digits[index * 2 + 1],
-        };
-        let value = f64::from(value) / 255.0;
-        if value <= 0.04045 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let luminance = 0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2);
-    let on_black = (luminance + 0.05) / 0.05;
-    let on_white = 1.05 / (luminance + 0.05);
-    if on_black > on_white {
+    if Color::parse(hex).is_some_and(|color| color.opaque().is_light()) {
         "#000000"
     } else {
         "#FFFFFF"
     }
 }
 
-pub(crate) fn theme_css(ds: &DesignSystemProfile) -> String {
+pub(super) fn theme_css(ds: &DesignSystemProfile, theme: &Theme) -> String {
     let name = whole("--[A-Za-z0-9][A-Za-z0-9-]{0,63}");
-    let color = whole(&format!(r"{HEX}|(?:rgb|hsl|oklch)\([0-9%.,/\- ]+\)"));
     let dimension = whole(r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:px|rem|em|%)");
     let brand = brand(ds);
     let mut css = format!(
@@ -58,9 +43,9 @@ pub(crate) fn theme_css(ds: &DesignSystemProfile) -> String {
         readable_on(brand)
     );
     let mut seen = HashSet::from(["--brand", "--brand-foreground"]);
-    for token in &ds.reference_tokens {
+    for token in &theme.tokens {
         let valid = match token.token_type.as_str() {
-            "color" => color.is_match(&token.value),
+            "color" => Color::parse(&token.value).is_some(),
             "dimension" => dimension.is_match(&token.value),
             _ => false,
         };
@@ -68,7 +53,15 @@ pub(crate) fn theme_css(ds: &DesignSystemProfile) -> String {
             css += &format!("  {}: {};\n", token.css_var, token.value);
         }
     }
-    css + "}\n"
+    css += "}\n";
+    if !theme.replaced.is_empty() {
+        css += "\n/*\n * Colors of the Design System that this app replaces, because they would be hard to see on its background:\n";
+        for value in &theme.replaced {
+            css += &format!(" * {value}\n");
+        }
+        css += " */\n";
+    }
+    css
 }
 
 /// A valid npm name for a folder name, which may have accents, spaces or emoji.

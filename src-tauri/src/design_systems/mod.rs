@@ -1370,6 +1370,8 @@ fn preset_material_design_3() -> DesignSystemProfile {
         DesignToken::profile_token("m3-on-surface", "md/sys/color/on-surface", "--md-sys-color-on-surface", "Material Design 3", "color", "#E3E3E3", "Preset: Material Design 3"),
         DesignToken::profile_token("m3-on-surface-variant", "md/sys/color/on-surface-variant", "--md-sys-color-on-surface-variant", "Material Design 3", "color", "#C4C7C5", "Preset: Material Design 3"),
         DesignToken::profile_token("m3-outline", "md/sys/color/outline", "--md-sys-color-outline", "Material Design 3", "color", "#8E918F", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-error", "md/sys/color/error", "--md-sys-color-error", "Material Design 3", "color", "#F2B8B5", "Preset: Material Design 3"),
+        DesignToken::profile_token("m3-on-error", "md/sys/color/on-error", "--md-sys-color-on-error", "Material Design 3", "color", "#601410", "Preset: Material Design 3"),
         DesignToken::profile_token("m3-shape-md", "md/sys/shape/corner-medium", "--md-sys-shape-corner-medium", "Material Design 3", "dimension", "12px", "Preset: Material Design 3"),
     ];
 
@@ -1385,7 +1387,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
         primitives: "material-ui".into(),
         framework: "react".into(),
         styling: "mui_sx".into(),
-        prompt_guidelines: "- Stack Google Material Design 3 (MUI) 100% independente: NÃO use Tailwind CSS nem shadcn/ui.\n- Use componentes de layout `@mui/material/Stack`, `@mui/material/Box` e `@mui/material/Grid` com a prop `sx` baseada na grade de 8px (`gap: 3`, `p: 4`).\n- Use `Typography` com as variantes do MUI (`h5`, `h6`, `subtitle1`, `body1`, `body2`), `Chip` com prop `label`, `Button` com `variant=\"contained\" | \"outlined\"` e `Alert` com `severity`.\n- Para cores, use a paleta do tema (`primary.main`, `text.secondary`, `background.paper`), sem valores fixos.\n- Em apps criados pelo Figmify, a cor da marca fica em `src/project.ts` e preenche `Button`, `Chip` e `Fab`. `primary.main` é um tom dela, legível em textos e controles. Superfícies, textos, contorno e cantos vêm dos tokens `--md-sys-*` de `src/styles/theme.css`. `--md-sys-color-primary` e `--md-sys-color-on-primary` são só referência do Material e não alimentam o tema.".into(),
+        prompt_guidelines: "- Stack Google Material Design 3 (MUI) 100% independente: NÃO use Tailwind CSS nem shadcn/ui.\n- Use componentes de layout `@mui/material/Stack`, `@mui/material/Box` e `@mui/material/Grid` com a prop `sx` baseada na grade de 8px (`gap: 3`, `p: 4`).\n- Use `Typography` com as variantes do MUI (`h5`, `h6`, `subtitle1`, `body1`, `body2`), `Chip` com prop `label`, `Button` com `variant=\"contained\" | \"outlined\"` e `Alert` com `severity`.\n- Para cores, use a paleta do tema (`primary.main`, `text.secondary`, `background.paper`), sem valores fixos.\n- Em apps criados pelo Figmify, a cor da marca fica em `src/project.ts` e preenche `Button`, `Chip` e `Fab`. `primary.main` é um tom dela, legível em textos e controles. Superfícies, textos, erro, contorno e cantos vêm dos tokens `--md-sys-*` de `src/styles/theme.css`. `--md-sys-color-primary` e `--md-sys-color-on-primary` são só referência do Material e não alimentam o tema.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "mui_sx".into(), entries },
         reference_tokens,

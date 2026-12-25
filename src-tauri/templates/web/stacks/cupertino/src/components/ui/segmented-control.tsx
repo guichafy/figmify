@@ -24,13 +24,13 @@ export function SegmentedControl({ onValueChange, className, ...props }: Segment
       defaultValue="week"
       {...props}
       onValueChange={(value) => onValueChange?.(value)}
-      className={cn("inline-flex w-fit rounded-lg border bg-black/25 p-0.5", className)}
+      className={cn("inline-flex w-fit rounded-lg border bg-black/10 dark:bg-black/25 p-0.5", className)}
     >
       {segments.map(({ value, label }) => (
         <Radio.Root
           key={value}
           value={value}
-          className="cursor-default rounded-md px-4 py-1 text-sm font-medium text-muted-foreground select-none focus-visible:outline-3 focus-visible:outline-ring data-checked:bg-secondary data-checked:text-secondary-foreground data-checked:shadow-sm"
+          className="cursor-default rounded-md px-4 py-1 text-sm font-medium text-muted-foreground select-none focus-visible:outline-3 focus-visible:outline-ring data-checked:bg-white dark:data-checked:bg-secondary data-checked:text-secondary-foreground data-checked:shadow-sm"
         >
           {label}
         </Radio.Root>

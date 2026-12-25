@@ -230,6 +230,51 @@ async function checkBrokenMocks(url) {
   await throwing.close();
 }
 
+// Every text needs the WCAG contrast of 4.5. Disabled controls only have to be readable.
+async function checkContrast(page) {
+  const weak = await page.evaluate(() => {
+    const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const rgba = (color) => {
+      canvas.clearRect(0, 0, 1, 1);
+      canvas.fillStyle = color;
+      canvas.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = canvas.getImageData(0, 0, 1, 1).data;
+      return [r, g, b, a / 255];
+    };
+    const over = (top, below) => [0, 1, 2].map((i) => top[i] * top[3] + below[i] * (1 - top[3]));
+    const luminance = (color) => {
+      const [r, g, b] = color
+        .map((value) => value / 255)
+        .map((value) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const found = [];
+    const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) {
+      const element = texts.currentNode.parentElement;
+      const text = texts.currentNode.data.trim();
+      if (!text || !element.checkVisibility({ opacityProperty: true })) continue;
+      let background = [255, 255, 255];
+      let opacity = 1;
+      const parents = [];
+      for (let node = element; node; node = node.parentElement) parents.unshift(node);
+      for (const node of parents) {
+        const style = getComputedStyle(node);
+        background = over(rgba(style.backgroundColor), background);
+        opacity *= style.opacity;
+      }
+      const color = rgba(getComputedStyle(element).color);
+      color[3] *= opacity;
+      const [high, low] = [over(color, background), background].map(luminance).sort((a, b) => b - a);
+      const contrast = (high + 0.05) / (low + 0.05);
+      const minimum = element.closest(":disabled, .Mui-disabled") ? 2.5 : 4.5;
+      if (contrast < minimum) found.push(`${text}: ${contrast.toFixed(2)}`);
+    }
+    return found;
+  });
+  assert.deepEqual(weak, [], "Textos com pouco contraste.");
+}
+
 // Rendering finds what the types do not, such as a component that throws or warns in the console.
 async function checkCatalog(url) {
   const page = await openApp(url);
@@ -238,15 +283,20 @@ async function checkCatalog(url) {
   await page.evaluate(async () => (await import("/src/catalog.check.tsx")).mount());
   await page.locator("#catalog").waitFor({ state: "attached" });
   await page.waitForTimeout(500); // Effects run after the first paint and can also report errors.
+  await checkContrast(page);
   const probe = page.locator("#dark-popover");
   if (await probe.count()) {
     // The browser prefers light here, so `dark:` can only come from the class of the page.
-    const { background, underline } = await probe.evaluate((element) => {
+    const { background, underline, expected } = await probe.evaluate((element) => {
       const style = getComputedStyle(element);
-      return { background: style.backgroundColor, underline: style.textDecorationLine };
+      return {
+        background: style.backgroundColor,
+        underline: style.textDecorationLine,
+        expected: element.dataset.dark === "true" ? "underline" : "none",
+      };
     });
     assert.notEqual(background, "rgba(0, 0, 0, 0)", "bg-popover não gerou estilo.");
-    assert.equal(underline, "underline", "dark: não se aplica à página.");
+    assert.equal(underline, expected, "dark: não segue a página.");
   }
   assert.deepEqual(page.errors, []);
   await page.close();
@@ -305,6 +355,7 @@ try {
     );
   }
   await checkMocks(page);
+  await checkContrast(page);
   await page.close();
   await checkCatalog(url);
   await checkBrokenMocks(url);

@@ -1,7 +1,9 @@
 //! Renders the runnable React app written next to the design of a new project.
 //! The files come from `templates/web`, embedded in the binary. Later layers
 //! replace earlier ones: common, shared by some stacks, stack, profile.
+mod color;
 mod imports;
+mod scheme;
 mod theme;
 
 #[cfg(test)]
@@ -48,7 +50,8 @@ pub(crate) fn stack_for(ds: &DesignSystemProfile) -> Stack {
 pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebFile>> {
     let mut files = Files::new();
     add_layer(&mut files, "common");
-    let layers: &[&str] = match stack_for(ds) {
+    let stack = stack_for(ds);
+    let layers: &[&str] = match stack {
         Stack::Tailwind => &["shared/tailwind", "stacks/tailwind"],
         Stack::Shadcn => &["shared/tailwind", "shared/shadcn", "stacks/shadcn"],
         Stack::Cupertino => &["shared/tailwind", "shared/shadcn", "stacks/cupertino"],
@@ -59,6 +62,13 @@ pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebF
     }
     if ds.id == "acme-ds" {
         add_layer(&mut files, "profiles/acme-ds");
+    }
+
+    let theme = scheme::theme(ds, stack);
+    if theme.light {
+        for (file, from, to) in light_changes(stack) {
+            replace(&mut files, file, from, to);
+        }
     }
 
     // Replaced as text: parsing would reorder the keys, and npm would then rewrite the lock.
@@ -72,10 +82,46 @@ pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebF
         "src/project.ts".into(),
         project_module(name, ds).into_bytes(),
     );
-    files.insert(THEME_FILE.into(), theme_css(ds).into_bytes());
+    files.insert(THEME_FILE.into(), theme_css(ds, &theme).into_bytes());
 
     let files = files.into_iter();
     Ok(files.map(|(path, bytes)| WebFile { path, bytes }).collect())
+}
+
+/// What a light page needs besides the colors in `theme.css`. The templates are dark, except for Tailwind.
+fn light_changes(stack: Stack) -> &'static [(&'static str, &'static str, &'static str)] {
+    match stack {
+        Stack::Tailwind => &[],
+        Stack::Shadcn | Stack::Cupertino => &[("index.html", r#" class="dark""#, "")],
+        // The mode stays a literal: with a variable, the app would seem to have two modes.
+        Stack::Mui => &[
+            (
+                "src/theme.ts",
+                "    mode: \"dark\",\n",
+                r##"    mode: "light",
+    secondary: {
+      main: "var(--md-sys-color-secondary, #7B1FA2)",
+      dark: "var(--md-sys-color-secondary, #7B1FA2)",
+      contrastText: "var(--md-sys-color-on-secondary, #FFFFFF)",
+    },
+    // Darker than the defaults, which are hard to read as text or behind white text.
+    success: { main: "#1B5E20", contrastText: "#FFFFFF" },
+    warning: { main: "#6F3C00", contrastText: "#FFFFFF" },
+    info: { main: "#0842A0", contrastText: "#FFFFFF" },
+    action: { disabled: "rgba(0, 0, 0, 0.5)" },
+"##,
+            ),
+            (
+                "src/theme.ts",
+                "    MuiInputBase: {\n",
+                r##"    MuiOutlinedInput: {
+      styleOverrides: { notchedOutline: { borderColor: "var(--md-sys-color-outline, #747775)" } },
+    },
+    MuiInputBase: {
+"##,
+            ),
+        ],
+    }
 }
 
 fn add_layer(files: &mut Files, layer: &str) {
@@ -106,6 +152,7 @@ fn add_dir(files: &mut Files, dir: &Dir<'_>, layer: &Path) {
 fn replace(files: &mut Files, path: &str, from: &str, to: &str) {
     let bytes = files.get_mut(path).expect("template file");
     let source = std::str::from_utf8(bytes).expect("UTF-8 template");
+    assert!(source.contains(from), "{path} has no {from:?}");
     *bytes = source.replace(from, to).into_bytes();
 }
 

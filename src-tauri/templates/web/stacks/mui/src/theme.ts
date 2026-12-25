@@ -2,6 +2,7 @@ import { createTheme } from "@mui/material/styles";
 import { project } from "@/project";
 
 const text = "var(--md-sys-color-on-surface, #E3E3E3)";
+const error = "var(--md-sys-color-error, #F2B8B5)";
 const surface = "var(--md-sys-color-surface, #131314)";
 // Only a hint of the brand color, because links and controls in a dark brand would vanish on the surface.
 const brandTone = `color-mix(in oklab, ${project.brand} 30%, ${text})`;
@@ -20,8 +21,7 @@ export const theme = createTheme({
   palette: {
     mode: "dark",
     primary: { main: brandTone, dark: brandTone, contrastText: surface },
-    // Material's error colors for dark surfaces.
-    error: { main: "#F2B8B5", dark: "#F2B8B5", contrastText: "#601410" },
+    error: { main: error, dark: error, contrastText: "var(--md-sys-color-on-error, #601410)" },
     background: {
       default: surface,
       paper: "var(--md-sys-color-surface-container, #1E1F20)",
@@ -57,6 +57,10 @@ export const theme = createTheme({
           ],
         },
       },
+    },
+    MuiPaper: {
+      // The default lightens raised surfaces, such as dialogs, and makes their texts harder to read.
+      styleOverrides: { root: { backgroundImage: "none" } },
     },
     MuiInputBase: {
       styleOverrides: { input: { "&::placeholder": { opacity: 0.7 } } },

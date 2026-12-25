@@ -1,7 +1,7 @@
 use super::theme::{package_name, readable_on, theme_css};
 use super::*;
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore};
-use crate::figma::tokens::DesignToken;
+use crate::figma::tokens::{normalize_css_var, DesignToken};
 use crate::storybook::{scan_repository_components, ComponentCatalog, ScannedComponent};
 use serde_json::Value;
 use std::path::Path;
@@ -40,6 +40,45 @@ fn token(css_var: &str, token_type: &str, value: &str) -> DesignToken {
     DesignToken::profile_token(
         css_var, css_var, css_var, "Teste", token_type, value, "Teste",
     )
+}
+
+/// A built-in profile after **Sincronizar** with a Figma file that has a light theme. The file has
+/// only some of the tokens, under Figma names, and some are too weak for text or controls.
+fn synced_light(id: &str) -> DesignSystemProfile {
+    let variables: &[(&str, &str)] = match id {
+        "shadcn-ui" => &[
+            ("color/background", "#FFFFFF"),
+            ("color/foreground", "#09090B"),
+            ("color/muted-foreground", "#A1A1AA"),
+            ("color/border", "#E4E4E7"),
+            ("color/input", "#E4E4E7"),
+            ("color/destructive", "#EF4444"),
+            ("color/destructive-foreground", "#FAFAFA"),
+        ],
+        "cupertino-ui" => &[("color/macos/window-bg", "#F5F5F7")],
+        "material-design-3" => &[
+            ("md/sys/color/surface", "#FEF7FF"),
+            ("md/sys/color/on-surface", "#1D1B20"),
+            ("md/sys/color/outline", "#CAC4D0"),
+        ],
+        _ => &[("color/background", "#09090B")],
+    };
+    let tokens = variables.iter().map(|(name, value)| {
+        let css_var = normalize_css_var(name);
+        DesignToken::profile_token(
+            css_var.clone(),
+            *name,
+            css_var,
+            "Cores",
+            "color",
+            *value,
+            "DS.fig",
+        )
+    });
+    let mut store = DesignSystemStore::with_builtin_presets();
+    store.active_id = id.into();
+    store.sync_reference_tokens_into_active(tokens.collect());
+    store.active().clone()
 }
 
 fn text(files: &[WebFile], path: &str) -> String {
@@ -166,7 +205,10 @@ fn theme_keeps_only_values_that_css_can_use() {
     for (name, _, value) in accepted {
         expected += &format!("  {name}: {value};\n");
     }
-    assert_eq!(theme_css(&ds), expected + "}\n");
+    assert_eq!(
+        theme_css(&ds, &scheme::theme(&ds, stack_for(&ds))),
+        expected + "}\n"
+    );
 }
 
 #[test]
@@ -488,6 +530,58 @@ fn dark_stacks_only_add_the_dark_class_to_the_page() {
             styles.contains("@custom-variant dark (&:where(.dark, .dark *));"),
             "{ds}"
         );
+    }
+}
+
+#[test]
+fn synced_light_profiles_render_light_apps() {
+    for (id, page, value, leftover) in [
+        ("shadcn-ui", "--background", "#FFFFFF", "#18181B"),
+        ("cupertino-ui", "--cupertino-window", "#F5F5F7", "#2C2C2E"),
+        (
+            "material-design-3",
+            "--md-sys-color-surface",
+            "#FEF7FF",
+            "#1E1F20",
+        ),
+    ] {
+        let files = render("Loja", &synced_light(id)).unwrap();
+        assert!(!text(&files, "index.html").contains("class="), "{id}");
+        let theme = text(&files, THEME_FILE);
+        assert!(
+            theme.contains(&format!("  {page}: {value};\n")),
+            "{id}: {theme}"
+        );
+        assert!(
+            !theme.contains(leftover),
+            "{id} kept a color of the dark preset: {theme}"
+        );
+    }
+    let theme = text(
+        &render("Loja", &synced_light("material-design-3")).unwrap(),
+        "src/theme.ts",
+    );
+    assert!(theme.contains("mode: \"light\"") && !theme.contains("mode: \"dark\""));
+    assert!(theme.contains("MuiOutlinedInput"));
+}
+
+// The page of these apps has fixed colors, so a profile cannot make it illegible.
+#[test]
+fn tailwind_apps_only_read_the_brand() {
+    let variable = regex::Regex::new(r"var\(\s*(--[\w-]+)").unwrap();
+    let files = render("Loja", &synced_light("acme-ds")).unwrap();
+    for file in files
+        .iter()
+        .filter(|file| file.path.starts_with("src/") && file.path != THEME_FILE)
+    {
+        for found in variable.captures_iter(&String::from_utf8_lossy(&file.bytes)) {
+            assert!(
+                found[1].starts_with("--brand"),
+                "{}: {}",
+                file.path,
+                &found[0]
+            );
+        }
     }
 }
 
@@ -834,11 +928,12 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
         _ => ("", "<>", "</>"),
     };
     // Utilities that components from shadcn use and that depend on the styles and on the page.
+    let dark = text(&render("Loja", ds).unwrap(), "index.html").contains("class=\"dark\"");
     let probe = match stack_for(ds) {
-        Stack::Shadcn | Stack::Cupertino => {
-            r#"<p id="dark-popover" className="bg-popover text-popover-foreground dark:underline">x</p>"#
-        }
-        _ => "",
+        Stack::Shadcn | Stack::Cupertino => format!(
+            r#"<p id="dark-popover" data-dark={{{dark}}} className="bg-popover text-popover-foreground dark:underline">x</p>"#
+        ),
+        _ => String::new(),
     };
     format!(
         r#"import {{ createRoot }} from "react-dom/client";
@@ -880,11 +975,15 @@ fn generated_apps_install_build_and_run() {
         token("--spacing", "dimension", "16px"),
         token("--font-weight-bold", "dimension", "700px"),
     ];
+    let light = ["shadcn-ui", "cupertino-ui", "material-design-3"];
+    let light = light.map(|id| (format!("Portal claro {id}"), synced_light(id)));
+    let named = |ds: DesignSystemProfile| (format!("Portal da Ação {}", ds.id), ds);
     let pending: Vec<_> = [builtins(), vec![plain]]
         .concat()
         .into_iter()
-        .map(|ds| {
-            let name = format!("Portal da Ação {}", ds.id);
+        .map(named)
+        .chain(light)
+        .map(|(name, ds)| {
             let root = temp.path().join(&name);
             write_all(&root, &render(&name, &ds).unwrap());
             let usage = match ds.id.as_str() {

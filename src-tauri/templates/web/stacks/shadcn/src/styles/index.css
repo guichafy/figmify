@@ -54,7 +54,7 @@
   * {
     @apply border-border;
   }
-  html {
+  .dark {
     color-scheme: dark;
   }
   body {

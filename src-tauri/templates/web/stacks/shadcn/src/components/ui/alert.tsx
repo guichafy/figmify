@@ -13,7 +13,7 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: "bg-card",
-        destructive: "border-destructive bg-destructive/20",
+        destructive: "border-destructive bg-card dark:bg-destructive/20",
       },
     },
   },
