@@ -616,19 +616,7 @@ fn get_frame_ir(
 
 #[tauri::command]
 fn get_design_tokens(state: State<'_, ManagedAppState>) -> AppResult<TokenExportBundle> {
-    let ws = state.workspace.lock();
-    let active_ds = ws.active_ds();
-    let mut bundle = extract_design_tokens_with_config(
-        &ws.documents,
-        &active_ds.reference_tokens,
-        Some(&active_ds.token_config),
-    );
-    if let Some(repo) = &ws.target_repo_path {
-        for css in [&mut bundle.css_variables, &mut bundle.tailwind_theme] {
-            *css = complete_export(repo, css, &bundle.tokens);
-        }
-    }
-    Ok(bundle)
+    Ok(state.workspace.lock().design_tokens())
 }
 
 #[tauri::command]

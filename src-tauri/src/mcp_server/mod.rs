@@ -1066,12 +1066,7 @@ fn dispatch(
             json!(active).to_string()
         }
         "get_code_connect" => json!(ds.code_connect).to_string(),
-        "get_design_tokens" => json!(extract_design_tokens_with_config(
-            &ws.documents,
-            &ds.reference_tokens,
-            Some(&ds.token_config),
-        ))
-        .to_string(),
+        "get_design_tokens" => json!(ws.design_tokens()).to_string(),
         "list_components" => json!(ws.component_catalog()).to_string(),
         "get_active_design_system" => json!(ds).to_string(),
         // The only route to any mutation, including future write tools.
