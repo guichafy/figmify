@@ -1460,7 +1460,8 @@ mod tests {
         let mut child = cmd.current_dir(&plan.project_root).spawn().unwrap();
         let pid = child.id();
         let stdin = child.stdin.take();
-        // Read as in the app: Node stops at a full pipe, and then it cannot even end.
+        // Read as in the app: Node stops at a full pipe, and then it cannot even end. Closing
+        // Vite during its first scan prints a long error.
         let mut errors = child.stderr.take().unwrap();
         let errors = tokio::spawn(async move {
             let mut text = String::new();
@@ -1542,6 +1543,5 @@ mod tests {
             terminate_child(child, pid).await;
             panic!("the runner outlived Figmify: {}", errors.await.unwrap());
         }
-        eprintln!("RUNNER-STDERR {:?}", errors.await.unwrap());
     }
 }
