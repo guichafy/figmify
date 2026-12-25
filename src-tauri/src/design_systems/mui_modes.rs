@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 /// What the theme files read so far say.
 #[derive(Default)]
-pub(super) struct MuiModes {
+pub(crate) struct MuiModes {
     light: bool,
     dark: bool,
     switches: bool,
@@ -19,20 +19,28 @@ enum Mode {
 }
 
 impl MuiModes {
-    pub(super) fn read(&mut self, content: &str) {
+    pub(crate) fn read(&mut self, content: &str) {
         // Not `theme.colorSchemes`, which only reads it.
         static COLOR_SCHEMES: LazyLock<Regex> =
             LazyLock::new(|| pattern(r#"(?:^|[^.\w$"-])colorSchemes\s*[:,}]|"colorSchemes"\s*:"#));
         // A property or a variable, which may have a type: `const darkPalette: PaletteOptions = {`.
         static PALETTE: LazyLock<Regex> =
-            LazyLock::new(|| pattern(r#"(?i)palette[\w$]*"?\s*(?::\s*[\w.<>]+\s*=|[:=])\s*\{"#));
+            LazyLock::new(|| pattern(r#"(?i)palette[\w$]*"?\s*[:=]"#));
+        static ANNOTATION: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[\w.<>]+\s*=\s*([^=\s])"));
         static CREATE_THEME: LazyLock<Regex> =
             LazyLock::new(|| pattern(r"\bcreateTheme\s*\(\s*\{"));
 
         let code = without_comments_and_texts(content);
         self.switches |= COLOR_SCHEMES.is_match(&code);
         for palette in PALETTE.find_iter(&code) {
-            for (key, value) in entries(&code[palette.end()..]) {
+            let value = expression(&code[palette.end()..]);
+            let annotated = ANNOTATION.captures(value).and_then(|found| found.get(1));
+            let value = annotated.map_or(value, |start| &value[start.start()..]);
+            let Some(object) = value.strip_prefix('{') else {
+                self.switches |= is_chosen_by_mode(value, &code);
+                continue;
+            };
+            for (key, value) in entries(object) {
                 if key == "mode" {
                     match mode_of(value, &code) {
                         Mode::Light => self.light = true,
@@ -40,6 +48,8 @@ impl MuiModes {
                         Mode::Switches => self.switches = true,
                         Mode::Unknown => {}
                     }
+                } else if key == "..." {
+                    self.switches |= is_chosen_by_mode(&value[key.len()..], &code);
                 }
             }
         }
@@ -134,14 +144,72 @@ fn entries(code: &str) -> Vec<(&str, &str)> {
     found
 }
 
+/// The value at the start of the code, up to what ends it.
+fn expression(code: &str) -> &str {
+    let mut depth = 0;
+    let end = code.char_indices().find(|(_, c)| {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => depth -= 1,
+            _ => {}
+        }
+        depth < 0 || (depth == 0 && matches!(c, ',' | ';'))
+    });
+    code[..end.map_or(code.len(), |(at, _)| at)].trim()
+}
+
+/// Without the type and the parentheses that it needs: `(mode as PaletteMode)`.
+fn untyped(value: &str) -> &str {
+    static TYPE: LazyLock<Regex> = LazyLock::new(|| pattern(r"\s(?:as|satisfies)\s"));
+    let mut value = value.trim();
+    loop {
+        let inside = value
+            .strip_prefix('(')
+            .and_then(|value| value.strip_suffix(')'));
+        // Not the type of something inside, as in `palettes[mode as PaletteMode]`.
+        let closed = |text: &str| {
+            text.matches(['(', '[', '{']).count() == text.matches([')', ']', '}']).count()
+        };
+        let mut types = TYPE.find_iter(value);
+        let whole = types.find(|found| closed(&value[..found.start()]));
+        let next = match whole {
+            _ if inside.is_some() => inside.unwrap_or(value),
+            Some(found) => &value[..found.start()],
+            None => return value,
+        };
+        value = next.trim();
+    }
+}
+
+/// Whether a palette is one of several, chosen by a mode that switches: `dark ? a : b` or
+/// `palettes[mode]`. Other choices, such as the brand, say nothing.
+fn is_chosen_by_mode(palette: &str, code: &str) -> bool {
+    static MODE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?:\b(?:dark|light|mode|scheme)|Dark|Light|Mode|Scheme)(?:\b|[A-Z_])")
+    });
+    static CONDITION: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"(?s)^((?:[^?]|\?\.|\?\?)+?)\?[^.?]"));
+    static INDEX: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?s)^[\w$.]+\[(.+)\]$"));
+    static COMPARISON: LazyLock<Regex> = LazyLock::new(|| pattern(r"[!=]==?"));
+
+    let palette = palette.trim();
+    let choice = CONDITION
+        .captures(palette)
+        .or_else(|| INDEX.captures(untyped(palette)));
+    let Some(choice) = choice else {
+        return false;
+    };
+    let mut sides = COMPARISON.split(&choice[1]).map(untyped);
+    // Compared with a literal, what decides is the other side.
+    let subject = sides.find(|side| literal(side).is_none());
+    subject.is_some_and(|subject| {
+        let subject = subject.trim_start_matches('!');
+        MODE.is_match(subject) && matches!(mode_of(subject, code), Mode::Switches)
+    })
+}
+
 fn literal(value: &str) -> Option<Mode> {
-    let value = value
-        .split(" as ")
-        .next()
-        .unwrap_or(value)
-        .split(" satisfies ")
-        .next();
-    match value.unwrap_or_default().trim() {
+    match untyped(value) {
         r#""light""# => Some(Mode::Light),
         r#""dark""# => Some(Mode::Dark),
         _ => None,
@@ -153,6 +221,7 @@ fn mode_of(value: &str, code: &str) -> Mode {
     static PATH: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"^([A-Za-z_$][\w$]*)((?:\??\.[\w$]+)*)$"));
     static UNION: LazyLock<Regex> = LazyLock::new(|| pattern(r#"^"\w+"\s*\|\s*""#));
+    let value = untyped(value);
     if let Some(mode) = literal(value) {
         return mode;
     }
@@ -174,6 +243,7 @@ fn mode_of(value: &str, code: &str) -> Mode {
     }
     let constant = pattern(&format!(r"\bconst\s+{name}\s*(?::[^=;]+)?=\s*([^;,\n]+)"));
     match constant.captures(code) {
+        Some(found) if matches!(found[1].trim(), "true" | "false") => Mode::Unknown,
         Some(found) if members.is_empty() => literal(&found[1]).unwrap_or(Mode::Switches),
         Some(found) if found[1].starts_with('{') => Mode::Unknown,
         _ => Mode::Switches,
