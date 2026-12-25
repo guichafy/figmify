@@ -190,6 +190,24 @@ test("shows the install command when an existing repository has a new library", 
   ]);
 });
 
+test("installing in a repository whose script is already approved says so", async ({ page }) => {
+  // Starting from Code approves the script alone.
+  await open(page, plan(shop, { install: install({ trusted: false, created: false }) }));
+  await page.evaluate(() => { window.devServerStayStarting = true; });
+  await run(page).click();
+  await expect(run(page, "Iniciando o app…")).toBeVisible();
+  await update(page, { status: "error", error: "O Vite não foi encontrado.", suggestInstall: true });
+  await button(failure(page), "Instalar e tentar novamente").click();
+  const dialog = page.getByRole("dialog", { name: "Instalar as dependências?" });
+  await expect(dialog).toContainText("A instalação executa código neste computador. Continue se você confia na origem.");
+  await expect(dialog).not.toContainText("mudou");
+  await expect(dialog.getByRole("listitem")).toHaveText(["npm install", "dev: vite"]);
+  await page.evaluate(() => { window.devServerStayStarting = false; });
+  await button(dialog, "Instalar e rodar").click();
+  await expectAppOpen(page);
+  expect((await runs(page)).map(({ approve, forceInstall }) => [approve, forceInstall])).toEqual([[false, false], [true, true]]);
+});
+
 test("asks again with the new commands when the project changed under the question", async ({ page }) => {
   await open(page, external());
   await run(page).click();
@@ -854,7 +872,11 @@ test("the menu works with the keyboard and Escape returns to its button", async 
 
 test("fits the narrowest window with its longest text and long names", async ({ page }) => {
   const long = "/projects/Portal-da-Ação-Institucional-e-Eventos-2026";
-  await page.evaluate(([path, value]) => {
+  await page.evaluate(async ([path, value]) => {
+    const { designSystems } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
+    window.projectDocuments = {
+      designSystems: [{ ...designSystems[0], name: "Design System Institucional da Secretaria" }, ...designSystems.slice(1)],
+    };
     window.devServerPlans = { [path]: { ...value, repoPath: path } };
     window.dialogPath = path;
     window.installSteps = ["wait"];
@@ -870,10 +892,16 @@ test("fits the narrowest window with its longest text and long names", async ({ 
     })).toBe(true);
     // Neighbours of the bar never cover each other.
     expect(await bar(page).evaluate((el) => {
-      const [left, nav, right] = [...el.children].map((item) => item.getBoundingClientRect());
-      return left.right <= nav.left && nav.right <= right.left;
+      // Measured by their buttons, which could overflow a group that shrank. The open card is below.
+      const [left, nav, right] = [...el.children].map((group) => {
+        const items = [...group.querySelectorAll("button")].map((item) => item.getBoundingClientRect())
+          .filter(({ bottom }) => bottom <= el.getBoundingClientRect().bottom);
+        return { from: Math.min(...items.map((item) => item.left)), to: Math.max(...items.map((item) => item.right)) };
+      });
+      return left.to <= nav.from && nav.to <= right.from;
     })).toBe(true);
   };
+  await expect(bar(page).getByTitle("Trocar Design System do projeto")).toContainText("Design System Institucional");
   await expect(run(page)).toBeInViewport({ ratio: 1 });
   await fits();
   await run(page).click();
@@ -885,7 +913,7 @@ test("fits the narrowest window with its longest text and long names", async ({ 
   await expect(run(page, "Instalar e tentar novamente")).toBeInViewport({ ratio: 1 });
   await fits();
   await button(failure(page), "Fechar aviso").click();
-  // Both agents asking for permission is the widest the areas get.
+  // One agent works at a time, so one badge is the widest the areas get.
   await ask(page, "Ajuste a tela");
   await expect(areas(page)).toContainText("· Permissão");
   await codeArea(page).click();

@@ -321,10 +321,11 @@ function approval(
   repoPath: string,
   controller: RunController,
 ) {
-  // The script is approved, so only the libraries are news.
-  const update = target.trusted;
+  // With the script approved, only the libraries are news. When none changed, they are just missing.
+  const update = target.trusted && target.install.state === "outdated";
+  const install = target.trusted && !update;
   return {
-    title: update ? "Atualizar o projeto?" : "Rodar este projeto?",
+    title: update ? "Atualizar o projeto?" : install ? "Instalar as dependências?" : "Rodar este projeto?",
     body: (
       <>
         {notice && (
@@ -336,7 +337,9 @@ function approval(
         <p className="wrap-anywhere">
           {update
             ? installSummary(target.install)
-            : "Este projeto vai executar código neste computador. Continue se você confia na origem."}
+            : install
+              ? "A instalação executa código neste computador. Continue se você confia na origem."
+              : "Este projeto vai executar código neste computador. Continue se você confia na origem."}
         </p>
         {!(update && target.install.created) && (
           <div className="space-y-2 rounded-lg bg-surface p-4">
@@ -361,7 +364,7 @@ function approval(
       <>
         <button type="button" className={secondary} onClick={controller.dismiss}>Cancelar</button>
         <button type="button" className={primary} onClick={controller.approve}>
-          {update ? "Atualizar e rodar" : "Confiar e rodar"}
+          {update ? "Atualizar e rodar" : install ? "Instalar e rodar" : "Confiar e rodar"}
         </button>
       </>
     ),
