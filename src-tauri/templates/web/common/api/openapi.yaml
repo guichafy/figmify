@@ -1,0 +1,40 @@
+openapi: 3.1.0
+info:
+  title: API do projeto
+  version: 0.1.0
+paths:
+  /api/exemplo:
+    get:
+      operationId: listExampleItems
+      summary: Lista os itens mostrados na página inicial
+      responses:
+        "200":
+          description: Lista de itens. Pode estar vazia.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ExampleItem"
+              example:
+                - id: 1
+                  name: Cadeira Aurora
+                  description: Madeira clara, com encosto curvo
+                - id: 2
+                  name: Mesa Horizonte
+                  description: Tampo redondo para quatro pessoas
+                - id: 3
+                  name: Estante Brisa
+                  description: Cinco prateleiras de altura regulável
+components:
+  schemas:
+    ExampleItem:
+      type: object
+      required: [id, name, description]
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        description:
+          type: string

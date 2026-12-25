@@ -1144,12 +1144,7 @@ fn dispatch(
             json!(active).to_string()
         }
         "get_code_connect" => json!(ds.code_connect).to_string(),
-        "get_design_tokens" => json!(extract_design_tokens_with_config(
-            &ws.documents,
-            &ds.reference_tokens,
-            Some(&ds.token_config),
-        ))
-        .to_string(),
+        "get_design_tokens" => json!(ws.design_tokens()).to_string(),
         "list_components" => list_components(ws, args)?,
         "get_shadcn_context" => {
             if args != &json!({}) {

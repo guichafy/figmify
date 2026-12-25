@@ -281,6 +281,46 @@ fn small_icons_are_inline_and_complex_paths_deferred_to_svg() {
     assert_eq!(complex["nodes"][0]["vectorTool"], "render_frame_svg");
 }
 
+// An agent may write this CSS over the theme file of an app created by Figmify.
+#[test]
+fn design_tokens_have_what_the_app_needs() {
+    let mut ws = WorkspaceState::initialize_with_sample();
+    let dir = tempfile::tempdir().unwrap();
+    for file in crate::workspace::web_app::render("Loja", ws.active_ds()).unwrap() {
+        let path = dir.path().join(&file.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, file.bytes).unwrap();
+    }
+    let css = |ws: &mut WorkspaceState| -> Value {
+        let (text, _) = try_execute(ws, "get_design_tokens", &json!({})).unwrap();
+        let bundle: Value = serde_json::from_str(&text).unwrap();
+        json!([bundle["cssVariables"], bundle["tailwindTheme"]])
+    };
+    assert!(!css(&mut ws).to_string().contains("--brand-foreground: "));
+    ws.target_repo_path = Some(dir.path().to_owned());
+    let completed = css(&mut ws);
+    for format in completed.as_array().unwrap() {
+        assert!(
+            format.as_str().unwrap().contains("--brand-foreground: "),
+            "{format}"
+        );
+    }
+    let shown = ws.design_tokens();
+    assert_eq!(
+        completed,
+        json!([shown.css_variables, shown.tailwind_theme])
+    );
+
+    // The interface may have received the export before the app needed something, or may write
+    // any other file.
+    ws.target_repo_path = None;
+    let earlier = ws.design_tokens().css_variables;
+    assert_eq!(ws.complete_export(earlier.clone()), earlier);
+    ws.target_repo_path = Some(dir.path().to_owned());
+    assert_eq!(ws.complete_export(earlier), shown.css_variables);
+    assert_eq!(ws.complete_export("export const a = 1;".into()), "export const a = 1;");
+}
+
 #[tokio::test]
 async fn design_gate_controls_each_request_and_never_allows_file_writes() {
     let mut ws = WorkspaceState::initialize_with_sample();

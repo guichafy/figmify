@@ -1,3 +1,5 @@
+use super::dependencies::{inspect, DependencyState};
+use super::install::InstallStore;
 use super::detect::{inspect_with_store, FrameworkKind, PackageManager};
 use super::runner::{detect_server_signal, redact_secrets, sanitize_log_line, ServerSignal};
 use super::trust::TrustStore;
@@ -9,6 +11,15 @@ fn repo_with(manifest: serde_json::Value) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("package.json"), manifest.to_string()).unwrap();
     dir
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn package_managers_ignore_the_corepack_file_of_the_project() {
+    let env = std::path::Path::new("/usr/bin/env");
+    let output = super::runner::manager_command(env).output().await.unwrap();
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(output.lines().any(|line| line == "COREPACK_ENV_FILE=0"));
 }
 
 #[test]
@@ -187,6 +198,63 @@ fn trust_survives_dependency_updates_but_invalidates_on_script_change() {
     assert!(!after_edit.targets[0].trusted);
 }
 
+#[test]
+fn hooks_of_the_script_require_approval_and_are_listed_in_order() {
+    let trust_dir = tempfile::tempdir().unwrap();
+    let store = TrustStore::at(trust_dir.path().join("trust.json"));
+    let dir = repo_with(json!({ "scripts": { "dev": "vite" } }));
+    let root = dir.path().canonicalize().unwrap();
+    let inspect = |scripts: serde_json::Value| {
+        write_json(&root, "package.json", json!({ "scripts": scripts }));
+        inspect_with_store(&root, Some(&store)).unwrap().unwrap().targets.remove(0)
+    };
+    let listed = |target: &super::detect::DevServerTarget| {
+        serde_json::to_value(target).unwrap()["lifecycleCommands"].clone()
+    };
+
+    let plain = inspect(json!({ "dev": "vite" }));
+    store.record_trust(&root, &plain.id, &plain.trust_fingerprint).unwrap();
+    assert_eq!(listed(&plain), json!([]));
+    // Hooks of other scripts and empty ones do not run with `dev`.
+    let unrelated = json!({ "dev": "vite", "prebuild": "x", "predev": " ", "postdev": 1 });
+    assert!(inspect(unrelated).trusted);
+
+    let mut fingerprints = std::collections::BTreeSet::from([plain.trust_fingerprint]);
+    for (scripts, commands) in [
+        (json!({ "dev": "vite", "predev": "x" }), json!(["predev: x"])),
+        (json!({ "dev": "vite", "predev": "y" }), json!(["predev: y"])),
+        (json!({ "dev": "vite", "postdev": "x" }), json!(["postdev: x"])),
+        (
+            json!({ "postdev": "API_TOKEN=abc123 b", "dev": "vite", "predev": "a" }),
+            json!(["predev: a", "postdev: API_TOKEN=[oculto] b"]),
+        ),
+    ] {
+        let target = inspect(scripts);
+        assert!(!target.trusted, "{commands}");
+        assert_eq!(listed(&target), commands);
+        assert!(fingerprints.insert(target.trust_fingerprint), "{commands}");
+    }
+}
+
+/// Approvals are stored as this hash, so changing it would ask everyone to confirm again.
+#[test]
+fn fingerprint_without_hooks_never_changes() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use sha2::{Digest, Sha256};
+    let dir = repo_with(json!({ "scripts": { "dev": " vite --host " } }));
+    let root = dir.path().canonicalize().unwrap();
+    let plan = inspect_with_store(&root, None).unwrap().unwrap();
+    let mut hash = Sha256::new();
+    for part in [root.to_str().unwrap(), "", "npm", "dev", "vite --host"] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    assert_eq!(
+        plan.targets[0].trust_fingerprint,
+        URL_SAFE_NO_PAD.encode(hash.finalize())
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_symlinked_package_json() {
@@ -246,6 +314,54 @@ fn strips_ansi_and_redacts_secrets_in_logs() {
     assert!(secret_line.contains("[oculto]"));
 }
 
+#[test]
+fn redacts_credentials_in_urls_but_not_scoped_paths() {
+    for (line, expected) in [
+        ("GET https://ghp_hidden@github.test/a/b.git", "GET https://[oculto]@github.test/a/b.git"),
+        ("GET HTTPS://:hidden@registry.test/zod", "GET HTTPS://[oculto]@registry.test/zod"),
+        ("git+https://hidden@host.test/a", "git+https://[oculto]@host.test/a"),
+        ("https://me:hid#den@host.test/a", "https://[oculto]@host.test/a"),
+        ("https://me:hid@den@host.test/a", "https://[oculto]@host.test/a"),
+    ] {
+        assert_eq!(redact_secrets(line), expected);
+    }
+    for line in [
+        "GET https://registry.npmjs.org/@scope/pkg 200",
+        "http://localhost:5173/@vite/client",
+        "http://localhost:5173/src/a@2x.png",
+        "https://host.test?email=a@b.test",
+        "https://host.test#a@b.test",
+        "see https://host.test or write to a@b.test",
+    ] {
+        assert_eq!(redact_secrets(line), line);
+    }
+}
+
+/// Creating a project approves it while another one may be recording an install.
+#[test]
+fn simultaneous_approvals_are_all_kept() {
+    let data = tempfile::tempdir().unwrap();
+    let repos: Vec<_> = (0..16).map(|_| tempfile::tempdir().unwrap()).collect();
+    let trust = data.path().join("trust.json");
+    let installs = data.path().join("installs.json");
+    let start = std::sync::Barrier::new(repos.len());
+    std::thread::scope(|scope| {
+        for repo in &repos {
+            scope.spawn(|| {
+                start.wait();
+                TrustStore::at(trust.clone()).record_trust(repo.path(), "root:dev", "print").unwrap();
+                InstallStore::at(installs.clone()).approve(repo.path(), "revision").unwrap();
+            });
+        }
+    });
+    let trust = TrustStore::at(trust);
+    let trusted = |repo: &&TempDir| trust.is_trusted(repo.path(), "root:dev", "print");
+    assert_eq!(repos.iter().filter(trusted).count(), repos.len());
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&fs::read(&installs).unwrap()).unwrap();
+    assert_eq!(ledger["entries"].as_object().unwrap().len(), repos.len());
+}
+
 #[tokio::test]
 async fn active_server_context_is_scoped_to_running_repository() {
     let first = tempfile::tempdir().unwrap();
@@ -268,7 +384,7 @@ async fn active_server_context_is_scoped_to_running_repository() {
     assert_eq!(ctx.script_name, "dev");
     assert!(manager.active_server_context(second.path()).await.is_none());
 
-    manager.stop_for_repo_change(Some(second.path()), None).await;
+    drop(manager.stop_for_repo_change(Some(second.path()), None).await);
     assert!(manager.active_server_context(first.path()).await.is_none());
 }
 
@@ -375,18 +491,18 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     for changing_project in [false, true] {
         {
             let mut inner = manager.inner.lock().await;
-            inner.begin_target(root.clone(), plan.clone(), &strict);
+            inner.begin_target(root.clone(), plan.clone(), &strict, false);
             inner.offer_vite(vec![available.clone()]);
             assert_eq!(inner.snapshot().status, super::DevServerStatus::Available);
             assert!(inner.snapshot().url.is_none());
-            inner.begin_target(root.clone(), plan.clone(), &strict);
+            inner.begin_target(root.clone(), plan.clone(), &strict, false);
             inner.attach_vite(url.clone(), port);
             assert!(inner.snapshot().external);
             assert!(inner.process.is_none());
         }
         assert_eq!(manager.active_server_context(&root).await.unwrap().url, url);
         if changing_project {
-            manager.stop_for_repo_change(None, None).await;
+            drop(manager.stop_for_repo_change(None, None).await);
         } else {
             manager.stop_if_running(None).await;
         }
@@ -416,7 +532,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     assert!(child.try_wait().unwrap().is_none());
     let run = {
         let mut inner = manager.inner.lock().await;
-        inner.begin_target(root.clone(), plan, &target);
+        inner.begin_target(root.clone(), plan, &target, false);
         inner.attach_vite(url.clone(), port);
         inner.run_seq
     };
@@ -439,7 +555,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
 }
 
 #[cfg(target_os = "macos")]
-async fn temporary_vite(root: &std::path::Path) -> (tokio::process::Child, u16) {
+pub(super) async fn temporary_vite(root: &std::path::Path) -> (tokio::process::Child, u16) {
     use std::net::TcpListener;
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
@@ -500,7 +616,7 @@ async fn discovers_only_vite_instances_in_the_selected_workspace_and_connects_by
     target.default_port = Some(a.max(b));
     let mut state = super::InnerState::default();
     plan.targets[0].trusted = true;
-    state.begin_target(root, plan, &target);
+    state.begin_target(root, plan, &target, false);
     state.offer_vite(tickets);
     let chosen = state.candidates[0].id.clone();
     state.offer_vite(discover(&target).await);
@@ -517,4 +633,487 @@ async fn discovers_only_vite_instances_in_the_selected_workspace_and_connects_by
     let remaining = discover(&target).await;
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].port, b);
+}
+
+fn write_json(root: &std::path::Path, relative: &str, value: serde_json::Value) {
+    let path = root.join(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, value.to_string()).unwrap();
+}
+
+/// Installs `name` at `version` under `root/node_modules`.
+fn installed(root: &std::path::Path, name: &str, version: &str) {
+    write_json(
+        root,
+        &format!("node_modules/{name}/package.json"),
+        json!({ "name": name, "version": version }),
+    );
+}
+
+#[track_caller]
+fn assert_dependencies(
+    root: &std::path::Path,
+    cwd: &str,
+    state: DependencyState,
+    packages: &[&str],
+) {
+    let found = inspect(root, cwd);
+    assert_eq!(
+        (found.state, found.packages),
+        (state, packages.iter().map(|p| (*p).to_owned()).collect())
+    );
+}
+
+#[cfg(unix)]
+fn link(target: &std::path::Path, at: &std::path::Path) {
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(target, at).unwrap();
+}
+
+#[test]
+fn missing_without_node_modules() {
+    let dir = repo_with(json!({ "dependencies": { "react": "^19.0.0" } }));
+    assert_dependencies(dir.path(), "", DependencyState::Missing, &[]);
+}
+
+#[test]
+fn terminal_install_counts_as_ready() {
+    let dir = repo_with(json!({
+        "dependencies": { "react": "^19.0.0", "@scope/ui": "~1.2.0" },
+        "devDependencies": { "vite": "6.x" },
+        "optionalDependencies": { "fsevents": "^2.0.0" },
+        "peerDependencies": { "react-dom": "^19.0.0" }
+    }));
+    installed(dir.path(), "react", "19.1.0");
+    installed(dir.path(), "@scope/ui", "1.2.9");
+    installed(dir.path(), "vite", "6.3.0");
+    assert_dependencies(dir.path(), "", DependencyState::Ready, &[]);
+}
+
+#[test]
+fn new_dependency_is_listed() {
+    let dir = repo_with(json!({ "dependencies": { "react": "^19.0.0", "zod": "^3.0.0" } }));
+    installed(dir.path(), "react", "19.0.0");
+    assert_dependencies(dir.path(), "", DependencyState::Outdated, &["zod"]);
+}
+
+#[test]
+fn range_mismatch_is_outdated() {
+    let dir = repo_with(json!({ "dependencies": { "react": "^19.0.0" } }));
+    installed(dir.path(), "react", "18.3.1");
+    assert_dependencies(dir.path(), "", DependencyState::Outdated, &["react"]);
+}
+
+#[test]
+#[cfg(unix)]
+fn pnpm_workspace_links_are_ready() {
+    let dir = repo_with(json!({ "name": "mono" }));
+    let root = dir.path();
+    write_json(
+        root,
+        "apps/web/package.json",
+        json!({ "dependencies": { "next": "^15.0.0" } }),
+    );
+    let store = "node_modules/.pnpm/next@15.1.0/node_modules/next";
+    write_json(
+        root,
+        &format!("{store}/package.json"),
+        json!({ "version": "15.1.0" }),
+    );
+    link(&root.join(store), &root.join("apps/web/node_modules/next"));
+    assert_dependencies(root, "apps/web", DependencyState::Ready, &[]);
+}
+
+#[test]
+#[cfg(unix)]
+fn local_workspace_packages_are_ready() {
+    let dir = repo_with(json!({ "name": "mono" }));
+    let root = dir.path();
+    write_json(
+        root,
+        "apps/web/package.json",
+        json!({ "dependencies": { "ui": "workspace:*" } }),
+    );
+    write_json(root, "packages/ui/package.json", json!({ "name": "ui" }));
+    link(
+        &root.join("packages/ui"),
+        &root.join("apps/web/node_modules/ui"),
+    );
+    assert_dependencies(root, "apps/web", DependencyState::Ready, &[]);
+}
+
+#[test]
+fn hoisted_packages_are_ready() {
+    let dir = repo_with(json!({ "name": "mono" }));
+    write_json(
+        dir.path(),
+        "apps/web/package.json",
+        json!({ "dependencies": { "next": "15" } }),
+    );
+    installed(dir.path(), "next", "15.2.0");
+    assert_dependencies(dir.path(), "apps/web", DependencyState::Ready, &[]);
+}
+
+#[test]
+fn root_dependencies_are_not_shadowed_by_the_package_copy() {
+    let dir = repo_with(json!({ "dependencies": { "react": "^18.0.0" } }));
+    installed(dir.path(), "react", "18.3.1");
+    write_json(
+        dir.path(),
+        "apps/web/package.json",
+        json!({ "dependencies": { "react": "^19.0.0" } }),
+    );
+    write_json(
+        dir.path(),
+        "apps/web/node_modules/react/package.json",
+        json!({ "version": "19.0.0" }),
+    );
+    assert_dependencies(dir.path(), "apps/web", DependencyState::Ready, &[]);
+}
+
+#[test]
+fn package_copy_wins_over_the_root_copy() {
+    let dir = repo_with(json!({ "name": "mono" }));
+    installed(dir.path(), "react", "19.0.0");
+    write_json(
+        dir.path(),
+        "apps/web/package.json",
+        json!({ "dependencies": { "react": "^19.0.0" } }),
+    );
+    write_json(
+        dir.path(),
+        "apps/web/node_modules/react/package.json",
+        json!({ "version": "18.3.1" }),
+    );
+    assert_dependencies(
+        dir.path(),
+        "apps/web",
+        DependencyState::Outdated,
+        &["react"],
+    );
+}
+
+#[test]
+fn non_semver_specs_only_need_presence() {
+    let specs = [
+        "workspace:*",
+        "workspace:^1.0.0",
+        "file:../local",
+        "git+https://example.test/repo.git#semver:^9",
+        "catalog:",
+        "npm:other@^9.0.0",
+        "latest",
+        "next",
+        "owner/repo",
+        "https://example.test/pkg.tgz",
+        "",
+        // node-semver 2.2 panics on these or misreads the partial upper bound.
+        "~*",
+        "~x",
+        "=*",
+        "<=2",
+        ">=1 <= 2.1",
+        "<=2.1.x",
+    ];
+    for spec in specs {
+        let dir = repo_with(json!({ "dependencies": { "pkg": spec } }));
+        installed(dir.path(), "pkg", "2.1.5");
+        assert_eq!(
+            inspect(dir.path(), "").state,
+            DependencyState::Ready,
+            "{spec}"
+        );
+        fs::remove_dir_all(dir.path().join("node_modules/pkg")).unwrap();
+        assert_eq!(
+            inspect(dir.path(), "").state,
+            DependencyState::Outdated,
+            "{spec}"
+        );
+    }
+}
+
+#[test]
+fn prereleases_follow_node_semver() {
+    let dir = repo_with(json!({ "dependencies": { "react": "^19.0.0" } }));
+    installed(dir.path(), "react", "19.1.0-rc.1");
+    assert_dependencies(dir.path(), "", DependencyState::Outdated, &["react"]);
+
+    let dir = repo_with(json!({ "dependencies": { "react": "^19.0.0-rc.0" } }));
+    installed(dir.path(), "react", "19.0.0-rc.1");
+    assert_dependencies(dir.path(), "", DependencyState::Ready, &[]);
+}
+
+#[test]
+#[cfg(unix)]
+fn links_leaving_the_repository_are_unknown() {
+    let outside = tempfile::tempdir().unwrap();
+    // A mismatched version: reading it would report `Outdated` instead.
+    write_json(
+        outside.path(),
+        "react/package.json",
+        json!({ "version": "1.0.0" }),
+    );
+    let manifest = json!({ "dependencies": { "react": "^19.0.0" } });
+
+    for (target, at) in [
+        ("react", "node_modules/react"),
+        ("react/package.json", "node_modules/react/package.json"),
+        ("", "node_modules"),
+        ("react/package.json", "apps/web/package.json"),
+    ] {
+        let dir = repo_with(manifest.clone());
+        fs::create_dir_all(dir.path().join("node_modules")).unwrap();
+        if at == "node_modules" {
+            fs::remove_dir(dir.path().join(at)).unwrap();
+        }
+        link(&outside.path().join(target), &dir.path().join(at));
+        let cwd = if at.starts_with("apps") {
+            "apps/web"
+        } else {
+            ""
+        };
+        if !cwd.is_empty() {
+            installed(dir.path(), "react", "19.0.0");
+        }
+        assert_dependencies(dir.path(), cwd, DependencyState::Unknown, &[]);
+    }
+}
+
+#[test]
+fn unreadable_manifests_are_unknown_unless_something_is_proven_absent() {
+    let dir = repo_with(json!({ "dependencies": { "react": "^19.0.0" } }));
+    fs::create_dir_all(dir.path().join("node_modules/react")).unwrap();
+    fs::write(dir.path().join("node_modules/react/package.json"), "{").unwrap();
+    assert_dependencies(dir.path(), "", DependencyState::Unknown, &[]);
+
+    fs::write(
+        dir.path().join("package.json"),
+        json!({ "dependencies": { "react": "^19.0.0", "zod": "^3.0.0" } }).to_string(),
+    )
+    .unwrap();
+    assert_dependencies(dir.path(), "", DependencyState::Outdated, &["zod"]);
+
+    fs::write(dir.path().join("package.json"), "{").unwrap();
+    assert_dependencies(dir.path(), "", DependencyState::Unknown, &[]);
+
+    fs::write(dir.path().join("package.json"), " ".repeat(513 * 1024)).unwrap();
+    assert_dependencies(dir.path(), "", DependencyState::Unknown, &[]);
+}
+
+#[test]
+fn hostile_package_names_are_unknown_without_being_read() {
+    let oversized = "a".repeat(215);
+    let names = [
+        "../escape",
+        "/etc",
+        "a/b",
+        "@a/b/c",
+        "@a",
+        "a\\\\b",
+        "..",
+        ".",
+        "@a/..",
+        "C:x",
+        "",
+        "zod\nok",
+        "a b",
+        "a\u{202e}b",
+        &oversized,
+    ];
+    for name in names {
+        let mut dependencies = serde_json::Map::new();
+        dependencies.insert(name.to_owned(), json!("^19.0.0"));
+        let dir = repo_with(json!({ "dependencies": dependencies }));
+        fs::create_dir_all(dir.path().join("node_modules")).unwrap();
+        // A readable, mismatched manifest where the traversal would land.
+        write_json(
+            dir.path(),
+            "escape/package.json",
+            json!({ "version": "1.0.0" }),
+        );
+        let found = inspect(dir.path(), "");
+        assert_eq!(
+            (found.state, found.packages.len()),
+            (DependencyState::Unknown, 0),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn cwd_outside_the_repository_is_unknown() {
+    let dir = repo_with(json!({}));
+    assert_dependencies(dir.path(), "../elsewhere", DependencyState::Unknown, &[]);
+}
+
+#[test]
+fn yarn_pnp_is_unknown() {
+    for file in [".pnp.cjs", ".pnp.loader.mjs"] {
+        let dir = repo_with(json!({ "dependencies": { "react": "^19.0.0" } }));
+        fs::write(dir.path().join(file), "").unwrap();
+        assert_dependencies(dir.path(), "", DependencyState::Unknown, &[]);
+    }
+}
+
+#[test]
+fn listed_packages_are_capped_at_twenty() {
+    let dependencies: serde_json::Map<_, _> = (0..30)
+        .map(|i| (format!("pkg-{i:02}"), json!("1.0.0")))
+        .collect();
+    let dir = repo_with(json!({ "dependencies": dependencies }));
+    fs::create_dir_all(dir.path().join("node_modules")).unwrap();
+    let found = inspect(dir.path(), "");
+    assert_eq!(found.state, DependencyState::Outdated);
+    assert_eq!(found.packages.len(), 20);
+    assert_eq!(found.packages[0], "pkg-00");
+}
+
+#[test]
+fn any_version_specs_accept_whatever_is_installed() {
+    for spec in ["*", " * ", "^1.0.0 ||", "|| ^1.0.0", "^1.0.0 || *"] {
+        let dir = repo_with(json!({ "dependencies": { "pkg": spec } }));
+        installed(dir.path(), "pkg", "2.0.0");
+        assert_eq!(
+            inspect(dir.path(), "").state,
+            DependencyState::Ready,
+            "{spec:?}"
+        );
+    }
+    let dir = repo_with(json!({ "dependencies": { "pkg": "*" } }));
+    installed(dir.path(), "pkg", "0.0.0-dev");
+    assert_dependencies(dir.path(), "", DependencyState::Ready, &[]);
+}
+
+#[test]
+#[cfg(unix)]
+fn any_version_accepts_a_linked_package_without_version() {
+    let dir = repo_with(json!({ "dependencies": { "ui": "*" } }));
+    write_json(
+        dir.path(),
+        "packages/ui/package.json",
+        json!({ "name": "ui" }),
+    );
+    link(
+        &dir.path().join("packages/ui"),
+        &dir.path().join("node_modules/ui"),
+    );
+    assert_dependencies(dir.path(), "", DependencyState::Ready, &[]);
+}
+
+#[test]
+fn projects_without_dependencies_are_ready_without_node_modules() {
+    let dir = repo_with(json!({ "scripts": { "dev": "vite" }, "dependencies": {} }));
+    assert_dependencies(dir.path(), "", DependencyState::Ready, &[]);
+    write_json(
+        dir.path(),
+        "apps/web/package.json",
+        json!({ "name": "web" }),
+    );
+    assert_dependencies(dir.path(), "apps/web", DependencyState::Ready, &[]);
+
+    write_json(
+        dir.path(),
+        "apps/web/package.json",
+        json!({ "devDependencies": { "vite": "^6.0.0" } }),
+    );
+    assert_dependencies(dir.path(), "apps/web", DependencyState::Missing, &[]);
+
+    fs::write(dir.path().join("apps/web/package.json"), "{").unwrap();
+    assert_dependencies(dir.path(), "apps/web", DependencyState::Missing, &[]);
+}
+
+#[test]
+fn overrides_only_report_absent_packages() {
+    let sources = [
+        ("package.json", r#""overrides": { "react": "18.3.1" }"#),
+        ("package.json", r#""resolutions": { "react": "18.3.1" }"#),
+        (
+            "package.json",
+            r#""pnpm": { "overrides": { "react": "18.3.1" } }"#,
+        ),
+        (
+            "pnpm-workspace.yaml",
+            "overrides:\n  # pinned\n  react: 18.3.1\n",
+        ),
+        ("pnpm-workspace.yaml", "overrides: { react: 18.3.1 }\n"),
+    ];
+    for (file, source) in sources {
+        let dir = repo_with(json!({}));
+        let root = dir.path();
+        let extra = if file == "package.json" {
+            format!("{source},")
+        } else {
+            fs::write(root.join(file), source).unwrap();
+            String::new()
+        };
+        fs::write(
+            root.join("package.json"),
+            format!(r#"{{ {extra} "dependencies": {{ "react": "^19.0.0" }} }}"#),
+        )
+        .unwrap();
+        write_json(
+            root,
+            "apps/web/package.json",
+            json!({ "dependencies": { "vite": "^6.0.0", "ui": "^1.0.0" } }),
+        );
+        installed(root, "react", "18.3.1");
+        installed(root, "vite", "5.0.0");
+        write_json(root, "node_modules/ui/package.json", json!({}));
+        assert_eq!(
+            inspect(root, "apps/web").state,
+            DependencyState::Ready,
+            "{source}"
+        );
+        fs::remove_dir_all(root.join("node_modules/vite")).unwrap();
+        assert_dependencies(root, "apps/web", DependencyState::Outdated, &["vite"]);
+    }
+}
+
+#[test]
+fn empty_overrides_keep_version_checks() {
+    let dir = repo_with(json!({
+        "overrides": {},
+        "resolutions": {},
+        "pnpm": { "overrides": {} },
+        "dependencies": { "react": "^19.0.0" }
+    }));
+    installed(dir.path(), "react", "18.3.1");
+    for yaml in [
+        "overrides: {}\n",
+        "overrides:\npackages:\n  - apps/*\n",
+        "overrides: # none\n",
+        "settings:\n  overrides:\n    react: 1\n",
+    ] {
+        fs::write(dir.path().join("pnpm-workspace.yaml"), yaml).unwrap();
+        assert_eq!(
+            inspect(dir.path(), "").state,
+            DependencyState::Outdated,
+            "{yaml:?}"
+        );
+    }
+}
+
+#[test]
+fn wildcard_operands_never_reach_the_panicking_parser() {
+    let previous = std::panic::take_hook();
+    let panics = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (seen, current) = (panics.clone(), std::thread::current().id());
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == current {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        } else {
+            previous(info);
+        }
+    }));
+    let states: Vec<_> = ["~*", "~x", "=*", "=X", "~>x", "~ v*", "^1 || =x"]
+        .into_iter()
+        .map(|spec| {
+            let dir = repo_with(json!({ "dependencies": { "pkg": spec } }));
+            installed(dir.path(), "pkg", "2.1.5");
+            inspect(dir.path(), "").state
+        })
+        .collect();
+    drop(std::panic::take_hook());
+    assert_eq!(panics.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(states.iter().all(|state| *state == DependencyState::Ready));
 }

@@ -39,7 +39,7 @@ fn stdio_fixture() {
             lines.next();
             return;
         }
-        if let Ok(script @ ("refuse-prompt" | "wait-for-cancel")) =
+        if let Ok(script @ ("refuse-prompt" | "answer-prompt" | "wait-for-cancel")) =
             std::env::var("FIGMIFY_TEST_STDIO").as_deref()
         {
             let mut lines = std::io::stdin().lines();
@@ -56,6 +56,8 @@ fn stdio_fixture() {
                 }
                 if script == "refuse-prompt" {
                     println!("{}", json!({"id":id,"error":{"code":-32000,"message":"scripted failure"}}));
+                } else if script == "answer-prompt" {
+                    println!("{}", json!({"id":id,"result":{"stopReason":"end_turn"}}));
                 } else {
                     while !next().unwrap().contains("session/cancel") {}
                     println!("{}", json!({"id":id,"result":{"stopReason":"cancelled"}}));

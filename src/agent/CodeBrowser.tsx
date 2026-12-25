@@ -15,12 +15,18 @@ import {
 } from "lucide-react";
 import { api } from "../lib/tauri";
 import type { AcpHarnessConfig, AcpSessionInfo, FigNode, VisualIssue } from "../types";
-import { formatServerActionLabel, shouldAutoFillAddress } from "./devServer";
+import {
+  formatPreparingLabel,
+  isPreparing,
+  shouldAutoFillAddress,
+} from "./devServer";
 import type { DevServerController } from "./useDevServer";
+import { phaseLabel } from "./runProject";
+import type { RunController } from "./useRunProject";
 import { localPreviewUrl } from "./turn";
 import { canShareCodeBrowser } from "./providers";
 import { BrowserComparison, makeReference, selectionSize, type VisualCapture } from "./visualReview";
-import { pagePoint, queueAction, type BrowserAction, type OpenBrowser } from "./browser";
+import { pagePoint, queueAction, sameOrigin, type BrowserAction, type OpenBrowser } from "./browser";
 
 const FRAME_RETRY_DELAYS = [500, 1000, 2000];
 
@@ -33,7 +39,8 @@ interface Props {
   images?: Record<string, string>;
   busy: boolean;
   canvasBusy?: boolean;
-  devServer?: DevServerController;
+  devServer: DevServerController;
+  runner: RunController;
   onShared: (shared: boolean) => void;
   onInspect: () => void;
   onIssue: (issue: VisualIssue) => void;
@@ -49,6 +56,7 @@ export function CodeBrowser({
   busy,
   canvasBusy = false,
   devServer,
+  runner,
   onShared,
   onInspect,
   onIssue,
@@ -67,7 +75,9 @@ export function CodeBrowser({
   const running = useRef(false);
   const current = useRef("");
   const field = useRef<HTMLInputElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const lastAutoUrl = useRef<string | null>(null);
+  const takenRequest = useRef<number | null>(null);
   const frame = browser?.frame;
   const comparing = Boolean(browser && frame && node && comparisonCapture);
   const frameDelay = frameFailure ? FRAME_RETRY_DELAYS.at(frameFailure.count - 1) : 220;
@@ -76,7 +86,17 @@ export function CodeBrowser({
   const openBlocked = !browser && busy && session.devtoolsAttached;
   const forceIsolated = !browser && busy && share && localAgent && !session.devtoolsAttached;
   const effectiveShare = share && localAgent && !busy;
+  // Opening replaces the Chrome that this session uses, so it ends even without sharing.
+  const attachedElsewhere = !browser && session.devtoolsAttached;
   const closeBlocked = Boolean(browser?.devtools && busy);
+  const { openRequest } = runner;
+  const { status, url: serverUrl } = devServer.snapshot;
+  // Only once the project was read, and not when reading it failed.
+  const withoutApp = devServer.discovered && status === "stopped"
+    && !devServer.snapshot.plan && !devServer.snapshot.error;
+  const runLabel = phaseLabel(runner.phase, runner.suggestInstall);
+  // A request that has not reached the server yet. While it asks, its dialog covers this.
+  const requested = runner.checking || runner.phase === "waiting-agent";
   const compareBlocked = Boolean(browser?.devtools ? busy : canvasBusy);
   const resizeBlocked = Boolean(browser?.devtools && busy);
   const selection = selectionSize(node);
@@ -147,14 +167,14 @@ export function CodeBrowser({
   }, [frame?.url]);
 
   useEffect(() => {
-    const nextUrl = devServer?.snapshot.status === "running" ? devServer.snapshot.url : null;
+    const nextUrl = status === "running" ? serverUrl : null;
     if (!nextUrl) return;
     setAddress((prev) => {
       if (!shouldAutoFillAddress(prev, Boolean(browser), lastAutoUrl.current)) return prev;
       lastAutoUrl.current = nextUrl;
       return nextUrl;
     });
-  }, [devServer?.snapshot.status, devServer?.snapshot.url, browser]);
+  }, [status, serverUrl, browser]);
 
   useEffect(() => {
     setComparisonWarning("");
@@ -178,7 +198,26 @@ export function CodeBrowser({
     setComparisonWarning("");
   }
 
-  async function open(explicitUrl?: string) {
+  // "Rodar projeto" asks once. This component mounts again with another profile or agent, so the
+  // request is given back before anything else.
+  useEffect(() => {
+    if (!openRequest || pending || takenRequest.current === openRequest.id) return;
+    takenRequest.current = openRequest.id;
+    runner.opened(openRequest.id);
+    const { url, isolated, started } = openRequest;
+    if (attachedElsewhere) {
+      setError("");
+      setAddress(url);
+    } else if (!frame || !sameOrigin(frame.url, url)) {
+      void open(url, isolated || session.connected);
+    } else if (started) {
+      // The page was left without its server, and may be an error page that never tries again.
+      exitComparison();
+      void send({ kind: "reload" });
+    }
+  }, [openRequest, pending]);
+
+  async function open(explicitUrl?: string, isolated = false) {
     const raw = explicitUrl ?? address;
     const url = localPreviewUrl(raw, location.origin);
     if (!url) {
@@ -195,7 +234,7 @@ export function CodeBrowser({
     setPending(true);
     try {
       const [width, height] = (sizes.find((s) => s.id === viewport) ?? sizes[0]).pixels;
-      const opened = await api.openCodeBrowser(url, width, height, effectiveShare);
+      const opened = await api.openCodeBrowser(url, width, height, effectiveShare && !isolated);
       current.current = opened.id;
       setBrowser(opened);
       onShared(opened.devtools);
@@ -255,6 +294,26 @@ export function CodeBrowser({
     } finally {
       setPending(false);
     }
+  }
+
+  function nextStep() {
+    if (withoutApp) {
+      return "Esta pasta não tem um app web que o Figmify consiga iniciar. Crie um projeto novo ou abra a pasta de um app web.";
+    }
+    if (!devServer.selectedTarget) {
+      return "Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa um perfil temporário.";
+    }
+    if (status === "running") {
+      return serverUrl
+        ? "O app está rodando. Abra-o abaixo ou cole outro endereço local na barra acima."
+        : "O servidor está em execução, mas o endereço dele não pode ser aberto aqui. Veja o motivo na saída.";
+    }
+    if (requested || isPreparing(status)) return "Quando o app estiver rodando, você pode abri-lo aqui.";
+    if (status === "stopping") return "O servidor está encerrando. Aguarde para rodar o projeto de novo.";
+    if (status === "available") {
+      return "O Vite deste projeto já está em execução. Escolha como usá-lo para abrir o app.";
+    }
+    return <>Clique em <strong>{runLabel}</strong> para {runner.phase !== "failed" && "instalar o que falta e "}abrir o app aqui.</>;
   }
 
   function pointer(
@@ -557,31 +616,36 @@ export function CodeBrowser({
           </>
         )
       ) : (
-        <div className="figmify-canvas-grid flex flex-1 items-center justify-center">
-          <div className="max-w-[390px] px-6 text-body">
+        <div className="figmify-canvas-grid figmify-scroll flex min-h-0 flex-1 overflow-y-auto">
+          <div className="m-auto max-w-[390px] px-6 py-4 text-body">
             <Globe className="mb-4 text-accent" size={34} strokeWidth={1.5} />
-            <h2 className="text-ink">Abra o site do projeto</h2>
-            <p className="mt-2">
-              Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa
-              um perfil temporário.
-            </p>
-            {devServer?.selectedTarget && (
-              <div className="mt-4 rounded-xl border border-line bg-panel p-3.5 text-xs">
-                {devServer.snapshot.status === "running" && devServer.snapshot.url ? (
-                  <div className="space-y-2.5">
+            <h2 className="text-ink">{withoutApp ? "Nenhum app para abrir" : "Abra o site do projeto"}</h2>
+            <p className="mt-2">{nextStep()}</p>
+            {devServer.selectedTarget && (
+              // Each state has its own `key` and leaves the focus on the card. Otherwise React would
+              // turn the button just pressed into the one that undoes it, and a second Enter would act.
+              <div ref={card} tabIndex={-1} className="mt-4 rounded-xl border border-line bg-panel p-3.5 text-xs">
+                {status === "running" && serverUrl ? (
+                  <div key="running" className="space-y-2.5">
                     <div className="flex items-center gap-2 font-medium text-ink">
                       <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
                       <span className="truncate">
                         {devServer.selectedTarget.frameworkLabel} {devServer.snapshot.external ? "externo conectado em" : "pronto em"}{" "}
-                        <code className="font-mono">{devServer.snapshot.url}</code>
+                        <code className="font-mono">{serverUrl}</code>
                       </span>
                     </div>
+                    {attachedElsewhere && (
+                      <p id="attached-elsewhere" className="text-warning">
+                        O agente está conectado a outra aba. Abrir aqui encerra essa sessão.
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         className="primary"
                         disabled={pending || openBlocked}
-                        onClick={() => void open(devServer.snapshot.url!)}
+                        aria-describedby={attachedElsewhere ? "attached-elsewhere" : undefined}
+                        onClick={() => void open(serverUrl)}
                       >
                         <Globe size={14} aria-hidden="true" />
                         {forceIsolated ? "Abrir em modo isolado" : "Abrir no Navegador"}
@@ -595,11 +659,16 @@ export function CodeBrowser({
                       </button>
                     </div>
                   </div>
-                ) : devServer.snapshot.status === "starting" ? (
-                  <div className="flex flex-wrap items-center gap-2">
+                ) : status === "running" ? (
+                  <button key="output" type="button" className="primary" onClick={() => devServer.setLogsOpen(true)}>
+                    <Terminal size={14} aria-hidden="true" />
+                    Ver saída
+                  </button>
+                ) : isPreparing(status) ? (
+                  <div key="preparing" className="flex flex-wrap items-center gap-2">
                     <span className="flex items-center gap-2 font-medium text-ink">
                       <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden="true" />
-                      Iniciando {devServer.selectedTarget.frameworkLabel}…
+                      {formatPreparingLabel(status, devServer.selectedTarget)}
                     </span>
                     <button
                       type="button"
@@ -612,26 +681,50 @@ export function CodeBrowser({
                     <button
                       type="button"
                       disabled={devServer.pending}
-                      onClick={() => void devServer.stop()}
+                      onClick={() => {
+                        card.current?.focus();
+                        void devServer.stop();
+                      }}
                     >
                       <Square size={12} fill="currentColor" aria-hidden="true" />
-                      Parar
+                      {status === "installing" ? "Cancelar instalação" : "Parar"}
+                    </button>
+                  </div>
+                ) : requested ? (
+                  <div key="requested" className="flex flex-wrap items-center gap-2">
+                    <span className="flex items-center gap-2 font-medium text-ink">
+                      <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden="true" />
+                      {runner.phase === "waiting-agent" ? runLabel : "Verificando o projeto…"}
+                    </span>
+                    <button
+                      type="button"
+                      className="ml-auto"
+                      onClick={() => {
+                        card.current?.focus();
+                        runner.cancel();
+                      }}
+                    >
+                      Cancelar
                     </button>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div key="idle" className="flex flex-wrap items-center gap-2">
+                    {runner.error && <p className="w-full wrap-anywhere text-danger">{runner.error}</p>}
                     <button
                       type="button"
                       className="primary"
-                      disabled={devServer.pending}
-                      onClick={() => devServer.requestStart()}
+                      disabled={status === "available" ? devServer.pending : runner.blocked || runner.active}
+                      onClick={() => {
+                        if (status === "available") devServer.requestStart();
+                        else {
+                          card.current?.focus();
+                          runner.run({ forceInstall: runner.suggestInstall });
+                        }
+                      }}
                     >
                       <Play size={13} fill="currentColor" aria-hidden="true" />
-                      {devServer.snapshot.status === "available" ? "Escolher como usar o Vite" : formatServerActionLabel(devServer.selectedTarget)}
+                      {status === "available" ? "Escolher como usar o Vite" : runLabel}
                     </button>
-                    <span className="truncate font-mono text-[11px] text-muted">
-                      {devServer.selectedTarget.displayCommand}
-                    </span>
                     {devServer.snapshot.error && (
                       <button
                         type="button"

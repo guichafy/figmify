@@ -172,11 +172,18 @@ pub(crate) fn current_config(
     }
 }
 
+/// The shadcn CLI would replace the components of Cupertino UI with incompatible ones, so that
+/// profile only uses registries in a project already configured for them.
+pub(crate) fn uses_registry(ws: &crate::workspace::WorkspaceState) -> bool {
+    let ds = ws.active_ds();
+    ds.spec == "shadcn-registry" && (ds.id != "cupertino-ui" || current_config(ws).is_some())
+}
+
 pub(crate) fn context(ws: &crate::workspace::WorkspaceState) -> Value {
     let ds = ws.active_ds();
     let config = current_config(ws);
     json!({
-        "active": ds.spec == "shadcn-registry",
+        "active": uses_registry(ws),
         "profile": { "id": ds.id, "primitives": ds.primitives, "uiAlias": ds.package_scope },
         "componentsJson": config,
         "defaultRegistry": "@shadcn",
@@ -190,7 +197,7 @@ pub(crate) fn guidance(
     figmify: bool,
     shadcn: bool,
 ) -> String {
-    let mut out = format!("\nshadcn/ui — dados do projeto: {}\n", context(ws));
+    let mut out = format!("\nshadcn/ui — dados do projeto: {}\nSe as instruções do perfil ativo divergirem destas, siga as do perfil.\n", context(ws));
     if figmify {
         out.push_str("Consulte get_shadcn_context para atualizar a configuração e list_components com query para distinguir exports do repositório de sugestões do perfil. ");
     }
@@ -208,6 +215,23 @@ pub(crate) fn guidance(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn cupertino_uses_registries_only_when_the_project_is_configured() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut ws = crate::workspace::WorkspaceState::empty();
+        ws.target_repo_path = Some(repo.path().into());
+        for (profile, unconfigured) in
+            [("shadcn-ui", true), ("cupertino-ui", false), ("material-design-3", false)]
+        {
+            ws.design_systems.set_active(profile).unwrap();
+            assert_eq!(uses_registry(&ws), unconfigured, "{profile}");
+            assert_eq!(context(&ws)["active"], unconfigured, "{profile}");
+        }
+        fs::write(repo.path().join("components.json"), r#"{"aliases":{}}"#).unwrap();
+        ws.design_systems.set_active("cupertino-ui").unwrap();
+        assert!(uses_registry(&ws));
+    }
 
     #[test]
     fn profile_index_requires_a_public_index_instead_of_an_item_template() {

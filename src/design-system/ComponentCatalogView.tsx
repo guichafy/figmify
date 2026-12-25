@@ -63,7 +63,9 @@ export function ComponentCatalogView({
   onSelectRepo,
   registries,
 }: ComponentCatalogViewProps) {
-  const [view, setView] = useState("Componentes");
+  const [chosenView, setView] = useState("Componentes");
+  // The registries can stop being offered while they are open.
+  const view = chosenView === "Registries" && !registries ? "Componentes" : chosenView;
   const [parts, setParts] = useState<Part[]>([]);
   const [query, setQuery] = useState("");
   const {

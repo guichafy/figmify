@@ -65,6 +65,42 @@ export function projectTemplates(profileId: string) {
   return choices;
 }
 
+// Mirrors `stack_for` in src-tauri/src/workspace/web_app/mod.rs, only to say what is coming.
+function stackTools({ id, spec, styling }: Pick<DesignSystemProfile, "id" | "spec" | "styling">): string[] {
+  if (id === "shadcn-ui") return ["Tailwind CSS", "Radix UI"];
+  if (id === "cupertino-ui") return ["Tailwind CSS", "Base UI"];
+  return spec === "material-design" || styling === "mui_sx" ? ["Material UI"] : ["Tailwind CSS"];
+}
+
+// Without a profile, only what every app has.
+export function appDetails(profile: Pick<DesignSystemProfile, "id" | "spec" | "styling"> | null) {
+  return {
+    tools: ["React", "Vite", "TypeScript", ...(profile ? stackTools(profile) : []), "npm"],
+    folders: [
+      { path: "src/components", use: "componentes" },
+      { path: "src/styles", use: "cores e medidas" },
+      { path: "src/mocks", use: "respostas de exemplo" },
+      { path: "api", use: "contrato da API" },
+    ],
+  };
+}
+
+// `missing` are imports. One of them, such as a package, may serve many components, and the same
+// component may be in the catalog and in Code Connect.
+export function missingComponents(
+  { name, catalogComponents, codeConnect }: Pick<DesignSystemProfile, "name" | "catalogComponents" | "codeConnect">,
+  missing: string[],
+): string {
+  const used = [
+    ...catalogComponents.map(c => [c.name, c.importPath]),
+    ...codeConnect.entries.map(e => [e.componentName, e.importPath]),
+  ].filter(([, path]) => missing.includes(path));
+  // None is known when the profile changed after it was read here.
+  const count = new Set(used.map(pair => JSON.stringify(pair))).size || missing.length;
+  const absent = count === 1 ? `1 componente de ${name} não existe` : `${count} componentes de ${name} não existem`;
+  return `${absent} neste projeto`;
+}
+
 export function pathName(path: string) {
   return path.split(/[/\\]/).filter(Boolean).at(-1) || path;
 }

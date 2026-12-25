@@ -14,7 +14,7 @@ Analisa repositórios React + Vite localmente e configura `@vitejs/plugin-react`
 - **Análise puramente sintática (`config.rs`, enforced via Semgrep):** nunca importe, avalie ou execute código do repositório alvo; nunca use `std::process::Command` em `config.rs`.
 - **Preservação de fonte (`config.rs`):** insira texto somente em fronteiras de AST, preservando formatação, outros plugins e opções existentes. Em configurações dinâmicas, HMR desativado ou gerenciadores conflitantes, oriente a revisão manual em vez de tentar reescrever.
 - **Plano fechado no lado nativo (`mod.rs`, `install.rs`):** a interface aprova apenas a revisão do plano exibido; nunca aceite caminho de arquivo, executável, flag, faixa de versão do projeto ou trecho JavaScript vindo da UI.
-- **Zero invocação de shell (`install.rs`, enforced via Semgrep):** execute o binário do gerenciador diretamente (`npm` ou `pnpm`), nunca via `sh`, `bash`, `zsh`, `cmd` ou `powershell`, e sempre desative scripts de instalação (`--ignore-scripts`).
+- **Zero invocação de shell (`install.rs`, enforced via Semgrep):** execute o binário do gerenciador diretamente (`npm` ou `pnpm`), nunca via `sh`, `bash`, `zsh`, `cmd` ou `powershell`, e sempre desative scripts de instalação (`--ignore-scripts`). Procure o binário e monte o `PATH` com `dev_server::runner::resolve_manager_in`, que descarta as pastas do repositório.
 - **Verificação contra concorrência:** se a configuração mudar no disco entre a inspeção e a aplicação, recuse aplicar e peça nova verificação.
 
 ## Validação e skill

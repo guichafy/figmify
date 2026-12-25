@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Globe2, Plug, RefreshCw } from "lucide-react";
 import { isDevinCloud, isDevinSandbox, supportsLocalInventory } from "../agent/providers";
+import { plainError } from "../agent/runProject";
 import type { AgentController } from "../agent/useAgent";
 import { api } from "../lib/tauri";
 import type { AcpHarnessConfig, AgentInventory, ComponentCatalog, DetectedShadcnConfig, ShadcnRegistry } from "../types";
@@ -60,7 +61,7 @@ export function ShadcnRegistries({ project, hasRepo, config, agent, busy, onDraf
     try {
       await task();
     } catch (err) {
-      setError(String(err));
+      setError(plainError(err));
     } finally {
       setPending("");
     }

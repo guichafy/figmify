@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,26 +27,46 @@ struct TrustLedger {
     entries: BTreeMap<String, TrustedEntry>,
 }
 
+pub(super) const LEDGER_FILE: &str = "dev-server-trust-v1.json";
+
+/// Keeps ledgers bounded, so disposable folders do not make them grow forever.
+pub(super) const MAX_ENTRIES: usize = 256;
+
+/// Folder shared by every approval ledger.
+pub(crate) fn data_dir() -> AppResult<PathBuf> {
+    let base = dirs::data_local_dir().ok_or_else(|| {
+        AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
+    })?;
+    Ok(base.join("dev.figmify.app"))
+}
+
+/// Held while a ledger is read, changed and written, so that no approval is lost. Creating a project
+/// records its approvals while another operation of the server may be running.
+pub(crate) fn lock_ledgers() -> MutexGuard<'static, ()> {
+    static LEDGERS: Mutex<()> = Mutex::new(());
+    // Nothing is left half changed in memory by a panic.
+    LEDGERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Creates the folder, which does not exist before the first approval on a computer.
+pub(crate) fn write_ledger(path: &Path, ledger: &impl Serialize) -> AppResult<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    write_atomic(path, &serde_json::to_vec_pretty(ledger)?)?;
+    Ok(())
+}
+
 pub(crate) struct TrustStore {
     path: PathBuf,
 }
 
 impl TrustStore {
-    pub(crate) fn local() -> AppResult<Self> {
-        let base = dirs::data_local_dir().ok_or_else(|| {
-            AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
-        })?;
-        Ok(Self {
-            path: base.join("dev.figmify.app").join("dev-server-trust-v1.json"),
-        })
-    }
-
-    #[cfg(test)]
     pub(crate) fn at(path: PathBuf) -> Self {
         Self { path }
     }
 
-    fn key(repo_root: &Path, target_id: &str) -> String {
+    pub(super) fn key(repo_root: &Path, target_id: &str) -> String {
         let mut hash = Sha256::new();
         let root_bytes = repo_root.as_os_str().as_encoded_bytes();
         hash.update((root_bytes.len() as u64).to_le_bytes());
@@ -77,6 +98,7 @@ impl TrustStore {
         target_id: &str,
         fingerprint: &str,
     ) -> AppResult<()> {
+        let _ledgers = lock_ledgers();
         let mut ledger = self.load();
         ledger.version = 1;
         ledger.entries.insert(
@@ -86,8 +108,6 @@ impl TrustStore {
                 approved_at: Utc::now(),
             },
         );
-        // Keep the ledger bounded to avoid unbounded growth across disposable folders.
-        const MAX_ENTRIES: usize = 256;
         while ledger.entries.len() > MAX_ENTRIES {
             let oldest = ledger
                 .entries
@@ -97,8 +117,6 @@ impl TrustStore {
             let Some(oldest) = oldest else { break };
             ledger.entries.remove(&oldest);
         }
-        let bytes = serde_json::to_vec_pretty(&ledger)?;
-        write_atomic(&self.path, &bytes)?;
-        Ok(())
+        write_ledger(&self.path, &ledger)
     }
 }

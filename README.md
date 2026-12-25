@@ -1,6 +1,6 @@
 # <img src="src/assets/figmify.svg" width="36" height="36" align="center" alt=""> Figmify
 
-Aplicativo desktop para abrir e editar arquivos `.fig` localmente, associar camadas aos componentes do seu Design System e gerar código com agentes via ACP.
+Aplicativo desktop para criar e modificar projetos web. Comece por um design, em um arquivo `.fig` local ou em um template, rode o app com um clique e transforme as telas em código com os componentes do seu Design System e a ajuda de um agente.
 
 <p align="center">
   <img src="docs/assets/demo.gif" alt="Demonstração do Figmify: Canvas & IR, Protótipo navegável, Code Connect, comparação visual com Devin via ACP e Design Tokens" width="100%">
@@ -22,6 +22,7 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 
 ## Principais recursos
 
+- **Criar e rodar projetos web:** cada projeto novo já nasce com um app React + Vite + TypeScript, os tokens do Design System escolhido e respostas de exemplo para a API. **Rodar projeto** instala, inicia e mostra o app, também em repositórios Node.js existentes.
 - **`.fig` offline e clipboard do Figma:** decodificador e gravador Kiwi em Rust puro (Zstd/DEFLATE/Zlib), suporte a múltiplos arquivos abertos com propagação de componentes (`.ds.fig`), recuperação local de imagens e copiar/colar bidirecional no macOS (`⌘C`/`⌘V`).
 - **Canvas & IR + Protótipos:** canvas infinito 2D com redlines, réguas e inspetor (`Chat`, `Design`, `Protótipo`, `Inspect`, `IR & Audit`), edição visual com desfazer/refazer, gravação atômica e reprodução de protótipos navegáveis com troca de variantes.
 - **Multi-Design System e Tokens:** perfis em 3 camadas (marca, arquitetura/spec e primitivos headless), templates reutilizáveis, importação `shadcn` e exportação de tokens em **W3C DTCG**, CSS e Tailwind v4 `@theme` com detecção de drift.
@@ -32,10 +33,10 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 
 ## Fluxo principal
 
-1. **Projeto ou template:** comece em **Projetos** abrindo uma pasta existente, criando uma tela em branco, usando um template (ou **Meus templates**) ou importando um `.fig` local.
+1. **Projeto ou template:** comece em **Projetos** abrindo uma pasta existente, criando uma tela em branco, usando um template (ou **Meus templates**) ou importando um `.fig` local. Clique em **Rodar projeto** para ver o app.
 2. **Design e protótipo (`Canvas & IR`):** edite o desenho manualmente ou via **Chat** (ponte MCP), ajuste propriedades/modos e teste fluxos na aba **Protótipo**.
 3. **Implementação (`Code`):** clique em **Implementar** para levar a seleção, o Design System e os vínculos do **Code Connect** para a sessão isolada de código.
-4. **Validação e entrega:** abra o app local no **Navegador** compartilhado, use **Comparar com Figma** ou **Inspecionar e corrigir** para refinar o visual e use **Salvar .fig** ou **Copiar p/ Figma** quando concluir.
+4. **Validação e entrega:** confira o app no **Navegador**, use **Comparar com Figma** ou **Inspecionar e corrigir** para refinar o visual e use **Salvar .fig** ou **Copiar p/ Figma** quando concluir.
 
 > **Testar sem credenciais:** ative **Usar simulador local** em **Configurar agente** e crie um projeto com **Usar template → Acme Design System → Acme Checkout**.
 
@@ -76,7 +77,7 @@ pnpm tauri:build
 | `pnpm check:harness` | Integridade de `AGENTS.md`, skills e paridade de comandos IPC |
 | `pnpm icons` | Recria os ícones do app após editar `src/assets/figmify.svg` |
 
-Suítes opcionais (`pnpm test:browser`, `pnpm test:fast-refresh`, `pnpm test:compat`), manutenção de fixtures/snapshots e análise estática com Semgrep (`pnpm lint:semgrep`, `pnpm test:semgrep`) estão documentadas em [docs/testes-e-qualidade.md](docs/testes-e-qualidade.md).
+Suítes opcionais (`pnpm test:template`, `pnpm test:browser`, `pnpm test:fast-refresh`, `pnpm test:compat`), manutenção de fixtures/snapshots e análise estática com Semgrep (`pnpm lint:semgrep`, `pnpm test:semgrep`) estão documentadas em [docs/testes-e-qualidade.md](docs/testes-e-qualidade.md).
 
 ## Documentação
 

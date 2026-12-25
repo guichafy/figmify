@@ -3,6 +3,7 @@
 export function installTauri() {
   if (window.top !== window) return;
   const path = "/projects/Loja";
+  let repoPath = path;
   const codeConnect = { version: "1.0", framework: "react", styling: "tailwind", entries: [] };
   const defaultTokenConfig = {
     format: "shadcn-css-vars",
@@ -136,15 +137,162 @@ export function installTauri() {
   const offerVite = (target) => {
     if (!target?.trusted || target.framework !== "vite" || !window.viteInstances?.length) return false;
     devServer = {
-      repoPath: path, status: "available", external: false, activeTargetId: target.id,
+      repoPath: devServer.repoPath, status: "available", external: false, activeTargetId: target.id,
       url: null, port: null, error: null, candidates: structuredClone(window.viteInstances), logs: [],
     };
     return true;
   };
+  // What the backend writes and approves when it creates a project.
+  const blankDocument = (folder) => {
+    const node = (id, nodeType, name, children) => ({
+      docId: "telas", id, nodeType, name, width: 1440, height: 900, x: 0, y: 0, rotation: 0, opacity: 1, visible: true,
+      fills: [], strokes: [], effects: [], children, boundVariables: {}, variantProperties: {},
+    });
+    return {
+      id: "telas", name: "Telas.fig", filePath: `${folder}/Telas.fig`, role: "screen", images: {}, components: [],
+      variableCollections: [], variables: [], nodeCount: 2,
+      pages: [node("1:0", "CANVAS", "Telas", [node("1:1", "FRAME", "Tela", [])])],
+    };
+  };
+  const createdPlan = (folder) => ({
+    repoPath: folder, recommendedId: "root:dev", warnings: [],
+    targets: [{
+      id: "root:dev", name: "dev", framework: "vite", frameworkLabel: "Vite", packageManager: "npm",
+      scriptName: "dev", scriptCommand: "vite", lifecycleCommands: [], displayCommand: "npm run dev",
+      cwdRelative: "", defaultPort: 5173, revision: "script-1", trusted: true, dependenciesInstalled: false,
+      portBlocked: false,
+      install: {
+        state: "missing", packages: [], displayCommand: "npm ci --no-workspaces --no-audit --no-fund --ignore-scripts",
+        trusted: true, created: true, revision: "install-1",
+      },
+    }],
+  });
+  // Specs that are not about the install may leave it out of their plan.
+  const devServerSnapshot = () => {
+    for (const target of window.devServerPlan?.targets ?? []) {
+      target.lifecycleCommands ??= [];
+      target.install ??= {
+        state: "ready", packages: [], displayCommand: `${target.packageManager} install`,
+        trusted: true, created: false, revision: "install-1",
+      };
+    }
+    return structuredClone({ suggestInstall: false, installFinished: false, ...devServer, plan: planBeforeInstall ?? window.devServerPlan ?? null });
+  };
+  // One step for each install: "success" (also when there is none), "wait" (until
+  // `finishInstall`), { error } or { incomplete: true }, which ends well with libraries still
+  // missing.
+  window.installSteps = [];
+  window.runRefusals = [];
+  let pendingInstall = null;
+  // As in the backend, the plan read before an install is the one shown until something reads the
+  // files again: the end of the install, a new start or `dev_server_state`. Stopping does not.
+  let planBeforeInstall = null;
+  let codeTurn = false;
+  const finishInstall = (step = "success") => {
+    const install = pendingInstall;
+    if (!install || step === "wait") return;
+    pendingInstall = null;
+    planBeforeInstall = null;
+    const log = (stream, text) => ({ id: devServer.logs.length + 1, stream, text });
+    if (step.error) {
+      devServer = { ...devServer, status: "error", error: step.error, logs: [...devServer.logs, log("system", step.error)] };
+      emitDevServer();
+      return;
+    }
+    const target = window.devServerPlan.targets.find(t => t.id === install.targetId);
+    if (!step.incomplete) target.install = { ...target.install, state: "ready", packages: [] };
+    devServer = { ...devServer, logs: [...devServer.logs, log("stdout", "added 1 package")] };
+    if (install.thenStart) return startInstalled(target);
+    devServer = {
+      ...devServer, status: "stopped", activeTargetId: null, installFinished: true,
+      logs: [...devServer.logs, log("system", "Dependências instaladas.")],
+    };
+    emitDevServer();
+  };
+  window.finishInstall = finishInstall;
+  // As with npm, pnpm and Yarn 1, the files already read as ready while a script of the project
+  // still runs. A cancellation from here on leaves them so.
+  window.finishPackages = () => {
+    const target = window.devServerPlan.targets.find(t => t.id === pendingInstall.targetId);
+    target.install = { ...target.install, state: "ready", packages: [] };
+  };
+  const startInstalled = (target, keepLogs = true) => {
+    planBeforeInstall = null;
+    const starting = !!window.devServerStayStarting;
+    const port = target.defaultPort ?? 5173;
+    const url = window.devServerUrl ?? `http://localhost:${port}/`;
+    const logs = keepLogs ? devServer.logs : [];
+    devServer = {
+      repoPath: devServer.repoPath, external: false, activeTargetId: target.id, error: null, candidates: [],
+      status: starting ? "starting" : "running", url: starting ? null : url, port: starting ? null : port,
+      logs: [...logs, {
+        id: logs.length + 1, stream: "system",
+        text: `Iniciando ${target.frameworkLabel} com \`${target.displayCommand}\`…`,
+      }],
+    };
+    return emitDevServer();
+  };
+  const authorizeRun = (target, absent, args) => {
+    if (args.revision !== target.revision || args.installRevision !== target.install.revision) {
+      throw new Error("Invalid input: A configuração do projeto mudou. Revise os comandos novamente antes de rodar.");
+    }
+    if (args.approve) {
+      target.trusted = true;
+      target.install.trusted = true;
+    } else if (!target.trusted || ((absent || args.forceInstall) && !target.install.trusted)) {
+      throw new Error("Invalid input: Confirme a execução do projeto antes de continuar.");
+    }
+  };
+  const startInstall = (target, thenStart) => {
+    planBeforeInstall = structuredClone(window.devServerPlan);
+    // As in the backend, an install that began and did not finish leaves nothing usable.
+    target.install = { ...target.install, state: "missing", packages: [] };
+    devServer = {
+      repoPath: devServer.repoPath, status: "installing", external: false, activeTargetId: target.id,
+      url: null, port: null, error: null, candidates: [],
+      logs: [{ id: 1, stream: "system", text: `Instalando dependências com \`${target.install.displayCommand}\`…` }],
+    };
+    const install = { targetId: target.id, thenStart };
+    pendingInstall = install;
+    const step = window.installSteps.shift();
+    // The command answers before the install ends. Stopping it in between drops the step.
+    setTimeout(() => { if (pendingInstall === install) finishInstall(step); });
+    return emitDevServer();
+  };
   const emitDevServer = () => {
-    const snap = structuredClone({ ...devServer, plan: window.devServerPlan ?? null });
+    const snap = devServerSnapshot();
     listeners.get("dev-server:updated")?.({ payload: snap });
     return snap;
+  };
+  const stopServer = () => {
+    pendingInstall = null;
+    devServer = {
+      ...devServer,
+      status: "stopped",
+      external: false,
+      activeTargetId: null,
+      url: null,
+      port: null,
+      error: null,
+      suggestInstall: false,
+      installFinished: false,
+      candidates: [],
+      logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: devServer.external ? "Desconectado." : "Servidor local encerrado." }],
+    };
+    return emitDevServer();
+  };
+  // Another repository ends the server, which is announced for the previous one, and is itself
+  // announced before its plan is read. Specs that switch projects list one plan for each path in
+  // `devServerPlans`.
+  const openRepository = (repoPath) => {
+    if (!repoPath || repoPath === devServer.repoPath) return;
+    stopServer();
+    planBeforeInstall = null;
+    devServer = {
+      repoPath, status: "stopped", external: false, activeTargetId: null, url: null, port: null, error: null, candidates: [], logs: [],
+    };
+    window.devServerPlan = window.devServerPlans?.[repoPath] ?? null;
+    listeners.get("dev-server:updated")?.({ payload: structuredClone({ suggestInstall: false, installFinished: false, ...devServer, plan: null }) });
   };
   const emitWorkbenchPreview = () => {
     const snap = structuredClone({
@@ -156,7 +304,8 @@ export function installTauri() {
     return snap;
   };
   window.emitDevServerUpdate = (patch) => {
-    devServer = { ...devServer, ...patch };
+    if (patch.status) planBeforeInstall = null;
+    devServer = { ...devServer, ...(patch.status && { installFinished: false }), ...patch };
     return emitDevServer();
   };
   window.emitWorkbenchPreviewUpdate = (patch) => {
@@ -222,7 +371,13 @@ export function installTauri() {
   window.savedConfigs = [];
   window.configOptionRequests = [];
   window.designSystemRequests = [];
+  // Imports of each profile that the open project lacks.
+  window.missingImports = {};
+  window.importChecks = [];
   window.browserRequests = [];
+  window.environmentRequests = [];
+  window.openedPages = [];
+  window.disconnections = [];
   window.browserActions = [];
   window.reportedVisualIssues = [];
   window.fastRefreshRequests = [];
@@ -258,6 +413,9 @@ export function installTauri() {
           return listeners.size;
         case "plugin:app|set_app_theme":
         case "plugin:event|unlisten": return;
+        case "plugin:opener|open_url":
+          window.openedPages.push(args.url);
+          return;
         case "plugin:dialog|open": return window.dialogPath ?? path;
         case "plugin:dialog|save": return `${path}/saida`;
         case "export_asset_file":
@@ -265,9 +423,20 @@ export function installTauri() {
           return { path: args.path, format: args.format, bytesWritten: args.payload.length };
         case "get_workspace_state":
           return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: null };
-        case "start_project":
-          Object.assign(workspace, window.projectDocuments);
-          return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: args.request.path };
+        case "start_project": {
+          const { kind, path: folder, parent, name, profileId } = args.request;
+          const creating = kind === "create";
+          repoPath = creating ? `${parent}/${name}` : folder;
+          Object.assign(workspace, { documents: [], history: {} }, creating
+            ? { documents: [blankDocument(repoPath)], activeDesignSystemId: profileId } : window.projectDocuments);
+          if (creating) (window.devServerPlans ??= {})[repoPath] ??= createdPlan(repoPath);
+          openRepository(repoPath);
+          return structuredClone({ ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: repoPath });
+        }
+        case "set_target_repository":
+          repoPath = args.repoPath;
+          openRepository(repoPath);
+          return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: repoPath };
         case "plugin:dialog|message": {
           window.confirmRequests.push({ title: args.title, message: args.message });
           return args.buttons.OkCancelCustom[window.confirmAnswer ? 0 : 1];
@@ -278,21 +447,57 @@ export function installTauri() {
         case "remove_fig_document":
           window.removedDocuments.push(args.docId);
           workspace.documents = workspace.documents.filter((doc) => doc.id !== args.docId);
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
         case "open_fig_file":
           window.openedFiles.push(args.path);
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
+        case "set_active_design_system":
+          workspace.activeDesignSystemId = args.profileId;
+          return { ...workspace, targetRepoPath: repoPath };
+        case "unresolved_profile_imports":
+          window.importChecks.push(args.profileId);
+          if (window.importCheckError) throw new Error(window.importCheckError);
+          if (!workspace.designSystems.some((ds) => ds.id === args.profileId)) {
+            throw new Error("Invalid input: Escolha um Design System disponível.");
+          }
+          // As in the backend, only projects that Figmify created are checked.
+          return window.devServerPlan?.targets.some(({ install }) => install?.created)
+            ? structuredClone(window.missingImports[args.profileId] ?? []) : [];
         case "create_design_system": {
           window.designSystemRequests.push({ command, input: args.input });
+          const { cloneFromId, packageScope } = args.input;
+          const source = workspace.designSystems.find((ds) => ds.id === cloneFromId);
+          if (cloneFromId && !source) throw new Error(`Not found: Design System '${cloneFromId}' not found`);
+          // As in the backend, a copy keeps the components and the links, under its own scope.
+          const oldScope = source?.packageScope.replace(/\/+$/, "");
+          const newScope = packageScope.trim().replace(/\/+$/, "");
+          const rebased = (item) => {
+            const inside = oldScope && newScope && (item.importPath + "/").startsWith(oldScope + "/");
+            return { ...item, importPath: inside ? newScope + item.importPath.slice(oldScope.length) : item.importPath };
+          };
           const profile = {
             ...args.input, id: "custom-ui", framework: "react", isBuiltin: false,
-            referenceTokens: [], tokenConfig: structuredClone(defaultTokenConfig), catalogComponents: [],
-            codeConnect: { ...codeConnect, styling: args.input.styling, entries: [] },
+            referenceTokens: structuredClone(source?.referenceTokens ?? []),
+            tokenConfig: structuredClone(source?.tokenConfig ?? defaultTokenConfig),
+            catalogComponents: (source?.catalogComponents ?? [])
+              .map((item, index) => ({ ...rebased(item), id: `custom-ui-component-${index}` })),
+            codeConnect: {
+              ...(source?.codeConnect ?? codeConnect), styling: args.input.styling,
+              entries: (source?.codeConnect.entries ?? []).map(rebased),
+            },
           };
           workspace.designSystems = [...workspace.designSystems, profile];
           workspace.activeDesignSystemId = profile.id;
           workspace.codeConnect = profile.codeConnect;
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
+        }
+        case "delete_design_system": {
+          window.designSystemRequests.push({ command, id: args.profileId });
+          workspace.designSystems = workspace.designSystems.filter((ds) => ds.id !== args.profileId);
+          if (workspace.activeDesignSystemId === args.profileId) {
+            workspace.activeDesignSystemId = workspace.designSystems[0].id;
+          }
+          return { ...workspace, targetRepoPath: repoPath };
         }
         case "add_ds_component": {
           const id = workspace.activeDesignSystemId;
@@ -303,7 +508,7 @@ export function installTauri() {
             ds.id === id ? { ...ds, catalogComponents } : ds
           );
           workspace.componentCatalog = { ...workspace.componentCatalog, localComponents: catalogComponents };
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
         }
         case "dispatch_editor_ops": {
           const doc = window.prototypeDocument;
@@ -451,7 +656,7 @@ export function installTauri() {
                 }
               : ds
           );
-          return structuredClone({ ...workspace, targetRepoPath: path });
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
         }
         case "sync_figma_tokens_to_ds": {
           window.tokenConfigRequests.push({ command });
@@ -464,7 +669,7 @@ export function installTauri() {
               ? { ...ds, referenceTokens: figmaTokens.map((t) => ({ ...t, sourceKind: "profile" })) }
               : ds
           );
-          return structuredClone({ ...workspace, targetRepoPath: path });
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
         }
         case "write_generated_file":
           window.writtenGeneratedFiles.push({ relativePath: args.relativePath, content: args.content });
@@ -615,6 +820,13 @@ export function installTauri() {
           window.prompts.push(args);
           const current = sessions.get(mode);
           if (!current) throw new Error("Sessão desconectada");
+          if (mode === "code") {
+            // As in the backend, an install holds node_modules until it ends.
+            if (devServer.status === "installing") {
+              throw new Error("Aguarde a instalação das dependências para enviar o pedido.");
+            }
+            codeTurn = true;
+          }
           await Promise.all(window.permissionRequests.map((request, index) =>
             new Promise((resolve) => {
               const id = `permit-${index + 1}`;
@@ -625,6 +837,7 @@ export function installTauri() {
               } });
             })
           ));
+          if (mode === "code") codeTurn = false;
           const tokenReply =
             (args.taskKind === "tokens_suggest" || args.taskKind === "tokens_configure") &&
             window.mockTokenProposal
@@ -655,6 +868,7 @@ export function installTauri() {
           window.fastRefreshPlan = null;
           return;
         case "dev_server_state": {
+          planBeforeInstall = null;
           const plan = window.devServerPlan;
           if (devServer.status === "stopped" || devServer.status === "available") {
             const id = args.targetId ?? devServer.activeTargetId ?? plan?.recommendedId;
@@ -663,7 +877,16 @@ export function installTauri() {
                 logs: [{ id: 1, stream: "system", text: "Nenhuma instância do Vite disponível para este projeto." }] };
             }
           }
-          return structuredClone({ ...devServer, plan: plan ?? null });
+          return devServerSnapshot();
+        }
+        case "project_environment": {
+          window.environmentRequests.push(args.targetId);
+          const tool = (name, version, helpUrl) => ({ name, ok: true, version, required: null, helpUrl });
+          return structuredClone(window.projectEnvironment ?? {
+            node: tool("Node.js", "24.1.0", "https://nodejs.org/pt-br/download"),
+            manager: tool("npm", "11.3.0", "https://nodejs.org/pt-br/download"),
+            chrome: tool("Google Chrome", null, "https://www.google.com/chrome/"),
+          });
         }
         case "start_dev_server": {
           window.devServerRequests.push({ command, ...args });
@@ -673,11 +896,12 @@ export function installTauri() {
           if (!target.trusted && !args.trust) throw new Error("Confirme o comando antes de iniciar.");
           if (args.trust) target.trusted = true;
           if (window.devServerStartError) throw new Error(window.devServerStartError);
+          planBeforeInstall = null;
           if (offerVite(target)) return emitDevServer();
           const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
           const port = target.defaultPort ?? 5173;
           devServer = {
-            repoPath: path,
+            repoPath: devServer.repoPath,
             external: false,
             status: window.devServerStayStarting ? "starting" : "running",
             activeTargetId: target.id,
@@ -693,20 +917,38 @@ export function installTauri() {
           };
           return emitDevServer();
         }
+        case "run_project":
+        case "install_dependencies": {
+          window.devServerRequests.push({ command, ...args });
+          const target = devServerSnapshot().plan?.targets.find(t => t.id === args.targetId)
+            && window.devServerPlan.targets.find(t => t.id === args.targetId);
+          if (!target) throw new Error("Invalid input: O script selecionado mudou.");
+          if (["installing", "starting"].includes(devServer.status) && devServer.activeTargetId === target.id) {
+            return devServerSnapshot();
+          }
+          const absent = ["missing", "outdated"].includes(target.install.state);
+          if (command === "install_dependencies") {
+            if (!target.install.trusted) {
+              throw new Error("Invalid input: Confirme a instalação das dependências antes de continuar.");
+            }
+            if (!absent) return devServerSnapshot();
+          } else {
+            authorizeRun(target, absent, args);
+          }
+          // Refusals that depend on the machine, one for each request.
+          const refusal = window.runRefusals.shift();
+          if (refusal) throw new Error(refusal);
+          const installs = absent || !!args.forceInstall;
+          if (installs && (codeTurn || window.nodeModulesLocked)) {
+            throw new Error("Invalid input: O agente está alterando o projeto. A instalação começa quando ele terminar.");
+          }
+          if (installs) return startInstall(target, command === "run_project");
+          return offerVite(target) ? emitDevServer() : startInstalled(target, false);
+        }
         case "stop_dev_server":
           window.devServerRequests.push({ command });
-          devServer = {
-            ...devServer,
-            status: "stopped",
-            external: false,
-            activeTargetId: null,
-            url: null,
-            port: null,
-            error: null,
-            candidates: [],
-            logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: devServer.external ? "Desconectado." : "Servidor local encerrado." }],
-          };
-          return emitDevServer();
+          if (window.devServerStopError) throw new Error(window.devServerStopError);
+          return stopServer();
         case "resolve_dev_server_conflict":
         case "restart_dev_server": {
           window.devServerRequests.push({ command, ...args });
@@ -738,7 +980,7 @@ export function installTauri() {
           const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
           const port = target.defaultPort ?? 5173;
           devServer = {
-            repoPath: path,
+            repoPath: devServer.repoPath,
             status: "running",
             external: false,
             activeTargetId: target.id,
@@ -756,6 +998,7 @@ export function installTauri() {
         }
         case "clear_dev_server_logs":
           window.devServerRequests.push({ command });
+          if (window.devServerClearError) throw new Error(window.devServerClearError);
           devServer = { ...devServer, logs: [] };
           return emitDevServer();
         case "workbench_preview_state":
@@ -857,7 +1100,9 @@ export function installTauri() {
         }
         case "open_code_browser":
           window.browserRequests.push(args);
-          if (args.share && sessions.delete("code")) {
+          // The Chrome of an attached session is replaced, so that session ends even without sharing.
+          if ((args.share || sessions.get("code")?.devtoolsAttached) && sessions.delete("code")) {
+            window.disconnections.push("sharing");
             listeners.get("acp:code")({ payload: { eventType: "disconnected", reason: "sharing" } });
           }
           browser = args;

@@ -4,7 +4,7 @@ Guia completo das suítes automatizadas, manutenção de fixtures e snapshots, S
 
 ## Suíte automatizada de CI
 
-Na raiz do repositório, use Node.js 24, `pnpm` e Rust estável. Na primeira execução, instale o Chromium usado pelo Playwright. O comando completo é o mesmo do [GitHub Actions](../.github/workflows/tests.yml).
+Na raiz do repositório, use Node.js 24, `pnpm` e Rust estável. Na primeira execução, instale o Chromium usado pelo Playwright. O comando completo é o mesmo do job `checks` do [GitHub Actions](../.github/workflows/tests.yml). O job `template` roda `pnpm test:template`, que usa a internet e fica fora de `pnpm test:ci`.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -12,7 +12,7 @@ pnpm exec playwright install --only-shell chromium
 pnpm test:ci
 ```
 
-A suíte roda sem Figma Desktop, arquivos privados ou credenciais do Devin. Os testes de integração usam somente conexões locais. O fluxo do GitHub Actions roda em pull requests, em pushes para `main` e por acionamento manual.
+A suíte roda sem Figma Desktop, arquivos privados ou credenciais de agentes. Os testes de integração usam somente conexões locais. O fluxo do GitHub Actions roda em pull requests, em pushes para `main` e por acionamento manual.
 
 | Comando | Cobertura |
 | --- | --- |
@@ -23,10 +23,15 @@ A suíte roda sem Figma Desktop, arquivos privados ou credenciais do Devin. Os t
 | `pnpm test:figma` | Apenas o ciclo de salvar e reabrir, a recuperação de imagens e a importação do HTML da seleção |
 | `pnpm test:studio` | Build do frontend, navegação e protótipos no Chromium em 1100 × 700 e 1440 × 900, com IPC do Tauri simulado |
 | `pnpm test:fast-refresh` | Teste opcional com npm, pnpm, registro de pacotes e Chromium. Configura projetos temporários com Vite 8 e 6, edita um componente React e verifica o DOM, a rolagem, a animação e o estado do componente |
+| `pnpm test:template` | Teste opcional com npm, registro de pacotes e Chromium. Gera apps de cada Design System incluído, de um perfil personalizado, com cores claras e com tokens exportados. Instala, compila e abre cada um em pastas com espaços no nome, algumas também com acentos, e com a porta 5173 ocupada. Confere os componentes do catálogo, o contraste, a marca, as respostas de exemplo, a ausência delas no build e o arquivo de travamento |
 | `pnpm test:ci` | `check:harness`, `test`, `test:studio`, `test:rust` e testes locais da ponte MCP |
 | `pnpm test:browser` | Testes opcionais com Chrome, servidor local temporário e DevTools MCP reais. Verificam navegação, comparação na origem com animações estabilizadas, restauração da página ao cancelar, suspensão de medições instáveis, prévias após edição pelo terminal, limpeza do perfil, recarga lenta e isolamento da referência 1× |
 
-Os [testes do servidor local](../tests/studio/dev-server.spec.mjs) cobrem o aviso de porta ocupada em Code Connect, a conexão ao Vite externo, a desconexão, o cancelamento, a confirmação da substituição e a rejeição de uma tentativa desatualizada com IPC simulado. No macOS, a etapa de testes Rust com `--ignored` inicia instâncias reais do Vite em duas pastas temporárias e portas aleatórias. Verifica o isolamento por pasta, a ordenação por porta, a seleção por identificador, a resposta do Vite, PID, revisão e o bloqueio do projeto. O Playwright cobre a atualização ao voltar à janela, a seleção de uma porta alternativa, a lista vazia sem executar o script, a reconexão após reabrir o projeto ou trocar de PID, a recuperação de uma tentativa desatualizada e a pausa após desconexão manual. Os [testes do agente](../tests/agent.test.mjs) verificam o isolamento da preferência por projeto e repositório e a recusa de outros endereços e scripts sem aprovação. Confere que desconectar e trocar de projeto preservam o processo e que o monitor detecta quando ele sai e outro processo ocupa a porta.
+Os [testes do servidor local](../tests/studio/dev-server.spec.mjs) cobrem o aviso de porta ocupada em Code Connect, a conexão ao Vite externo, a desconexão, o cancelamento, a confirmação da substituição e a rejeição de uma tentativa desatualizada com IPC simulado. No macOS, a etapa de testes Rust com `--ignored` inicia instâncias reais do Vite em duas pastas temporárias e portas aleatórias. Verifica o isolamento por pasta, a ordenação por porta, a seleção por identificador, a resposta do Vite, PID, revisão e o bloqueio do projeto. O Playwright cobre a atualização ao voltar à janela, a seleção de uma porta alternativa, a lista vazia sem executar o script, a reconexão após reabrir o projeto ou trocar de PID, a recuperação de uma tentativa desatualizada e a pausa após desconexão manual. Também cobre a troca de projeto: o estado recomeça, e respostas atrasadas do projeto anterior são descartadas. Os [testes do agente](../tests/agent.test.mjs) verificam o isolamento da preferência por projeto e repositório e a recusa de outros endereços e scripts sem aprovação. Confere que desconectar e trocar de projeto preservam o processo e que o monitor detecta quando ele sai e outro processo ocupa a porta.
+
+Os [testes de Rodar projeto](../tests/studio/run-project.spec.mjs) usam IPC simulado para cobrir o botão da barra superior: confirmação com os comandos exibidos, espera pelo agente, cancelamento em cada fase, troca de projeto durante o pedido, falhas, ambiente incompleto, sessão de Code preservada e largura mínima da janela. A abertura no Chrome real continua em `pnpm test:browser`.
+
+Os [testes de projeto novo](../tests/studio/new-project.spec.mjs) cobrem, também com IPC simulado, a instalação em segundo plano e os cliques em **Rodar projeto** em cada momento dela, a área em que cada projeto abre, o envio bloqueado em **Code** e a confirmação ao trocar o Design System. Eles não instalam pacotes: isso fica com `pnpm test:template`.
 
 ### Comandos Rust opcionais
 

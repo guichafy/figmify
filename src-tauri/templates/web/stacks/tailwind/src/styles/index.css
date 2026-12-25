@@ -1,0 +1,20 @@
+/*
+ * source: only src/ is scanned, so other files in the project do not trigger style updates.
+ * theme(inline): a token in theme.css named like a Tailwind variable cannot change its utilities.
+ */
+@import "tailwindcss" source("..") theme(inline);
+@import "./theme.css";
+
+/* `dark:` follows the class of <html>, not the system. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+}
+
+@layer base {
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+}

@@ -6,19 +6,37 @@ Referência detalhada dos fluxos de projetos, templates, Canvas & IR, protótipo
 
 O aplicativo desktop começa em **Projetos**. Use **Abrir projeto** e escolha uma pasta existente ou clique em um projeto recente. O Figmify carrega os arquivos `.fig` da raiz da pasta, identifica bibliotecas pelo sufixo `.ds.fig` e lê os perfis, vínculos e componentes do repositório. Se a pasta estiver vazia, crie um documento no Canvas ou use **Abrir .fig**.
 
+Um repositório web sem arquivos `.fig` abre em **Code → Navegador**; os demais abrem no Canvas. Abrir um projeto não executa nem instala nada. Para ver o app, clique em [Rodar projeto](code-e-agente.md#rodar-projeto), na barra superior. Se a pasta não tiver um app que o Figmify consiga iniciar, o botão não aparece e o **Navegador** avisa.
+
 Para **Criar projeto**, escolha uma das três opções, dê um nome ao projeto e indique onde criar a nova pasta.
 
 - **Em branco** cria uma tela vazia para desktop, tablet ou celular.
 - **Usar template** permite selecionar um Design System e conferir a prévia de Login, Painel ou Checkout. Os templates usam a cor da marca e os componentes disponíveis no perfil. O perfil Acme Design System também oferece Acme Checkout. Use **Gerenciar** para configurar um perfil. Para criar um template com um perfil específico de outro projeto, abra esse projeto antes de voltar a **Projetos**.
 - **Importar do Figma** usa uma cópia local `.fig`. O arquivo original permanece intacto.
 
-Clique em **Criar projeto** para abrir o Canvas. A nova pasta contém `Telas.fig`, o perfil escolhido em `.figmify/design-systems.json` e, nos exemplos com biblioteca, `Biblioteca.ds.fig`. Use **Salvar .fig** para gravar as alterações do documento. A lista de recentes guarda somente os caminhos neste computador. Remover um item da lista mantém a pasta no disco.
+Clique em **Criar projeto** para abrir o Canvas. A nova pasta contém o design em `Telas.fig`, os arquivos de um [app React](#o-app-do-projeto), o perfil escolhido em `.figmify/design-systems.json` e, nos exemplos com biblioteca, `Biblioteca.ds.fig`. Use **Salvar .fig** para gravar as alterações do documento. Se já existir uma pasta com esse nome, o Figmify pede outro e não altera nada nela.
+
+A lista de recentes guarda somente os caminhos neste computador. Remover um item da lista mantém a pasta no disco.
 
 Na barra superior, **Projetos** permite trocar de projeto ou voltar ao editor. O botão com o ícone de repositório troca apenas a pasta de código e os perfis associados. **Abrir .fig** adiciona um arquivo ao espaço de trabalho atual e edita esse arquivo no próprio local.
 
 O Figmify pede confirmação antes de descartar alterações não salvas: ao trocar de projeto, remover um documento, reabrir um arquivo ou fechar o aplicativo com a janela ou ⌘Q. Encerrar pelo Dock ou desligar o macOS fecha o app sem perguntar. Salvar um `.fig`, exportar uma imagem ou um PDF e exportar o `figmify.connect.json` substituem o arquivo somente depois que o conteúdo novo está inteiro no disco.
 
 Para que um arquivo ou uma colagem pequena não esgote a memória, o Figmify recusa `.fig` cujo conteúdo passe de 1 GiB descompactado no ZIP, de 512 MiB no bloco de dados (16 MiB no de schema) ou de cerca de 2 GiB em memória depois de decodificado. Um `figmify.connect.json` que seja um link simbólico também é recusado.
+
+### O app do projeto
+
+Todo projeto criado já é um app que roda. Ele começa com uma página inicial simples, feita para ser substituída. As telas do `.fig` não viram código sozinhas: use **Implementar** para pedir isso ao agente.
+
+- **Instalação:** depois de criar, o Figmify baixa as bibliotecas do app em segundo plano, uma única vez. Isso usa a internet, e você pode editar o Canvas enquanto espera. Se faltar o Node.js ou a internet, o projeto continua criado, e a barra superior mostra **Tentar novamente**. Reabrir o projeto não instala nada: se faltar algo, a instalação acontece em **Rodar projeto**.
+- **Biblioteca nova com o app rodando:** ela só aparece depois de **Reiniciar**, no menu ao lado de **Ver app**, que pergunta antes de atualizar o projeto.
+- **Programas necessários:** Node.js 22.12 ou mais recente e, para ver o app dentro do Figmify, o Google Chrome. O Figmify avisa o que falta, mas não instala esses programas.
+- **Componentes:** com um Design System incluído, o app já traz os componentes dele. Acme, shadcn/ui e Cupertino UI usam Tailwind CSS, e Material Design 3 usa Material UI. Com um perfil personalizado, o app recebe as cores e medidas, mas os componentes que o perfil cita precisam ser criados ou instalados.
+- **Claro ou escuro:** em shadcn/ui, Cupertino UI e Material, a página acompanha a cor de fundo do perfil e fica escura quando ele não tem uma. Nos demais, a página é clara. A tela em branco do Canvas começa escura em todos os perfis e não muda o app.
+- **Dados de exemplo:** enquanto você desenvolve, o app recebe respostas fictícias no lugar da API. Uma chamada sem resposta definida falha e aparece no console do navegador. O `README.md` do projeto mostra onde ficam as respostas e como usar uma API de verdade. A versão de produção não inclui os exemplos. WebSocket, EventSource e chamadas síncronas não recebem respostas de exemplo e vão à rede.
+- **Sem o Figmify:** em outro computador, bastam `npm install` e `npm run dev`. O `AGENTS.md` do projeto mostra a agentes e devs onde fica cada coisa, e o `CLAUDE.md` leva essas instruções ao Claude Code.
+
+**Ver detalhes**, abaixo de **Criar projeto**, lista as tecnologias e as pastas principais antes da criação.
 
 ### Componentes entre arquivos abertos
 
@@ -45,7 +63,24 @@ O Figmify abre em modo claro no primeiro uso. Use o sol ou a lua na barra superi
 - **Canvas infinito 2D (`src/editor/CanvasViewport.tsx`, `InspectorPanel.tsx`, `LayerTree.tsx`):** cursores dedicados (`V` Select, `H`/Espaço Hand Pan, `M`/Alt Redlines de distância em `#FF3366`, `Z` Zoom no cursor), réguas de pixels (`Shift+R`), alças de seleção nítidas, breadcrumb clicável e sincronia bidirecional de hover com a árvore de camadas.
 - **Sobreposição de mapeamentos:** o Canvas abre com os mapeamentos ocultos. Para exibir os vínculos do Code Connect sobre o design, clique na porcentagem de cobertura do DS, use o ícone de olho ou pressione `Shift+O`.
 - **Inspetor lateral:** reúne as abas **Chat**, **Design**, **Protótipo**, **Inspect** e **IR & Audit**, com Box Model visual do Auto Layout, swatches de cores/tokens e snippets adaptados à stack (`CSS`, `TSX` ou `Tailwind`).
-- **Design Tokens (W3C DTCG), integração ao Design System e Devin ACP (`src-tauri/src/figma/tokens.rs`, `src-tauri/src/design_systems/tokens_scanner.rs`):** extrai tokens em 3 níveis — **Variables** (com resolução de `VARIABLE_ALIAS` e múltiplos modos `Light`/`Dark`), **Styles locais** (`FILL` e `TEXT`) e **fallback de valores observados nas camadas** (inclusive em colagens `⌘V`). Em **Code → Tokens**, a detecção local lê os arquivos reais de estilo/tema do repositório (`components.json`, `:root`/`@theme`/`.dark`, `createTheme`, JSON DTCG) e o agente **Devin ACP** pode atuar lado a lado em modo **Sugerir** (somente leitura, com proposta revisável para salvar em `.figmify/design-systems.json`) ou **Configurar** (atualizando os arquivos reais do projeto sob as permissões ACP). Os vínculos alimentam o MCP, a IR, a exportação (**W3C DTCG JSON**, **CSS Custom Properties** e **Tailwind v4 `@theme`**) e o detector de drift.
+- **Design Tokens (W3C DTCG), integração ao Design System e agente ACP (`src-tauri/src/figma/tokens.rs`, `src-tauri/src/design_systems/tokens_scanner.rs`):** extrai tokens em 3 níveis — **Variables** (com resolução de `VARIABLE_ALIAS` e múltiplos modos `Light`/`Dark`), **Styles locais** (`FILL` e `TEXT`) e **fallback de valores observados nas camadas** (inclusive em colagens `⌘V`). Em **Code → Tokens**, a detecção local lê os arquivos reais de estilo/tema do repositório (`components.json`, `:root`/`@theme`/`.dark`, `createTheme`, JSON DTCG) e o agente conectado pode atuar lado a lado em modo **Sugerir** (somente leitura, com proposta revisável para salvar em `.figmify/design-systems.json`) ou **Configurar** (atualizando os arquivos reais do projeto sob as permissões ACP). Os vínculos alimentam o MCP, a IR, a exportação (**W3C DTCG JSON**, **CSS Custom Properties** e **Tailwind v4 `@theme`**) e o detector de drift.
+
+### Exportar tokens em CSS e Tailwind
+
+A exportação inclui todos os modos do arquivo. Com **Modo único**, os valores dos outros modos ficam em `[data-theme="…"]`, com um aviso, e só valem onde esse atributo existir. A detecção só troca a estratégia de modos salva quando encontra outra no código: um bloco `.dark`, `[data-theme]` ou `prefers-color-scheme` que define tokens, ou um tema do MUI com os dois modos. Os arquivos exportados pelo Figmify não contam.
+
+Nem tudo o que está no Figma pode entrar em um arquivo CSS:
+
+- **Textos e nomes:** um texto que não é um valor de CSS, como `Compre agora!`, é gravado entre aspas. Um token cujo nome não é válido em CSS fica fora do arquivo.
+- **Imagens:** em `url()`, só continuam como endereço os que começam com `http://`, `https://`, `//`, `data:` ou `#`. Um caminho local, como `/logo.png`, vira texto, e a imagem precisa ser indicada no código. O motivo é a segurança: ao gerar a versão de produção, o Vite inclui nela os arquivos locais que encontra, e um `.fig` de outra pessoa poderia apontar para um arquivo do seu computador.
+- **Larguras no Tailwind:** um `--breakpoint-*` ou `--container-*` só entra no tema quando é uma medida simples, como `640px`. Os outros valores ficam em `:root`, e a classe correspondente, como `max-w-page`, não é criada.
+- **Nomes do próprio Tailwind:** no formato Tailwind, um token com o nome de uma variável do Tailwind muda as classes do app. Com `--spacing` de 16 px, por exemplo, `px-6` passa de 24 para 96 px. Um **Prefixo CSS** em **Tokens**, como `--acme-`, evita a coincidência.
+
+Em um projeto criado pelo Figmify, o destino padrão é `src/styles/theme.css`, e a exportação substitui o arquivo inteiro. Por isso, ela acrescenta no fim o que o app precisa:
+
+- **Cores:** a página continua clara ou escura como já era. As cores que ficariam ilegíveis são ajustadas e aparecem listadas em um comentário.
+- **Marca:** para trocar a cor da marca, vincule um token de cor a `--brand` ou edite `--brand` nesse arquivo. A exportação mantém o valor. Se ele puder quebrar o arquivo ou usar uma variável que deixou de existir, a marca do projeto volta e o valor aparece no comentário. Em um app com Material cujo `src/theme.ts` não lê `--brand`, a marca continua sendo a de `src/project.ts`.
+- **App alterado para alternar entre claro e escuro:** só a marca é acrescentada, e uma marca vinculada usa o valor claro em todos os modos. As variáveis que não estão na exportação ficam com os valores dos estilos do app. Confira o contraste em cada modo.
 
 ## Protótipos navegáveis
 
@@ -123,9 +158,11 @@ O gerenciador (`src-tauri/src/design_systems/`) separa:
 
 Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e shadcn/ui. O gerenciador permite criar ou clonar perfis, importar `registry.json` e detectar `components.json`.
 
+Em um projeto criado pelo Figmify, trocar para um perfil com componentes que o app não tem pede confirmação e informa quantos faltam. A troca não converte código nem instala pacotes. **Cancelar** mantém o perfil atual. Criar um perfil ou excluir o ativo também muda o perfil do projeto; nesses casos o gerenciador informa quantos componentes faltam, sem perguntar.
+
 ### Componentes do shadcn/ui
 
-1. Ative **shadcn/ui** ou um perfil de arquitetura `shadcn-registry`. Abra **Code → Componentes → Registries**. A origem oficial `@shadcn` e os nomes encontrados no `components.json` da raiz ficam disponíveis mesmo sem consultar a rede. Em monorepos, selecione a pasta da aplicação. Se faltar o arquivo, **Preparar inicialização** pede ao agente que confira o projeto e proponha um plano.
+1. Ative **shadcn/ui** ou um perfil de arquitetura `shadcn-registry`. No perfil **Cupertino UI**, a aba só aparece quando o projeto tem `components.json`, porque os componentes do shadcn conflitam com os locais dele. Abra **Code → Componentes → Registries**. A origem oficial `@shadcn` e os nomes encontrados no `components.json` da raiz ficam disponíveis mesmo sem consultar a rede. Em monorepos, selecione a pasta da aplicação. Se faltar o arquivo, **Preparar inicialização** pede ao agente que confira o projeto e proponha um plano.
 2. Use **Consultar diretório** para obter a lista pública do [diretório do shadcn](https://ui.shadcn.com/docs/directory). Filtre por nome ou descrição. Você pode usar uma origem pública pelo nome. A configuração do projeto tem prioridade quando os nomes coincidem.
 3. Para uma origem própria, abra **Cadastrar registry em components.json**, informe por exemplo `@equipe` e `https://exemplo.com/r/{name}.json` e clique em **Salvar em components.json**. O Figmify acrescenta uma entrada em `registries`, preserva os campos existentes e regrava o JSON com recuo de dois espaços. Não substitui nomes existentes. O cadastro não testa a URL nem instala componentes. Para autenticação ou parâmetros, siga a [configuração avançada de namespaces](https://ui.shadcn.com/docs/registry/namespace) no próprio projeto. Mantenha credenciais fora do arquivo versionado.
 4. Escolha o [MCP e a skill do agente](code-e-agente.md#shadcnui-no-agente-de-code). Selecione uma origem e escreva uma descrição como “formulário de login”. **Preparar busca no chat** cria um rascunho sem anexar a seleção do Canvas. Para listar itens, deixe o campo vazio. Se souber o nome exato, digite por exemplo `button` em `@shadcn` e use **Revisar item pelo nome**.
@@ -167,6 +204,8 @@ Os perfis ficam em `.figmify/design-systems.json`. Esse arquivo tem prioridade s
 #### Configurar providers e contexto
 
 Em **Code → Code Connect → Contexto das prévias** ou no botão **Contexto** do relatório, escolha **Adicionar provider**. Selecione um export TSX do repositório que receba `children`. Adicione quantos forem necessários, do mais externo ao mais interno. Use a seta para alterar a ordem. Por exemplo, se o provider da loja lê o tema, coloque o provider de tema acima dele.
+
+Nos projetos criados com Material Design 3, o tema é aplicado em `src/main.tsx`, que não faz parte de uma montagem isolada. Sem um provider, os componentes do Material UI aparecem nela com as cores padrão da biblioteca, e não com a marca do projeto. Para usar o tema, crie um componente TSX que receba `children` e os envolva com `ThemeProvider` e o `theme` de `src/theme.ts`, e escolha esse componente em **Contexto**. O app aberto na prévia real sempre usa o tema.
 
 As props opcionais de cada provider recebem um objeto JSON. Use o contrato que o componente do projeto já aceita. Um exemplo para um componente que prepara tema, rota e carrinho é `{"theme":"dark","initialEntries":["/ofertas"],"initialState":{"cart":[]}}`. Esses nomes dependem do projeto. O Figmify fornece `children` automaticamente. Funções, instâncias de stores e objetos de bibliotecas devem ser criados pelo TSX.
 
@@ -238,6 +277,6 @@ Em **Props**, configure os valores e clique em **Adicionar ao template**. Na se�
 
 Em **Code → Componentes**, a barra lateral separa os componentes do **Design System** (arquivos dentro do escopo do perfil ativo e itens do perfil) dos demais **Componentes do projeto** (como `App` e seções de página). O palco de prévia ocupa a área principal e indica explicitamente se está exibindo **Prévia real (App + Inspetor React)**, **Prévia simulada** do perfil ou o estado sem prévia estática. No cabeçalho do componente, os atalhos de ícone abrem o **modal de Props** (incluindo props em execução no DOM) e levam diretamente ao código em **Code → Arquivos** (inclusive arquivos de dependências instaladas em `node_modules`, em modo somente leitura).
 
-Para inspecionar componentes reais de um projeto React + Vite, clique em **Iniciar prévia real** e confirme a execução local. O Figmify executa a aplicação completa (`index.html`) com a configuração Vite do repositório em `127.0.0.1` sem alterar arquivos do projeto e sobrepõe um inspetor visual da árvore React (estilo React DevTools): rola e destaca o componente selecionado no DOM, navega entre múltiplas instâncias (`1 / N`), mostra as props em execução no modal de Props, permite clicar em qualquer elemento da tela no modo **Inspecionar**, alterna entre **Na página** e **Focar** (zoom no componente) e ajusta o viewport real (`1440`, `768`, `390`). Iniciar a prévia real para componentes do projeto mantém a prévia de Design System dos primitivos (ex.: `Button`) inalterada por padrão, com alternador explícito **Design System / No app**. A aprovação fica salva enquanto `package.json` e `vite.config.*` não mudarem, e o processo é encerrado automaticamente ao trocar de projeto/repositório ou fechar o app.
+Para inspecionar componentes reais de um projeto React + Vite, clique em **Iniciar prévia real** e confirme a execução local. O Figmify executa a aplicação completa (`index.html`) com a configuração Vite do repositório em `127.0.0.1` sem alterar arquivos do projeto e sobrepõe um inspetor visual da árvore React (estilo React DevTools): rola e destaca o componente selecionado no DOM, navega entre múltiplas instâncias (`1 / N`), mostra as props em execução no modal de Props, permite clicar em qualquer elemento da tela no modo **Inspecionar**, alterna entre **Na página** e **Focar** (zoom no componente) e ajusta o viewport real (`1440`, `768`, `390`). Iniciar a prévia real para componentes do projeto mantém a prévia de Design System dos primitivos (ex.: `Button`) inalterada por padrão, com alternador explícito **Design System / No app**. Componentes que existem só no perfil, como os do Material UI, aparecem sempre como **Prévia simulada**. Em um projeto recém-criado pelo Figmify, a prévia já vem aprovada. A aprovação vale enquanto `package.json` e os arquivos de configuração do Vite não mudarem, e acrescentar um deles também conta como mudança. Ela não cobre `dev-mocks.ts` nem a configuração do PostCSS, que também executam código na prévia. A conferência acontece ao iniciar: com a prévia aberta, o Vite recarrega sozinho uma configuração alterada, como faz o `npm run dev`, e a nova confirmação só vem no próximo início. Se a configuração do Vite não puder ser conferida, por exemplo por ser um link simbólico, a confirmação é pedida a cada início. O processo é encerrado automaticamente ao trocar de projeto/repositório ou fechar o app.
 
 Ao trocar de repositório, o Figmify encerra eventual prévia real em execução e carrega os perfis e vínculos do novo projeto. Arquivos de design abertos continuam no espaço de trabalho.

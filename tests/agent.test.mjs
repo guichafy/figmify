@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pagePoint, queueAction } from "../src/agent/browser.ts";
+import { pagePoint, queueAction, sameOrigin } from "../src/agent/browser.ts";
 import {
   connectedVite,
+  createServerLogs,
+  formatPreparingLabel,
   formatRunningLabel,
   formatServerActionLabel,
+  isPreparing,
+  keepUnchanged,
   parseVitePreference,
   rememberedViteId,
   resolveSelectedTarget,
@@ -317,6 +321,15 @@ test("dev server helpers resolve active, preferred, and recommended targets and 
   assert.equal(shouldAutoFillAddress("", true, null), false);
 });
 
+test("an install counts as preparing and has its own label", () => {
+  const vite = { frameworkLabel: "Vite" };
+  assert.equal(formatPreparingLabel("installing", vite), "Instalando dependências…");
+  assert.equal(formatPreparingLabel("starting", vite), "Iniciando Vite…");
+  assert.equal(formatPreparingLabel("starting", null), "Iniciando servidor…");
+  const all = ["stopped", "available", "installing", "starting", "running", "stopping", "error"];
+  assert.deepEqual(all.filter(isPreparing), ["installing", "starting"]);
+});
+
 test("messageParts keeps visible code blocks inline while hiding token proposals and unclosed fences", () => {
   const streamed = [
     "Atualizei os tokens principais.",
@@ -582,4 +595,47 @@ test("hasModelArg detects explicit --model flags only for Devin", () => {
   assert.equal(hasModelArg({ provider: "claude_code", binary: "", args: ["--model", "sonnet"] }), false);
   assert.equal(hasModelArg({ provider: "codex", binary: "", args: ["--model=gpt-5"] }), false);
   assert.equal(hasModelArg({ provider: "custom", binary: "my-agent", args: ["--model", "m"] }), false);
+});
+
+test("keeps the known server state when an update only repeats it", () => {
+  const state = (patch = {}) => ({
+    repoPath: "/p", status: "running", external: false, activeTargetId: "root:dev", url: "http://localhost:5173/",
+    port: 5173, error: null, suggestInstall: false, candidates: [],
+    plan: { repoPath: "/p", recommendedId: "root:dev", warnings: [], targets: [{ id: "root:dev", trusted: true }] },
+    ...patch,
+  });
+  const known = state();
+  assert.equal(keepUnchanged(known, state()), known);
+
+  const stopped = keepUnchanged(known, state({ status: "stopped", url: null }));
+  assert.equal(stopped.status, "stopped");
+  assert.equal(stopped.url, null);
+  assert.equal(stopped.plan, known.plan);
+
+  const plan = { ...known.plan, targets: [{ id: "root:dev", trusted: false }] };
+  assert.equal(keepUnchanged(known, state({ plan })).plan, plan);
+  assert.equal(keepUnchanged(known, state({ plan: null })).plan, null);
+});
+
+test("announces server output only while someone listens", () => {
+  const logs = createServerLogs();
+  const seen = [];
+  const stop = logs.subscribe(() => seen.push(logs.read().length));
+  const empty = logs.read();
+  logs.write([]);
+  assert.equal(logs.read(), empty);
+  logs.write([{ id: 1, stream: "stdout", text: "a" }]);
+  stop();
+  logs.write([]);
+  assert.deepEqual(seen, [1]);
+  assert.deepEqual(logs.read(), []);
+});
+
+test("only a page of the same server counts as the app being open", () => {
+  const app = "http://localhost:5173/";
+  assert.equal(sameOrigin("http://localhost:5173/produtos?x=1#y", app), true);
+  assert.equal(sameOrigin("http://localhost:5174/", app), false);
+  assert.equal(sameOrigin("http://127.0.0.1:5173/", app), false);
+  assert.equal(sameOrigin("chrome-error://chromewebdata/", app), false);
+  assert.equal(sameOrigin("", app), false);
 });

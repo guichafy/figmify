@@ -3,10 +3,12 @@ import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
 import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
+import { useDevServer } from "./agent/useDevServer";
+import { useRunProject } from "./agent/useRunProject";
 import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
-import { DesignSystemsDialog } from "./design-system/DesignSystemsDialog";
+import { DesignSystemsDialog, type ProfileSwitch } from "./design-system/DesignSystemsDialog";
 import { ShadcnRegistries } from "./design-system/ShadcnRegistries";
 import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
 import { TokensView } from "./design-system/TokensView";
@@ -22,9 +24,12 @@ import { ProjectHome } from "./projects/ProjectHome";
 import { PrototypePanel } from "./prototype/PrototypePanel";
 import { PrototypePlayer } from "./prototype/PrototypePlayer";
 import { ClipboardDialog } from "./shell/ClipboardDialog";
+import { RunProject } from "./shell/RunProject";
 import { SettingsDialog } from "./shell/SettingsDialog";
+import { useProfileSwitch } from "./shell/SwitchProfile";
 import { ThemeSwitch } from "./shell/ThemeSwitch";
 import { FigmifyBrand, TopBar } from "./shell/TopBar";
+import { useLanding, type ProjectEntry } from "./shell/useLanding";
 import {
   api,
   isTauriRuntime,
@@ -167,6 +172,18 @@ export default function App() {
   );
   const agentBusy = canvas.busy || code.busy;
   const activeAgent = activeTab === "code" ? code : canvas;
+  const lastCodeTurn = code.turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
+  const devServer = useDevServer(projectPath, workspace?.targetRepoPath ?? null, activeTab === "code", lastCodeTurn, notify);
+  const [entry, setEntry] = useState<ProjectEntry | null>(null);
+  const runner = useRunProject(devServer, code, notify, (page) => {
+    openArea("code");
+    if (page) setCodePage(page);
+  }, entry?.created ? entry : null);
+  const moved = showProjects || activeTab !== "canvas" || codePage !== "files";
+  useLanding(entry, devServer, workspace?.documents.length ?? 0, moved, () => {
+    openArea("code");
+    setCodePage("browser");
+  });
 
   const inTokens = activeTab === "code" && codePage === "tokens";
   const showCodeChat = activeTab === "code" && (codePage === "files" || codePage === "browser" || (inTokens && tokensChatOpen));
@@ -424,15 +441,29 @@ export default function App() {
     [workspace]
   );
 
-  const handleSelectDesignSystem = async (profileId: string) => {
-    if (workspace?.activeDesignSystemId === profileId) return;
+  const profileSwitch = useProfileSwitch(projectScope);
+  const handleSelectDesignSystem = async (profileId: string): Promise<ProfileSwitch> => {
+    if (workspace?.activeDesignSystemId === profileId) {
+      profileSwitch.keep();
+      return { switched: true, warning: "" };
+    }
+    const profile = workspace?.designSystems.find((d) => d.id === profileId);
+    if (!profile) return { switched: false, warning: "" };
+    const { allowed, warning } = await profileSwitch.allow(profile);
+    if (!allowed) return { switched: false, warning };
     const snap = await api.setActiveDesignSystem(profileId);
     setWorkspace(snap);
     setDraftCodeConnect(null);
     setSelectedCodeConnectId(null);
     await refreshTokens();
-    const chosen = snap.designSystems.find((d) => d.id === profileId);
-    notify(`Design System ativo: ${chosen?.name ?? profileId}`);
+    notify(`Design System ativo: ${profile.name}${warning && `. ${warning}`}`);
+    return { switched: true, warning };
+  };
+
+  // Creating and deleting a profile also change the active one, without a question.
+  const activated = async (snap: WorkspaceSnapshot) => {
+    const profile = snap.designSystems.find((d) => d.id === snap.activeDesignSystemId);
+    return { name: profile?.name ?? "", warning: profile ? await profileSwitch.lacks(profile) : "" };
   };
 
   // Actions
@@ -496,12 +527,13 @@ export default function App() {
     }
   };
 
-  const enterProject = (snap: WorkspaceSnapshot) => {
+  const enterProject = (snap: WorkspaceSnapshot, isNew: boolean) => {
     const init = pickInitialSelection(snap.documents);
     previousDocuments.current = [];
     setWorkspace(snap);
     setProjectPath(snap.targetRepoPath);
     setProjectRevision((revision) => revision + 1);
+    setEntry(snap.targetRepoPath ? { path: snap.targetRepoPath, created: isNew } : null);
     setCodePage("files");
     setInspector("chat");
     setSelectedDocId(init.docId);
@@ -774,6 +806,8 @@ export default function App() {
       setSelectedCodeConnectId(null);
       setRequestedCodeFile(null);
       setWorkspace(snap);
+      // Another folder is discovered by itself. Choosing the same one means looking again.
+      if (snap.targetRepoPath === workspace?.targetRepoPath) void devServer.refresh();
       const count = snap.componentCatalog.localComponents.filter((comp) => comp.id.startsWith("repo-")).length;
       notify(`Repositório conectado · ${count} ${count === 1 ? "componente encontrado" : "componentes encontrados"} no código.`);
     } catch (err) {
@@ -1031,6 +1065,7 @@ export default function App() {
           targetRepoPath={workspace?.targetRepoPath ?? null}
           canvas={canvas}
           code={code}
+          runProject={<RunProject controller={runner} devServer={devServer} notify={notify} />}
           onOpenScreenFig={() => handleOpenFig("screen")}
           onOpenDsFig={() => handleOpenFig("design_system")}
           onOpenClipboardModal={() => setClipboardOpen(true)}
@@ -1174,9 +1209,10 @@ export default function App() {
 
         <CodeWorkspace
           key={scope}
-          projectPath={projectPath}
           workspace={workspace}
           agent={code}
+          devServer={devServer}
+          runner={runner}
           docId={selectedDocId}
           selection={selectedNode}
           busyElsewhere={canvas.busy}
@@ -1195,7 +1231,6 @@ export default function App() {
           onSelectRepo={handleSelectRepo}
           onInspectSite={handleInspectSite}
           onReportIssue={(issue) => void handleReportVisualIssue(issue)}
-          notify={notify}
           colorRevision={colorRevision}
           requestedFile={requestedCodeFile}
         >
@@ -1254,7 +1289,9 @@ export default function App() {
               onOpenComponentCode={handleOpenComponentCode}
               activeDesignSystem={activeDesignSystem}
               catalog={workspace.componentCatalog}
-              registries={activeDesignSystem?.spec === "shadcn-registry" && (
+              registries={activeDesignSystem?.spec === "shadcn-registry"
+                // As in `uses_registry`: shadcn components replace the local ones of Cupertino.
+                && (activeDesignSystem.id !== "cupertino-ui" || !!workspace.detectedShadcn) && (
                 <ShadcnRegistries
                   project={workspace.detectedShadcn}
                   hasRepo={!!workspace.targetRepoPath}
@@ -1320,6 +1357,8 @@ export default function App() {
             agent={code}
             contextArea={inTokens ? "tokens" : "code"}
             busyElsewhere={canvas.busy}
+            blocked={devServer.snapshot.status === "installing" || (devServer.pending && devServer.pendingInstall())
+              ? "Aguarde a instalação das dependências." : ""}
             visible={showCodeChat}
             prefill={agentPrefillPrompt}
             prefillOptions={agentPrefillOptions}
@@ -1350,12 +1389,14 @@ export default function App() {
           onClose={() => setDesignSystemsOpen(false)}
           onSelectActive={handleSelectDesignSystem}
           onCreate={async (input) => {
+            profileSwitch.keep();
             const snap = await api.createDesignSystem(input);
             setWorkspace(snap);
             await refreshTokens();
             setDraftCodeConnect(null);
             setSelectedCodeConnectId(null);
-            return snap.activeDesignSystemId;
+            const { warning } = await activated(snap);
+            return { id: snap.activeDesignSystemId, warning };
           }}
           onUpdate={async (input) => {
             const snap = await api.updateDesignSystem(input);
@@ -1364,12 +1405,17 @@ export default function App() {
             notify(`Perfil "${input.name}" salvo.`);
           }}
           onDelete={async (id) => {
+            profileSwitch.keep();
+            const wasActive = workspace.activeDesignSystemId === id;
             const snap = await api.deleteDesignSystem(id);
             setWorkspace(snap);
             await refreshTokens();
             setDraftCodeConnect(null);
             setSelectedCodeConnectId(null);
             notify("Perfil de Design System removido.");
+            if (!wasActive) return "";
+            const { name, warning } = await activated(snap);
+            return warning && `${name} agora é o Design System ativo. ${warning}`;
           }}
           onAddComponent={async (comp) => {
             const snap = await api.addDsComponent(comp);
@@ -1384,13 +1430,13 @@ export default function App() {
             return res;
           }}
           onManageTokens={async (profileId) => {
-            if (workspace.activeDesignSystemId !== profileId) {
-              await handleSelectDesignSystem(profileId);
-            }
+            if (!(await handleSelectDesignSystem(profileId)).switched) return false;
             openTokens();
+            return true;
           }}
         />
       )}
+      {profileSwitch.dialog}
 
       {workspace && (
         <SettingsDialog

@@ -253,3 +253,32 @@ async fn declared_swc_is_reused_and_custom_vite_options_survive() {
         pkg.to_string()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn setup_never_runs_programs_through_the_repository() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let script = |path: &Path, body: &str| {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let (root, outside) = (base.join("repo"), base.join("outside"));
+    fs::create_dir_all(root.join("bin")).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(root.join("package.json"), app().to_string()).unwrap();
+    // The manager is a shim that finds `node` by `PATH`, like the real ones.
+    script(&outside.join("npm"), "#!/usr/bin/env node\n");
+    script(&outside.join("node"), "#!/bin/sh\necho \"outside $1 $PATH\" >> ran\n");
+    script(&root.join("bin/node"), "#!/bin/sh\necho repository >> ran\n");
+    symlink(outside.join("npm"), root.join("bin/npm")).unwrap();
+
+    let install = inspect(&root).unwrap().unwrap().install.unwrap();
+    let dirs = [root.join("bin"), outside.clone()];
+    install.run_from(&dirs, &root).await.unwrap();
+
+    let ran = fs::read_to_string(root.join("ran")).unwrap();
+    let (npm, path) = (outside.join("npm"), outside.display());
+    assert_eq!(ran, format!("outside {} {path}\n", npm.display()));
+}

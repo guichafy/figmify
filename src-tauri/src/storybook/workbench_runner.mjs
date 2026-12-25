@@ -752,17 +752,9 @@ function getComponentMeta(fiber) {
     fiber.elementType?.displayName ||
     fiber.elementType?.name ||
     "";
-  const sourceHint =
-    fiber._debugSource?.fileName ||
-    (typeof fiber._debugStack?.stack === "string" ? fiber._debugStack.stack : "");
   const isWrapper = fiber.tag === 11 || fiber.tag === 14 || fiber.tag === 15;
-  if (name && /^[A-Z]/.test(name)) {
-    return { name, sourceHint, isWrapper };
-  }
-  if (sourceHint && (fn || isWrapper)) {
-    return { name: "", sourceHint, isWrapper };
-  }
-  return null;
+  if (name && /^[A-Z]/.test(name)) return { name, isWrapper };
+  return fn || isWrapper ? { name: "", isWrapper } : null;
 }
 
 function findRootFibers() {
@@ -960,45 +952,35 @@ let rescanTimer = 0;
 let lastScrolledKey = "";
 let lastActiveIndex = 0;
 
+function exportKey(comp) {
+  return JSON.stringify([comp.filePath, comp.name, comp.exportType]);
+}
+
 function indexManifest(components) {
   state.components = components || [];
   state.byName = new Map();
   state.byExport = new Map();
   for (const comp of state.components) {
-    state.byExport.set(JSON.stringify([comp.filePath, comp.name, comp.exportType]), comp);
+    state.byExport.set(exportKey(comp), comp);
     const list = state.byName.get(comp.name) || [];
     list.push(comp);
     state.byName.set(comp.name, list);
   }
 }
 
-function matchManifestComponent(meta) {
-  if (meta.name) {
-    const candidates = state.byName.get(meta.name);
-    if (candidates && candidates.length > 0) {
-      if (candidates.length === 1) return candidates[0];
-      if (meta.sourceHint) {
-        const normalizedHint = meta.sourceHint.replace(/\\\\/g, "/");
-        const byFile = candidates.find(
-          (c) =>
-            normalizedHint.includes(c.filePath) ||
-            normalizedHint.includes(c.modulePath),
-        );
-        if (byFile) return byFile;
-      }
-      return candidates[0];
-    }
-  }
-  if (meta.sourceHint) {
-    const normalizedHint = meta.sourceHint.replace(/\\\\/g, "/");
-    const byFile = state.components.filter(
-      (c) =>
-        normalizedHint.includes(c.filePath) ||
-        normalizedHint.includes(c.modulePath),
-    );
-    if (byFile.length === 1) return byFile[0];
-  }
-  return null;
+function matchExactExport(fiber) {
+  const registry = globalThis[Symbol.for("figmify.vite.exports")];
+  return state.byExport.get(registry?.get(fiber.elementType) || registry?.get(fiber.type));
+}
+
+// React only tells which file created an element, not which one defines its component. So a
+// component without a registered export is matched by name, never by file. The name is no proof
+// once that export is loaded: libraries have components with the names that projects also use.
+function matchManifestComponent(fiber, meta) {
+  const exact = matchExactExport(fiber);
+  if (exact) return exact;
+  const loaded = globalThis[Symbol.for("figmify.vite.loaded")];
+  return state.byName.get(meta.name)?.find((comp) => !loaded?.has(exportKey(comp))) || null;
 }
 
 function scanMountedComponents() {
@@ -1011,7 +993,6 @@ function scanMountedComponents() {
     counts[comp.id] = 0;
   }
 
-  const registry = state.comparison && globalThis[Symbol.for("figmify.vite.exports")];
   for (const root of roots) {
     // Deduplicate Memo/ForwardRef wrapper fibers from their immediate inner function fiber.
     const stack = [{ fiber: root, wrapperMatchId: null }];
@@ -1025,8 +1006,7 @@ function scanMountedComponents() {
       let nextWrapperMatchId = null;
       if (meta || state.comparison) {
         // Code Connect needs the exact export, even with duplicate display names.
-        const exact = registry && (registry.get(fiber.elementType) || registry.get(fiber.type));
-        const matched = state.comparison ? state.byExport.get(exact) : matchManifestComponent(meta);
+        const matched = state.comparison ? matchExactExport(fiber) : matchManifestComponent(fiber, meta);
         if (matched && matched.id !== wrapperMatchId) {
           const list = instancesByCompId.get(matched.id);
           if (list) {
@@ -1217,7 +1197,7 @@ function findComponentFromDomElement(startEl) {
       while (fiber) {
         const meta = getComponentMeta(fiber);
         if (meta) {
-          const matched = matchManifestComponent(meta);
+          const matched = matchManifestComponent(fiber, meta);
           if (matched) {
             const list = state.instancesByCompId.get(matched.id) || [];
             let idx = list.findIndex((item) => item.fiber === fiber);
@@ -1414,6 +1394,7 @@ function figmifyInspectorPlugin() {
         const key = JSON.stringify([filePath, name, exportType]);
         return `if (typeof ${name} === "function" || (typeof ${name} === "object" && ${name})) {
           (globalThis[Symbol.for("figmify.vite.exports")] ??= new WeakMap()).set(${name}, ${JSON.stringify(key)});
+          (globalThis[Symbol.for("figmify.vite.loaded")] ??= new Set()).add(${JSON.stringify(key)});
         }`;
       });
       return { code: code + "\n;" + registrations.join("\n"), map: null };
@@ -1496,6 +1477,22 @@ function figmifyInspectorPlugin() {
   };
 }
 
+let server;
+const shutdown = async () => {
+  // An open connection or a plugin of the project may keep Vite from closing.
+  setTimeout(() => process.exit(0), 2000).unref();
+  try {
+    await server?.close();
+  } finally {
+    process.exit(0);
+  }
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+// Figmify holds the other end of the input. The system closes it even when Figmify crashes, which
+// would leave this server running with nobody to stop it.
+process.stdin.on("close", shutdown).on("error", () => {}).resume();
+
 const vite = await loadVite(projectRoot);
 let previewPort = await pickEphemeralPort();
 if (previewPort === 1420 || previewPort === 0) {
@@ -1510,7 +1507,7 @@ const serverConfig = {
 if (repoRoot !== projectRoot) {
   serverConfig.fs = { allow: [projectRoot, repoRoot] };
 }
-const server = await vite.createServer({
+server = await vite.createServer({
   root: projectRoot,
   clearScreen: false,
   server: serverConfig,
@@ -1522,13 +1519,3 @@ const address = server.httpServer?.address();
 const port = typeof address === "object" && address ? address.port : 0;
 const base = server.config.base || "/";
 console.log(`FIGMIFY_WORKBENCH_READY ${JSON.stringify({ port, base })}`);
-
-const shutdown = async () => {
-  try {
-    await server.close();
-  } finally {
-    process.exit(0);
-  }
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);

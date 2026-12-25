@@ -5,6 +5,10 @@ use std::time::Duration;
 use tokio::time::timeout;
 
 async fn connected(script: &str, repo: &std::path::Path) -> Arc<ManagedAppState> {
+    connected_as(Mode::Design, script, repo).await
+}
+
+async fn connected_as(mode: Mode, script: &str, repo: &std::path::Path) -> Arc<ManagedAppState> {
     let mut config = acp::tests::config();
     config.env.insert("FIGMIFY_TEST_STDIO".into(), script.into());
     let mut workspace = WorkspaceState::empty();
@@ -21,6 +25,7 @@ async fn connected(script: &str, repo: &std::path::Path) -> Arc<ManagedAppState>
         visual_gate: visual_review::Gate::default(),
         canvas_write: Arc::new(AtomicBool::new(false)),
         turn: tokio::sync::Mutex::new(()),
+        node_modules: Default::default(),
         mcp_bridge: Default::default(),
         code_bridge: Default::default(),
     });
@@ -31,15 +36,8 @@ async fn connected(script: &str, repo: &std::path::Path) -> Arc<ManagedAppState>
     let trust_dir = tempfile::tempdir().unwrap();
     let trust = acp::config_store::AdapterTrustStore::with_path(trust_dir.path().join("trust.json"));
     state
-        .design
-        .connect_for_area(
-            config,
-            Mode::Design,
-            repo.to_path_buf(),
-            servers,
-            &trust,
-            silent(),
-        )
+        .client(mode)
+        .connect_for_area(config, mode, repo.to_path_buf(), servers, &trust, silent())
         .await
         .unwrap();
     state
@@ -50,7 +48,15 @@ fn silent() -> EventEmitter {
 }
 
 async fn ask(state: Arc<ManagedAppState>) -> AppResult<Value> {
-    let prompt = send_prompt(&state, Mode::Design, "Crie um botão".into(), None, None, None, None, None, silent());
+    ask_as(Mode::Design, state, silent()).await
+}
+
+async fn ask_as(
+    mode: Mode,
+    state: Arc<ManagedAppState>,
+    emitter: EventEmitter,
+) -> AppResult<Value> {
+    let prompt = send_prompt(&state, mode, "Crie um botão".into(), None, None, None, None, None, emitter);
     timeout(Duration::from_secs(20), prompt).await.expect("the request never ended")
 }
 
@@ -115,5 +121,47 @@ async fn cancelling_while_the_request_is_prepared_never_sends_it() {
     // The agent answers a prompt only after a cancel notification, so a sent one would hang here.
     assert_eq!(running.await.unwrap().unwrap()["stopReason"], "cancelled");
     assert!(idle(&state));
+    state.design.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn code_turn_and_install_exclude_each_other() {
+    let repo = tempfile::tempdir().unwrap();
+    let state = connected_as(Mode::Code, "answer-prompt", repo.path()).await;
+    // The agent has just answered and the request is still being finished.
+    let held = Arc::new(AtomicBool::new(false));
+    let (seen, node_modules) = (held.clone(), state.node_modules.clone());
+    let emitter: EventEmitter = Arc::new(move |event| {
+        if matches!(event, AcpUiEvent::TurnCompleted { .. }) {
+            seen.store(node_modules.try_lock().is_err(), Ordering::Release);
+        }
+    });
+
+    // An install is running. The refused request must not keep the turn either.
+    let install = state.node_modules.clone().try_lock_owned().unwrap();
+    let refused = ask_as(Mode::Code, state.clone(), emitter.clone()).await.unwrap_err();
+    // The chat shows the whole text.
+    let shown = refused.to_string();
+    assert_eq!(shown, "Aguarde a instalação das dependências para enviar o pedido.");
+    assert!(idle(&state));
+    assert!(!held.load(Ordering::Acquire), "the agent was asked");
+    drop(install);
+
+    let answer = ask_as(Mode::Code, state.clone(), emitter).await.unwrap();
+    assert_eq!(answer["stopReason"], "end_turn");
+    assert!(held.load(Ordering::Acquire), "an install could start while the agent works");
+    assert!(state.node_modules.try_lock().is_ok());
+    state.code.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn canvas_turn_is_allowed_during_install() {
+    let repo = tempfile::tempdir().unwrap();
+    let state = connected("wait-for-cancel", repo.path()).await;
+    let _install = state.node_modules.clone().try_lock_owned().unwrap();
+    let running = tokio::spawn(ask(state.clone()));
+    until_editable(&state).await;
+    cancel_turn(&state, Mode::Design).await.unwrap();
+    assert_eq!(running.await.unwrap().unwrap()["stopReason"], "cancelled");
     state.design.disconnect().await;
 }

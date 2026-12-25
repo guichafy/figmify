@@ -1,4 +1,5 @@
 pub mod compat;
+pub(crate) mod css;
 pub mod exporter;
 pub mod ir;
 pub mod image_recovery;

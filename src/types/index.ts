@@ -537,6 +537,8 @@ export interface WorkbenchPreviewPlan {
   dependenciesInstalled: boolean;
   revision: string;
   trusted: boolean;
+  /** False when the Vite configuration cannot be checked, so every start asks again. */
+  approvalLasts: boolean;
   warnings: string[];
 }
 

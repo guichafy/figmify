@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
-import type { ProfileOption, TemplatePreview } from "../lib/projects";
+import { appDetails, type ProfileOption, type TemplatePreview } from "../lib/projects";
+import type { DesignSystemProfile } from "../types";
 
 export const primary = "inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-action px-4 text-sm font-medium text-white enabled:hover:bg-action-hover";
 export const secondary = "inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-body enabled:hover:bg-hover enabled:hover:text-ink";
@@ -9,6 +10,25 @@ export const choice = "flex items-center justify-center gap-2 rounded-lg border 
 export const label = "mb-2 block text-[13px] font-medium text-body";
 
 export const previewPanel = "project-preview figmify-canvas-grid flex min-h-[412px] min-w-0 flex-col items-center justify-center overflow-hidden rounded-xl border border-line p-4 text-center text-sm text-muted";
+
+/** `profile` is null when the template carries its own, which is not known here. */
+export function AppDetails({ profile }: { profile: DesignSystemProfile | null }) {
+  const { tools, folders } = appDetails(profile);
+  return (
+    <div className="text-xs leading-5 text-muted">
+      <p>O Figmify cria um app React e instala as dependências. A instalação usa a internet.</p>
+      <details className="mt-1.5">
+        <summary className="w-fit cursor-pointer rounded font-medium text-accent hover:underline">Ver detalhes</summary>
+        <ul aria-label="Tecnologias" className="mt-2 flex flex-wrap gap-1.5">
+          {tools.map(tool => <li key={tool} className="rounded-md border border-line bg-panel px-2 text-body">{tool}</li>)}
+        </ul>
+        <ul aria-label="Pastas principais" className="mt-2 space-y-0.5">
+          {folders.map(({ path, use }) => <li key={path}><code className="font-mono text-body">{path}</code> · {use}</li>)}
+        </ul>
+      </details>
+    </div>
+  );
+}
 
 export function DesignSystemSelect({ profile, profiles, onSelect, onManage, hasProject }: {
   profile: ProfileOption;

@@ -72,6 +72,8 @@ interface Props {
   onBrowse?: () => void;
   onAttach?: (value: boolean) => void;
   busyElsewhere: boolean;
+  // Why nothing can be sent now, for a reason that is not an agent. The rest of the panel works.
+  blocked?: string;
   browserOpen?: boolean;
   visible: boolean;
   notify: (message: string) => void;
@@ -361,6 +363,7 @@ export function AgentPanel({
   onBrowse,
   onAttach,
   busyElsewhere,
+  blocked = "",
   browserOpen,
   visible,
   notify,
@@ -517,7 +520,7 @@ export function AgentPanel({
   }
 
   function send() {
-    if (!draft.trim() || locked || needsMcp) return;
+    if (!draft.trim() || locked || blocked || needsMcp) return;
     let reference;
     if (!design && pendingTaskKind === "general" && browserOpen && attach && docId && node && selectionSize(node)) {
       try {
@@ -1094,6 +1097,7 @@ export function AgentPanel({
                 Aguarde a execução em {design ? "Code" : "Canvas & IR"} para enviar.
               </p>
             )}
+            {blocked && !busyElsewhere && <p className="mb-2 text-xs text-muted" role="status">{blocked}</p>}
             {needsMcp && (
               <button onClick={onOpenSettings}>Ative o MCP e reconecte para editar o Canvas</button>
             )}
@@ -1159,9 +1163,9 @@ export function AgentPanel({
                   <button
                     className="primary ml-auto"
                     onClick={send}
-                    disabled={!draft.trim() || needsMcp || locked}
+                    disabled={!draft.trim() || needsMcp || locked || !!blocked}
                     aria-label="Enviar pedido"
-                    title="Enviar · Enter"
+                    title={blocked || "Enviar · Enter"}
                   >
                     <ArrowUp />
                   </button>

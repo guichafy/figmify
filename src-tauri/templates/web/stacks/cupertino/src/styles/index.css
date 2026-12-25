@@ -1,0 +1,63 @@
+/*
+ * source: only src/ is scanned, so other files in the project do not trigger style updates.
+ * theme(inline): a token in theme.css named like a Tailwind variable cannot change its utilities.
+ */
+@import "tailwindcss" source("..") theme(inline);
+@import "./theme.css";
+
+/* `dark:` follows the class of <html>, not the system. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* The utilities have the names used by shadcn. The value after a comma replaces a token missing in theme.css. */
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-background: var(--cupertino-window, #1c1c1e);
+  --color-foreground: var(--cupertino-text, #f5f5f7);
+  --color-card: var(--cupertino-material, #2c2c2e);
+  --color-card-foreground: var(--cupertino-text, #f5f5f7);
+  --color-popover: var(--cupertino-material, #2c2c2e);
+  --color-popover-foreground: var(--cupertino-text, #f5f5f7);
+  --color-primary: var(--brand);
+  --color-primary-foreground: var(--brand-foreground);
+  --color-secondary: var(--cupertino-control, #48484a);
+  --color-secondary-foreground: var(--cupertino-text, #f5f5f7);
+  --color-muted: var(--cupertino-fill, #3a3a3c);
+  --color-muted-foreground: var(--cupertino-text-secondary, #aeaeb2);
+  --color-accent: var(--cupertino-fill, #3a3a3c);
+  --color-accent-foreground: var(--cupertino-text, #f5f5f7);
+  --color-destructive: #d70015;
+  --color-destructive-foreground: #ffffff;
+  --color-border: var(--cupertino-separator, rgb(255 255 255 / 0.12));
+  --color-input: var(--cupertino-field-border, rgb(255 255 255 / 0.4));
+  --color-ring: var(--cupertino-accent, #007aff);
+  --color-chart-1: var(--cupertino-blue, #0a84ff);
+  --color-chart-2: var(--cupertino-green, #30d158);
+  --color-chart-3: var(--cupertino-orange, #ff9f0a);
+  --color-chart-4: var(--cupertino-purple, #bf5af2);
+  --color-chart-5: var(--cupertino-red, #ff453a);
+  --color-sidebar: var(--cupertino-material, #2c2c2e);
+  --color-sidebar-foreground: var(--cupertino-text, #f5f5f7);
+  --color-sidebar-primary: var(--brand);
+  --color-sidebar-primary-foreground: var(--brand-foreground);
+  --color-sidebar-accent: var(--cupertino-fill, #3a3a3c);
+  --color-sidebar-accent-foreground: var(--cupertino-text, #f5f5f7);
+  --color-sidebar-border: var(--cupertino-separator, rgb(255 255 255 / 0.12));
+  --color-sidebar-ring: var(--cupertino-accent, #007aff);
+  --radius-sm: calc(var(--cupertino-radius, 10px) - 4px);
+  --radius-md: calc(var(--cupertino-radius, 10px) - 2px);
+  --radius-lg: var(--cupertino-radius, 10px);
+  --radius-xl: calc(var(--cupertino-radius, 10px) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}

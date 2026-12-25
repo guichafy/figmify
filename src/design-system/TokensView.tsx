@@ -684,9 +684,11 @@ export function TokensView({
                 <span className="rounded bg-panel px-2 py-0.5 text-body">
                   formato: {latestProposal.proposal.format}
                 </span>
-                <span className="rounded bg-panel px-2 py-0.5 text-body">
-                  modos: {latestProposal.proposal.modeStrategy}
-                </span>
+                {latestProposal.proposal.modeStrategy && (
+                  <span className="rounded bg-panel px-2 py-0.5 text-body">
+                    modos: {latestProposal.proposal.modeStrategy}
+                  </span>
+                )}
                 {latestProposal.proposal.targetFiles.length > 0 && (
                   <span className="rounded bg-panel px-2 py-0.5 text-body">
                     arquivos: {latestProposal.proposal.targetFiles.join(", ")}

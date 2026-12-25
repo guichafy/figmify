@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
@@ -15,10 +15,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { CommandList } from "./CommandList";
 import {
+  formatPreparingLabel,
   formatRunningLabel,
   formatServerActionLabel,
+  isPreparing,
 } from "./devServer";
+import { scriptCommands, visibleCommand } from "./runProject";
 import type { DevServerController } from "./useDevServer";
 
 interface ToolbarProps {
@@ -42,16 +46,17 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
   const menuTrigger = useRef<HTMLButtonElement>(null);
 
   const targets = snapshot.plan?.targets ?? [];
-  const { status, error, logs } = snapshot;
+  const { status, error } = snapshot;
+  const hasLogs = useSyncExternalStore(controller.logs.subscribe, () => controller.logs.read().length > 0);
 
   if (!selectedTarget && status === "stopped" && !error) return null;
 
   const isRunning = status === "running";
-  const isStarting = status === "starting";
+  const stopLabel = status === "installing" ? "Cancelar instalação" : "Parar servidor local";
   const isStopping = status === "stopping";
   const isError = status === "error";
   const waiting = status === "stopped" && controller.remembered?.enabled;
-  const showLogsToggle = logs.length > 0 || status !== "stopped" || Boolean(error) || controller.remembered;
+  const showLogsToggle = hasLogs || status !== "stopped" || Boolean(error) || controller.remembered;
 
   return (
     <div
@@ -136,20 +141,23 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
             <Plug size={14} aria-hidden="true" />
             {snapshot.candidates.length > 1 ? `Vite · ${snapshot.candidates.length} instâncias` : "Vite disponível"}
           </button>
-        ) : isStarting ? (
+        ) : isPreparing(status) ? (
           <>
             <span className="flex items-center gap-1.5 px-2 py-1 font-medium text-body">
               <LoaderCircle size={13} className="animate-spin text-accent" aria-hidden="true" />
               <span className="whitespace-nowrap">
-                Iniciando {selectedTarget?.frameworkLabel ?? "servidor"}…
+                {status === "installing"
+                  // The narrowest toolbar has no room for all of it, but it is still read aloud.
+                  ? <>Instalando<span className="sr-only @min-[850px]:not-sr-only"> dependências</span>…</>
+                  : formatPreparingLabel(status, selectedTarget)}
               </span>
             </span>
             <button
               type="button"
               disabled={pending}
               onClick={() => void stop()}
-              title="Parar servidor local"
-              aria-label="Parar servidor local"
+              title={stopLabel}
+              aria-label={stopLabel}
               className="rounded p-1 text-danger hover:bg-hover"
             >
               <Square size={12} fill="currentColor" aria-hidden="true" />
@@ -339,14 +347,9 @@ export function DevServerTrustDialog({ controller, repoPath }: DialogProps) {
         <div className="space-y-2 rounded-lg bg-surface p-4">
           <div className="text-xs font-medium text-muted">Comando a executar</div>
           <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
-            <code>{confirmTarget.displayCommand}</code>
+            <code>{visibleCommand(confirmTarget.displayCommand)}</code>
           </pre>
-          <div className="text-xs font-medium text-muted">
-            Script <code>{confirmTarget.scriptName}</code> em <code>package.json</code>
-          </div>
-          <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
-            <code>{confirmTarget.scriptCommand}</code>
-          </pre>
+          <CommandList commands={scriptCommands(confirmTarget)} label="O que este comando executa" />
         </div>
 
         {warnings.length > 0 && (
@@ -398,10 +401,13 @@ export function DevServerTrustDialog({ controller, repoPath }: DialogProps) {
 interface OutputProps {
   controller: DevServerController;
   onOpenBrowser?: () => void;
+  // Shown between the header and the output.
+  children?: ReactNode;
 }
 
-export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps) {
+export function DevServerOutputPanel({ controller, onOpenBrowser, children }: OutputProps) {
   const { snapshot, selectedTarget, logsOpen, setLogsOpen, clearLogs } = controller;
+  const logs = useSyncExternalStore(controller.logs.subscribe, controller.logs.read);
   const scrollRef = useRef<HTMLDivElement>(null);
   const releaseDialog = useRef<HTMLDialogElement>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -429,7 +435,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
     const el = scrollRef.current;
     if (!el || !logsOpen) return;
     el.scrollTop = el.scrollHeight;
-  }, [snapshot.logs.length, logsOpen]);
+  }, [logs.length, logsOpen]);
 
   if (!logsOpen) return null;
 
@@ -440,7 +446,9 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
         <Terminal size={14} className="shrink-0 text-muted" aria-hidden="true" />
-        <span className="font-semibold text-ink">{available ? "Instâncias do Vite" : "Saída do servidor"}</span>
+        <span className="font-semibold text-ink">{
+          available ? "Instâncias do Vite" : snapshot.status === "installing" ? "Saída do projeto" : "Saída do servidor"
+        }</span>
         {selectedTarget && (
           <span className="truncate font-mono text-[11px] text-muted">
             {selectedTarget.frameworkLabel} · {snapshot.external ? "servidor externo" : selectedTarget.displayCommand}
@@ -471,7 +479,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
           ) : (
             <button
               type="button"
-              disabled={snapshot.logs.length === 0}
+              disabled={logs.length === 0}
               onClick={() => void clearLogs()}
               title="Limpar saída"
               aria-label="Limpar saída do servidor"
@@ -652,6 +660,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
         </dialog>
       )}
 
+      {children}
       <div
         ref={scrollRef}
         tabIndex={0}
@@ -659,10 +668,10 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
         aria-label="Logs do servidor local"
         className="figmify-scroll min-h-0 flex-1 overflow-y-auto bg-workspace px-3 py-2 font-mono text-[11px] leading-relaxed"
       >
-        {snapshot.logs.length === 0 ? (
+        {logs.length === 0 ? (
           <p className="text-muted">Nenhuma saída registrada ainda.</p>
         ) : (
-          snapshot.logs.map((line) => (
+          logs.map((line) => (
             <div
               key={line.id}
               className={`whitespace-pre-wrap wrap-anywhere ${
