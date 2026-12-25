@@ -1196,7 +1196,7 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
         primitives: "base-ui".into(),
         framework: "react".into(),
         styling: "tailwind".into(),
-        prompt_guidelines: "- Este Design System segue a estética macOS (Apple HIG) com componentes locais no estilo shadcn e primitivos Base UI.\n- Use superfícies translúcidas (`backdrop-blur`), bordas hairline (`border-white/10`) e acento azul macOS (`#007AFF`).\n- Sempre use a prop `render` do Base UI para composição polimórfica (nunca `asChild` do Radix).\n- Escreva os componentes que faltarem em `src/components/ui`, seguindo os existentes. Apps criados pelo Figmify com este perfil não têm `components.json`: não use registry nem a CLI do shadcn, porque os componentes instalados conflitam com os locais.".into(),
+        prompt_guidelines: "- Este Design System segue a estética macOS (Apple HIG) com componentes locais no estilo shadcn e primitivos Base UI.\n- Use superfícies translúcidas (`backdrop-blur`), bordas hairline (`border-border`) e acento azul macOS (`#007AFF`).\n- Sempre use a prop `render` do Base UI para composição polimórfica (nunca `asChild` do Radix).\n- Escreva os componentes que faltarem em `src/components/ui`, seguindo os existentes. Apps criados pelo Figmify com este perfil não têm `components.json`: não use registry nem a CLI do shadcn, porque os componentes instalados conflitam com os locais.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tailwind".into(), entries },
         reference_tokens,
