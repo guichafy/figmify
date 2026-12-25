@@ -305,6 +305,8 @@ export function useRunProject(
   async function prepareCreated(target: DevServerTarget) {
     const { devServer: server } = live.current;
     const givesWay = () => hasLeft() || asked.current || server.stops() > 0;
+    // The agent of Code also changes node_modules. This begins again as soon as it is idle.
+    const waitForAgent = () => { prepared.current = null; };
     const refuse = (message: string) => {
       setOnlyInstalled(true);
       setRefusal({ targetId: target.id, message });
@@ -325,25 +327,28 @@ export function useRunProject(
     if (!report) return refuse(message);
     const [missing] = missingTools(report);
     if (missing) return refuse(missing.message);
+    if (live.current.code.busy) return waitForAgent();
 
     const { busy, refusal: reason } = await server.installDependencies(fresh);
     // A request that met it explains itself.
     if (busy || givesWay()) return;
     // The install may still fail later, as state.
     if (reason === undefined) setOnlyInstalled(true);
+    else if (reason === BUSY && live.current.code.busy) waitForAgent();
     else if (!SILENT.includes(reason)) refuse(reason === BUSY ? BUSY_NOW : reason);
   }
 
   useEffect(() => {
     const { repoPath } = snapshot;
     if (!created || prepared.current === created || !repoPath) return;
-    // Another folder was chosen before this one was read. Coming back later installs nothing.
-    if (repoPath !== created.path) prepared.current = created;
-    else if (selectedTarget) {
+    // Another folder was chosen before this one was read, or a request took over while this waited
+    // for the agent. Coming back later installs nothing.
+    if (repoPath !== created.path || asked.current) prepared.current = created;
+    else if (selectedTarget && !code.busy) {
       prepared.current = created;
       void prepareCreated(selectedTarget);
     }
-  }, [created, snapshot.repoPath, selectedTarget]);
+  }, [created, snapshot.repoPath, selectedTarget, code.busy]);
 
   // Everything after the answer of `run_project`, and the end of the agent, arrives as state.
   useEffect(() => {

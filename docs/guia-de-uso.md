@@ -129,7 +129,7 @@ O gerenciador (`src-tauri/src/design_systems/`) separa:
 
 Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e shadcn/ui. O gerenciador permite criar ou clonar perfis, importar `registry.json` e detectar `components.json`.
 
-Em um projeto criado pelo Figmify, trocar para um perfil com componentes que o app não tem pede confirmação e informa quantos faltam. A troca não converte código nem instala pacotes. **Cancelar** mantém o perfil atual.
+Em um projeto criado pelo Figmify, trocar para um perfil com componentes que o app não tem pede confirmação e informa quantos faltam. A troca não converte código nem instala pacotes. **Cancelar** mantém o perfil atual. Criar um perfil ou excluir o ativo também muda o perfil do projeto; nesses casos o gerenciador informa quantos componentes faltam, sem perguntar.
 
 ### Conectar uma biblioteca React ao projeto
 

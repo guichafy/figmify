@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { switchWarning } from "../lib/projects";
+import { missingComponents } from "../lib/projects";
 import { api } from "../lib/tauri";
 import type { DesignSystemProfile } from "../types";
 
@@ -7,6 +7,8 @@ interface Question {
   text: string;
   answer: (accepted: boolean) => void;
 }
+
+const UNVERIFIED = "Não foi possível verificar se os componentes existem neste projeto.";
 
 /**
  * Asks before switching to a Design System whose components the project does not have. Nothing may
@@ -26,23 +28,42 @@ export function useProfileSwitch(projectScope: string) {
     try {
       missing = await api.unresolvedProfileImports(profile.id);
     } catch {
-      return { allowed: current(), warning: "Não foi possível verificar se os componentes existem neste projeto." };
+      return { allowed: current(), warning: UNVERIFIED };
     }
     if (!current() || !missing.length) return { allowed: current(), warning: "" };
     const accepted = await new Promise<boolean>((answer) => {
-      setQuestion({ text: switchWarning(profile, missing), answer });
+      setQuestion({ text: `${missingComponents(profile, missing)}, e nada será convertido.`, answer });
     });
     setQuestion(null);
     return { allowed: accepted && current(), warning: "" };
   }
 
-  return { allow, dialog: question && <SwitchDialog {...question} /> };
+  // The active profile was chosen, again or by creating another one. A switch still being checked
+  // is no longer what the person wants.
+  const keep = () => { last.current++; };
+
+  // What to say about a profile that is already active, or nothing.
+  async function lacks(profile: DesignSystemProfile): Promise<string> {
+    try {
+      const missing = await api.unresolvedProfileImports(profile.id);
+      return missing.length ? `${missingComponents(profile, missing)}.` : "";
+    } catch {
+      return UNVERIFIED;
+    }
+  }
+
+  return { allow, keep, lacks, dialog: question && <SwitchDialog {...question} /> };
 }
 
 function SwitchDialog({ text, answer }: Question) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    const before = document.activeElement;
+    dialog.current?.showModal();
+    // Leaving the page while open, the dialog does not return the focus on its own.
+    return () => { if (before instanceof HTMLElement) before.focus(); };
+  }, []);
   return (
     <dialog
       ref={dialog}

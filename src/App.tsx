@@ -442,7 +442,10 @@ export default function App() {
 
   const profileSwitch = useProfileSwitch(projectScope);
   const handleSelectDesignSystem = async (profileId: string): Promise<ProfileSwitch> => {
-    if (workspace?.activeDesignSystemId === profileId) return { switched: true, warning: "" };
+    if (workspace?.activeDesignSystemId === profileId) {
+      profileSwitch.keep();
+      return { switched: true, warning: "" };
+    }
     const profile = workspace?.designSystems.find((d) => d.id === profileId);
     if (!profile) return { switched: false, warning: "" };
     const { allowed, warning } = await profileSwitch.allow(profile);
@@ -454,6 +457,12 @@ export default function App() {
     await refreshTokens();
     notify(`Design System ativo: ${profile.name}${warning && `. ${warning}`}`);
     return { switched: true, warning };
+  };
+
+  // Creating and deleting a profile also change the active one, without a question.
+  const activated = async (snap: WorkspaceSnapshot) => {
+    const profile = snap.designSystems.find((d) => d.id === snap.activeDesignSystemId);
+    return { name: profile?.name ?? "", warning: profile ? await profileSwitch.lacks(profile) : "" };
   };
 
   // Actions
@@ -1331,7 +1340,8 @@ export default function App() {
             agent={code}
             contextArea={inTokens ? "tokens" : "code"}
             busyElsewhere={canvas.busy}
-            blocked={devServer.snapshot.status === "installing" ? "Aguarde a instalação das dependências." : ""}
+            blocked={devServer.snapshot.status === "installing" || (devServer.pending && devServer.pendingInstall())
+              ? "Aguarde a instalação das dependências." : ""}
             visible={showCodeChat}
             prefill={agentPrefillPrompt}
             prefillOptions={agentPrefillOptions}
@@ -1362,12 +1372,14 @@ export default function App() {
           onClose={() => setDesignSystemsOpen(false)}
           onSelectActive={handleSelectDesignSystem}
           onCreate={async (input) => {
+            profileSwitch.keep();
             const snap = await api.createDesignSystem(input);
             setWorkspace(snap);
             await refreshTokens();
             setDraftCodeConnect(null);
             setSelectedCodeConnectId(null);
-            return snap.activeDesignSystemId;
+            const { warning } = await activated(snap);
+            return { id: snap.activeDesignSystemId, warning };
           }}
           onUpdate={async (input) => {
             const snap = await api.updateDesignSystem(input);
@@ -1376,12 +1388,16 @@ export default function App() {
             notify(`Perfil "${input.name}" salvo.`);
           }}
           onDelete={async (id) => {
+            const wasActive = workspace.activeDesignSystemId === id;
             const snap = await api.deleteDesignSystem(id);
             setWorkspace(snap);
             await refreshTokens();
             setDraftCodeConnect(null);
             setSelectedCodeConnectId(null);
             notify("Perfil de Design System removido.");
+            if (!wasActive) return "";
+            const { name, warning } = await activated(snap);
+            return warning && `${name} agora é o Design System ativo. ${warning}`;
           }}
           onAddComponent={async (comp) => {
             const snap = await api.addDsComponent(comp);

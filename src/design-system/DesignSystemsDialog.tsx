@@ -36,9 +36,11 @@ interface DesignSystemsDialogProps {
   onSelectActive: (id: string) => Promise<ProfileSwitch>;
   // Whether Tokens opened.
   onManageTokens?: (profileId: string) => Promise<boolean>;
-  onCreate: (input: CreateDesignSystemInput) => Promise<string>;
+  // `warning` is about the new profile, which is the active one now.
+  onCreate: (input: CreateDesignSystemInput) => Promise<{ id: string; warning: string }>;
   onUpdate: (input: UpdateDesignSystemInput) => Promise<void>;
-  onDelete: (id: string) => Promise<void>;
+  // The warning about the profile that became the active one, or nothing.
+  onDelete: (id: string) => Promise<string>;
   onAddComponent: (comp: ScannedComponent) => Promise<void>;
   onImportRegistry: (source: string) => Promise<ImportRegistryResponse>;
 }
@@ -98,7 +100,10 @@ export function DesignSystemsDialog({
   const [newCompExport, setNewCompExport] = useState("named");
   const [newCompVariants, setNewCompVariants] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [warning, setWarning] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const selectedButton = useRef<HTMLButtonElement>(null);
+  const actionFocus = useRef<Element | null>(null);
 
   const selectedProfile =
     profiles.find((p) => p.id === selectedId) ?? profiles[0] ?? null;
@@ -109,8 +114,7 @@ export function DesignSystemsDialog({
     if (open && !dialog.open) {
       setSelectedId(activeId);
       setMode("edit");
-      setFeedback(null);
-      setErrorMsg(null);
+      clearNotices();
       dialog.showModal();
     } else if (!open && dialog.open) {
       dialog.close();
@@ -180,8 +184,7 @@ export function DesignSystemsDialog({
 
   const startCreate = (fromProfile?: DesignSystemProfile) => {
     setMode("create");
-    setFeedback(null);
-    setErrorMsg(null);
+    clearNotices();
     if (fromProfile) {
       setName(`${fromProfile.name} Custom`);
       setDescription(fromProfile.description);
@@ -219,11 +222,27 @@ export function DesignSystemsDialog({
     setFeedback("Aliases do components.json aplicados ao formulário.");
   };
 
+  const clearNotices = () => {
+    setFeedback(null);
+    setWarning("");
+    setErrorMsg(null);
+  };
+
+  // The content is inert during an action, so it loses the focus. What was used may also be gone.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (pending || !dialog?.open) return;
+    for (const element of [actionFocus.current, selectedButton.current]) {
+      if (dialog.contains(document.activeElement)) break;
+      if (element instanceof HTMLElement) element.focus();
+    }
+  }, [pending]);
+
   const runAction = async (action: () => Promise<void>) => {
     if (pending) return;
+    actionFocus.current = document.activeElement;
     setPending(true);
-    setErrorMsg(null);
-    setFeedback(null);
+    clearNotices();
     try {
       await action();
     } catch (err) {
@@ -238,7 +257,7 @@ export function DesignSystemsDialog({
     if (!name.trim()) return;
     void runAction(async () => {
       if (mode === "create") {
-        const createdId = await onCreate({
+        const created = await onCreate({
           name: name.trim(),
           description: description.trim(),
           brandColor,
@@ -251,9 +270,10 @@ export function DesignSystemsDialog({
           promptGuidelines,
           cloneFromId: cloneFromId || null,
         });
-        setSelectedId(createdId);
+        setSelectedId(created.id);
         setMode("edit");
         setFeedback(`Design System "${name.trim()}" criado e ativado!`);
+        setWarning(created.warning);
       } else if (selectedProfile) {
         await onUpdate({
           id: selectedProfile.id,
@@ -277,16 +297,17 @@ export function DesignSystemsDialog({
     const src = (registryInput || registryUrl).trim();
     if (!src || !selectedProfile) return;
     // What follows changes the active profile.
-    const { switched, warning } = await onSelectActive(selectedProfile.id);
-    if (!switched) return;
+    const choice = await onSelectActive(selectedProfile.id);
+    if (!choice.switched) return;
     const res = await onImportRegistry(src);
     setFeedback(
       `${res.importedCount} componente(s) importado(s) do registry.json${
         res.detectedPrimitives
           ? ` · Primitivos detectados: ${res.detectedPrimitives}`
           : ""
-      }. ${warning}`.trim()
+      }.`
     );
+    setWarning(choice.warning);
   };
 
   const handleQuickAddComp = async () => {
@@ -302,8 +323,8 @@ export function DesignSystemsDialog({
       return;
     }
     // What follows changes the active profile.
-    const { switched, warning } = await onSelectActive(selectedProfile.id);
-    if (!switched) return;
+    const choice = await onSelectActive(selectedProfile.id);
+    if (!choice.switched) return;
     const variants = newCompVariants
       .split(",")
       .map((s) => s.trim())
@@ -325,7 +346,8 @@ export function DesignSystemsDialog({
     });
     setNewCompName("");
     setNewCompVariants("");
-    setFeedback(`Componente <${clean} /> adicionado ao catálogo de ${selectedProfile.name}. ${warning}`.trim());
+    setFeedback(`Componente <${clean} /> adicionado ao catálogo de ${selectedProfile.name}.`);
+    setWarning(choice.warning);
   };
 
   return (
@@ -373,12 +395,12 @@ export function DesignSystemsDialog({
               return (
                 <li key={p.id}>
                   <button
+                    ref={isSelected ? selectedButton : undefined}
                     type="button"
                     onClick={() => {
                       setMode("edit");
                       setSelectedId(p.id);
-                      setFeedback(null);
-                      setErrorMsg(null);
+                      clearNotices();
                     }}
                     className={`flex w-full flex-col gap-1 rounded-xl border p-2.5 text-left text-xs transition-colors ${
                       isSelected
@@ -415,12 +437,14 @@ export function DesignSystemsDialog({
           onSubmit={handleSave}
           className="figmify-scroll flex flex-1 flex-col gap-4 overflow-y-auto p-5 text-xs"
         >
-          {feedback && (
-            <div
-              role="status"
-              className="sticky top-0 z-10 break-words rounded-lg border border-success/35 bg-panel px-3 py-2 text-success"
-            >
-              {feedback}
+          {(feedback || warning) && (
+            <div role="status" className="sticky top-0 z-10 space-y-2 break-words rounded-lg bg-panel">
+              {feedback && (
+                <p className="rounded-lg border border-success/35 bg-panel px-3 py-2 text-success">{feedback}</p>
+              )}
+              {warning && (
+                <p className="rounded-lg border border-warning/35 bg-panel px-3 py-2 text-warning">{warning}</p>
+              )}
             </div>
           )}
 
@@ -452,7 +476,7 @@ export function DesignSystemsDialog({
                     type="button"
                     onClick={() => void runAction(async () => {
                       // The notice of the window stays behind this dialog.
-                      setFeedback((await onSelectActive(selectedProfile.id)).warning || null);
+                      setWarning((await onSelectActive(selectedProfile.id)).warning);
                     })}
                     className="flex min-h-7 items-center gap-1 rounded-lg bg-action px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-action-hover"
                   >
@@ -472,8 +496,9 @@ export function DesignSystemsDialog({
                   <button
                     type="button"
                     onClick={() => void runAction(async () => {
-                      await onDelete(selectedProfile.id);
+                      const notice = await onDelete(selectedProfile.id);
                       setSelectedId(profiles.find((p) => p.id !== selectedProfile.id)?.id ?? "");
+                      setWarning(notice);
                     })}
                     aria-label={`Excluir ${selectedProfile.name}`}
                     className="flex h-7 w-7 items-center justify-center rounded-lg border border-danger/35 text-danger hover:bg-danger/8"

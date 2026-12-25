@@ -474,6 +474,14 @@ export function installTauri() {
           workspace.codeConnect = profile.codeConnect;
           return { ...workspace, targetRepoPath: repoPath };
         }
+        case "delete_design_system": {
+          window.designSystemRequests.push({ command, id: args.profileId });
+          workspace.designSystems = workspace.designSystems.filter((ds) => ds.id !== args.profileId);
+          if (workspace.activeDesignSystemId === args.profileId) {
+            workspace.activeDesignSystemId = workspace.designSystems[0].id;
+          }
+          return { ...workspace, targetRepoPath: repoPath };
+        }
         case "add_ds_component": {
           const id = workspace.activeDesignSystemId;
           window.designSystemRequests.push({ command, id, component: args.component });
@@ -780,7 +788,13 @@ export function installTauri() {
           window.prompts.push(args);
           const current = sessions.get(mode);
           if (!current) throw new Error("Sessão desconectada");
-          if (mode === "code") codeTurn = true;
+          if (mode === "code") {
+            // As in the backend, an install holds node_modules until it ends.
+            if (devServer.status === "installing") {
+              throw new Error("Aguarde a instalação das dependências para enviar o pedido.");
+            }
+            codeTurn = true;
+          }
           await Promise.all(window.permissionRequests.map((request, index) =>
             new Promise((resolve) => {
               const id = `permit-${index + 1}`;

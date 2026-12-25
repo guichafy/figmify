@@ -8,6 +8,10 @@ export interface ProjectEntry {
   created: boolean;
 }
 
+// Someone writing or answering something on Canvas is not taken away from it.
+const occupied = () => !!document.querySelector("dialog[open]")
+  || !!document.activeElement?.closest("input, textarea, select, [contenteditable]");
+
 /**
  * Takes a web repository without a design to its app, once for each opening. The project is only
  * known a moment after it opens: `moved` says that the person already chose where to be.
@@ -27,6 +31,6 @@ export function useLanding(
     const stays = moved || entry.created || (snapshot.repoPath !== null && snapshot.repoPath !== entry.path);
     if (!stays && !discovered) return;
     decided.current = entry;
-    if (!stays && landsInCode(documents, snapshot.plan)) land();
+    if (!stays && !occupied() && landsInCode(documents, snapshot.plan)) land();
   }, [entry, discovered, snapshot, documents, moved]);
 }

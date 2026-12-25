@@ -149,8 +149,11 @@ export function TopBar({
                         key={ds.id}
                         type="button"
                         onClick={() => {
-                          if (!isActive) onSelectDesignSystem(ds.id);
+                          // Also the active one, which gives up a switch still being checked. The
+                          // focus leaves the menu first, so a question can return it.
+                          dsTrigger.current?.focus();
                           setDsMenuOpen(false);
+                          onSelectDesignSystem(ds.id);
                         }}
                         className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
                           isActive

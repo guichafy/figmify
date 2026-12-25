@@ -598,7 +598,7 @@ export function CodeBrowser({
             <h2 className="text-ink">{withoutApp ? "Nenhum app para abrir" : "Abra o site do projeto"}</h2>
             <p className="mt-2">
               {withoutApp
-                ? "Esta pasta não tem um app web. Crie um projeto novo ou abra uma pasta com package.json."
+                ? "Esta pasta não tem um app web que o Figmify consiga iniciar. Crie um projeto novo ou abra a pasta de um app web."
                 : "Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa um perfil temporário."}
             </p>
             {devServer?.selectedTarget && (

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, readFileSync } from "node:fs";
 import {
-  appDetails, pathName, projectTemplates, recentProjects, saveRecents, switchWarning, templateOptions, templateProfiles, unsavedDocuments,
+  appDetails, missingComponents, pathName, projectTemplates, recentProjects, saveRecents, templateOptions, templateProfiles, unsavedDocuments,
 } from "../src/lib/projects.ts";
 
 test("every profile has editable templates and only matching profiles offer their examples", () => {
@@ -72,14 +72,14 @@ test("the switch warning counts components, not imports or repeated entries", ()
     ],
     codeConnect: { entries: [entry("Button", "@mui/material"), entry("Button", "@mui/material"), entry("Tela", "@/Tela")] },
   };
-  const warning = (missing) => switchWarning(profile, missing);
+  const warning = (missing) => missingComponents(profile, missing);
   assert.equal(
     warning(["@mui/material", "@/Tela"]),
-    "O app foi criado com outra base. 3 componentes de Material 3 não existem neste projeto, e nada será convertido.",
+    "3 componentes de Material 3 não existem neste projeto",
   );
   assert.equal(
     warning(["@/components/Card"]),
-    "O app foi criado com outra base. 1 componente de Material 3 não existe neste projeto, e nada será convertido.",
+    "1 componente de Material 3 não existe neste projeto",
   );
   // The profile changed on disk after this window read it.
   assert.match(warning(["@/a", "@/b"]), /\b2 componentes de Material 3 não existem\b/);

@@ -400,7 +400,116 @@ test("leaving before the computer was checked installs nothing in either project
   expect(await commands(page)).toEqual([]);
 });
 
-const noApp = "Esta pasta não tem um app web. Crie um projeto novo ou abra uma pasta com package.json.";
+// The agent of Code and the install both change node_modules, and the person asked only for the first.
+async function askInCode(page, text = "Ajuste o botão") {
+  await codeArea(page).click();
+  const input = page.getByRole("textbox", { name: "Pedido ao agente" });
+  await input.fill(text);
+  await input.press("Enter");
+}
+const permit = (page) => button(page, "Permitir uma vez");
+async function createWithBusyAgent(page) {
+  await page.evaluate(() => { window.permissionRequests = [{ title: "Editar App.tsx?" }]; });
+  const check = await holdAnswer(page, "project_environment");
+  await create(page);
+  await check.held();
+  await askInCode(page);
+  await expect(permit(page)).toBeVisible();
+  await check.release();
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect(await commands(page)).toEqual([]);
+}
+
+test("the background install waits for an agent that is connecting", async ({ page }) => {
+  const check = await holdAnswer(page, "project_environment");
+  const connection = await holdAnswer(page, "acp_connect");
+  await create(page);
+  await check.held();
+  await askInCode(page);
+  await connection.held();
+  await check.release();
+  await twoFrames(page);
+  expect(await commands(page)).toEqual([]);
+  await connection.release();
+  await expect(page.getByRole("log")).toContainText("Resposta de code");
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await finishInstall(page);
+  await expect(run(page)).toBeEnabled();
+  expect(await commands(page)).toEqual(["install_dependencies"]);
+  expect(await opened(page)).toEqual([]);
+});
+
+test("the background install waits for an agent that is working", async ({ page }) => {
+  await createWithBusyAgent(page);
+  await permit(page).click();
+  await expect(page.getByRole("log")).toContainText("Resposta de code");
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await finishInstall(page);
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect(await commands(page)).toEqual(["install_dependencies"]);
+});
+
+test("the background install begins again when an agent that connects gets in its way", async ({ page }) => {
+  await page.evaluate((message) => { window.runRefusals = [message]; }, busy);
+  const install = await delay(page, "install_dependencies");
+  const connection = await holdAnswer(page, "acp_connect");
+  await create(page);
+  await install.held();
+  await codeArea(page).click();
+  await button(page, "Conectar agente").click();
+  await connection.held();
+  await install.release();
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect(await commands(page)).toEqual(["install_dependencies"]);
+  await connection.release();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  expect(await commands(page)).toEqual(["install_dependencies", "install_dependencies"]);
+});
+
+// The project cannot be changed during a turn, so the first chance is when the install begins again.
+test("changing the project after the background install waited for the agent installs nothing", async ({ page }) => {
+  await createWithBusyAgent(page);
+  await expect(button(page, "Projetos")).toBeDisabled();
+  const check = await holdAnswer(page, "project_environment");
+  await permit(page).click();
+  await check.held();
+  // It lacks the same libraries, but nobody created it now.
+  await page.evaluate(([from, to]) => {
+    window.devServerPlans[to] = { ...structuredClone(window.devServerPlans[from]), repoPath: to };
+  }, [vitrine, "/projects/Blog"]);
+  await open(page, "/projects/Blog");
+  await expect(run(page)).toBeEnabled();
+  await check.release();
+  expect(await commands(page)).toEqual([]);
+});
+
+test("a click while the background install waits for the agent takes over", async ({ page }) => {
+  await page.evaluate(() => { window.installSteps = []; });
+  await createWithBusyAgent(page);
+  await run(page).click();
+  await expect(run(page, "Aguardando o agente…")).toBeVisible();
+  await permit(page).click();
+  await expectAppOpenOnce(page);
+  expect(await commands(page)).toEqual(["run_project"]);
+});
+
+test("Code does not send while the background install is about to begin", async ({ page }) => {
+  const install = await delay(page, "install_dependencies");
+  await create(page);
+  await install.held();
+  await askInCode(page);
+  await twoFrames(page);
+  await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue("Ajuste o botão");
+  await expect(page.getByText("Aguarde a instalação das dependências.")).toBeVisible();
+  expect(await read(page, "prompts")).toEqual([]);
+  await install.release();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+});
+
+const noApp = "Esta pasta não tem um app web que o Figmify consiga iniciar. Crie um projeto novo ou abra a pasta de um app web.";
 const blog = "/projects/Blog";
 const codeTool = (page, name) => tools(page).getByRole("button", { name: new RegExp(`^${name}`) });
 const plan = (path, state = "ready") => ({
@@ -547,6 +656,30 @@ test("going back to the projects before the project was read does not move eithe
   await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
 });
 
+for (const [name, start, stays] of [
+  ["writing", async (page) => {
+    const input = page.getByRole("textbox", { name: "Pedido ao agente" });
+    await input.fill("Crie um");
+    return input;
+  }, (input) => expect(input).toBeFocused()],
+  ["in a dialog", async (page) => {
+    await profileButton(page).click();
+    await button(bar(page), "Criar / Gerenciar Design Systems...").click();
+    return manager(page);
+  }, (dialog) => expect(dialog).toBeVisible()],
+]) {
+  test(`whoever is ${name} when the project is read stays on Canvas`, async ({ page }) => {
+    const read = await holdReading(page);
+    await openFrom(page, blog);
+    const place = await start(page);
+    await read();
+    await expect(page.locator("header").getByText("Rodar projeto")).toBeVisible();
+    await twoFrames(page);
+    await stays(place);
+    await expect(areas(page).locator("[aria-current=page]")).toHaveText("Canvas & IR");
+  });
+}
+
 test("only Code waits for the install before sending, and keeps the text", async ({ page }) => {
   const reason = "Aguarde a instalação das dependências.";
   await create(page);
@@ -578,7 +711,7 @@ test("only Code waits for the install before sending, and keeps the text", async
 const manager = (page) => page.getByRole("dialog", { name: "Design Systems" });
 const question = (page) => page.getByRole("dialog", { name: "Trocar o Design System?" });
 const profileButton = (page) => bar(page).getByTitle("Trocar Design System do projeto");
-const missingText = "O app foi criado com outra base. 2 componentes de Material 3 não existem neste projeto, e nada será convertido.";
+const missingText = "2 componentes de Material 3 não existem neste projeto, e nada será convertido.";
 
 // Material 3 needs a library that the created project does not have.
 async function createWithProfiles(page, missing = ["@mui/material"]) {
@@ -589,7 +722,8 @@ async function createWithProfiles(page, missing = ["@mui/material"]) {
       id: name, name, filePath: "", importPath: "@mui/material", exportType: "named", description: null, props: [], sourcePreview: "",
     });
     designSystems.push({
-      ...structuredClone(designSystems[0]), id: "material", name: "Material 3", brandColor: "#6750a4",
+      ...structuredClone(designSystems[0]), id: "material", name: "Material 3", brandColor: "#6750a4", isBuiltin: false,
+      description: "", promptGuidelines: "",
       catalogComponents: [component("Button"), component("Chip")],
     });
     designSystems.push({ ...structuredClone(designSystems[0]), id: "outro", name: "Outro" });
@@ -602,7 +736,8 @@ const active = (page) => page.evaluate(async () =>
   (await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {})).activeDesignSystemId);
 async function pick(page, name = "Material 3") {
   await profileButton(page).click();
-  await bar(page).getByRole("button", { name: new RegExp(`^${name}`) }).click();
+  // The trigger comes first and has the name of the active profile.
+  await bar(page).getByRole("button", { name: new RegExp(`^${name}`) }).last().click();
 }
 async function openManager(page) {
   await profileButton(page).click();
@@ -617,6 +752,7 @@ test("switching to a profile that the app does not have asks first", async ({ pa
   await expect(button(question(page), "Cancelar")).toBeFocused();
   await button(question(page), "Cancelar").click();
   await expect(question(page)).toHaveCount(0);
+  await expect(profileButton(page)).toBeFocused();
   await expect(profileButton(page)).toContainText("shadcn/ui");
   await expect(page.getByText(/Design System ativo/)).toHaveCount(0);
   expect(await active(page)).toBe("shadcn");
@@ -659,11 +795,13 @@ test("the manager itself says that the project could not be checked", async ({ p
   await openManager(page);
   await button(manager(page), "Usar este DS").click();
   await expect(unverified).toBeVisible();
+  await expect(unverified).toHaveClass(/text-warning/);
 
   await manager(page).getByRole("listitem").filter({ hasText: "Outro" }).getByRole("button").first().click();
   await manager(page).getByLabel("Nome do novo componente").fill("Fab");
   await button(manager(page), "+ Cadastrar").click();
-  await expect(manager(page).getByText(/Componente <Fab \/> adicionado ao catálogo de Outro\. Não foi possível verificar/)).toBeVisible();
+  await expect(manager(page).getByText("Componente <Fab /> adicionado ao catálogo de Outro.", { exact: true })).toHaveClass(/text-success/);
+  await expect(unverified).toHaveClass(/text-warning/);
 });
 
 test("the last profile chosen wins while an earlier one is still being checked", async ({ page }) => {
@@ -676,6 +814,17 @@ test("the last profile chosen wins while an earlier one is still being checked",
   await check.release();
   await expect(question(page)).toHaveCount(0);
   await expect(profileButton(page)).toContainText("Outro");
+});
+
+test("choosing the active profile again gives up a switch that is still being checked", async ({ page }) => {
+  await createWithProfiles(page);
+  const check = await holdAnswer(page, "unresolved_profile_imports");
+  await pick(page);
+  await check.held();
+  await pick(page, "shadcn/ui");
+  await check.release();
+  await expect(question(page)).toHaveCount(0);
+  expect(await active(page)).toBe("shadcn");
 });
 
 test("a project opened during the check is not switched", async ({ page }) => {
@@ -697,6 +846,7 @@ test("the manager stays as it was when the switch is cancelled", async ({ page }
   await expect(question(page)).toContainText(missingText);
   await button(question(page), "Cancelar").click();
   await expect(use).toBeEnabled();
+  await expect(use).toBeFocused();
 
   // These would otherwise change the profile that is still active.
   await manager(page).getByLabel("Nome do novo componente").fill("Fab");
@@ -719,6 +869,54 @@ test("the manager stays as it was when the switch is cancelled", async ({ page }
   await expect(manager(page)).toHaveCount(0);
   await expect(codeTool(page, "Tokens")).toHaveAttribute("aria-current", "page");
   await expect(profileButton(page)).toContainText("Material 3");
+});
+
+test("the manager keeps the focus when the button of the switch is gone", async ({ page }) => {
+  await createWithProfiles(page);
+  await openManager(page);
+  await button(manager(page), "Usar este DS").click();
+  await button(question(page), "Trocar mesmo assim").click();
+  await expect(manager(page).getByRole("listitem").filter({ hasText: "Material 3" }).getByRole("button")).toBeFocused();
+});
+
+for (const [missing, notice] of [
+  [["@mui/material"], "2 componentes de Material 3 não existem neste projeto."],
+  [[], null],
+]) {
+  test(`the manager says after creating and deleting that ${notice ? "components are" : "nothing is"} missing`, async ({ page }) => {
+    await createWithProfiles(page, missing);
+    // Material 3 is what becomes active when the current one is deleted.
+    await page.evaluate(async () => {
+      const { designSystems } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
+      designSystems.unshift(designSystems.splice(1, 1)[0]);
+      window.missingImports["custom-ui"] = window.missingImports.material;
+    });
+    await openManager(page);
+    await button(manager(page), "Clonar").click();
+    await manager(page).getByLabel("Nome do Design System").fill("Marca");
+    await button(manager(page), "Criar e ativar").click();
+    await expect(manager(page).getByText('Design System "Marca" criado e ativado!')).toHaveClass(/text-success/);
+    const warning = manager(page).getByText(/neste projeto\.$/);
+    if (notice) await expect(warning).toHaveText("1 componente de Marca não existe neste projeto.");
+    else await expect(warning).toHaveCount(0);
+    await expect(question(page)).toHaveCount(0);
+
+    await button(manager(page), "Excluir Marca").click();
+    await expect(profileButton(page)).toContainText("Material 3");
+    if (notice) {
+      await expect(warning).toHaveText(`Material 3 agora é o Design System ativo. ${notice}`);
+      await expect(warning).toHaveClass(/text-warning/);
+    } else await expect(warning).toHaveCount(0);
+    await expect(question(page)).toHaveCount(0);
+  });
+}
+
+test("deleting a profile that is not active checks nothing", async ({ page }) => {
+  await createWithProfiles(page);
+  await openManager(page);
+  await button(manager(page), "Excluir Material 3").click();
+  await expect(manager(page).getByRole("listitem")).toHaveCount(2);
+  expect(await read(page, "importChecks")).toEqual([]);
 });
 
 test("the output of the project lists what the active profile lacks", async ({ page }) => {

@@ -65,7 +65,7 @@ O botão fica na barra superior, visível em **Canvas & IR** e em **Code**.
 | Rodando | **Ver app** | Reiniciar, Parar |
 | Dependências mudaram | **Atualizar e rodar** | Mostra as bibliotecas novas e confirma |
 | Falhou | Causa em linguagem comum | Tentar novamente, Ver detalhes |
-| Sem app no projeto | O botão não aparece | O **Navegador** explica que a pasta não tem um app web |
+| Sem app no projeto | O botão não aparece | O **Navegador** mostra “Esta pasta não tem um app web que o Figmify consiga iniciar. Crie um projeto novo ou abra a pasta de um app web.” |
 
 - **Ver detalhes** abre a saída atual do servidor, que passa a incluir a instalação. Comando, porta e instâncias do Vite continuam ali.
 - Ao ficar pronto, o app abre em **Code → Navegador**. Se a pessoa cancelar ou trocar de projeto durante a preparação, nada é aberto.
@@ -143,7 +143,7 @@ Todo import do catálogo e do Code Connect do perfil escolhido, quando for um do
 
 Em um perfil personalizado, a página inicial usa HTML simples com o tema. Se o perfil citar imports ausentes, **Ver detalhes** lista o que falta. O Figmify não adiciona pacotes de terceiros por conta própria **(proposta)**.
 
-**Trocar o Design System depois:** a barra superior lista todos os perfis, mas o app foi criado com a base de um deles. Ao escolher outro, o Figmify avisa que os componentes desse perfil podem não existir no projeto e que nada será convertido **(proposta)**. A pessoa pode continuar ou cancelar.
+**Trocar o Design System depois:** a barra superior lista todos os perfis, mas o app foi criado com a base de um deles. Ao escolher outro, o Figmify informa quantos componentes desse perfil faltam: “N componentes de X não existem neste projeto, e nada será convertido.” A pessoa pode continuar ou cancelar. Criar um perfil ou excluir o ativo também troca o perfil: nesses casos o gerenciador não pergunta, mas informa o que falta.
 
 `theme.css` recebe a cor da marca, uma cor de texto legível sobre ela e os `referenceTokens` do perfil. No Material, a cor da marca também alimenta o tema do MUI. Nomes de variáveis e valores são validados antes de entrar no CSS, e um valor inválido é omitido. O `tokenConfig` do novo projeto aponta para esse arquivo.
 

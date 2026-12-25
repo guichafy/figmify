@@ -87,7 +87,7 @@ export function appDetails(profile: Pick<DesignSystemProfile, "id" | "spec" | "s
 
 // `missing` are imports. One of them, such as a package, may serve many components, and the same
 // component may be in the catalog and in Code Connect.
-export function switchWarning(
+export function missingComponents(
   { name, catalogComponents, codeConnect }: Pick<DesignSystemProfile, "name" | "catalogComponents" | "codeConnect">,
   missing: string[],
 ): string {
@@ -98,7 +98,7 @@ export function switchWarning(
   // None is known when the profile changed after it was read here.
   const count = new Set(used.map(pair => JSON.stringify(pair))).size || missing.length;
   const absent = count === 1 ? `1 componente de ${name} não existe` : `${count} componentes de ${name} não existem`;
-  return `O app foi criado com outra base. ${absent} neste projeto, e nada será convertido.`;
+  return `${absent} neste projeto`;
 }
 
 export function pathName(path: string) {
