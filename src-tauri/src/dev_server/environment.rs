@@ -386,6 +386,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn linked_repository_node_in_an_outside_folder_is_not_on_the_path() {
+        let fixture = Fixture::new();
+        let marker = fixture.file("ran");
+        let inside = fixture.repo.join("bin/node");
+        script(
+            &inside,
+            &format!("#!/bin/sh\n: > '{}'\necho 1.0.0\n", marker.display()),
+        );
+        let linking = fixture.file("linking");
+        fs::create_dir(&linking).unwrap();
+        symlink(inside, linking.join("node")).unwrap();
+        prints(&fixture.bin.join("node"), "v24.1.0");
+        script(&fixture.bin.join("npm"), "#!/usr/bin/env node\n");
+
+        let report = fixture
+            .report(&[linking, fixture.bin.clone()], false, None)
+            .await;
+
+        assert!(!marker.exists());
+        assert_eq!(report.manager.version.as_deref(), Some("24.1.0"));
+    }
+
+    #[tokio::test]
     async fn unexpected_version_output_is_unknown_without_failing() {
         let fixture = Fixture::new();
         prints(&fixture.bin.join("node"), "node, but not a version");

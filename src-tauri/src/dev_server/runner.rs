@@ -224,7 +224,8 @@ pub(super) fn manager_names(manager: PackageManager) -> Vec<String> {
 
 /// Folders that the repository has no say in. Relative and empty entries resolve against the
 /// working directory, and a link stored in the repository can be repointed by it. Selecting such a
-/// link also breaks shims that look for `node` next to the path they were started by.
+/// link also breaks shims that look for `node` next to the path they were started by. A folder
+/// anywhere whose `node` leads into the repository goes too: `/usr/bin/env node` would run it.
 fn dirs_outside_repo(dirs: &[PathBuf], repo_root: &Path) -> Vec<PathBuf> {
     let root = repo_root
         .canonicalize()
@@ -238,6 +239,9 @@ fn dirs_outside_repo(dirs: &[PathBuf], repo_root: &Path) -> Vec<PathBuf> {
             dir.is_absolute()
                 && dir.is_dir()
                 && !dir.ancestors().any(inside)
+                && !binary_names("node")
+                    .iter()
+                    .any(|node| inside(&dir.join(node)))
                 // A folder that cannot be written in `PATH` would discard the whole list.
                 && std::env::join_paths([dir]).is_ok()
         })
@@ -439,6 +443,27 @@ mod tests {
         symlink(outside.join("pnpm"), repo.join("bin/pnpm")).unwrap();
         let dirs = vec![repo.join("bin"), outside];
         (temp, repo, dirs)
+    }
+
+    #[tokio::test]
+    async fn server_start_cannot_reach_a_repository_node_through_an_outside_folder() {
+        let (temp, repo, dirs) = linked_shim();
+        let linking = temp.path().canonicalize().unwrap().join("linking");
+        fs::create_dir(&linking).unwrap();
+        symlink(repo.join("bin/node"), linking.join("node")).unwrap();
+        let outside = dirs[1].clone();
+        script(&outside.join("pnpm"), "#!/usr/bin/env node\n");
+
+        let dirs = [linking, outside];
+        let resolved = resolve_manager_in(&dirs, PackageManager::Pnpm, &repo).unwrap();
+        let (child, _) = spawn_resolved(resolved, PackageManager::Pnpm, "dev", &repo).unwrap();
+        let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(printed.trim(), format!("trusted {}", dirs[1].display()));
     }
 
     #[test]
