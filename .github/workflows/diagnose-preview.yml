@@ -41,9 +41,9 @@ jobs:
           ) &
           watcher=$!
           cd src-tauri
-          for i in $(seq 1 70); do
+          for i in $(seq 1 110); do
             rm -rf ../node_modules/.vite
-            cargo test --locked --lib -- --ignored 2>&1 | grep -E "test result|outlived|panicked" | sed "s/^/$i /"
+            cargo test --locked --lib -- --ignored --nocapture 2>&1 | grep -aE "test result|outlived|panicked|RUNNER-STDERR" | cut -c1-6000 | sed "s/^/$i /"
           done
           kill $watcher
           cd ..
