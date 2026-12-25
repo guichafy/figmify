@@ -4,16 +4,18 @@ import { project } from "@/project";
 const text = "var(--md-sys-color-on-surface, #E3E3E3)";
 const error = "var(--md-sys-color-error, #F2B8B5)";
 const surface = "var(--md-sys-color-surface, #131314)";
+const brand = `var(--brand, ${project.brand})`;
+const onBrand = `var(--brand-foreground, ${project.brandForeground})`;
 // Only a hint of the brand color, because links and controls in a dark brand would vanish on the surface.
-const brandTone = `color-mix(in oklab, ${project.brand} var(--brand-tone-share, 30%), ${text})`;
+const brandTone = `color-mix(in oklab, ${brand} var(--brand-tone-share, 30%), ${text})`;
 
-const brandFill = { color: project.brandForeground, backgroundColor: project.brand };
+const brandFill = { color: onBrand, backgroundColor: brand };
 // Hover and focus keep the fill: the defaults use the palette, where the text of the brand may be illegible.
 const filled = { ...brandFill, "&:hover, &.Mui-focusVisible": brandFill };
 
 /**
- * The brand color comes from `project.ts`: filled buttons and chips use it as it is, and `primary` is a legible tone of it.
- * The rest uses the tokens in `styles/theme.css`, or the value after the comma.
+ * Colors and sizes come from the tokens in `styles/theme.css`, or are the value after the comma. Filled buttons and chips
+ * use the brand color as it is, and `primary` is a legible tone of it.
  */
 export const theme = createTheme({
   // Needed for colors that are CSS variables.

@@ -7,7 +7,7 @@
 //! 3. **Headless Primitives Engine (`primitives`):** behavioral/a11y composition API
 //!    (`radix-ui` -> `asChild`, `base-ui` -> `render` prop, `react-aria` -> `onPress`, `native` -> HTML5).
 
-mod mui_modes;
+pub(crate) mod mui_modes;
 pub mod registry;
 pub mod token_agent;
 pub mod tokens_scanner;
@@ -1388,7 +1388,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
         primitives: "material-ui".into(),
         framework: "react".into(),
         styling: "mui_sx".into(),
-        prompt_guidelines: "- Stack Google Material Design 3 (MUI) 100% independente: NÃO use Tailwind CSS nem shadcn/ui.\n- Use componentes de layout `@mui/material/Stack`, `@mui/material/Box` e `@mui/material/Grid` com a prop `sx` baseada na grade de 8px (`gap: 3`, `p: 4`).\n- Use `Typography` com as variantes do MUI (`h5`, `h6`, `subtitle1`, `body1`, `body2`), `Chip` com prop `label`, `Button` com `variant=\"contained\" | \"outlined\"` e `Alert` com `severity`.\n- Para cores, use a paleta do tema (`primary.main`, `text.secondary`, `background.paper`), sem valores fixos.\n- Em apps criados pelo Figmify, a cor da marca fica em `src/project.ts` e preenche `Button`, `Chip` e `Fab`. `primary.main` é um tom dela, legível em textos e controles. Superfícies, textos, erro, contorno e cantos vêm dos tokens `--md-sys-*` de `src/styles/theme.css`. `--md-sys-color-primary` e `--md-sys-color-on-primary` são só referência do Material e não alimentam o tema.".into(),
+        prompt_guidelines: "- Stack Google Material Design 3 (MUI) 100% independente: NÃO use Tailwind CSS nem shadcn/ui.\n- Use componentes de layout `@mui/material/Stack`, `@mui/material/Box` e `@mui/material/Grid` com a prop `sx` baseada na grade de 8px (`gap: 3`, `p: 4`).\n- Use `Typography` com as variantes do MUI (`h5`, `h6`, `subtitle1`, `body1`, `body2`), `Chip` com prop `label`, `Button` com `variant=\"contained\" | \"outlined\"` e `Alert` com `severity`.\n- Para cores, use a paleta do tema (`primary.main`, `text.secondary`, `background.paper`), sem valores fixos.\n- Em apps criados pelo Figmify, a cor da marca fica em `--brand`, em `src/styles/theme.css`, e preenche `Button`, `Chip` e `Fab`. `primary.main` é um tom dela, legível em textos e controles. Superfícies, textos, erro, contorno e cantos vêm dos tokens `--md-sys-*` de `src/styles/theme.css`. `--md-sys-color-primary` e `--md-sys-color-on-primary` são só referência do Material e não alimentam o tema.".into(),
         is_builtin: true,
         code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "mui_sx".into(), entries },
         reference_tokens,

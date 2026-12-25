@@ -629,19 +629,21 @@ fn with_modes(id: &str, strategy: &str) -> DesignSystemProfile {
     ds
 }
 
-const LIGHT_PAGE: [&str; 2] = [
-    ":root",
-    ":root:not(.dark):not([data-theme]), :root:not([data-theme])",
-];
-const DARK_PAGE: [&str; 2] = [
-    ":root, .dark",
-    ":root.dark:not([data-theme]), :root:not([data-theme])",
-];
+const LIGHT_PAGE: [&str; 2] = [":root", ":root:not(.dark):not([data-theme])"];
+const DARK_PAGE: [&str; 2] = [":root, .dark", ":root.dark:not([data-theme])"];
+
+/// The dark page of a stack. Material has it in the theme, without a class in the page.
+fn dark_page(id: &str) -> [&'static str; 2] {
+    match id {
+        "material-design-3" => LIGHT_PAGE,
+        _ => DARK_PAGE,
+    }
+}
 
 #[test]
 fn exports_keep_what_the_app_needs() {
     for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
-        for (ds, page) in [(builtin(id), DARK_PAGE), (synced_light(id), LIGHT_PAGE)] {
+        for (ds, page) in [(builtin(id), dark_page(id)), (synced_light(id), LIGHT_PAGE)] {
             for format in ["css", "tailwind"] {
                 let dir = tempfile::tempdir().unwrap();
                 let files = render("Loja", &ds).unwrap();
@@ -683,7 +685,7 @@ fn an_export_follows_the_page_that_the_app_already_has() {
         write_all(dir.path(), &render("Loja", &builtin(id)).unwrap());
         export(dir.path(), &synced_light(id), "css");
         let css = std::fs::read_to_string(dir.path().join(THEME_FILE)).unwrap();
-        let value = &values(&css, &DARK_PAGE)[name];
+        let value = &values(&css, &dark_page(id))[name];
         assert!(
             !color::Color::parse(value).unwrap().is_light(),
             "{id}: {css}"
@@ -758,6 +760,273 @@ fn an_export_does_not_choose_a_mode_for_an_app_that_switches() {
         css.contains("--brand: #4285F4;") && !css.contains(":root:not("),
         "{css}"
     );
+}
+
+/// Changes a file of the app like a person would.
+fn edit(root: &Path, file: &str, change: impl Fn(&str) -> String) {
+    let path = root.join(file);
+    let source = std::fs::read_to_string(&path).unwrap();
+    let changed = change(&source);
+    assert_ne!(changed, source, "{file} did not change");
+    std::fs::write(path, changed).unwrap();
+}
+
+fn app(ds: &DesignSystemProfile) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    write_all(dir.path(), &render("Loja", ds).unwrap());
+    dir
+}
+
+fn exported(root: &Path, ds: &DesignSystemProfile, format: &str) -> String {
+    export(root, ds, format);
+    std::fs::read_to_string(root.join(THEME_FILE)).unwrap()
+}
+
+// Prettier with `singleQuote` rewrites every file of the app.
+#[test]
+fn an_app_with_single_quotes_is_exported_like_any_other() {
+    for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
+        for ds in [builtin(id), synced_light(id)] {
+            let (double, single) = (app(&ds), app(&ds));
+            for file in ["src/styles/index.css", "src/project.ts", "index.html"] {
+                edit(single.path(), file, |source| source.replace('"', "'"));
+            }
+            if id == "material-design-3" {
+                edit(single.path(), "src/theme.ts", |source| {
+                    source.replace('"', "'")
+                });
+            }
+            assert_eq!(
+                exported(single.path(), &ds, "css"),
+                exported(double.path(), &ds, "css"),
+                "{id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_export_keeps_any_valid_brand_and_lists_the_others() {
+    for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
+        let ds = builtin(id);
+        let created = ds.brand_color.clone();
+        let export = |brand: &str| {
+            let dir = app(&ds);
+            let edited = format!(
+                ":root {{\n  --brand: {brand};\n  --brand-foreground: ivory;\n  --minha: #123456;\n}}\n"
+            );
+            std::fs::write(dir.path().join(THEME_FILE), edited).unwrap();
+            let css = exported(dir.path(), &ds, "css");
+            // The brand that the export wrote is the one of the app from then on.
+            assert_eq!(
+                exported(dir.path(), &ds, "css")
+                    .matches("--brand: ")
+                    .count(),
+                1
+            );
+            css
+        };
+        for brand in [
+            "teal",
+            "var(--minha, #123456)",
+            "color-mix(in oklab, #123456 40%, white)",
+            "color-mix(\n    in oklab,\n    #123456 40%,\n    white\n  )",
+        ] {
+            let css = export(brand);
+            let root = values(&css, &[":root"]);
+            let written = brand.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(root["--brand"], written, "{id}: {css}");
+            assert_eq!(root["--brand-foreground"], "ivory", "{id}");
+            assert!(!css.contains("(ignored)"), "{id}: {css}");
+        }
+        for (brand, listed) in [
+            ("url(a b)", "url(a b)"),
+            ("teal !important", "(invalid value)"),
+            // The export replaces the whole file, and the variable goes with it.
+            ("var(--minha)", "var(--minha)"),
+        ] {
+            let css = export(brand);
+            let root = values(&css, &[":root"]);
+            assert_eq!(root["--brand"], created, "{id}: {css}");
+            assert_eq!(root["--brand-foreground"], readable_on(&created), "{id}");
+            assert!(
+                css.contains(&format!("\n * --brand: {listed} (ignored)\n")),
+                "{id}: {css}"
+            );
+        }
+    }
+    // This one is a token, so it is still in the file.
+    let ds = builtin("shadcn-ui");
+    let dir = app(&ds);
+    edit(dir.path(), THEME_FILE, |css| {
+        css.replace(
+            &format!("--brand: {}", ds.brand_color),
+            "--brand: var(--primary)",
+        )
+    });
+    let css = exported(dir.path(), &ds, "css");
+    assert_eq!(
+        values(&css, &[":root"])["--brand"],
+        "var(--primary)",
+        "{css}"
+    );
+}
+
+/// Maps a token of the file to the brand, as a person does in **Tokens**.
+fn with_brand_token(id: &str, light: &str, dark: &str) -> DesignSystemProfile {
+    let mut ds = synced_light(id);
+    let mut brand = token("--cor-principal", "color", light);
+    brand.mode_values = [("Light", light), ("Dark", dark)]
+        .map(|(mode, value)| (mode.into(), value.into()))
+        .into();
+    ds.reference_tokens.push(brand);
+    ds.token_config.mappings = vec![crate::design_systems::TokenMappingEntry {
+        id: "brand".into(),
+        figma_token_name: "--cor-principal".into(),
+        figma_collection: None,
+        token_type: "color".into(),
+        code_token: "--brand".into(),
+        usage_hint: None,
+        mode_values: Default::default(),
+        source: "manual".into(),
+        notes: None,
+    }];
+    ds
+}
+
+#[test]
+fn a_token_mapped_to_the_brand_becomes_the_brand_of_the_app() {
+    for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
+        for format in ["css", "tailwind"] {
+            let ds = with_brand_token(id, "#FDE047", "#1E3A8A");
+            for (page, matching, brand, foreground) in [
+                (synced_light(id), LIGHT_PAGE, "#FDE047", "#000000"),
+                (builtin(id), dark_page(id), "#1E3A8A", "#FFFFFF"),
+            ] {
+                if id == "acme-ds" && brand != "#FDE047" {
+                    continue; // Its page is always light.
+                }
+                let dir = app(&page);
+                let css = exported(dir.path(), &ds, format);
+                let found = values(&css, &matching);
+                assert_eq!(found["--brand"], brand, "{id} {format}: {css}");
+                assert_eq!(
+                    found["--brand-foreground"], foreground,
+                    "{id} {format}: {css}"
+                );
+                // Without the mapping, this is the brand that the app already has.
+                let css = exported(dir.path(), &synced_light(id), format);
+                assert_eq!(
+                    values(&css, &matching)["--brand"],
+                    brand,
+                    "{id} {format}: {css}"
+                );
+            }
+            // A value that is not a color changes nothing.
+            let dir = app(&builtin(id));
+            let css = exported(dir.path(), &with_brand_token(id, "azul", "azul"), format);
+            assert_eq!(
+                values(&css, &dark_page(id))["--brand"],
+                builtin(id).brand_color,
+                "{id}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_brand_tone_of_material_follows_the_exported_brand() {
+    let share = |brand: &str| {
+        let dir = app(&synced_light("material-design-3"));
+        let css = exported(
+            dir.path(),
+            &with_brand_token("material-design-3", brand, brand),
+            "css",
+        );
+        values(&css, &LIGHT_PAGE).get("--brand-tone-share").cloned()
+    };
+    assert_eq!(share("#000080"), None);
+    let mut ds = synced_light("material-design-3");
+    ds.brand_color = "#FFFDE7".into();
+    let expected = scheme::theme(&ds, Stack::Mui).tokens;
+    let expected = expected
+        .iter()
+        .find(|token| token.css_var == "--brand-tone-share");
+    assert_eq!(share("#FFFDE7"), expected.map(|token| token.value.clone()));
+}
+
+// The theme may have been written before it read the brand from the styles.
+#[test]
+fn a_material_theme_that_ignores_the_styles_keeps_the_brand_of_the_project() {
+    let dir = app(&synced_light("material-design-3"));
+    edit(dir.path(), "src/theme.ts", |theme| {
+        theme.replace("var(--brand, ${project.brand})", "${project.brand}")
+    });
+    let ds = with_brand_token("material-design-3", "#FDE047", "#FDE047");
+    let css = exported(dir.path(), &ds, "css");
+    assert_eq!(
+        values(&css, &LIGHT_PAGE)["--brand"],
+        ds.brand_color,
+        "{css}"
+    );
+    assert!(css.contains("\n * --brand: #FDE047 (ignored)\n"), "{css}");
+}
+
+// The values for one mode would win over the ones that the page has for the other.
+#[test]
+fn pages_that_switch_modes_only_receive_the_brand() {
+    let is_brand_only = |css: &str| {
+        css.contains("  --brand: ") && !css.contains(":root:not(") && !css.contains(":root.dark")
+    };
+    for id in ["shadcn-ui", "cupertino-ui", "material-design-3"] {
+        // The strategy of the project.
+        let mut ds = with_modes("shadcn-ui", "media");
+        let page = synced_light(id);
+        let css = exported(app(&page).path(), &ds, "css");
+        assert!(
+            css.contains("@media (prefers-color-scheme: dark)") && is_brand_only(&css),
+            "{id}: {css}"
+        );
+        // The styles of the app.
+        ds.token_config.mode_strategy = "class-dark".into();
+        let dir = app(&page);
+        assert!(!is_brand_only(&exported(dir.path(), &ds, "css")), "{id}");
+        edit(dir.path(), "src/styles/index.css", |css| {
+            format!("{css}\n@media (prefers-color-scheme: dark) {{\n  :root {{\n    color-scheme: dark;\n  }}\n}}\n")
+        });
+        assert!(is_brand_only(&exported(dir.path(), &ds, "css")), "{id}");
+    }
+    // A Material theme for each mode.
+    let ds = synced_light("material-design-3");
+    let dir = app(&ds);
+    edit(dir.path(), "src/theme.ts", |theme| {
+        format!("{theme}\nexport const dark = createTheme(theme, {{ palette: {{ mode: \"dark\" }} }});\n")
+    });
+    assert!(is_brand_only(&exported(dir.path(), &ds, "css")));
+}
+
+// A class or an attribute that the person adds to the page chooses the values of the file.
+#[test]
+fn values_for_the_page_give_way_to_other_modes() {
+    for (ds, end) in [
+        (synced_light("shadcn-ui"), "gets the class dark"),
+        (builtin("shadcn-ui"), "loses the class dark"),
+        (builtin("cupertino-ui"), "loses the class dark"),
+        (synced_light("material-design-3"), "gets the class dark"),
+        (builtin("material-design-3"), "gets the class dark"),
+    ] {
+        let css = exported(app(&ds).path(), &ds, "tailwind");
+        let selector = if end.starts_with("gets") {
+            "\n:root:not(.dark):not([data-theme]) {"
+        } else {
+            "\n:root.dark:not([data-theme]) {"
+        };
+        assert!(
+            css.contains(selector) && css.contains(end),
+            "{}: {css}",
+            ds.id
+        );
+    }
 }
 
 #[test]
@@ -1199,6 +1468,11 @@ fn generated_apps_install_build_and_run() {
         token("--slogan", "string", "Marca d'água }"),
         token("--title", "typography", "700 24px/32px \"Inter\""),
     ]);
+    let mut material = synced_light("material-design-3");
+    material.reference_tokens.extend([
+        token("--chamada", "string", "Compre agora!"),
+        token("--imagem", "string", "Use url(foto !.png)"),
+    ]);
     let exported = [
         ("Acme", branded.clone(), "css"),
         ("Acme Tailwind", branded, "tailwind"),
@@ -1210,11 +1484,16 @@ fn generated_apps_install_build_and_run() {
         ),
         ("shadcn Tailwind", synced_light("shadcn-ui"), "tailwind"),
         ("Cupertino", synced_light("cupertino-ui"), "css"),
-        ("Material", synced_light("material-design-3"), "css"),
+        ("Material", material, "css"),
         (
             "Material Tailwind",
             synced_light("material-design-3"),
             "tailwind",
+        ),
+        (
+            "Material com outra marca",
+            with_brand_token("material-design-3", "#FDE047", "#1E3A8A"),
+            "css",
         ),
     ];
     let exported = exported.map(|(name, ds, format)| (format!("Exportado {name}"), ds, format));
@@ -1241,7 +1520,11 @@ fn generated_apps_install_build_and_run() {
             };
             std::fs::write(root.join("src/native.check.tsx"), usage).unwrap();
             std::fs::write(root.join("src/catalog.check.tsx"), catalog_check(&ds)).unwrap();
-            (name, root)
+            let brand = match name.contains("outra marca") {
+                true => "#FDE047".into(),
+                false => ds.brand_color,
+            };
+            (name, root, brand)
         })
         .collect();
     let total = pending.len();
@@ -1252,10 +1535,12 @@ fn generated_apps_install_build_and_run() {
         for _ in 0..AT_ONCE {
             scope.spawn(|| loop {
                 let next = pending.lock().unwrap().pop();
-                let Some((name, root)) = next else { break };
+                let Some((name, root, brand)) = next else {
+                    break;
+                };
                 let start = Instant::now();
                 let mut node = std::process::Command::new("node");
-                let output = node.arg(&script).arg(&root).output().unwrap();
+                let output = node.arg(&script).arg(&root).arg(brand).output().unwrap();
                 println!(
                     "== {name} ({:.0?})\n{}{}",
                     start.elapsed(),

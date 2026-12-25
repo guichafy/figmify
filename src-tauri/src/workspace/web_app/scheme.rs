@@ -293,7 +293,7 @@ fn ignored(tokens: &[DesignToken], listed: &[String]) -> Vec<String> {
 }
 
 /// The value for a comment, which it must not be able to end.
-fn shown(value: &str) -> &str {
+pub(super) fn shown(value: &str) -> &str {
     if value.len() <= 64 && is_plain(value) {
         value
     } else {
@@ -375,7 +375,9 @@ fn choose(
 fn brand_share(brand: &str, colors: &BTreeMap<&str, String>, light: bool) -> &'static str {
     let page = color(&colors[MATERIAL.page]).over(if light { WHITE } else { BLACK });
     let container = color(&colors["--md-sys-color-surface-container"]).over(page);
-    let (brand, text) = (color(brand), color(&colors[ON_SURFACE]));
+    // A brand written by hand may be `teal` or a variable. The worst one is the color of the page.
+    let brand = Color::parse(brand).unwrap_or(if light { WHITE } else { BLACK });
+    let text = color(&colors[ON_SURFACE]);
     let legible = |share: f64| {
         let tone = brand.mixed(share, text);
         [page, container]

@@ -37,8 +37,8 @@ export function Examples() {
         ))}
       </Box>
       <Alert severity="info">
-        A cor da marca fica em <code>src/project.ts</code>. As demais cores e medidas ficam em{" "}
-        <code>src/styles/theme.css</code> e <code>src/theme.ts</code>.
+        A cor da marca e as demais cores e medidas ficam em <code>src/styles/theme.css</code> e{" "}
+        <code>src/theme.ts</code>.
       </Alert>
       <TextField label="E-mail" type="email" placeholder="nome@exemplo.com" />
       <Stack direction="row" spacing={1.5} useFlexGap sx={{ flexWrap: "wrap" }}>

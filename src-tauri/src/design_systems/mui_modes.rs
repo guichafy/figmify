@@ -68,6 +68,11 @@ impl MuiModes {
     pub(super) fn has_two(&self) -> bool {
         self.switches || (self.light && self.dark)
     }
+
+    /// Whether the only mode is light. `None` when there are two or when nothing says it.
+    pub(crate) fn only_light(&self) -> Option<bool> {
+        (!self.switches && self.light != self.dark).then_some(self.light)
+    }
 }
 
 fn pattern(source: &str) -> Regex {

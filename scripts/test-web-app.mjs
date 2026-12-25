@@ -9,8 +9,9 @@ import { basename, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { chromium } from "@playwright/test";
 
-assert(process.argv[2], "Uso: node scripts/test-web-app.mjs <pasta do app>");
+assert(process.argv[3], "Uso: node scripts/test-web-app.mjs <pasta do app> <cor da marca>");
 const root = await realpath(process.argv[2]);
+const brand = process.argv[3];
 const env = { ...process.env, NO_COLOR: "1" };
 delete env.FORCE_COLOR;
 delete env.VITE_API_MODE;
@@ -354,11 +355,20 @@ try {
       { "px-6": "24px", "font-bold": "700" },
     );
   }
-  const brand = await page.evaluate(async () => ({
-    styles: getComputedStyle(document.documentElement).getPropertyValue("--brand").trim(),
-    project: (await import("/src/project.ts")).project.brand,
-  }));
-  assert.equal(brand.styles, brand.project, "Os estilos perderam a cor da marca.");
+  const shown = await page.evaluate((brand) => {
+    const element = document.body.appendChild(document.createElement("i"));
+    element.style.backgroundColor = brand;
+    const fill = (node) => node && getComputedStyle(node).backgroundColor;
+    const colors = {
+      styles: getComputedStyle(document.documentElement).getPropertyValue("--brand").trim(),
+      expected: fill(element),
+      button: fill(document.querySelector(".MuiButton-containedPrimary")) ?? fill(element),
+    };
+    element.remove();
+    return colors;
+  }, brand);
+  assert.equal(shown.styles, brand, "Os estilos perderam a cor da marca.");
+  assert.equal(shown.button, shown.expected, "O botão do Material não tem a cor da marca.");
   await checkMocks(page);
   await checkContrast(page);
   await page.close();

@@ -66,16 +66,16 @@ pub(super) fn theme_css(ds: &DesignSystemProfile, theme: &Theme) -> String {
             css += &format!("  {}: {};\n", token.css_var, token.value);
         }
     }
-    css + "}\n" + &replaced_comment(theme)
+    css + "}\n" + &replaced_comment(&theme.replaced)
 }
 
-pub(super) fn replaced_comment(theme: &Theme) -> String {
-    if theme.replaced.is_empty() {
+pub(super) fn replaced_comment(replaced: &[String]) -> String {
+    if replaced.is_empty() {
         return String::new();
     }
     format!(
         "\n/*\n * Colors of the Design System that this app changes, because they would be hard to see on its\n * background, or ignores, because it cannot read their format:\n * {}\n */\n",
-        theme.replaced.join("\n * ")
+        replaced.join("\n * ")
     )
 }
 

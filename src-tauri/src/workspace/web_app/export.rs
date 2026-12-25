@@ -1,10 +1,12 @@
 //! Completes the stylesheets exported from Tokens. The default target in an app created by Figmify is
 //! its theme file, which also has the brand and only colors that are legible on the page.
 use super::color::Color;
-use super::scheme::{self, Theme};
+use super::scheme::{self, shown, Theme};
 use super::theme::{is_written, readable_on, replaced_comment};
 use super::{Stack, THEME_FILE};
 use crate::acp::files::scoped_entry;
+use crate::design_systems::mui_modes::MuiModes;
+use crate::figma::css::is_value;
 use crate::figma::tokens::{DesignToken, EXPORT_HEADER};
 use regex::Regex;
 use std::path::Path;
@@ -14,29 +16,21 @@ const START: &str = "\n\n/* What the app needs from this file besides the tokens
 /// Adds what the app in `root` needs to an export, which may already have it from an earlier call.
 /// Other repositories and other contents stay the same.
 pub(crate) fn complete_export(root: &Path, content: &str, tokens: &[DesignToken]) -> String {
-    let app = App::read(root).filter(|_| content.starts_with(EXPORT_HEADER));
-    let Some(app) = app else {
+    if !content.starts_with(EXPORT_HEADER) {
+        return content.into();
+    }
+    let export = content.split(START).next().unwrap_or(content);
+    let Some(mut app) = App::read(root, export) else {
         return content.into();
     };
-    let export = content.split(START).next().unwrap_or(content);
     let tokens: Vec<_> = tokens.iter().map(|token| app.in_mode(token)).collect();
-    let mut css = format!(
-        "{export}{START}:root {{\n  --brand: {};\n  --brand-foreground: {};\n}}\n",
-        app.brand, app.brand_foreground
-    );
-    let Some(light) = app.light else {
+    app.take_brand(&tokens);
+    let css = app.complete(export, &tokens);
+    if app.finds_brand(&css) {
         return css;
-    };
-    let theme = scheme::resolve(&tokens, &app.brand, app.stack, Some(light));
-    let values = needed(export, &theme);
-    if !values.is_empty() {
-        let page = if light { "light" } else { "dark" };
-        css += &format!(
-            "\n/*\n * Values for the page as it is now, which is {page}. They replace the ones above.\n * In a page with another mode, the ones above apply.\n */\n{} {{\n{values}}}\n",
-            app.selector()
-        );
     }
-    css + &replaced_comment(&theme)
+    app.ignore_brand();
+    app.complete(export, &tokens)
 }
 
 /// The variables of the app that the export lacks or gives another value to.
@@ -68,23 +62,34 @@ struct App {
     stack: Stack,
     /// `None` when a person made it switch modes.
     light: Option<bool>,
+    styles: String,
+    project_brand: String,
+    /// Whether the app uses the brand of the styles, and not only the one of the project.
+    reads_brand: bool,
     brand: String,
     brand_foreground: String,
+    /// Brands that the app cannot have, for the comment that lists the colors it ignores.
+    ignored: Vec<String>,
 }
 
 impl App {
-    fn read(root: &Path) -> Option<Self> {
+    fn read(root: &Path, export: &str) -> Option<Self> {
         let read = |path: &str| std::fs::read_to_string(scoped_entry(root, path).ok()?).ok();
         let styles = read("src/styles/index.css")?;
-        if !styles.contains(r#"@import "./theme.css";"#) {
+        if !matches(&styles, r#"@import\s+["']\./theme\.css["']"#) {
             return None;
         }
-        let project_brand = color_after(&read("src/project.ts")?, r#"\bbrand: ""#)?;
+        let project_brand = captured(&read("src/project.ts")?, r#"\bbrand:\s*["']([^"']+)["']"#)?;
+        Color::parse(&project_brand)?;
 
         let mui =
             read("src/theme.ts").filter(|theme| theme.contains("var(--md-sys-color-surface,"));
+        let mut reads_brand = true;
         let (stack, light) = if let Some(theme) = mui {
-            (Stack::Mui, literal_mode(&theme))
+            reads_brand = theme.contains("var(--brand,");
+            let mut modes = MuiModes::default();
+            modes.read(&theme);
+            (Stack::Mui, modes.only_light())
         } else if styles.contains("var(--background,") {
             (Stack::Shadcn, Some(!has_dark_class(&read("index.html")?)))
         } else if styles.contains("var(--cupertino-window,") {
@@ -97,22 +102,105 @@ impl App {
         } else {
             return None;
         };
-        // A person may have changed the brand in the styles. MUI only reads the one of the project.
-        let theme = read(THEME_FILE).filter(|_| stack != Stack::Mui);
-        // An earlier export may have tokens with the same names above what the app needs.
-        let theme = theme.map(|css| match css.split_once(START) {
-            Some((_, needed)) => needed.to_owned(),
-            None => css,
-        });
-        let changed = |name: &str| color_after(theme.as_deref()?, &format!(r"\s{name}: "));
-        let brand = changed("--brand").unwrap_or(project_brand);
-        Some(Self {
+        let follows_system = [styles.as_str(), export]
+            .iter()
+            .any(|css| matches(css, r"prefers-color-scheme\s*:\s*dark"));
+        let mut app = Self {
             stack,
-            light,
-            brand_foreground: changed("--brand-foreground")
-                .unwrap_or_else(|| readable_on(&brand).into()),
-            brand,
+            light: light.filter(|_| !follows_system),
+            styles,
+            reads_brand,
+            brand_foreground: readable_on(&project_brand).into(),
+            brand: project_brand.clone(),
+            project_brand,
+            ignored: Vec::new(),
+        };
+        if let Some(theme) = read(THEME_FILE).filter(|_| reads_brand) {
+            app.keep_brand(&theme);
+        }
+        Some(app)
+    }
+
+    /// Keeps the brand that a person or an earlier export wrote in the styles.
+    fn keep_brand(&mut self, theme: &str) {
+        // An earlier export may have tokens with the same names above what the app needs.
+        let own = theme.split_once(START).map_or(theme, |(_, own)| own);
+        let comments = Regex::new(r"(?s)/\*.*?\*/").expect("valid pattern");
+        let own = comments.replace_all(own, " ");
+        let value = |name: &str| {
+            let value = captured(&own, &format!(r"[\s{{;]{name}\s*:([^;}}]+)"))?;
+            Some(value.split_whitespace().collect::<Vec<_>>().join(" "))
+        };
+        let Some(brand) = value("--brand") else {
+            return;
+        };
+        self.brand_foreground = value("--brand-foreground")
+            .filter(|foreground| is_value(foreground))
+            .unwrap_or_else(|| readable_on(&brand).into());
+        self.brand = brand;
+        if !is_value(&self.brand) {
+            self.ignore_brand();
+        }
+    }
+
+    /// A token that a person mapped to the brand replaces the one of the app.
+    fn take_brand(&mut self, tokens: &[DesignToken]) {
+        let mut mapped = tokens
+            .iter()
+            .filter(|token| token.mapped_code_token.as_deref() == Some("--brand"));
+        let Some(token) = mapped.find(|token| Color::parse(&token.value).is_some()) else {
+            return;
+        };
+        self.brand.clone_from(&token.value);
+        self.brand_foreground = readable_on(&self.brand).into();
+        if !self.reads_brand {
+            self.ignore_brand();
+        }
+    }
+
+    /// Goes back to the brand of the project.
+    fn ignore_brand(&mut self) {
+        let ignored = format!("--brand: {} (ignored)", shown(&self.brand));
+        self.ignored.push(ignored);
+        self.brand.clone_from(&self.project_brand);
+        self.brand_foreground = readable_on(&self.brand).into();
+    }
+
+    /// Whether the variables in the brand still exist, because the export replaces the whole file.
+    fn finds_brand(&self, css: &str) -> bool {
+        let variable = Regex::new(r"var\(\s*(--[^\s,()]+)\s*\)").expect("valid pattern");
+        let mut names = variable.captures_iter(&self.brand);
+        names.all(|found| {
+            let declaration = format!("{}:", &found[1]);
+            &found[1] != "--brand"
+                && [css, &self.styles]
+                    .iter()
+                    .any(|css| css.contains(&declaration))
         })
+    }
+
+    /// The export with the brand and the values that the page reads.
+    fn complete(&self, export: &str, tokens: &[DesignToken]) -> String {
+        let mut css = format!(
+            "{export}{START}:root {{\n  --brand: {};\n  --brand-foreground: {};\n}}\n",
+            self.brand, self.brand_foreground
+        );
+        let mut replaced = self.ignored.clone();
+        if let Some(light) = self.light {
+            let theme = scheme::resolve(tokens, &self.brand, self.stack, Some(light));
+            let values = needed(export, &theme);
+            if !values.is_empty() {
+                let page = if light { "light" } else { "dark" };
+                let (selector, change) = self.selector();
+                css += &format!(
+                    "\n/*\n * Values for the page as it is now, which is {page}. They replace the ones above, whatever the\n * mode of the system is, until <html> {change} or gets the attribute data-theme.\n */\n{selector} {{\n{values}}}\n"
+                );
+            }
+            replaced.extend(theme.replaced);
+        } else {
+            css += "\n/*\n * The page switches modes, so only the brand was added. Check the contrast of the other colors in\n * each mode.\n */\n";
+        }
+        css + &replaced_comment(&replaced)
     }
 
     /// The token with the value that it has in the mode of the page.
@@ -130,30 +218,28 @@ impl App {
         token
     }
 
-    /// Only the page as it is now, so the modes of the export still work in a page that changes.
-    fn selector(&self) -> &'static str {
+    /// Only the page as it is now, so the modes of the export still work in a page that changes. Also
+    /// says which change that is.
+    fn selector(&self) -> (&'static str, &'static str) {
         match (self.stack, self.light) {
-            (Stack::Shadcn | Stack::Cupertino, Some(false)) => ":root.dark:not([data-theme])",
-            (Stack::Shadcn | Stack::Cupertino, _) => ":root:not(.dark):not([data-theme])",
-            _ => ":root:not([data-theme])",
+            (Stack::Shadcn | Stack::Cupertino, Some(false)) => {
+                (":root.dark:not([data-theme])", "loses the class dark")
+            }
+            _ => (":root:not(.dark):not([data-theme])", "gets the class dark"),
         }
     }
 }
 
-fn color_after(source: &str, prefix: &str) -> Option<String> {
-    let color = Regex::new(&format!(r"{prefix}([^;\x22\n]+)")).expect("valid pattern");
-    let value = color.captures(source)?[1].to_owned();
-    Color::parse(&value).map(|_| value)
+fn matches(source: &str, pattern: &str) -> bool {
+    Regex::new(pattern).expect("valid pattern").is_match(source)
 }
 
-/// Whether the theme is light, when it has one mode.
-fn literal_mode(theme: &str) -> Option<bool> {
-    let mode = Regex::new(r#"\bmode:\s*["'](light|dark)["']"#).expect("valid pattern");
-    Some(&mode.captures(theme)?[1] == "light")
+fn captured(source: &str, pattern: &str) -> Option<String> {
+    let pattern = Regex::new(pattern).expect("valid pattern");
+    Some(pattern.captures(source)?[1].to_owned())
 }
 
 fn has_dark_class(html: &str) -> bool {
-    let class = Regex::new(r#"<html\b[^>]*\bclass="([^"]*)""#).expect("valid pattern");
-    let classes = class.captures(html);
-    classes.is_some_and(|found| found[1].split_whitespace().any(|class| class == "dark"))
+    let classes = captured(html, r#"<html\b[^>]*\bclass=["']([^"']*)["']"#);
+    classes.is_some_and(|classes| classes.split_whitespace().any(|class| class == "dark"))
 }
