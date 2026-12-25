@@ -195,8 +195,13 @@ impl InstallStore {
 
     /// Marks the install as running. Fails when `before` is not the approved revision. `confirmed`
     /// means that the person has just approved it: a repository that cannot be fully checked is
-    /// never trusted, so an earlier approval does not count.
-    pub(crate) fn begin(&self, root: &Path, before: &InstallPlan, confirmed: bool) -> AppResult<()> {
+    /// never trusted, so an earlier approval does not count. Returns the earlier mark, for `undo_begin`.
+    pub(crate) fn begin(
+        &self,
+        root: &Path,
+        before: &InstallPlan,
+        confirmed: bool,
+    ) -> AppResult<Option<DateTime<Utc>>> {
         let unapproved = || {
             AppError::InvalidInput("Confirme a instalação das dependências antes de continuar.".into())
         };
@@ -209,9 +214,25 @@ impl InstallStore {
                 .entries
                 .get_mut(&key)
                 .filter(|entry| entry.fingerprint == before.revision);
-            entry.map(|entry| entry.started_at = Some(Utc::now()))
+            entry.map(|entry| entry.started_at.replace(Utc::now()))
         })?;
         started.ok_or_else(unapproved)
+    }
+
+    /// For an install that `begin` marked and that never ran, so nothing in the project changed.
+    pub(super) fn undo_begin(
+        &self,
+        root: &Path,
+        before: &InstallPlan,
+        earlier: Option<DateTime<Utc>>,
+    ) -> AppResult<()> {
+        let key = Self::key(root)?;
+        self.update(|ledger| {
+            let entry = ledger.entries.get_mut(&key);
+            if let Some(entry) = entry.filter(|entry| entry.fingerprint == before.revision) {
+                entry.started_at = earlier;
+            }
+        })
     }
 
     /// Records a successful install. Do not call it after a failure or a cancellation: the

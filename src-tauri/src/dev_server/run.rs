@@ -196,10 +196,15 @@ impl DevServerManager {
             }
             // An install that is marked but never runs would make a healthy project look broken.
             this.refuse_if_stopped(stops)?;
-            store.begin(&project, &before, confirmed)?;
-            let process = spawn_manager(program, before.manager, &before.args, &project)
-                .map_err(AppError::InvalidInput)?;
-            Ok((before, shown, process))
+            let earlier = store.begin(&project, &before, confirmed)?;
+            match spawn_manager(program, before.manager, &before.args, &project) {
+                Ok(process) => Ok((before, shown, process)),
+                Err(message) => {
+                    // The person needs the reason why it did not start, even if this fails too.
+                    let _ = store.undo_begin(&project, &before, earlier);
+                    refuse(&message)
+                }
+            }
         })
         .await?;
 

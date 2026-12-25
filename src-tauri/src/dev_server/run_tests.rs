@@ -155,6 +155,30 @@ impl Project {
         installs.approve(&self.root, &revision).unwrap();
     }
 
+    fn approve_server(&self) {
+        let target = self.target("root:dev");
+        let trust = self.manager.host.trust().unwrap();
+        trust.record_trust(&self.root, &target.id, &target.trust_fingerprint).unwrap();
+    }
+
+    /// Shows a server found for the project, which `ticket` creates from the revision.
+    async fn offer(&self, ticket: impl Fn(&str) -> conflict::Conflict) {
+        let (plan, target) = self.manager.host.find_target(&self.root, "root:dev").unwrap();
+        let mut state = self.manager.inner.lock().await;
+        state.begin_target(self.root.clone(), plan, &target, false);
+        state.offer_vite(vec![ticket(&target.revision)]);
+    }
+
+    /// **Restart** for the only server found.
+    async fn restart_found(&self) -> AppResult<DevServerSnapshot> {
+        let (_op, stops) = self.manager.enter().await;
+        let id = self.manager.inner.lock().await.candidates[0].id.clone();
+        let (root, emit) = (self.root.clone(), self.emit.clone());
+        self.manager
+            .resolve_conflict_locked(root, &id, ConflictAction::Restart, stops, emit)
+            .await
+    }
+
     fn install_was_marked(&self) -> bool {
         let ledger = fs::read_to_string(self.base.join("data/install-trust-v1.json"));
         ledger.unwrap_or_default().contains("startedAt")
@@ -959,6 +983,40 @@ async fn install_without_the_manager_does_not_mark_the_project_as_interrupted() 
     project.assert_over().await;
 }
 
+/// The program exists, but the system refuses to run it.
+#[tokio::test]
+async fn install_that_cannot_be_spawned_changes_nothing() {
+    for interrupted in [false, true] {
+        let project = Project::new();
+        project.installed();
+        project.approve_install();
+        if interrupted {
+            let before = project.target("root:dev").install;
+            let installs = project.manager.host.installs().unwrap();
+            installs.begin(&project.root, &before, false).unwrap();
+        }
+        let state = project.target("root:dev").install.state;
+        assert_eq!(state == DependencyState::Ready, !interrupted);
+        let ledger = || fs::read_to_string(project.base.join("data/install-trust-v1.json")).unwrap();
+        let started = |text: String| {
+            let ledger: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let entries = ledger["entries"].as_object().unwrap();
+            entries.values().next().unwrap()["startedAt"].clone()
+        };
+        let before = started(ledger());
+
+        let npm = project.base.join("bin/npm");
+        fs::set_permissions(npm, fs::Permissions::from_mode(0o644)).unwrap();
+        let mut request = project.request("root:dev", true);
+        request.force_install = true;
+        let refused = project.send(request).await;
+        assert!(message(refused).contains("Não foi possível iniciar npm"));
+        assert_eq!(project.target("root:dev").install.state, state);
+        assert_eq!(started(ledger()), before);
+        project.assert_over().await;
+    }
+}
+
 #[tokio::test]
 async fn install_ends_processes_that_it_left_behind() {
     let project = Project::new();
@@ -970,6 +1028,64 @@ async fn install_ends_processes_that_it_left_behind() {
     project.recorded(2).await;
     project.go();
     project.status(DevServerStatus::Stopped).await;
+    project.assert_over().await;
+}
+
+/// A stop that arrives before the restart ends nothing outside Figmify and shows no error.
+#[tokio::test]
+async fn cancelled_restart_does_not_touch_the_process_that_was_found() {
+    for cancelled in [true, false] {
+        let project = Project::new();
+        project.installed();
+        project.approve_server();
+        project.offer(conflict::Conflict::missing).await;
+        let op = project.manager.op_lock.lock().await;
+        let mut asked = Box::pin(project.restart_found());
+        queue(&mut asked).await;
+        let mut stopping = Box::pin(project.stop());
+        if cancelled {
+            queue(&mut stopping).await;
+        }
+        drop(op);
+        let refused = message(asked.await);
+        let shown = project.manager.inner.lock().await.status;
+        stopping.await;
+        if cancelled {
+            assert_eq!(refused, "O início foi cancelado.");
+            assert_ne!(shown, DevServerStatus::Error);
+        } else {
+            assert_eq!(refused, conflict::STALE);
+            assert_eq!(shown, DevServerStatus::Error);
+        }
+        let flashed = project.seen.lock().iter().any(|snap| snap.status == DevServerStatus::Error);
+        assert_eq!(flashed, !cancelled);
+        assert!(project.calls().is_empty());
+        project.assert_over().await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires loopback and local process inspection"]
+async fn cancelled_restart_keeps_the_external_vite() {
+    let project = Project::new();
+    project.manifest(json!({ "dev": "vite" }));
+    project.installed();
+    let (mut vite, port) = super::tests::temporary_vite(&project.root).await;
+    let offered = project.run(true).await;
+    assert_eq!(offered.candidates.iter().map(|c| c.port).collect::<Vec<_>>(), [port]);
+    let op = project.manager.op_lock.lock().await;
+    let mut asked = Box::pin(project.restart_found());
+    queue(&mut asked).await;
+    let mut stopping = Box::pin(project.stop());
+    queue(&mut stopping).await;
+    drop(op);
+    let (refused, stopped) = tokio::join!(asked, stopping);
+    assert_eq!(message(refused), "O início foi cancelado.");
+    assert_eq!(stopped.status, DevServerStatus::Stopped);
+    assert!(vite.try_wait().unwrap().is_none());
+    assert!(!project.seen.lock().iter().any(|snap| snap.status == DevServerStatus::Error));
+    assert!(project.calls().is_empty());
     project.assert_over().await;
 }
 

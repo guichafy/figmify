@@ -112,6 +112,20 @@ async fn vite_url(ticket: &Conflict) -> Option<String> {
 }
 
 impl Conflict {
+    /// A process that does not exist, so checking it always fails.
+    #[cfg(test)]
+    pub(super) fn missing(revision: &str) -> Self {
+        Self {
+            id: "missing".into(),
+            port: 1,
+            pid: u32::MAX,
+            url: None,
+            host: "127.0.0.1",
+            revision: revision.into(),
+            started: String::new(),
+        }
+    }
+
     pub(super) fn same_instance(&self, other: &Conflict) -> bool {
         self.revision == other.revision
             && self.port == other.port

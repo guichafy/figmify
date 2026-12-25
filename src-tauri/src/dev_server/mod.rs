@@ -640,6 +640,42 @@ impl DevServerManager {
         });
     }
 
+    /// Connects to the server that was found or replaces it. The caller holds `op_lock`.
+    async fn resolve_conflict_locked(
+        &self,
+        repo: PathBuf,
+        conflict_id: &str,
+        action: ConflictAction,
+        stops: u64,
+        emit: Emit,
+    ) -> AppResult<DevServerSnapshot> {
+        let (target_id, ticket) = self.inner.lock().await.take_candidate(conflict_id)?;
+        let revision = Some(ticket.revision.clone());
+        let resolution = Some((action, ticket));
+        let result = self
+            .start_target_locked(repo, target_id, revision, false, resolution, false, stops, emit.clone())
+            .await;
+        // The stop shows the final state. It is no failure to report.
+        if let Some(err) = result.as_ref().err().filter(|_| !self.stopped_since(stops)) {
+            let mut inner = self.inner.lock().await;
+            let message = match err {
+                AppError::InvalidInput(text) => text.clone(),
+                _ => "Não foi possível reiniciar o servidor.".to_owned(),
+            };
+            // A Vite instance may exit between discovery and attachment. Keep
+            // discovery available without retrying a failed start or restart.
+            if action == ConflictAction::Connect {
+                inner.reset_runtime(false);
+            } else {
+                inner.status = DevServerStatus::Error;
+            }
+            inner.error = Some(message.clone());
+            inner.push_log("system", message);
+            emit(inner.snapshot());
+        }
+        result
+    }
+
     /// `keep_logs` when it follows an install of the same request. `stops` comes from `enter`.
     #[allow(clippy::too_many_arguments)]
     async fn start_target_locked(
@@ -732,23 +768,26 @@ impl DevServerManager {
             }
             let checked = target.clone();
             let root = canonical.clone();
-            let host = self.host.clone();
+            let this = self.clone();
             tokio::task::spawn_blocking(move || {
-                conflict::release(ticket, &checked).map_err(str::to_owned)?;
+                // This ends a process that the person started outside Figmify.
+                this.refuse_if_stopped(stops)?;
+                conflict::release(ticket, &checked).map_err(|stale| AppError::InvalidInput(stale.into()))?;
                 // Shutdown can take several seconds. Do not run a script edited during that wait.
-                let current = host.inspect(&root)?;
+                let current = this.host.inspect(&root).map_err(AppError::InvalidInput)?;
                 if !current.is_some_and(|plan| {
                     plan.targets.iter().any(|item| {
                         item.id == checked.id && item.revision == checked.revision && item.trusted
                     })
                 }) {
-                    return Err("O comando mudou. Revise o projeto antes de iniciar.".to_owned());
+                    return Err(AppError::InvalidInput(
+                        "O comando mudou. Revise o projeto antes de iniciar.".into(),
+                    ));
                 }
                 Ok(())
             })
             .await
-            .map_err(|_| AppError::InvalidInput("Falha ao verificar a porta.".into()))?
-            .map_err(AppError::InvalidInput)?;
+            .map_err(|_| AppError::InvalidInput("Falha ao verificar a porta.".into()))??;
         }
 
         // Stop any existing server cleanly (and wait for its port to close) before starting.
@@ -1086,38 +1125,10 @@ pub(crate) async fn resolve_dev_server_conflict(
     let (_op, stops) = state.dev_server.enter().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
-    let (target_id, ticket) = state.dev_server.inner.lock().await.take_candidate(&conflict_id)?;
-    let result = state
+    state
         .dev_server
-        .start_target_locked(
-            repo,
-            target_id,
-            Some(ticket.revision.clone()),
-            false,
-            Some((action, ticket)),
-            false,
-            stops,
-            emitter(app.clone()),
-        )
-        .await;
-    if let Err(err) = &result {
-        let mut inner = state.dev_server.inner.lock().await;
-        let message = match err {
-            AppError::InvalidInput(text) => text.clone(),
-            _ => "Não foi possível reiniciar o servidor.".to_owned(),
-        };
-        // A Vite instance may exit between discovery and attachment. Keep
-        // discovery available without retrying a failed start or restart.
-        if action == ConflictAction::Connect {
-            inner.reset_runtime(false);
-        } else {
-            inner.status = DevServerStatus::Error;
-        }
-        inner.error = Some(message.clone());
-        inner.push_log("system", message);
-        let _ = app.emit(DEV_SERVER_EVENT, inner.snapshot());
-    }
-    result
+        .resolve_conflict_locked(repo, &conflict_id, action, stops, emitter(app))
+        .await
 }
 
 #[tauri::command]
