@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  installSummary, landsInCode, missingTools, needsApproval, nodeNote, phaseAnnouncement, phaseLabel, runCommands,
-  runPhase, scriptCommands, visibleCommand, willInstall,
+  installSummary, landsInCode, missingTools, needsApproval, nodeNote, phaseAnnouncement, phaseLabel, plainError,
+  runCommands, runPhase, scriptCommands, visibleCommand, willInstall,
 } from "../src/agent/runProject.ts";
 
 const target = (state = "ready", { trusted = true, installTrusted = true, packages = [] } = {}) => ({
@@ -198,4 +198,17 @@ test("shows the Node.js that an existing repository asks for", () => {
   assert.equal(nodeNote(null, report()), "");
   // Checked before running, so it is never why an app of Figmify failed.
   assert.equal(nodeNote({ ...app, install: { ...app.install, created: true } }, report()), "");
+});
+
+test("an error of the backend is shown without its technical prefix", () => {
+  const cases = [
+    ["Invalid input: Feche o app.", "Feche o app."],
+    ["Error: Invalid input: Feche o app.", "Feche o app."],
+    ["I/O error: Permission denied (os error 13)", "Permission denied (os error 13)"],
+    ["Not found: Loja", "Loja"],
+    [new Error("Not found: Loja"), "Loja"],
+    ["O script mudou: dev", "O script mudou: dev"],
+    ["Falha. Invalid input: dev", "Falha. Invalid input: dev"],
+  ];
+  for (const [error, shown] of cases) assert.equal(plainError(error), shown);
 });

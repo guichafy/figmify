@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../lib/tauri";
 import type { DevServerTarget, EnvironmentReport } from "./devServer";
-import { missingTools, needsApproval, runPhase, willInstall, type RunPhase } from "./runProject";
+import { missingTools, needsApproval, plainError, runPhase, willInstall, type RunPhase } from "./runProject";
 import type { DevServerController } from "./useDevServer";
 
 const CANCELLED = "O início foi cancelado.";
@@ -88,7 +88,6 @@ const AGENT_WORKING = "O agente está alterando o projeto. Reinicie quando ele t
 // `installDependencies` without a reason to show: the person cancelled it, or has yet to approve it.
 const SILENT = [CANCELLED, "Confirme a instalação das dependências antes de continuar."];
 
-const plainError = (err: unknown) => String(err).replace(/^(Error: )?(Invalid input:\s*)?/i, "");
 const revisions = (target: DevServerTarget) => JSON.stringify([target.revision, target.install.revision]);
 
 /**

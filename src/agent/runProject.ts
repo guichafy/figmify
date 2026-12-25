@@ -109,6 +109,11 @@ export function landsInCode(documents: number, plan: DevServerPlan | null): bool
   return documents === 0 && !!plan?.targets.length;
 }
 
+// The kinds of `AppError` in src-tauri/src/error.rs that commands about the project answer with.
+export function plainError(error: unknown): string {
+  return String(error).replace(/^(Error: )?((Invalid input|I\/O error|Not found):\s*)?/, "");
+}
+
 export function phaseLabel(phase: RunPhase): string {
   switch (phase) {
     case "hidden":
