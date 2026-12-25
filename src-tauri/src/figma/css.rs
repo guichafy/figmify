@@ -60,6 +60,51 @@ pub(crate) fn css_value(value: &str) -> String {
 static CHANGED_BY_VITE: LazyLock<Regex> =
     LazyLock::new(|| pattern(r"(?i)(?:url|image-set)\(|@(?:import|charset)"));
 
+/// Whether the build keeps the address of `url()`. Vite looks for the file of any address that is not
+/// external, and a design file knows none of the project: `@/a.png`, `?a` or `react/a.png` can be an
+/// error, and any file that it did find would be copied to the build.
+fn is_address(address: &str, quoted: bool) -> bool {
+    static KEPT: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"^(?:(?:https?:)?//|data:|#[\p{L}\p{N}_-]+$)"));
+    // Vite changes these even in an address that it keeps.
+    static CHANGED: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"(?i)@(?:import|charset)|image-set\("));
+    let text = match quoted {
+        true => &address[1..address.len() - 1],
+        false => address,
+    };
+    // Images in the address itself use `url(#a)`.
+    let nested = !text.starts_with("data:") && text.to_ascii_lowercase().contains("url(");
+    KEPT.is_match(text)
+        && !CHANGED.is_match(text)
+        && !nested
+        && (quoted || has_closed_brackets(text))
+}
+
+/// Tailwind counts brackets in an address without quotes too.
+fn has_closed_brackets(address: &str) -> bool {
+    let mut depth = 0;
+    let never_negative = address.chars().all(|c| {
+        depth += match c {
+            '[' => 1,
+            ']' => -1,
+            _ => 0,
+        };
+        depth >= 0
+    });
+    never_negative && depth == 0
+}
+
+/// Whether media and container queries accept the value as a width.
+pub(crate) fn is_length(value: &str) -> bool {
+    static LENGTH: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?i)^(?:0|[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:px|rem|em|ch|ex|vw|vh|cm|mm|in|pt|pc))$",
+        )
+    });
+    LENGTH.is_match(value)
+}
+
 fn css_string(text: &str) -> String {
     let mut string = String::from("\"");
     for c in text.chars() {
@@ -156,7 +201,11 @@ fn item(rest: &str, math: bool, depth: usize) -> Option<&str> {
             }
         }
         "url" => {
-            let address = STRING.find(arguments).or_else(|| ADDRESS.find(arguments))?;
+            let quoted = STRING.find(arguments);
+            let address = quoted.or_else(|| ADDRESS.find(arguments))?;
+            if !is_address(address.as_str(), quoted.is_some()) {
+                return None;
+            }
             arguments[address.end()..].trim_start_matches(' ')
         }
         _ if known(MATH) => list(arguments, true, depth + 1)?,
@@ -211,6 +260,12 @@ mod tests {
             "[full-start] minmax(1rem, 1fr) [full-end]",
             "url(https://exemplo.com/a.png)",
             "url(\"data:image/png;base64,AAAA\")",
+            "url(\"data:image/svg+xml,%3Csvg fill='url(%23a)'/%3E\")",
+            "url(https://exemplo.com/a?f[]=1&g[b]=2)",
+            "url('https://exemplo.com/a[1.png')",
+            "url(//cdn.exemplo.com/a.png)",
+            "url(#sombra)",
+            "url('data:image/svg+xml,<svg fill=\"url(#a)\"/>')",
             "\"\\201C\" '\\'' \"a; b\"",
             "Promoção de Verão",
         ] {
@@ -273,6 +328,22 @@ mod tests {
             "url(a'b')",
             "url(\"a\" b)",
             "url(a",
+            "url(https://exemplo.com/@important/logo.png)",
+            "url(\"https://exemplo.com/@importados/logo.png\")",
+            "url( '@Charset' )",
+            "url(https://exemplo.com/a[1.png)",
+            "url(https://exemplo.com/a]b[c)",
+            "url(@/imagens/logo.png)",
+            "url(?x)",
+            "url(node:fs)",
+            "url(react/a.png)",
+            "url(../../api/openapi.yaml)",
+            "url(/imagens/logo.png)",
+            "url(logo.png)",
+            "url('//exemplo.com/url(a')",
+            "url('https://exemplo.com/image-set(a)')",
+            "var(--x, url(//a[b))",
+            "linear-gradient(url(//a[b), #fff)",
             "theme(x)",
             "--theme(x)",
             "--spacing(4)",
@@ -298,6 +369,10 @@ mod tests {
             ),
             ("\"url(a.png)\", 'b'", r#""\"url" "(a.png)\", 'b'""#),
             ("curl (a)", r#""curl (a)""#),
+            (
+                "url(https://x.com/@importados/a.png)",
+                r#""url" "(https://x.com/@" "importados/a.png)""#,
+            ),
         ] {
             assert_eq!(css_value(value), expected);
         }

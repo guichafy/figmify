@@ -2,7 +2,7 @@
 //! 3-tier Figma token resolver (Variables -> Styles -> Observed layers), and Drift Detector.
 
 use crate::design_systems::{DesignSystemTokenConfig, TokenMappingEntry};
-use crate::figma::css::{css_value, is_name};
+use crate::figma::css::{css_value, is_length, is_name};
 use crate::figma::parser::{FigNode, ParsedFigDocument, RgbaColor};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -694,6 +694,15 @@ fn build_css_variables(
     lines.join("\n")
 }
 
+/// Tailwind writes the values of these variables of `@theme` in `@media` and `@container`, where
+/// anything but a length is an error. The values of all others only go to declarations.
+fn is_used_in_at_rules(name: &str) -> bool {
+    ["--breakpoint", "--container"].iter().any(|namespace| {
+        let rest = name.strip_prefix(namespace);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
+}
+
 fn build_tailwind_v4_theme(
     tokens: &[DesignToken],
     config: Option<&DesignSystemTokenConfig>,
@@ -724,10 +733,21 @@ fn build_tailwind_v4_theme(
             .unwrap_or_else(|| tok.value.clone());
         grouped.insert(tw_name, root_val);
     }
-    for (k, v) in grouped {
+    let (theme, plain): (Vec<_>, Vec<_>) = grouped
+        .into_iter()
+        .partition(|(k, v)| !is_used_in_at_rules(k) || is_length(v));
+    for (k, v) in theme {
         lines.push(format!("  {k}: {};", css_value(&v)));
     }
     lines.push("}".to_string());
+    if !plain.is_empty() {
+        lines.push(String::new());
+        lines.push(":root {".to_string());
+        for (k, v) in plain {
+            lines.push(format!("  {k}: {};", css_value(&v)));
+        }
+        lines.push("}".to_string());
+    }
 
     if !per_mode.is_empty() {
         let strategy = config
@@ -1055,6 +1075,30 @@ mod tests {
                     assert!(css.contains(&format!("\n  {name}: {expected};\n")), "{css}");
                 }
             }
+        }
+    }
+
+    // Tailwind writes these in `@media` and `@container`, which only accept lengths.
+    #[test]
+    fn only_lengths_become_breakpoints_and_containers_of_tailwind() {
+        let export = |name: &str, value: &str| {
+            let mut token = DesignToken::profile_token("t", "t", name, "Base", "string", value, "DS.fig");
+            token.mode_values = BTreeMap::from([("Light".into(), value.into()), ("Dark".into(), "x".into())]);
+            build_tailwind_v4_theme(&[token], None)
+        };
+        for name in ["--breakpoint-sm", "--breakpoint", "--container-tablet"] {
+            for value in ["640px", "40rem", "-1.5EM", "0"] {
+                let css = export(name, value);
+                assert!(css.contains(&format!("@theme {{\n  {name}: {value};\n}}\n\n.dark {{")), "{css}");
+            }
+            for value in ["Tablet", "Até 640!", "640", "50%", "1fr", "640px 2px", "var(--x)", "initial", "none"] {
+                let css = export(name, value);
+                let written = css_value(value);
+                assert!(css.contains(&format!("@theme {{\n}}\n\n:root {{\n  {name}: {written};\n}}\n\n.dark {{")), "{css}");
+            }
+        }
+        for name in ["--breakpoints", "--text-sm", "--containers-sm"] {
+            assert!(export(name, "Tablet").contains(&format!("@theme {{\n  {name}: Tablet;\n}}")));
         }
     }
 
