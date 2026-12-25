@@ -1490,6 +1490,8 @@ fn generated_apps_install_build_and_run() {
     // After **Exportar** in Tokens, whose default target is the theme file of the app.
     let mut branded = builtin("acme-ds");
     branded.brand_color = "#0F766E".into();
+    // With its prefix, no token could have the name of a Tailwind variable.
+    branded.token_config.css_prefix = None;
     // Any design file has texts like these, and names that mean something else to Tailwind.
     let texts = [
         token("--slogan", "string", "Marca d'água }"),
@@ -1569,6 +1571,8 @@ fn generated_apps_install_build_and_run() {
                 "material-design-3" => MATERIAL_USAGE,
                 _ => "export {};",
             };
+            // Tailwind only writes the queries of the classes that it finds, also in comments.
+            let usage = format!("{usage}\n// sm:flex @md:flex\n");
             std::fs::write(root.join("src/native.check.tsx"), usage).unwrap();
             std::fs::write(root.join("src/catalog.check.tsx"), catalog_check(&ds)).unwrap();
             let brand = match name.contains("outra marca") {
