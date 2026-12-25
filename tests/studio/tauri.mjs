@@ -435,7 +435,7 @@ export function installTauri() {
         case "set_target_repository":
           repoPath = args.repoPath;
           openRepository(repoPath);
-          return { ...workspace, targetRepoPath: repoPath };
+          return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: repoPath };
         case "plugin:dialog|message": {
           window.confirmRequests.push({ title: args.title, message: args.message });
           return args.buttons.OkCancelCustom[window.confirmAnswer ? 0 : 1];

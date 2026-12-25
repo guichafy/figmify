@@ -12,7 +12,7 @@ pnpm exec playwright install --only-shell chromium
 pnpm test:ci
 ```
 
-A suíte roda sem Figma Desktop, arquivos privados ou credenciais do Devin. Os testes de integração usam somente conexões locais. O fluxo do GitHub Actions roda em pull requests, em pushes para `main` e por acionamento manual.
+A suíte roda sem Figma Desktop, arquivos privados ou credenciais de agentes. Os testes de integração usam somente conexões locais. O fluxo do GitHub Actions roda em pull requests, em pushes para `main` e por acionamento manual.
 
 | Comando | Cobertura |
 | --- | --- |
