@@ -739,6 +739,7 @@ impl DevServerManager {
         .await
         .map_err(|_| AppError::InvalidInput("Falha ao inspecionar o servidor local.".into()))?
         .map_err(AppError::InvalidInput)?;
+        self.refuse_if_closed(&canonical).await?;
 
         if let Some(expected_rev) = revision {
             if target.revision != expected_rev {

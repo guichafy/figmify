@@ -125,18 +125,24 @@ impl DevServerManager {
             .await
     }
 
+    /// Opening another project stops everything before the workspace changes, so for a moment a
+    /// request can still name the previous folder. The caller holds `op_lock`.
+    pub(super) async fn refuse_if_closed(&self, root: &Path) -> AppResult<()> {
+        let state = self.inner.lock().await;
+        if state.repo_path.as_deref().is_some_and(|open| open != root) {
+            return refuse("O projeto aberto mudou. Tente novamente.");
+        }
+        Ok(())
+    }
+
     /// The current state when the same request is already being served.
     async fn already_preparing(
         &self,
         root: &Path,
         target_id: &str,
     ) -> AppResult<Option<DevServerSnapshot>> {
+        self.refuse_if_closed(root).await?;
         let state = self.inner.lock().await;
-        // Opening another project stops everything before the workspace changes, so for a moment a
-        // request can still name the previous folder.
-        if state.repo_path.as_deref().is_some_and(|open| open != root) {
-            return refuse("O projeto aberto mudou. Tente novamente.");
-        }
         if state.external {
             return refuse("Desconecte o Vite externo antes de iniciar outro servidor.");
         }

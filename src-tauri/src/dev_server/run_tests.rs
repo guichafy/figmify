@@ -627,6 +627,29 @@ async fn project_switch_during_install_drops_the_pending_start() {
     }
 }
 
+/// As above, for the start in Code, which does not go through `run_locked`.
+#[tokio::test]
+async fn a_start_of_the_previous_project_runs_and_approves_nothing() {
+    let project = Project::new();
+    let other = tempfile::tempdir().unwrap();
+    project.installed();
+    project.manager.refresh_plan(Some(project.root.clone()), None).await.unwrap();
+    project.manager.stop_for_repo_change(Some(other.path()), None).await;
+
+    let start = |trust| {
+        let (root, emit) = (project.root.clone(), project.emit.clone());
+        let revision = Some(project.target("root:dev").revision);
+        project.manager.start_target_locked(root, "root:dev".into(), revision, trust, None, false, 0, emit)
+    };
+    assert!(message(start(true).await).contains("projeto aberto mudou"));
+    assert!(project.calls().is_empty());
+    assert!(!project.target("root:dev").trusted);
+    let now = project.manager.inner.lock().await.snapshot();
+    assert_eq!(now.status, DevServerStatus::Stopped);
+    assert_eq!(now.error, None);
+    assert_eq!(now.repo_path, other.path().canonicalize().unwrap().to_str().map(str::to_owned));
+}
+
 #[tokio::test]
 async fn opening_the_same_project_keeps_the_install() {
     let project = Project::new();
