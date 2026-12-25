@@ -1075,6 +1075,35 @@ fn other_repositories_and_files_are_exported_as_they_are() {
     assert_ne!(export(&bundle.css_variables), bundle.css_variables);
 }
 
+// The limits are the ones of every other file of the repository that Figmify inspects.
+#[test]
+fn apps_whose_files_cannot_be_inspected_are_exported_as_they_are() {
+    let ds = builtin("shadcn-ui");
+    let bundle = extract_design_tokens_with_config(&[], &ds.reference_tokens, None);
+    let dir = tempfile::tempdir().unwrap();
+    write_all(dir.path(), &render("Loja", &ds).unwrap());
+    let export = || complete_export(dir.path(), &bundle.css_variables, &bundle.tokens);
+    assert_ne!(export(), bundle.css_variables);
+
+    let styles = dir.path().join("src/styles/index.css");
+    let original = std::fs::read_to_string(&styles).unwrap();
+    std::fs::write(&styles, format!("{original}/*{}*/", "x".repeat(600 * 1024))).unwrap();
+    assert_eq!(export(), bundle.css_variables);
+
+    // Reading a pipe would wait forever for someone to write in it.
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&styles).unwrap();
+        let made = std::process::Command::new("mkfifo").arg(&styles).status().unwrap();
+        assert!(made.success());
+        let (root, css, tokens) = (dir.path().to_owned(), bundle.css_variables.clone(), bundle.tokens.clone());
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(complete_export(&root, &css, &tokens)));
+        let written = answer.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(written, bundle.css_variables);
+    }
+}
+
 // The page of these apps has fixed colors, so a profile cannot make it illegible.
 #[test]
 fn tailwind_apps_only_read_the_brand() {

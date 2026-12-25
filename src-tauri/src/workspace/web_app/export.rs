@@ -4,8 +4,8 @@ use super::color::Color;
 use super::scheme::{self, shown, Theme};
 use super::theme::{is_written, readable_on, replaced_comment};
 use super::{Stack, THEME_FILE};
-use crate::acp::files::scoped_entry;
 use crate::design_systems::mui_modes::MuiModes;
+use crate::dev_server::{read_limited, safe_file};
 use crate::figma::css::is_value;
 use crate::figma::tokens::{DesignToken, EXPORT_HEADER};
 use regex::Regex;
@@ -78,7 +78,7 @@ struct App {
 
 impl App {
     fn read(root: &Path) -> Option<Self> {
-        let read = |path: &str| std::fs::read_to_string(scoped_entry(root, path).ok()?).ok();
+        let read = |path: &str| read_limited(&safe_file(root, path).ok()??).ok();
         let styles = read("src/styles/index.css")?;
         if !matches(&styles, r#"@import\s+["']\./theme\.css["']"#) {
             return None;

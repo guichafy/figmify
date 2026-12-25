@@ -23,7 +23,7 @@ use crate::figma::parser::{
     RawFigArchive, VariableMode,
 };
 use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
-use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle};
+use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle, EXPORT_HEADER};
 use crate::mcp_server::persist_read_only_snapshot;
 use crate::storybook::{
     scan_repository_components, ScannedComponent, ComponentCatalog,
@@ -202,20 +202,36 @@ impl WorkspaceState {
         self.design_systems.active()
     }
 
-    /// The tokens as they are exported to the repository. **Tokens** and MCP show the same.
-    pub fn design_tokens(&self) -> TokenExportBundle {
+    fn extracted_tokens(&self) -> TokenExportBundle {
         let ds = self.active_ds();
-        let mut bundle = extract_design_tokens_with_config(
+        extract_design_tokens_with_config(
             &self.documents,
             &ds.reference_tokens,
             Some(&ds.token_config),
-        );
+        )
+    }
+
+    /// The tokens as they are exported to the repository. **Tokens** and MCP show the same.
+    pub fn design_tokens(&self) -> TokenExportBundle {
+        let mut bundle = self.extracted_tokens();
         if let Some(repo) = &self.target_repo_path {
             for css in [&mut bundle.css_variables, &mut bundle.tailwind_theme] {
                 *css = web_app::complete_export(repo, css, &bundle.tokens);
             }
         }
         bundle
+    }
+
+    /// `content` as it is written in the repository. An export of tokens is completed again, because
+    /// the brand may have changed in the files since the interface received it.
+    pub fn complete_export(&self, content: String) -> String {
+        match &self.target_repo_path {
+            // Any other file is not worth reading the tokens of every document.
+            Some(repo) if content.starts_with(EXPORT_HEADER) => {
+                web_app::complete_export(repo, &content, &self.extracted_tokens().tokens)
+            }
+            _ => content,
+        }
     }
 
     pub fn active_ds_mut(&mut self) -> &mut DesignSystemProfile {

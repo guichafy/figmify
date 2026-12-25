@@ -310,6 +310,15 @@ fn design_tokens_have_what_the_app_needs() {
         completed,
         json!([shown.css_variables, shown.tailwind_theme])
     );
+
+    // The interface may have received the export before the app needed something, or may write
+    // any other file.
+    ws.target_repo_path = None;
+    let earlier = ws.design_tokens().css_variables;
+    assert_eq!(ws.complete_export(earlier.clone()), earlier);
+    ws.target_repo_path = Some(dir.path().to_owned());
+    assert_eq!(ws.complete_export(earlier), shown.css_variables);
+    assert_eq!(ws.complete_export("export const a = 1;".into()), "export const a = 1;");
 }
 
 #[tokio::test]
