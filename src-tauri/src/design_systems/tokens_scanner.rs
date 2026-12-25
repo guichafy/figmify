@@ -787,6 +787,9 @@ mod tests {
             "createTheme({ palette: palettes[settings.mode as PaletteMode] as PaletteOptions })",
             "createTheme({ palette: tokens.palettes[colorScheme] })",
             "createTheme({ palette: { ...palettes[mode] } })",
+            "const palette = mode === 'light'\n  ? lightPalette\n  : darkPalette\ncreateTheme({ palette })",
+            "const palette: PaletteOptions =\n  palettes[mode]\ncreateTheme({ palette })",
+            "const palette =\n  // The person chooses.\n  (prefersDark ? darkPalette : lightPalette) as PaletteOptions\nexport default createTheme({ palette })",
             "const lightPalette: PaletteOptions = { mode: 'light' };\nconst darkPalette = { mode: 'dark' };\ncreateTheme({ palette: lightPalette })",
         ] {
             assert_eq!(material_modes("none", &[("theme.ts", theme)]), "mui-color-schemes", "{theme}");
@@ -820,6 +823,11 @@ mod tests {
             "createTheme({ palette: palettes.dark });",
             "createTheme({ palette: palettes[brand] });",
             "const isDark = true;\ncreateTheme({ palette: isDark ? darkPalette : lightPalette });",
+            // Without semicolons, the next line is another statement.
+            "const palette = darkPalette\nconst gap = dense ? 4 : 8\ncreateTheme({ palette })",
+            "const palette = darkPalette\nconst gap = isDarkMode ? 4 : 8\ncreateTheme({ palette })",
+            "const palette = base\nconst bg = theme.palette.mode === 'dark' ? a : b\ncreateTheme({ palette })",
+            "createTheme({ palette: makePalette({ mode: 'dark', primary: x ? a : b }) })",
             "createTheme({ palette: highlight ? strongPalette : palette });",
             "createTheme({ palette: highContrast ? strongPalette : palette });",
             "import { mode } from './config';\ncreateTheme({ palette: palettes[mode] });",

@@ -149,16 +149,25 @@ fn entries(code: &str) -> Vec<(&str, &str)> {
     found
 }
 
-/// The value at the start of the code, up to what ends it.
+/// The value at the start of the code, up to what ends it. Without a semicolon, that is a line break
+/// that the code on neither side continues.
 fn expression(code: &str) -> &str {
+    static CONTINUED: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:^|[?:=&|+.*/<>!-])\s*$"));
+    static CONTINUES: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"^\s*(?:[?:=&|+.*/<>!-]|(?:as|satisfies)\b)"));
     let mut depth = 0;
-    let end = code.char_indices().find(|(_, c)| {
+    let end = code.char_indices().find(|(at, c)| {
         match c {
             '{' | '[' | '(' => depth += 1,
             '}' | ']' | ')' => depth -= 1,
             _ => {}
         }
-        depth < 0 || (depth == 0 && matches!(c, ',' | ';'))
+        let ended = match c {
+            ',' | ';' => true,
+            '\n' => !CONTINUED.is_match(&code[..*at]) && !CONTINUES.is_match(&code[*at..]),
+            _ => false,
+        };
+        depth < 0 || (depth == 0 && ended)
     });
     code[..end.map_or(code.len(), |(at, _)| at)].trim()
 }
@@ -186,25 +195,43 @@ fn untyped(value: &str) -> &str {
     }
 }
 
+/// What comes before the `?` of a conditional value. Neither `?.`, `??` nor one inside brackets.
+fn condition(value: &str) -> Option<&str> {
+    let mut depth = 0;
+    let mut chars = value.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '{' | '[' | '(' => depth += 1,
+            '}' | ']' | ')' => depth -= 1,
+            '?' if chars
+                .next_if(|(_, next)| matches!(next, '.' | '?'))
+                .is_some() => {}
+            '?' if depth == 0 => return Some(&value[..at]),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether a palette is one of several, chosen by a mode that switches: `dark ? a : b` or
 /// `palettes[mode]`. Other choices, such as the brand, say nothing.
 fn is_chosen_by_mode(palette: &str, code: &str) -> bool {
     static MODE: LazyLock<Regex> = LazyLock::new(|| {
         pattern(r"(?:\b(?:dark|light|mode|scheme)|Dark|Light|Mode|Scheme)(?:\b|[A-Z_])")
     });
-    static CONDITION: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"(?s)^((?:[^?]|\?\.|\?\?)+?)\?[^.?]"));
     static INDEX: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?s)^[\w$.]+\[(.+)\]$"));
     static COMPARISON: LazyLock<Regex> = LazyLock::new(|| pattern(r"[!=]==?"));
 
     let palette = palette.trim();
-    let choice = CONDITION
-        .captures(palette)
-        .or_else(|| INDEX.captures(untyped(palette)));
+    let index = |palette| Some(INDEX.captures(palette)?.get(1)?.as_str());
+    let choice = condition(palette).or_else(|| {
+        let palette = untyped(palette);
+        condition(palette).or_else(|| index(palette))
+    });
     let Some(choice) = choice else {
         return false;
     };
-    let mut sides = COMPARISON.split(&choice[1]).map(untyped);
+    let mut sides = COMPARISON.split(choice).map(untyped);
     // Compared with a literal, what decides is the other side.
     let subject = sides.find(|side| literal(side).is_none());
     subject.is_some_and(|subject| {
