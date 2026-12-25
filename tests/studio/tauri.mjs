@@ -142,6 +142,31 @@ export function installTauri() {
     };
     return true;
   };
+  // What the backend writes and approves when it creates a project.
+  const blankDocument = (folder) => {
+    const node = (id, nodeType, name, children) => ({
+      docId: "telas", id, nodeType, name, width: 1440, height: 900, x: 0, y: 0, rotation: 0, opacity: 1, visible: true,
+      fills: [], strokes: [], effects: [], children, boundVariables: {}, variantProperties: {},
+    });
+    return {
+      id: "telas", name: "Telas.fig", filePath: `${folder}/Telas.fig`, role: "screen", images: {}, components: {},
+      variableCollections: [], variables: [], nodeCount: 2,
+      pages: [node("1:0", "CANVAS", "Telas", [node("1:1", "FRAME", "Tela", [])])],
+    };
+  };
+  const createdPlan = (folder) => ({
+    repoPath: folder, recommendedId: "root:dev", warnings: [],
+    targets: [{
+      id: "root:dev", name: "dev", framework: "vite", frameworkLabel: "Vite", packageManager: "npm",
+      scriptName: "dev", scriptCommand: "vite", lifecycleCommands: [], displayCommand: "npm run dev",
+      cwdRelative: "", defaultPort: 5173, revision: "script-1", trusted: true, dependenciesInstalled: false,
+      portBlocked: false,
+      install: {
+        state: "missing", packages: [], displayCommand: "npm ci --no-workspaces --no-audit --no-fund --ignore-scripts",
+        trusted: true, created: true, revision: "install-1",
+      },
+    }],
+  });
   // Specs that are not about the install may leave it out of their plan.
   const devServerSnapshot = () => {
     for (const target of window.devServerPlan?.targets ?? []) {
@@ -206,6 +231,17 @@ export function installTauri() {
       }],
     };
     return emitDevServer();
+  };
+  const authorizeRun = (target, absent, args) => {
+    if (args.revision !== target.revision || args.installRevision !== target.install.revision) {
+      throw new Error("Invalid input: A configuração do projeto mudou. Revise os comandos novamente antes de rodar.");
+    }
+    if (args.approve) {
+      target.trusted = true;
+      target.install.trusted = true;
+    } else if (!target.trusted || ((absent || args.forceInstall) && !target.install.trusted)) {
+      throw new Error("Invalid input: Confirme a execução do projeto antes de continuar.");
+    }
   };
   const startInstall = (target, thenStart) => {
     planBeforeInstall = structuredClone(window.devServerPlan);
@@ -386,13 +422,20 @@ export function installTauri() {
           return { path: args.path, format: args.format, bytesWritten: args.payload.length };
         case "get_workspace_state":
           return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: null };
-        case "start_project":
-          Object.assign(workspace, window.projectDocuments);
-          openRepository(args.request.path);
-          return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: args.request.path };
+        case "start_project": {
+          const { kind, path: folder, parent, name, profileId } = args.request;
+          const creating = kind === "create";
+          repoPath = creating ? `${parent}/${name}` : folder;
+          Object.assign(workspace, { documents: [], history: {} }, creating
+            ? { documents: [blankDocument(repoPath)], activeDesignSystemId: profileId } : window.projectDocuments);
+          if (creating) (window.devServerPlans ??= {})[repoPath] ??= createdPlan(repoPath);
+          openRepository(repoPath);
+          return structuredClone({ ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: repoPath });
+        }
         case "set_target_repository":
-          openRepository(args.repoPath);
-          return { ...workspace, targetRepoPath: args.repoPath };
+          repoPath = args.repoPath;
+          openRepository(repoPath);
+          return { ...workspace, targetRepoPath: repoPath };
         case "plugin:dialog|message": {
           window.confirmRequests.push({ title: args.title, message: args.message });
           return args.buttons.OkCancelCustom[window.confirmAnswer ? 0 : 1];
@@ -842,25 +885,18 @@ export function installTauri() {
             if (!target.install.trusted) {
               throw new Error("Invalid input: Confirme a instalação das dependências antes de continuar.");
             }
-            return absent ? startInstall(target, false) : devServerSnapshot();
-          }
-          if (args.revision !== target.revision || args.installRevision !== target.install.revision) {
-            throw new Error("Invalid input: A configuração do projeto mudou. Revise os comandos novamente antes de rodar.");
-          }
-          const installs = absent || args.forceInstall;
-          if (args.approve) {
-            target.trusted = true;
-            target.install.trusted = true;
-          } else if (!target.trusted || (installs && !target.install.trusted)) {
-            throw new Error("Invalid input: Confirme a execução do projeto antes de continuar.");
+            if (!absent) return devServerSnapshot();
+          } else {
+            authorizeRun(target, absent, args);
           }
           // Refusals that depend on the machine, one for each request.
           const refusal = window.runRefusals.shift();
           if (refusal) throw new Error(refusal);
+          const installs = absent || !!args.forceInstall;
           if (installs && (codeTurn || window.nodeModulesLocked)) {
             throw new Error("Invalid input: O agente está alterando o projeto. A instalação começa quando ele terminar.");
           }
-          if (installs) return startInstall(target, true);
+          if (installs) return startInstall(target, command === "run_project");
           return offerVite(target) ? emitDevServer() : startInstalled(target, false);
         }
         case "stop_dev_server":

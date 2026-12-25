@@ -36,8 +36,9 @@ export function RunProject({ controller, devServer, notify }: Props) {
   const failed = phase === "failed" && !active;
   const preparing = phase === "waiting-agent" || phase === "installing" || phase === "starting";
   const busy = preparing || checking;
-  // Another action on the server has no answer yet.
-  const blocked = !active && (devServer.pending || status === "stopping");
+  // Another action on the server has no answer yet. A request can wait for the install of a new
+  // project, which nobody asked for.
+  const blocked = !active && ((devServer.pending && !devServer.pendingInstall()) || status === "stopping");
 
   // A failure explains itself where the person is, without taking the focus from the Canvas.
   const seenFailures = useRef(failures);
@@ -164,7 +165,9 @@ export function RunProject({ controller, devServer, notify }: Props) {
           <div className="flex items-start gap-2">
             <CircleAlert size={15} className="mt-px shrink-0 text-danger" aria-hidden="true" />
             <div className="figmify-scroll max-h-48 min-w-0 flex-1 space-y-1.5 overflow-y-auto leading-relaxed text-body">
-              <p className="font-semibold text-ink">Não foi possível rodar o projeto</p>
+              <p className="font-semibold text-ink">
+                {controller.onlyInstalled ? "Não foi possível instalar as dependências" : "Não foi possível rodar o projeto"}
+              </p>
               <p className="wrap-anywhere">{error}</p>
               {status === "error" && <NodeNote controller={controller} devServer={devServer} />}
             </div>

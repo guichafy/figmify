@@ -31,7 +31,7 @@ interface Props {
   workspace: WorkspaceSnapshot;
   currentPath: string | null;
   onResume: () => void;
-  onStarted: (workspace: WorkspaceSnapshot) => void;
+  onStarted: (workspace: WorkspaceSnapshot, created: boolean) => void;
   onSettings: () => void;
   onManageProfiles: () => void;
 }
@@ -162,7 +162,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
     )) return;
     const next = await api.startProject(request);
     if (next.targetRepoPath) saveRecents([next.targetRepoPath, ...recents]);
-    onStarted(next);
+    onStarted(next, request.kind === "create");
   }
 
   function openProject(recent?: string) {

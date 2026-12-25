@@ -7,6 +7,7 @@ import type { DevServerController } from "./useDevServer";
 const CANCELLED = "O início foi cancelado.";
 // `BUSY` in src-tauri/src/dev_server/run.rs: something else holds `node_modules`.
 const BUSY = "O agente está alterando o projeto. A instalação começa quando ele terminar.";
+const BUSY_NOW = "O projeto está sendo alterado. Tente novamente em instantes.";
 const CHANGED = "A configuração do projeto mudou. Revise os comandos novamente antes de rodar.";
 
 export interface OpenRequest {
@@ -44,6 +45,8 @@ export interface RunController {
   // Counts the requests that failed, so that the same failure twice is still news.
   failures: number;
   suggestInstall: boolean;
+  // Whether what failed is the install of a new project, which nobody asked to run.
+  onlyInstalled: boolean;
   // Whether anything was asked for in this project.
   used: boolean;
   question: RunQuestion | null;
@@ -66,6 +69,13 @@ interface Request {
   // Whether the backend accepted it. Without that, it only follows what others started.
   sent: boolean;
   resent: boolean;
+  // Stops of the visit when it began. Another one since then is the last word of the person.
+  stops: number;
+}
+
+// One object for each creation.
+export interface CreatedProject {
+  path: string;
 }
 
 interface CodeAgent {
@@ -75,6 +85,10 @@ interface CodeAgent {
 
 const AGENT_WORKING = "O agente está alterando o projeto. Reinicie quando ele terminar.";
 
+// `installDependencies` without a reason to show: the person cancelled it, or has yet to approve it.
+const SILENT = [CANCELLED, "Confirme a instalação das dependências antes de continuar."];
+
+const plainError = (err: unknown) => String(err).replace(/^(Error: )?(Invalid input:\s*)?/i, "");
 const revisions = (target: DevServerTarget) => JSON.stringify([target.revision, target.install.revision]);
 
 /**
@@ -86,6 +100,8 @@ export function useRunProject(
   code: CodeAgent,
   notify: (message: string) => void,
   showCode: (page?: "browser") => void,
+  // The project that this window has just created. Its libraries are installed once, on their own.
+  created: CreatedProject | null,
 ): RunController {
   const { hasLeft, snapshot, selectedTarget } = devServer;
   const [visit, setVisit] = useState({ hasLeft });
@@ -96,8 +112,12 @@ export function useRunProject(
   const [openRequest, setOpenRequest] = useState<OpenRequest | null>(null);
   const [failures, setFailures] = useState(0);
   const [used, setUsed] = useState(false);
+  const [onlyInstalled, setOnlyInstalled] = useState(false);
   const request = useRef<Request | null>(null);
   const openIds = useRef(0);
+  const prepared = useRef<CreatedProject | null>(null);
+  // `used` as of now.
+  const asked = useRef(false);
 
   // As in `useDevServer`: no frame of the new project shows, or opens, anything of the old one.
   if (visit.hasLeft !== hasLeft) {
@@ -109,15 +129,25 @@ export function useRunProject(
     setOpenRequest(null);
     setFailures(0);
     setUsed(false);
+    setOnlyInstalled(false);
   }
-  useLayoutEffect(() => () => { request.current = null; }, [hasLeft]);
+  useLayoutEffect(() => () => {
+    request.current = null;
+    asked.current = false;
+  }, [hasLeft]);
 
   // Requests outlive the render they started in.
   const environment = checked && checked.targetId === selectedTarget?.id ? checked.report : null;
   const live = useRef({ devServer, code, notify, showCode });
   useLayoutEffect(() => { live.current = { devServer, code, notify, showCode }; });
 
-  const dropped = (item: Request) => request.current !== item || item.hasLeft();
+  // Also ends a request when the person stopped the server from somewhere else.
+  function dropped(item: Request) {
+    if (request.current !== item || item.hasLeft()) return true;
+    if (item.stops === live.current.devServer.stops()) return false;
+    end();
+    return true;
+  }
 
   function move(item: Request, next: Stage) {
     item.stage = next;
@@ -144,10 +174,12 @@ export function useRunProject(
   function begin(kind: Request["kind"], target: DevServerTarget, force = false) {
     const item: Request = {
       kind, hasLeft, targetId: target.id, force, stage: "idle", report: null,
-      approved: null, sent: false, resent: false,
+      approved: null, sent: false, resent: false, stops: devServer.stops(),
     };
     request.current = item;
+    asked.current = true;
     setUsed(true);
+    setOnlyInstalled(false);
     setRefusal(null);
     return item;
   }
@@ -180,7 +212,7 @@ export function useRunProject(
     let message = "";
     const [report] = await Promise.all([
       api.projectEnvironment(item.targetId).catch((err) => {
-        message = String(err).replace(/^(Error: )?(Invalid input:\s*)?/i, "");
+        message = plainError(err);
         return null;
       }),
       // The files may have changed since the project was read.
@@ -207,6 +239,14 @@ export function useRunProject(
   // Decides the next step from what is known now, as often as needed until something runs.
   async function advance(item: Request, notice = ""): Promise<void> {
     const { devServer: server, code: agent } = live.current;
+    // However the install of a new project is answered, the request decides again after it.
+    const install = server.pendingInstall();
+    if (install) {
+      move(item, "sending");
+      await install;
+      if (!dropped(item)) await advance(item, notice);
+      return;
+    }
     const state = server.current();
     const target = state.plan?.targets.find(({ id }) => id === item.targetId);
     if (state.status === "running" && item.kind === "run") return finish(item);
@@ -250,7 +290,7 @@ export function useRunProject(
       return advance(item, message);
     }
     if (message !== BUSY) return fail(item, message);
-    if (!live.current.code.busy) return fail(item, "O projeto está sendo alterado. Tente novamente em instantes.");
+    if (!live.current.code.busy) return fail(item, BUSY_NOW);
     if (item.kind === "run") return move(item, "waiting-agent");
     fail(item, AGENT_WORKING);
   }
@@ -260,6 +300,50 @@ export function useRunProject(
     await live.current.devServer.refresh();
     if (!dropped(item)) await advance(item);
   }
+
+  // Not a request of the person: it asks nothing, opens nothing and gives way to the first one.
+  async function prepareCreated(target: DevServerTarget) {
+    const { devServer: server } = live.current;
+    const givesWay = () => hasLeft() || asked.current || server.stops() > 0;
+    const refuse = (message: string) => {
+      setOnlyInstalled(true);
+      setRefusal({ targetId: target.id, message });
+    };
+    let message = "";
+    const [report] = await Promise.all([
+      api.projectEnvironment(target.id).catch((err) => {
+        message = plainError(err);
+        return null;
+      }),
+      server.refresh(),
+    ]);
+    const state = server.current();
+    const fresh = state.plan?.targets.find(({ id }) => id === target.id);
+    if (givesWay() || state.status !== "stopped" || !fresh) return;
+    if (report) setChecked({ targetId: target.id, report });
+    if (!willInstall(fresh, false) || !fresh.install.trusted) return;
+    if (!report) return refuse(message);
+    const [missing] = missingTools(report);
+    if (missing) return refuse(missing.message);
+
+    const { busy, refusal: reason } = await server.installDependencies(fresh);
+    // A request that met it explains itself.
+    if (busy || givesWay()) return;
+    // The install may still fail later, as state.
+    if (reason === undefined) setOnlyInstalled(true);
+    else if (!SILENT.includes(reason)) refuse(reason === BUSY ? BUSY_NOW : reason);
+  }
+
+  useEffect(() => {
+    const { repoPath } = snapshot;
+    if (!created || prepared.current === created || !repoPath) return;
+    // Another folder was chosen before this one was read. Coming back later installs nothing.
+    if (repoPath !== created.path) prepared.current = created;
+    else if (selectedTarget) {
+      prepared.current = created;
+      void prepareCreated(selectedTarget);
+    }
+  }, [created, snapshot.repoPath, selectedTarget]);
 
   // Everything after the answer of `run_project`, and the end of the agent, arrives as state.
   useEffect(() => {
@@ -307,12 +391,14 @@ export function useRunProject(
 
   useEffect(() => {
     if (snapshot.status !== "stopped" && snapshot.status !== "stopping") setRefusal(null);
+    if (snapshot.status === "starting" || snapshot.status === "running") setOnlyInstalled(false);
     // That question says that the app is running.
     if (snapshot.status !== "running") setQuestion((open) => (open?.kind === "chrome" ? null : open));
   }, [snapshot.status]);
 
   function run(options?: { forceInstall?: boolean }) {
-    if (request.current || hasLeft() || devServer.pending || !selectedTarget) return;
+    if (request.current || hasLeft() || !selectedTarget) return;
+    if (devServer.pending && !devServer.pendingInstall()) return;
     if (snapshot.status === "running") return view();
     if (snapshot.status === "available") return showDetails();
     void check(begin("run", selectedTarget, options?.forceInstall));
@@ -339,7 +425,7 @@ export function useRunProject(
     end();
     if (hasLeft()) return;
     // Before anything was sent there is nothing to stop.
-    if (item?.stage === "sending" || status === "installing" || status === "starting") void devServer.stop();
+    if (item?.stage === "sending" || devServer.pendingInstall() || status === "installing" || status === "starting") void devServer.stop();
   }
 
   function approve() {
@@ -384,6 +470,7 @@ export function useRunProject(
     checking: stage === "checking" || stage === "sending",
     failures,
     suggestInstall: phase === "failed" && snapshot.suggestInstall,
+    onlyInstalled,
     used,
     question,
     approve,

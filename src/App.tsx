@@ -4,7 +4,7 @@ import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
 import { useDevServer } from "./agent/useDevServer";
-import { useRunProject } from "./agent/useRunProject";
+import { useRunProject, type CreatedProject } from "./agent/useRunProject";
 import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
@@ -171,10 +171,11 @@ export default function App() {
   const activeAgent = activeTab === "code" ? code : canvas;
   const lastCodeTurn = code.turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
   const devServer = useDevServer(projectPath, workspace?.targetRepoPath ?? null, activeTab === "code", lastCodeTurn, notify);
+  const [created, setCreated] = useState<CreatedProject | null>(null);
   const runner = useRunProject(devServer, code, notify, (page) => {
     openArea("code");
     if (page) setCodePage(page);
-  });
+  }, created);
 
   const inTokens = activeTab === "code" && codePage === "tokens";
   const showCodeChat = activeTab === "code" && (codePage === "files" || codePage === "browser" || (inTokens && tokensChatOpen));
@@ -504,12 +505,13 @@ export default function App() {
     }
   };
 
-  const enterProject = (snap: WorkspaceSnapshot) => {
+  const enterProject = (snap: WorkspaceSnapshot, isNew: boolean) => {
     const init = pickInitialSelection(snap.documents);
     previousDocuments.current = [];
     setWorkspace(snap);
     setProjectPath(snap.targetRepoPath);
     setProjectRevision((revision) => revision + 1);
+    setCreated(isNew && snap.targetRepoPath ? { path: snap.targetRepoPath } : null);
     setCodePage("files");
     setInspector("chat");
     setSelectedDocId(init.docId);

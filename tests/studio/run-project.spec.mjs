@@ -1118,6 +1118,29 @@ test("restarts and stops from the menu without opening the app again", async ({ 
   expect(await opened(page)).toHaveLength(1);
 });
 
+test("stopping in Code while a restart is still checking leaves the server stopped", async ({ page }) => {
+  await open(page, plan(shop));
+  await codeArea(page).click();
+  await button(tools(page), "Iniciar Vite").click();
+  await expect(run(page, "Ver app")).toBeVisible();
+  const check = await holdAnswer(page, "project_environment");
+  await button(bar(page), "Mais opções do projeto").click();
+  await button(menu(page), "Reiniciar").click();
+  await check.held();
+  await button(tools(page), "Parar servidor local").click();
+  await expect.poll(async () => (await requests(page)).map(({ command }) => command))
+    .toEqual(["start_dev_server", "stop_dev_server"]);
+  await check.release();
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect(await runs(page)).toEqual([]);
+  await expect(failure(page)).toHaveCount(0);
+
+  // The next click is a new request.
+  await run(page).click();
+  await expectAppOpen(page);
+});
+
 test("a server without an address shows its output instead of an empty browser", async ({ page }) => {
   const blocked = "A porta 1420 é reservada ao Figmify.";
   await open(page, plan(shop));

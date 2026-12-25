@@ -57,6 +57,12 @@ export interface DevServerController {
   // What is known now, before React renders it.
   current: () => DevServerState;
   runProject: (target: DevServerTarget, approve: boolean, forceInstall: boolean) => Promise<RunAnswer>;
+  // Only with an approval that already exists. Never asks for one and never starts the server.
+  installDependencies: (target: DevServerTarget) => Promise<RunAnswer>;
+  // The answer of `installDependencies`, while there is none yet.
+  pendingInstall: () => Promise<RunAnswer> | null;
+  // How many times the person stopped the server in this visit, answered or not.
+  stops: () => number;
 }
 
 // Nothing means that the backend accepted. `busy` means that nothing was sent, because another
@@ -74,6 +80,7 @@ interface Visit {
   logs: ServerLogs;
   // Last state sent to React, to tell news from repetition as soon as it arrives.
   known: DevServerState;
+  stops: number;
 }
 
 function startVisit(projectPath: string | null, repoPath: string | null): Visit {
@@ -83,6 +90,7 @@ function startVisit(projectPath: string | null, repoPath: string | null): Visit 
     storageKey: projectPath && repoPath && vitePreferenceKey(projectPath, repoPath),
     logs: createServerLogs(),
     known: EMPTY_STATE,
+    stops: 0,
   };
 }
 
@@ -125,8 +133,9 @@ export function useDevServer(
     locked.current = value;
     showPending(value);
   }, []);
-  // The `run_project` without an answer. Stopping is what interrupts it.
+  // The `run_project` or `install_dependencies` without an answer. Stopping is what interrupts it.
   const running = useRef<object | null>(null);
+  const installing = useRef<Promise<RunAnswer> | null>(null);
 
   // Start over during render, not in an effect: React discards this pass, so no frame
   // shows the new project with the state of the previous one.
@@ -153,6 +162,7 @@ export function useDevServer(
     attempted.current = null;
     locked.current = false;
     running.current = null;
+    installing.current = null;
   }, [visit]);
   const hasLeft = useCallback(() => currentVisit.current !== visit, [visit]);
   const setLogsOpen = useCallback((open: boolean) => {
@@ -320,8 +330,9 @@ export function useDevServer(
     [pending, hasLeft, show, refresh, notify, setReconnect],
   );
 
-  const runProject = useCallback(async (
-    target: DevServerTarget, approve: boolean, forceInstall: boolean,
+  // What both ways of preparing the project share. `accepted` runs before the answer is shown.
+  const prepare = useCallback(async (
+    ask: () => Promise<DevServerSnapshot>, accepted?: (next: DevServerSnapshot) => void,
   ): Promise<RunAnswer> => {
     if (hasLeft() || locked.current) return { busy: true };
     const call = {};
@@ -329,10 +340,9 @@ export function useDevServer(
     const seq = ++refreshSeq.current;
     setPending(true);
     try {
-      const { revision, install } = target;
-      const next = await api.runProject(target.id, revision, install.revision, approve, forceInstall);
+      const next = await ask();
       if (hasLeft()) return {};
-      if (next.status !== "available") setReconnect(false);
+      accepted?.(next);
       // An update or a stop that came meanwhile is newer than this answer.
       if (running.current === call && seq === refreshSeq.current) show(visit, next);
       return {};
@@ -347,7 +357,24 @@ export function useDevServer(
         setPending(false);
       }
     }
-  }, [visit, hasLeft, show, refresh, setPending, setReconnect]);
+  }, [visit, hasLeft, show, refresh, setPending]);
+
+  const runProject = useCallback((target: DevServerTarget, approve: boolean, forceInstall: boolean) => prepare(
+    () => api.runProject(target.id, target.revision, target.install.revision, approve, forceInstall),
+    (next) => { if (next.status !== "available") setReconnect(false); },
+  ), [prepare, setReconnect]);
+
+  const installDependencies = useCallback((target: DevServerTarget) => {
+    if (hasLeft() || locked.current) return Promise.resolve<RunAnswer>({ busy: true });
+    // Whoever waits for it continues only after it is no longer pending.
+    const answer: Promise<RunAnswer> = prepare(() => api.installDependencies(target.id)).finally(() => {
+      if (installing.current === answer) installing.current = null;
+    });
+    installing.current = answer;
+    return answer;
+  }, [hasLeft, prepare]);
+  const pendingInstall = useCallback(() => (hasLeft() ? null : installing.current), [hasLeft]);
+  const stops = useCallback(() => visit.stops, [visit]);
 
   const requestStart = useCallback(
     (target?: DevServerTarget) => {
@@ -412,7 +439,9 @@ export function useDevServer(
 
   const stop = useCallback(async () => {
     if (hasLeft() || (pending && !running.current)) return;
+    visit.stops++;
     running.current = null;
+    installing.current = null;
     setPending(true);
     try {
       const next = await api.stopDevServer();
@@ -424,7 +453,7 @@ export function useDevServer(
     } finally {
       if (!hasLeft()) setPending(false);
     }
-  }, [pending, hasLeft, show, notify, setReconnect]);
+  }, [visit, pending, hasLeft, show, notify, setReconnect]);
 
   const restart = useCallback(async () => {
     if (hasLeft() || pending) return;
@@ -484,5 +513,8 @@ export function useDevServer(
     hasLeft,
     current,
     runProject,
+    installDependencies,
+    pendingInstall,
+    stops,
   };
 }
