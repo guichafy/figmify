@@ -25,7 +25,13 @@ import type {
   ComponentStyleChange,
   ComponentStylePlan,
   CreateDesignSystemInput,
+  DesignToolkit,
   DetectedShadcnConfig,
+  OwnRegistry,
+  ShadcnAddOutcome,
+  ShadcnAddPlan,
+  ShadcnItem,
+  ShadcnProject,
   ShadcnRegistry,
   DesignIRDocument,
   DocumentRole,
@@ -234,6 +240,19 @@ export const api = {
   addShadcnRegistry: (name: string, template: string) =>
     invoke<DetectedShadcnConfig>("add_shadcn_registry", { name, template }),
   refreshShadcnProject: () => invoke<WorkspaceSnapshot>("refresh_shadcn_project"),
+  inspectShadcnProject: () => invoke<ShadcnProject>("inspect_shadcn_project"),
+  searchShadcnItems: (source: string, query: string) =>
+    invoke<ShadcnItem[]>("search_shadcn_items", { source, query }),
+  planShadcnAdd: (items: string[]) => invoke<ShadcnAddPlan>("plan_shadcn_add", { items }),
+  addShadcnItems: (items: string[], overwrite: boolean, revision: string, confirmedInstall?: string) =>
+    invoke<ShadcnAddOutcome>("add_shadcn_items", { items, overwrite, revision, confirmedInstall }),
+  initShadcnProject: (confirmedInstall?: string) =>
+    invoke<WorkspaceSnapshot>("init_shadcn_project", { confirmedInstall }),
+  buildShadcnRegistry: () => invoke<OwnRegistry>("build_shadcn_registry"),
+  getDesignToolkit: () => invoke<DesignToolkit>("get_design_toolkit"),
+  setDesignToolkit: (choice: { skills: string[]; servers: string[] } | null) =>
+    invoke<DesignToolkit>("set_design_toolkit", { choice }),
+  installDesignSkill: (id: string) => invoke<DesignToolkit>("install_design_skill", { id }),
   importShadcnRegistry: (source: string) =>
     invoke<ImportRegistryResponse>("import_shadcn_registry", { source }),
   saveDesignSystemsToRepo: () => invoke<string>("save_design_systems_to_repo"),
@@ -315,8 +334,8 @@ export const api = {
   acpInventory: (sessionId: string) => invoke<AgentInventory>("acp_inventory", { sessionId }),
   acpSetConfigOption: (mode: AgentMode, configId: string, value: string | boolean) =>
     invoke<AcpConfigOptionUpdate>("acp_set_config_option", { mode, configId, value }),
-  acpConnect: (mode: AgentMode, approveShadcn?: string) =>
-    invoke<AcpSessionInfo>("acp_connect", { mode, approveShadcn }),
+  acpConnect: (mode: AgentMode, approveMcps?: string[]) =>
+    invoke<AcpSessionInfo>("acp_connect", { mode, approveMcps }),
   acpDisconnect: (mode: AgentMode) => invoke<void>("acp_disconnect", { mode }),
   acpSendPrompt: (
     mode: AgentMode,

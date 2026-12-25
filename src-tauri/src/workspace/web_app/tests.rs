@@ -1143,6 +1143,9 @@ fn only_shadcn_apps_are_configured_for_the_shadcn_cli() {
         let files = render("Loja", &ds).unwrap();
         let configured = files.iter().any(|file| file.path == "components.json");
         assert_eq!(configured, ds.id == "shadcn-ui", "{}", ds.id);
+        let script = format!(r#""shadcn": "npx --yes {}""#, crate::design_systems::shadcn_cli::PACKAGE);
+        assert_eq!(text(&files, "package.json").contains(&script), configured, "{}", ds.id);
+        assert_eq!(text(&files, "AGENTS.md").contains("npm run shadcn"), configured, "{}", ds.id);
     }
 }
 
@@ -1247,7 +1250,9 @@ fn stacks_pin_the_same_shared_versions() {
     };
     let base = manifest("tailwind");
     for stack in ["tailwind", "shadcn", "cupertino", "mui"] {
-        let manifest = manifest(stack);
+        let mut manifest = manifest(stack);
+        // Checked in `only_shadcn_apps_are_configured_for_the_shadcn_cli`.
+        manifest["scripts"].as_object_mut().unwrap().remove("shadcn");
         assert_eq!(manifest["scripts"], base["scripts"], "{stack}");
         assert_eq!(manifest["engines"], base["engines"], "{stack}");
         for group in ["dependencies", "devDependencies"] {

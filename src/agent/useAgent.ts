@@ -201,10 +201,10 @@ export function useAgent(
     }
   }
 
-  async function connect(approveShadcn?: string) {
+  async function connect(approveMcps?: string[]) {
     // The event channel can deliver newer session updates before invoke resolves.
     const revision = sessionRevision.current;
-    const info = await api.acpConnect(mode, approveShadcn);
+    const info = await api.acpConnect(mode, approveMcps);
     if (revision === sessionRevision.current) setSession(info);
   }
 
@@ -219,7 +219,7 @@ export function useAgent(
     }
   }
 
-  async function changeConnection(approveShadcn?: string) {
+  async function changeConnection(approveMcps?: string[]) {
     if (busy) return;
     setPhase("connecting");
     try {
@@ -228,7 +228,7 @@ export function useAgent(
         sessionRevision.current++;
         setSession(offline);
       }
-      if (!session.connected || approveShadcn) await connect(approveShadcn);
+      if (!session.connected || approveMcps) await connect(approveMcps);
     } catch (err) {
       notify(String(err));
     } finally {
@@ -402,7 +402,8 @@ export function useAgent(
     needsHistoryContext,
     respond,
     toggleConnection: () => changeConnection(),
-    connectShadcn: (pkg: string) => changeConnection(pkg),
+    /** Reconnects with these MCP packages authorized for the new session. */
+    connectWith: (packages: string[]) => changeConnection(packages),
     setConfigOption,
     send,
     cancel,

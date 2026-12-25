@@ -620,7 +620,8 @@ export interface AcpSessionInfo {
   mcpAttached: boolean;
   mcpLive: boolean;
   devtoolsAttached: boolean;
-  shadcnAttached: boolean;
+  /** MCP servers of the Design System sent to this session. */
+  designMcps: string[];
   details: {
     options: AcpSetting[];
     commands: { name: string; category: string | null; description?: string | null }[] | null;
@@ -705,6 +706,79 @@ export interface DetectedShadcnConfig {
 export interface ShadcnRegistry {
   name: string;
   description: string;
+}
+
+export interface ShadcnItem {
+  id: string;
+  kind: string;
+  description: string;
+}
+
+/** Packages that the project's current install approval does not cover. */
+export interface PendingInstall {
+  command: string;
+  revision: string;
+}
+
+export interface ShadcnAddPlan {
+  command: string;
+  files: { path: string; action: "create" | "overwrite" | "skip" }[];
+  dependencies: string[];
+  other: string[];
+  pendingInstall: PendingInstall | null;
+  revision: string;
+}
+
+export interface ShadcnAddOutcome {
+  workspace: WorkspaceSnapshot;
+  created: string[];
+  replaced: string[];
+  kept: string[];
+}
+
+export interface OwnRegistry {
+  name: string | null;
+  homepage: string | null;
+  items: { name: string; kind: string }[];
+  problems: string[];
+  built: boolean;
+}
+
+export interface ShadcnProject {
+  package: string;
+  initCommand: string;
+  buildCommand: string;
+  initBlocked: string | null;
+  pendingInstall: PendingInstall | null;
+  registry: OwnRegistry | null;
+}
+
+export interface ToolkitSkill {
+  id: string;
+  summary: string;
+  source: string;
+  commit: string;
+  docs: string;
+  audit: string;
+  warning: string | null;
+  active: boolean;
+  installed: "yes" | "partial" | "no";
+}
+
+export interface ToolkitServer {
+  id: string;
+  summary: string;
+  package: string;
+  docs: string;
+  warning: string | null;
+  active: boolean;
+}
+
+export interface DesignToolkit {
+  skills: ToolkitSkill[];
+  servers: ToolkitServer[];
+  customized: boolean;
+  installer: string;
 }
 
 export interface DesignSystemProfile {

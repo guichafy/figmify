@@ -14,7 +14,7 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 
 | Canvas & IR | Code Connect |
 | :---: | :---: |
-| ![Canvas & IR com cobertura do Design System e inspetor](docs/assets/canvas-ir.png)<br><sub>Edição offline de `.fig`, bibliotecas `.ds.fig`, sobreposição de componentes mapeados e inspetor `Inspect` / Auto Layout.</sub> | ![Code Connect lado a lado entre Figma e React](docs/assets/code-connect.png)<br><sub>Comparação lado a lado entre `.fig` e componentes React reais, com mapeamento de props e JSX.</sub> |
+| ![Canvas & IR com cobertura do Design System e inspetor](docs/assets/canvas-ir.png)<br><sub>Edição offline de `.fig`, bibliotecas `.ds.fig`, sobreposição de componentes mapeados e inspetor com Auto Layout e Code Connect.</sub> | ![Code Connect lado a lado entre Figma e React](docs/assets/code-connect.png)<br><sub>Comparação lado a lado entre `.fig` e componentes React reais, com mapeamento de props e JSX.</sub> |
 
 | Code, Agente ACP e Comparação 1× | Design Tokens e Drift |
 | :---: | :---: |
@@ -24,10 +24,11 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 
 - **Criar e rodar projetos web:** cada projeto novo já nasce com um app React + Vite + TypeScript, os tokens do Design System escolhido e respostas de exemplo para a API. **Rodar projeto** instala, inicia e mostra o app, também em repositórios Node.js existentes.
 - **`.fig` offline e clipboard do Figma:** decodificador e gravador Kiwi em Rust puro (Zstd/DEFLATE/Zlib), suporte a múltiplos arquivos abertos com propagação de componentes (`.ds.fig`), recuperação local de imagens e copiar/colar bidirecional no macOS (`⌘C`/`⌘V`).
-- **Canvas & IR + Protótipos:** canvas infinito 2D com redlines, réguas e inspetor (`Chat`, `Design`, `Protótipo`, `Inspect`, `IR & Audit`), edição visual com desfazer/refazer, gravação atômica e reprodução de protótipos navegáveis com troca de variantes.
+- **Canvas & IR + Protótipos:** canvas infinito 2D com redlines, réguas e inspetor (`Chat`, `Design`, `Protótipo`, `IR & Audit`), edição visual com desfazer/refazer, gravação atômica e reprodução de protótipos navegáveis com troca de variantes.
 - **Multi-Design System e Tokens:** perfis em 3 camadas (marca, arquitetura/spec e primitivos headless), templates reutilizáveis, importação `shadcn` e exportação de tokens em **W3C DTCG**, CSS e Tailwind v4 `@theme` com detecção de drift.
 - **Componentes e Code Connect** permitem explorar os componentes TSX do projeto e do perfil ativo, montar templates com JSX, comparar o React em execução via Vite com o Figma e aplicar tokens de cor, tipografia, espaçamento e raio dos cantos diretamente no TSX. Use **Analisar todos** para conferir os vínculos salvos, inclusive componentes fora da página com providers React configuráveis, revisar as correções por arquivo e aplicá-las em vários componentes. **Desfazer tudo** reverte o último lote. Revise os vínculos em **Code → Tokens**.
-- **[Registries do shadcn/ui](docs/guia-de-uso.md#componentes-do-shadcnui):** consulte origens do projeto e da comunidade, prepare a revisão de um componente no chat e conecte o MCP oficial por sessão de Code.
+- **[Registries do shadcn/ui](docs/guia-de-uso.md#componentes-do-shadcnui):** busque, revise e instale componentes com a CLI oficial em versão fixa, inicialize um projeto e gere o seu próprio registry.
+- **[Skills e MCPs por Design System](docs/guia-de-uso.md#skills-e-mcps-de-cada-design-system):** cada perfil oferece aos agentes de Code o seu conjunto, com confirmação antes de instalar ou conectar.
 - **Agente ACP multi-provedor com servidor MCP próprio:** integração de primeira classe com **Devin CLI** (`devin acp`), **Claude Code** (`claude-agent-acp` ou fallback `npx` confirmado), **Codex** (`codex-acp` ou fallback `npx` confirmado) e executáveis ACP v1 **Personalizados**, mantendo sessões, histórico e permissões isolados entre **Canvas & IR** (25 ferramentas MCP, edição local e bloqueio de escrita no repositório) e **Code** (13 ferramentas de leitura).
 - **Navegador compartilhado, Fast Refresh e comparação 1×:** aba controlada do Chrome com Chrome DevTools MCP, detecção e setup assistido de Fast Refresh (React + Vite), salvamento automático de prévias e comparação visual pixel a pixel com o Figma.
 

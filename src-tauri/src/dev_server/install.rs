@@ -40,10 +40,26 @@ pub(crate) struct InstallPlan {
     /// Hash of every manifest and package manager configuration, without the locks.
     #[serde(skip)]
     pub manifests: String,
+    /// The same without the root `package.json`.
+    #[serde(skip)]
+    pub settings: String,
     #[serde(skip)]
     pub manager: PackageManager,
     #[serde(skip)]
     pub args: Vec<&'static str>,
+}
+
+/// Shown before an action that also installs packages, while the project's install is not approved.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingInstall {
+    pub command: String,
+    pub revision: String,
+}
+
+/// An approval that was valid before Figmify itself changed the packages.
+pub(crate) struct HeldApproval {
+    settings: String,
 }
 
 /// What Figmify wrote when it created the project.
@@ -198,6 +214,45 @@ impl InstallStore {
             };
             ledger.entries.insert(key, entry);
         })
+    }
+
+    /// The install that the project asks for right now, wherever it runs from.
+    fn current(&self, root: &Path) -> Option<InstallPlan> {
+        Some(plan(root, "", package_manager(root)?, Some(self)))
+    }
+
+    /// `None` when the install is already approved.
+    pub(crate) fn pending(&self, root: &Path) -> Option<PendingInstall> {
+        let plan = self.current(root).filter(|plan| !plan.trusted)?;
+        let action = if plan.manager == PackageManager::Npm { "install" } else { "add" };
+        Some(PendingInstall {
+            command: format!("{} {action}", plan.manager.binary_name()),
+            revision: plan.revision,
+        })
+    }
+
+    /// For another program that installs packages in the project. Without an approval, `confirmed`
+    /// must be the revision that the person has just seen. That consent is not recorded.
+    pub(crate) fn allow(&self, root: &Path, confirmed: Option<&str>) -> AppResult<Option<HeldApproval>> {
+        let plan = self
+            .current(root)
+            .ok_or_else(|| AppError::InvalidInput("O projeto não tem um package.json válido.".into()))?;
+        if plan.trusted {
+            return Ok(Some(HeldApproval { settings: plan.settings }));
+        }
+        if confirmed != Some(plan.revision.as_str()) {
+            return Err(AppError::InvalidInput("Confirme a instalação das dependências antes de continuar.".into()));
+        }
+        Ok(None)
+    }
+
+    /// Carries an approval over to packages that the person has just confirmed. It falls when
+    /// anything else that decides an install changed meanwhile.
+    pub(crate) fn renew(&self, root: &Path, held: &HeldApproval) -> AppResult<()> {
+        match self.current(root) {
+            Some(plan) if plan.settings == held.settings => self.approve(root, &plan.revision),
+            _ => Ok(()),
+        }
     }
 
     /// Marks the install as running. Fails when `before` is not the approved revision. `confirmed`
@@ -380,6 +435,7 @@ pub(super) fn plan_revision(
         created: original.is_some(),
         revision: revision.hash.clone(),
         manifests: revision.manifests.clone(),
+        settings: revision.settings.clone(),
         manager,
         args,
     }
@@ -1185,5 +1241,39 @@ mod tests {
             ["created", "displayCommand", "packages", "revision", "state", "trusted"]
         );
         assert_eq!(plan["state"], "missing");
+    }
+
+    #[test]
+    fn packages_confirmed_in_figmify_keep_the_approval_of_the_install() {
+        let fixture = Fixture::external();
+        assert!(fixture.approve().trusted);
+        let store = fixture.store();
+        assert!(store.pending(fixture.root()).is_none());
+        let held = store.allow(fixture.root(), None).unwrap().unwrap();
+        edit_json(fixture.root(), "package.json", |manifest| manifest["dependencies"]["cn"] = json!("^0.5.2"));
+        assert!(!fixture.plan().trusted);
+        store.renew(fixture.root(), &held).unwrap();
+        assert!(fixture.plan().trusted);
+        assert!(!fixture.plan().created);
+
+        // Nobody confirmed another registry of packages.
+        edit_json(fixture.root(), "package.json", |manifest| manifest["dependencies"]["cn"] = json!("^0.5.3"));
+        put(fixture.root(), ".npmrc", "registry=https://example.com");
+        store.renew(fixture.root(), &held).unwrap();
+        assert!(!fixture.plan().trusted);
+    }
+
+    #[test]
+    fn another_program_only_installs_with_an_approval_or_the_revision_that_was_shown() {
+        let fixture = Fixture::external();
+        let store = fixture.store();
+        let pending = store.pending(fixture.root()).unwrap();
+        for confirmed in [None, Some("other")] {
+            assert!(store.allow(fixture.root(), confirmed).is_err());
+        }
+        assert!(store.allow(fixture.root(), Some(&pending.revision)).unwrap().is_none());
+        assert!(!fixture.plan().trusted, "the consent only covers that action");
+        put(fixture.root(), ".npmrc", "ignore-scripts=false");
+        assert!(store.allow(fixture.root(), Some(&pending.revision)).is_err());
     }
 }

@@ -98,7 +98,7 @@ pub struct AcpSessionInfo {
     #[serde(default)]
     pub devtools_attached: bool,
     #[serde(default)]
-    pub shadcn_attached: bool,
+    pub design_mcps: Vec<String>,
     #[serde(default)]
     pub details: Box<super::details::SessionDetails>,
 }

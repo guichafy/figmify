@@ -319,10 +319,13 @@ fn is_auth_error(error: &Value, message: &str) -> bool {
 
 const FIGMIFY_STARTUP: &str = "mcp__figmify__startup";
 const DEVTOOLS_STARTUP: &str = "mcp__chrome-devtools__startup";
-const SHADCN_STARTUP: &str = "mcp__shadcn__startup";
 
 fn is_mcp_startup_title(title: &str) -> bool {
-    matches!(title, FIGMIFY_STARTUP | DEVTOOLS_STARTUP | SHADCN_STARTUP)
+    matches!(title, FIGMIFY_STARTUP | DEVTOOLS_STARTUP)
+        || title
+            .strip_prefix("mcp__")
+            .and_then(|title| title.strip_suffix("__startup"))
+            .is_some_and(crate::design_systems::toolkit::is_server)
 }
 
 #[derive(Default)]
@@ -433,7 +436,8 @@ pub(crate) struct SessionServers {
     pub bridge: Option<(String, String)>,
     pub read_only: bool,
     pub devtools: Option<Value>,
-    pub shadcn: Option<Value>,
+    /// MCP servers of the active Design System, authorized for this session.
+    pub design: Vec<Value>,
 }
 
 #[derive(Default)]
@@ -910,9 +914,11 @@ impl Connection {
 
         let mut devtools_attached = servers.devtools.is_some();
         mcp_servers.extend(servers.devtools);
-        let mut shadcn_attached = servers.shadcn.is_some() && self.area == Mode::Code && !is_mock;
-        if shadcn_attached {
-            mcp_servers.extend(servers.shadcn);
+        let mut design_mcps: Vec<String> = Vec::new();
+        if self.area == Mode::Code && !is_mock {
+            let names = servers.design.iter().filter_map(|server| server["name"].as_str());
+            design_mcps.extend(names.map(str::to_owned));
+            mcp_servers.extend(servers.design);
         }
 
         // 3. Create ACP session: `session/new`
@@ -942,7 +948,7 @@ impl Connection {
                     }))
                 }
                 (AgentProvider::Codex, _) => Some(json!({
-                    "mcpStartupAwaitTimeoutMs": if shadcn_attached { 30_000 } else { 5000 }
+                    "mcpStartupAwaitTimeoutMs": if design_mcps.is_empty() { 5000 } else { 30_000 }
                 })),
                 _ => None,
             };
@@ -1084,10 +1090,13 @@ impl Connection {
                     .to_owned(),
             );
         }
-        if shadcn_attached && failed.contains(SHADCN_STARTUP) {
-            shadcn_attached = false;
-            startup_errors.push("O MCP do shadcn não iniciou. Confira o npx e a conexão de rede antes de reconectar.".into());
-        }
+        design_mcps.retain(|name| {
+            let started = !failed.contains(&format!("mcp__{name}__startup"));
+            if !started {
+                startup_errors.push(format!("O MCP {name} não iniciou. Confira o npx e a conexão de rede antes de reconectar."));
+            }
+            started
+        });
         if devtools_attached && failed.contains(DEVTOOLS_STARTUP) {
             devtools_attached = false;
             startup_errors.push(
@@ -1108,7 +1117,7 @@ impl Connection {
             mcp_attached,
             mcp_live,
             devtools_attached,
-            shadcn_attached,
+            design_mcps,
         };
         self.check_mode(&info)?;
         state.info = info.clone();

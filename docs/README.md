@@ -15,6 +15,7 @@
 
 ## Especificações e planos
 
+- [superpowers/specs/2026-12-25-shadcn-cli-skills-mcp-design.md](superpowers/specs/2026-12-25-shadcn-cli-skills-mcp-design.md) — especificação, já implementada, da CLI do shadcn, das skills e dos MCPs por Design System.
 - [superpowers/specs/2026-12-24-criar-e-rodar-projeto-design.md](superpowers/specs/2026-12-24-criar-e-rodar-projeto-design.md) — especificação, já implementada, para criar projetos web executáveis e rodá-los com um clique, com o que ficou pendente.
 - [superpowers/specs/2026-12-21-prototipo-fase-2-design.md](superpowers/specs/2026-12-21-prototipo-fase-2-design.md) — especificação da fase 2 de protótipos interativos.
 - [superpowers/specs/2026-12-21-prototipo-fase-3-design.md](superpowers/specs/2026-12-21-prototipo-fase-3-design.md) — especificação da fase 3 de protótipos interativos.

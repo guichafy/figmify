@@ -1,12 +1,16 @@
 # src-tauri/src/design_systems — Perfis Multi-Design System em 3 Camadas
 
-Gerencia perfis de Design System (embutidos e locais), persistência em `.figmify/design-systems.json` e detecção/importação de registries shadcn.
+Gerencia perfis de Design System (embutidos e locais), persistência em `.figmify/design-systems.json` detecção/importação de registries shadcn, execução da CLI do shadcn e skills/MCPs de cada perfil.
 
 ## Mapa do módulo
 
 - [mod.rs](mod.rs) — modelagem em 3 camadas, `DesignSystemTokenConfig` / `TokenMappingEntry`, perfis incluídos (`Acme Design System`, `Material Design 3`, `Cupertino UI`, `shadcn/ui`), persistência, migração e contexto ACP.
 - [registry.rs](registry.rs) — detecção de `components.json` (incluindo `tailwind.css` e `cssVariables`) e importação de `registry.json` (incluindo registries privados).
 - [shadcn.rs](shadcn.rs) — diretório sob demanda, cadastro explícito de namespaces em `components.json`, atualização do catálogo e contexto ACP/MCP sem endereços das origens.
+- [shadcn_cli.rs](shadcn_cli.rs) — único lugar que executa a CLI do shadcn (`PACKAGE` fixa a versão): busca, revisão (`--dry-run`), instalação, `init` e `build`. Testes em [shadcn_cli/tests.rs](shadcn_cli/tests.rs), com `npx` falso.
+- [npx.rs](npx.rs) — execução de um pacote npm em pasta neutra, com `PATH` fora do repositório, limite de tempo e resposta "não" contínua às perguntas.
+- [own_registry.rs](own_registry.rs) — leitura do `registry.json` que o projeto publica, incluindo `include` e problemas.
+- [toolkit.rs](toolkit.rs) — catálogo fixo de skills e servidores MCP, conjunto de cada perfil (`agentToolkit`), instalação de skills e orientação ao agente.
 - [tokens_scanner.rs](tokens_scanner.rs) — detecção estática segura de tokens no repositório (CSS `:root`/`@theme`/`.dark`, `components.json`, temas MUI e JSON DTCG) e pareamento determinístico inicial.
 - [mui_modes.rs](mui_modes.rs) — indícios de modo claro e escuro nos temas MUI, lidos como texto. O que o módulo não reconhece não conta, para a detecção manter a estratégia salva.
 - [token_agent.rs](token_agent.rs) — preparação de prompts especializados (`tokens_suggest` somente leitura e `tokens_configure`) para o Devin ACP e simulação determinística offline de `figmify-token-proposal`.
@@ -19,7 +23,10 @@ Gerencia perfis de Design System (embutidos e locais), persistência em `.figmif
   3. **Primitivos Headless (`primitives`):** `proprietary`, `material-ui`, `radix-ui`, `base-ui`, `react-aria`, `native`.
 - **Prioridade e migração de configuração:** `.figmify/design-systems.json` tem prioridade sobre o legado `figmify.connect.json`. O catálogo demo Banco Laranja foi removido (projetos antigos migram para Acme com backup `.figmify/design-systems-backup-<id>.json` no primeiro salvamento); não reintroduza o perfil demo removido.
 - **Escrita segura no repositório:** leitura e escrita em `.figmify/design-systems.json` devem passar pelas funções com escopo de `crate::acp::files` (sem travessia nem symlinks), e falhas de gravação não podem deixar o `WorkspaceState` em memória divergente do disco (`commit_design_systems`).
-- **Sem efeitos colaterais de instalação:** cadastrar um componente ou perfil de pacote npm nunca instala nem executa pacotes no repositório.
+- **Sem efeitos colaterais de instalação:** cadastrar um componente ou perfil de pacote npm nunca instala nem executa pacotes no repositório. Só os comandos de `shadcn_cli.rs` e `install_design_skill` fazem isso, a pedido da pessoa, com `reserve_turn` e a trava de `node_modules`.
+- **Código 0 não é sucesso:** `shadcn add --yes` ainda pergunta antes de sobrescrever e, sem resposta, para no meio com código 0. Mantenha a resposta contínua e a conferência de arquivos e pacotes. Ao mudar `PACKAGE`, atualize o script em `templates/web/stacks/shadcn/package.json` e confira o formato de `--dry-run`.
+- **Instalar pacotes exige aprovação:** `add` com pacotes e `init` passam por `InstallStore::allow`. Sem aprovação válida, a interface precisa devolver a revisão de `pending_install`, e esse consentimento não é gravado.
+- **O repositório só cita nomes:** `.figmify/design-systems.json` nunca define comandos, argumentos, versões ou endereços de skills e MCPs. Ao mudar um commit em `toolkit.rs`, releia a skill e atualize `hash` com o `digest` dos arquivos lidos, nunca com o hash declarado pelo instalador. As restrições de um MCP seguem na orientação enquanto ele estiver na sessão, mesmo fora do conjunto do perfil.
 - **Ortogonalidade com Variable Modes:** `active_design_system_id` não substitui os Variable Modes de aparência do Canvas (`editor/modes.rs`).
 
 ## Validação

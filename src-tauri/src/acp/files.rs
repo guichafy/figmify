@@ -25,9 +25,20 @@ fn is_protected(name: &str) -> bool {
     ) || folded.contains(':')
 }
 
+/// Folder of a skill from Figmify's own catalog. Agents and the interface never choose it: this is
+/// the only way into `.claude`, which stays protected for every path that they send.
+pub(crate) fn skill_entry(cwd: &Path, claude: bool, id: &'static str) -> Result<PathBuf, String> {
+    let home = if claude { ".claude" } else { ".agents" };
+    entry(cwd, &format!("{home}/skills/{id}"), claude.then_some(home))
+}
+
 /// Reject traversal, links (including dangling ones) and non-regular files. Checking only
 /// the final path would miss symlinks in an existing ancestor of a new file.
 pub(crate) fn scoped_entry(cwd: &Path, requested: &str) -> Result<PathBuf, String> {
+    entry(cwd, requested, None)
+}
+
+fn entry(cwd: &Path, requested: &str, allowed: Option<&str>) -> Result<PathBuf, String> {
     let root = cwd.canonicalize().map_err(|e| e.to_string())?;
     if !root.is_dir() {
         return Err("Expected a repository directory".into());
@@ -45,7 +56,10 @@ pub(crate) fn scoped_entry(cwd: &Path, requested: &str) -> Result<PathBuf, Strin
         match part {
             Component::CurDir => continue,
             Component::Normal(name) => {
-                if is_protected(&name.to_string_lossy()) {
+                let at_root = resolved == root;
+                if is_protected(&name.to_string_lossy())
+                    && !(at_root && allowed.is_some_and(|allowed| name == allowed))
+                {
                     return Err("Protected repository path".into());
                 }
                 resolved.push(name);

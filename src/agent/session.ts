@@ -19,7 +19,7 @@ export const offline: AcpSessionInfo = {
   mcpAttached: false,
   mcpLive: false,
   devtoolsAttached: false,
-  shadcnAttached: false,
+  designMcps: [],
   details: { options: [], commands: null, plugins: null, usage: null, capabilities: [], mcpTools: [] },
 };
 

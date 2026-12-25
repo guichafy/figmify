@@ -4,7 +4,7 @@ export function installTauri() {
   if (window.top !== window) return;
   const path = "/projects/Loja";
   let repoPath = path;
-  const codeConnect = { version: "1.0", framework: "react", styling: "tailwind", entries: [] };
+  const codeConnect = { version: "1.0", framework: "react", styling: "tailwind", entries: window.codeConnectEntries ?? [] };
   const defaultTokenConfig = {
     format: "shadcn-css-vars",
     targetFiles: [],
@@ -335,7 +335,7 @@ export function installTauri() {
     return {
       connected, sessionId: connected ? mode : null,
       agentName: agentNameFor(workspace.acpConfig), agentVersion: "1.0.0", protocolVersion: 1,
-      isMock, cwd: path, shadcnAttached: false,
+      isMock, cwd: path, designMcps: [],
       mcpLive: connected, mcpAttached: connected && workspace.acpConfig.attachMcpServer !== false,
       devtoolsAttached: connected && mode === "code" && !isMock && !!browser?.share,
       details: {
@@ -366,6 +366,21 @@ export function installTauri() {
 
   window.prompts = [];
   window.shadcnRequests = [];
+  window.shadcnProject = {
+    package: "shadcn@4.24.1", initCommand: "npx shadcn@4.24.1 init --yes", buildCommand: "npx shadcn@4.24.1 build",
+    initBlocked: null, registry: null,
+  };
+  window.designToolkit = {
+    customized: false, installer: "skills@1.12.2",
+    skills: ["shadcn", "material-ui-styling"].map((id) => ({
+      id, summary: `Skill ${id}`, source: "example/repo", commit: "0123456789", docs: "https://example.org/docs",
+      audit: "https://example.org/audit", warning: id === "shadcn" ? "Alerta de auditoria" : null,
+      active: id === "shadcn", installed: "no",
+    })),
+    servers: [["shadcn", "shadcn@4.24.1"], ["mui-mcp", "@mui/mcp@0.1.12"]].map(([id, pkg]) => ({
+      id, package: pkg, summary: `MCP ${id}`, docs: "https://example.org/docs", warning: null, active: id === "shadcn",
+    })),
+  };
   window.permissionRequests = [];
   window.permissionResponses = [];
   window.savedConfigs = [];
@@ -746,12 +761,60 @@ export function installTauri() {
           detected.registries.push(args.name);
           return structuredClone(detected);
         }
+        case "inspect_shadcn_project":
+          return structuredClone({ ...window.shadcnProject, pendingInstall: window.pendingInstall ?? null });
+        case "search_shadcn_items":
+          window.shadcnRequests.push({ command, ...args });
+          return structuredClone(window.shadcnItems ?? []);
+        case "plan_shadcn_add":
+          window.shadcnRequests.push({ command, ...args });
+          return {
+            command: `npx shadcn@4.24.1 add ${args.items.join(" ")} --yes`, dependencies: ["cn"], other: ["2 CSS variables added"],
+            files: [
+              { path: "src/components/login-form.tsx", action: "create" },
+              { path: "src/components/ui/button.tsx", action: "overwrite" },
+            ],
+            pendingInstall: window.pendingInstall ?? null,
+            revision: "r1",
+          };
+        case "add_shadcn_items":
+          window.shadcnRequests.push({ command, ...args });
+          if (window.shadcnAddError) throw new Error(window.shadcnAddError);
+          return {
+            workspace: structuredClone({ ...workspace, targetRepoPath: path }),
+            created: ["src/components/login-form.tsx"],
+            replaced: args.overwrite ? ["src/components/ui/button.tsx"] : [],
+            kept: args.overwrite ? [] : ["src/components/ui/button.tsx"],
+          };
+        case "init_shadcn_project":
+          window.shadcnRequests.push({ command, ...args });
+          workspace.detectedShadcn = { uiAlias: "@/components/ui", registries: [], base: "radix", style: "radix-nova" };
+          return structuredClone({ ...workspace, targetRepoPath: path });
+        case "build_shadcn_registry":
+          window.shadcnRequests.push(command);
+          return { ...structuredClone(window.shadcnProject.registry), built: true };
+        case "get_design_toolkit":
+          return structuredClone(window.designToolkit);
+        case "set_design_toolkit": {
+          window.shadcnRequests.push({ command, ...args });
+          const toolkit = window.designToolkit;
+          toolkit.customized = !!args.choice;
+          for (const kind of ["skills", "servers"]) {
+            for (const entry of toolkit[kind]) entry.active = (args.choice?.[kind] ?? ["shadcn"]).includes(entry.id);
+          }
+          return structuredClone(toolkit);
+        }
+        case "install_design_skill":
+          window.shadcnRequests.push({ command, ...args });
+          window.designToolkit.skills.find((skill) => skill.id === args.id).installed = "yes";
+          return structuredClone(window.designToolkit);
         case "refresh_shadcn_project":
           window.shadcnRequests.push(command);
           return structuredClone({ ...workspace, targetRepoPath: path });
         case "acp_connect":
-          if (args.approveShadcn) window.shadcnRequests.push({ mode, pkg: args.approveShadcn });
-          sessions.set(mode, { ...session(mode, true), shadcnAttached: !!args.approveShadcn });
+          if (args.approveMcps) window.shadcnRequests.push({ mode, packages: args.approveMcps });
+          sessions.set(mode, { ...session(mode, true), designMcps: window.designToolkit.servers
+            .filter((server) => args.approveMcps?.includes(server.package)).map((server) => server.id) });
           return sessions.get(mode);
         case "acp_disconnect":
           sessions.delete(mode);

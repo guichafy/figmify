@@ -8,9 +8,13 @@
 //!    (`radix-ui` -> `asChild`, `base-ui` -> `render` prop, `react-aria` -> `onPress`, `native` -> HTML5).
 
 pub(crate) mod mui_modes;
+mod npx;
+pub(crate) mod own_registry;
 pub mod registry;
 pub mod shadcn;
+pub mod shadcn_cli;
 pub mod token_agent;
+pub mod toolkit;
 pub mod tokens_scanner;
 
 use crate::code_connect::{CodeConnectEntry, CodeConnectRegistry, PropMapping};
@@ -167,6 +171,9 @@ pub struct DesignSystemProfile {
     #[serde(default)]
     pub token_config: DesignSystemTokenConfig,
     pub catalog_components: Vec<ScannedComponent>,
+    /// Skills and MCP servers for the Code agent. `None` follows the architecture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_toolkit: Option<toolkit::ToolkitChoice>,
 }
 
 impl DesignSystemProfile {
@@ -396,7 +403,7 @@ impl DesignSystemStore {
             &Uuid::new_v4().to_string()[..6]
         );
 
-        let (mut code_connect, reference_tokens, token_config, catalog_components) =
+        let (mut code_connect, reference_tokens, token_config, catalog_components, agent_toolkit) =
             if let Some(clone_id) = &input.clone_from_id {
                 let src = self
                     .profiles
@@ -431,6 +438,7 @@ impl DesignSystemStore {
                     src.reference_tokens.clone(),
                     src.token_config.clone(),
                     components,
+                    src.agent_toolkit.clone(),
                 )
             } else {
                 // A package name alone does not imply a Button export or its props.
@@ -447,6 +455,7 @@ impl DesignSystemStore {
                     )],
                     DesignSystemTokenConfig::default_for_stack(&input.spec, &input.styling),
                     vec![],
+                    None,
                 )
             };
 
@@ -469,6 +478,7 @@ impl DesignSystemStore {
             reference_tokens,
             token_config,
             catalog_components,
+            agent_toolkit,
         };
 
         self.profiles.push(profile.clone());
@@ -735,6 +745,7 @@ fn preset_acme_ds() -> DesignSystemProfile {
         reference_tokens: vec![],
         token_config: DesignSystemTokenConfig::default_for_stack("local-custom", "tailwind"),
         catalog_components: crate::storybook::ComponentCatalog::sample_workbench_catalog().local_components,
+        agent_toolkit: None,
     }
 }
 
@@ -1027,6 +1038,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         reference_tokens,
         token_config: DesignSystemTokenConfig::default_for_stack("shadcn-registry", "tailwind"),
         catalog_components,
+        agent_toolkit: None,
     }
 }
 
@@ -1207,6 +1219,7 @@ fn preset_cupertino_ui() -> DesignSystemProfile {
             notes: None,
         },
         catalog_components,
+        agent_toolkit: None,
     }
 }
 
@@ -1392,6 +1405,7 @@ fn preset_material_design_3() -> DesignSystemProfile {
         reference_tokens,
         token_config: DesignSystemTokenConfig::default_for_stack("material-design", "mui_sx"),
         catalog_components,
+        agent_toolkit: None,
     }
 }
 

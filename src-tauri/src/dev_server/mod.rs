@@ -19,9 +19,10 @@ use crate::ManagedAppState;
 use dependencies::DependencyState;
 use detect::{DevServerPlan, DevServerTarget};
 pub(crate) use detect::{read_limited, read_up_to, safe_file, PackageManager, VITE_CONFIG_FILES};
-pub(crate) use revision::{files_digest, readable_files_digest};
+pub(crate) use revision::{chooses_packages, files_digest, readable_files_digest};
 pub(crate) use trust::{data_dir, lock_ledgers, write_ledger};
-use install::InstallStore;
+pub(crate) use install::InstallStore;
+pub use install::PendingInstall;
 use runner::{
     detect_server_signal, sanitize_log_line, signal_process_group, spawn_resolved, terminate_child,
     ServerSignal,

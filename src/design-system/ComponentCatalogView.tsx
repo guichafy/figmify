@@ -46,6 +46,7 @@ interface ComponentCatalogViewProps {
   storageKey: string;
   onSelectRepo: () => void;
   registries?: React.ReactNode;
+  toolkit?: React.ReactNode;
 }
 
 const VIEWPORT_OPTIONS: { id: WorkbenchViewportPreset; label: string }[] = [
@@ -62,6 +63,7 @@ export function ComponentCatalogView({
   storageKey,
   onSelectRepo,
   registries,
+  toolkit,
 }: ComponentCatalogViewProps) {
   const [chosenView, setView] = useState("Componentes");
   // The registries can stop being offered while they are open.
@@ -293,14 +295,14 @@ export function ComponentCatalogView({
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-sm font-semibold text-ink">Catálogo</h1>
           <div className="flex rounded-lg bg-workspace p-1 text-xs">
-            {["Componentes", "Templates", ...(registries ? ["Registries"] : [])].map((label) => (
+            {["Componentes", "Templates", ...(registries ? ["Registries"] : []), ...(toolkit ? ["Skills e MCPs"] : [])].map((label) => (
               <button key={label} aria-pressed={view === label} onClick={() => setView(label)}
                 className="rounded-md px-3 py-1.5 font-medium text-muted aria-pressed:bg-selected aria-pressed:text-accent">
                 {label}
               </button>
             ))}
           </div>
-          {view !== "Registries" && livePreview?.plan && (
+          {(view === "Componentes" || view === "Templates") && livePreview?.plan && (
             <div className="flex items-center gap-1.5">
               {liveRunning ? (
                 <>
@@ -407,6 +409,7 @@ export function ComponentCatalogView({
       )}
 
       {view === "Registries" && registries}
+      {view === "Skills e MCPs" && toolkit}
       <div className={view === "Templates" ? "flex min-h-0 flex-1" : "hidden"}>
         <ComponentTemplates storageKey={storageKey} components={orderedComponents} profile={activeDesignSystem}
           parts={parts} setParts={setParts} onUseInAgent={onUseInAgent} onAdd={() => setView("Componentes")} />

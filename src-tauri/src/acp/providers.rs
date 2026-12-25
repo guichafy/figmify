@@ -4,6 +4,7 @@
 use super::config_store::AdapterTrustStore;
 use super::protocol::{AcpHarnessConfig, AgentProvider, PermissionMode};
 use super::turn::Mode;
+use crate::design_systems::toolkit::ServerSpec;
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -340,37 +341,41 @@ pub fn detect_agents(trust: &AdapterTrustStore) -> Vec<DetectedAgent> {
     detect_agents_with_probe(&EnvProbe::from_system(), trust)
 }
 
-pub const SHADCN_PACKAGE: &str = "shadcn@4.24.1";
-
-pub(crate) fn shadcn_server(
-    approval: Option<&str>,
+/// MCP servers of the active Design System. `approvals` are the exact packages that the person
+/// authorized for this session.
+pub(crate) fn design_servers(
+    approvals: &[String],
     area: Mode,
     config: &AcpHarnessConfig,
-    shadcn_profile: bool,
-) -> AppResult<Option<serde_json::Value>> {
-    let Some(package) = approval else {
-        return Ok(None);
+    offered: &[&ServerSpec],
+) -> AppResult<Vec<serde_json::Value>> {
+    if approvals.is_empty() {
+        return Ok(Vec::new());
+    }
+    let refused = || {
+        AppError::Acp(
+            "Confirme os MCPs do Design System ativo em Code, com um agente local.".into(),
+        )
     };
-    if package != SHADCN_PACKAGE
-        || area != Mode::Code
-        || !shadcn_profile
+    if area != Mode::Code
         || config.use_mock_agent
         || is_devin_cloud(config)
         || is_devin_sandbox(config)
     {
-        return Err(AppError::Acp(
-            "Confirme o MCP do shadcn em Code com um agente local e um perfil shadcn.".into(),
-        ));
+        return Err(refused());
     }
-    let npx = EnvProbe::from_system()
-        .find_binary(&["npx"])
-        .ok_or_else(|| {
-            AppError::Acp("Instale o Node.js com npx para conectar o MCP do shadcn.".into())
-        })?;
-    Ok(Some(serde_json::json!({
-        "name": "shadcn", "command": path_to_string(npx),
-        "args": ["--yes", SHADCN_PACKAGE, "mcp"], "env": []
-    })))
+    let npx = EnvProbe::from_system().find_binary(&["npx"]).ok_or_else(|| {
+        AppError::Acp("Instale o Node.js com npx para conectar os MCPs do Design System.".into())
+    })?;
+    let mut servers = Vec::new();
+    for package in approvals {
+        let server = offered.iter().find(|server| server.package == package).ok_or_else(refused)?;
+        let args: Vec<&str> = ["--yes", server.package].into_iter().chain(server.args.iter().copied()).collect();
+        servers.push(serde_json::json!({
+            "name": server.id, "command": path_to_string(npx.clone()), "args": args, "env": []
+        }));
+    }
+    Ok(servers)
 }
 
 fn resolve_adapter_or_npx(

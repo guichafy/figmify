@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { componentJsx, mappedProps, withImport } from "../src/lib/componentSnippet.ts";
-import { findCodeConnectEntry, generateNodeTsx } from "../src/lib/figmaGeometry.ts";
+import { findCodeConnectEntry } from "../src/lib/figmaGeometry.ts";
 
 test("JSX keeps disabled booleans and numbers distinct from string props", () => {
   const definitions = [
@@ -41,7 +41,7 @@ test("only mapped overrides are emitted, with fixed values ahead of overrides an
   assert.deepEqual(props, { children: "Continuar", checked: "false", size: "md", color: "warning" });
 });
 
-test("Inspector TSX follows Code Connect key, exact name and wildcard priorities", () => {
+test("a linked layer follows Code Connect key, exact name and wildcard priorities", () => {
   const wildcard = { figmaNamePattern: "Button/*" };
   const exact = { figmaNamePattern: "Button/Primary" };
   const keyed = {
@@ -62,7 +62,9 @@ test("Inspector TSX follows Code Connect key, exact name and wildcard priorities
     },
   };
   assert.equal(findCodeConnectEntry(node, registry), keyed);
-  assert.equal(generateNodeTsx(node, keyed),
+  const props = mappedProps(keyed.propMappings, node.instanceRef.overrides, node.variantProperties);
+  const jsx = componentJsx(keyed.componentName, props, keyed.propMappings);
+  assert.equal(withImport({ ...keyed, name: keyed.componentName }, jsx),
     'import Button from "@app/ui/button";\n\n<Button label={"A & B"} disabled={false} kind="brand" />');
   const symbol = { nodeType: "SYMBOL", name: "Button/Primary" };
   assert.equal(findCodeConnectEntry(symbol, registry), exact);

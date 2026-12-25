@@ -402,6 +402,11 @@ try {
   const realPage = await openApp(realUrl);
   await realPage.goto(realUrl.href);
   await checkRealMode(realPage);
+  if (JSON.parse(before[0]).scripts.shadcn) {
+    // The CLI has to understand the app's components.json. A dry run writes nothing.
+    await run(120, "run", "shadcn", "--", "add", "@shadcn/login-01", "--dry-run", "--yes");
+    assert.deepEqual(await manifests(), before, "A simulação do shadcn alterou o projeto.");
+  }
   console.log(`App aberto em ${url.href}, com e sem respostas de exemplo`);
 } finally {
   await browser?.close();

@@ -39,7 +39,7 @@ Leia o `AGENTS.md` do diretório antes de alterar arquivos daquele domínio.
 | `src-tauri/src/dev_server/` | Detecção estática e ciclo de vida do servidor local em Code | [dev_server/AGENTS.md](src-tauri/src/dev_server/AGENTS.md) |
 | `src-tauri/src/fast_refresh/` | Análise AST e configuração do plugin Vite React | [fast_refresh/AGENTS.md](src-tauri/src/fast_refresh/AGENTS.md) |
 | `src-tauri/src/workspace/` | Projetos, app dos projetos criados (`web_app/`), templates (`template_studio.rs`), `repository_files.rs` | [workspace/AGENTS.md](src-tauri/src/workspace/AGENTS.md) |
-| `src-tauri/src/design_systems/` | Perfis multi-DS em 3 camadas e importação shadcn | [design_systems/AGENTS.md](src-tauri/src/design_systems/AGENTS.md) |
+| `src-tauri/src/design_systems/` | Perfis multi-DS em 3 camadas, CLI do shadcn, skills e MCPs por DS | [design_systems/AGENTS.md](src-tauri/src/design_systems/AGENTS.md) |
 | `src-tauri/src/code_connect/` | Vínculos locais (`figmify.connect.json`) e descoberta | [code_connect/AGENTS.md](src-tauri/src/code_connect/AGENTS.md) |
 | `src-tauri/src/storybook/` | Catálogo de componentes e prévia Vite | [storybook/AGENTS.md](src-tauri/src/storybook/AGENTS.md) |
 

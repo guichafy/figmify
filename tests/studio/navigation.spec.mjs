@@ -99,7 +99,7 @@ test("keeps drafts, ACP sessions and streamed responses separate", async ({ page
   const log = page.getByRole("log");
   const model = page.getByRole("button", { name: /modelo-/ });
   await input.fill("Crie um login");
-  await page.getByRole("tab", { name: "Inspect" }).click();
+  await page.getByRole("tab", { name: "Design", exact: true }).click();
   await expect(input).toBeHidden();
   await page.getByRole("tab", { name: "Chat" }).click();
   await expect(input).toHaveValue("Crie um login");

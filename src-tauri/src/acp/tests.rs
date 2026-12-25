@@ -1368,7 +1368,7 @@ async fn shadcn_startup_failure_keeps_the_code_bridge_and_other_tools() {
             repo.path().into(),
             SessionServers {
                 bridge: Some(("localhost".into(), "test".into())),
-                shadcn: Some(json!({"name":"shadcn"})),
+                design: vec![json!({"name":"shadcn"})],
                 read_only: true,
                 ..Default::default()
             },
@@ -1379,7 +1379,7 @@ async fn shadcn_startup_failure_keeps_the_code_bridge_and_other_tools() {
         )
         .await
         .unwrap();
-    assert!(session.connected && session.mcp_live && !session.shadcn_attached);
+    assert!(session.connected && session.mcp_live && session.design_mcps.is_empty());
     assert!(session
         .details
         .mcp_tools
@@ -1391,22 +1391,32 @@ async fn shadcn_startup_failure_keeps_the_code_bridge_and_other_tools() {
 }
 
 #[test]
-fn shadcn_requires_an_explicit_pinned_local_code_request() {
-    use super::providers::{shadcn_server, SHADCN_PACKAGE};
+fn design_servers_require_an_explicit_pinned_local_code_request() {
+    use super::providers::design_servers;
+    use crate::design_systems::toolkit::{ServerSpec, SERVERS};
     let mut cfg = provider_config(AgentProvider::Devin, "code");
-    let pkg = Some(SHADCN_PACKAGE);
-    assert!(shadcn_server(None, Mode::Code, &cfg, true)
-        .unwrap()
-        .is_none());
-    assert!(shadcn_server(Some("shadcn@latest"), Mode::Code, &cfg, true).is_err());
-    assert!(shadcn_server(pkg, Mode::Design, &cfg, true).is_err());
-    assert!(shadcn_server(pkg, Mode::Code, &cfg, false).is_err());
+    let offered: Vec<&ServerSpec> = SERVERS.iter().collect();
+    let approve = |package: &str| vec![package.to_owned()];
+    assert!(design_servers(&[], Mode::Code, &cfg, &offered).unwrap().is_empty());
+    for server in &SERVERS {
+        let package = approve(server.package);
+        let name = server.package.rsplit_once('@').unwrap().0;
+        assert!(design_servers(&approve(&format!("{name}@latest")), Mode::Code, &cfg, &offered).is_err());
+        assert!(design_servers(&package, Mode::Design, &cfg, &offered).is_err());
+        assert!(design_servers(&package, Mode::Code, &cfg, &[]).is_err(), "outside the profile");
+        let started = design_servers(&package, Mode::Code, &cfg, &offered).unwrap();
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0]["name"], server.id);
+        assert_eq!(started[0]["args"][1], server.package);
+    }
+    let package = approve(SERVERS[0].package);
     for flag in ["--cloud", "--sandbox"] {
         cfg.args = vec![flag.into()];
-        assert!(shadcn_server(pkg, Mode::Code, &cfg, true).is_err());
+        assert!(design_servers(&package, Mode::Code, &cfg, &offered).is_err());
     }
+    cfg.args.clear();
     cfg.use_mock_agent = true;
-    assert!(shadcn_server(pkg, Mode::Code, &cfg, true).is_err());
+    assert!(design_servers(&package, Mode::Code, &cfg, &offered).is_err());
 }
 
 #[tokio::test]
@@ -1426,7 +1436,7 @@ async fn shadcn_is_independent_of_figmify_and_not_reused_on_reconnect() {
                 Mode::Code,
                 repo.path().into(),
                 SessionServers {
-                    shadcn: enabled.then(|| json!({"name":"shadcn"})),
+                    design: enabled.then(|| json!({"name":"shadcn"})).into_iter().collect(),
                     read_only: true,
                     ..Default::default()
                 },
@@ -1435,7 +1445,7 @@ async fn shadcn_is_independent_of_figmify_and_not_reused_on_reconnect() {
             )
             .await
             .unwrap();
-        assert_eq!(session.shadcn_attached, enabled);
+        assert_eq!(!session.design_mcps.is_empty(), enabled);
         assert!(!session.mcp_attached && !session.devtools_attached);
         client.disconnect().await;
     }

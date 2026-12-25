@@ -1,35 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowRight,
   MessageSquare,
   Check,
-  CheckCircle2,
   Code2,
   Component,
   Copy,
   Frame,
-  Link2,
   Sparkles,
   Type,
 } from "lucide-react";
-import {
-  findCodeConnectEntry,
-  generateNodeCss,
-  generateNodeTailwind,
-  generateNodeTsx,
-  isComponentLike,
-  paintToCssColor,
-  paintToHex,
-  tokenToCssVar,
-} from "../lib/figmaGeometry";
-import { componentImport, mappedProps } from "../lib/componentSnippet";
+import { isComponentLike } from "../lib/figmaGeometry";
+import { CodeConnectCard } from "./CodeConnectCard";
 import { DesignEditorPanel } from "./DesignEditorPanel";
 import type { ImportImages } from "./ImagePicker";
-import { DesignSystemPreview } from "../design-system/DesignSystemPreview";
 import type {
-  AutoLayout,
   CodeConnectRegistry,
   ComponentSetInfo,
   DesignIRDocument,
@@ -37,7 +21,6 @@ import type {
   DesignToken,
   EditorOp,
   FigNode,
-  Paint,
   VariableMode,
 } from "../types";
 
@@ -73,8 +56,7 @@ interface InspectorPanelProps {
   onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
 
-export type InspectorTab = "chat" | "inspect" | "design" | "prototype" | "ir";
-type CodeFormat = "tailwind" | "css" | "tsx";
+export type InspectorTab = "chat" | "design" | "prototype" | "ir";
 
 export function InspectorPanel({
   chat,
@@ -103,26 +85,8 @@ export function InspectorPanel({
   onInstantiateComponent,
   onExportAsset,
 }: InspectorPanelProps) {
-  const [codeFormat, setCodeFormat] = useState<CodeFormat>("tailwind");
   const [irView, setIrView] = useState<"markdown" | "json">("markdown");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-
-  // Align Inspector default code format to the active Design System's styling stack
-  useEffect(() => {
-    const styling = activeDesignSystem?.styling;
-    if (styling === "tailwind") {
-      setCodeFormat("tailwind");
-    } else if (styling === "mui_sx") {
-      setCodeFormat("tsx");
-    } else if (styling) {
-      setCodeFormat("css");
-    }
-  }, [activeDesignSystem?.id, activeDesignSystem?.styling]);
-
-  const matchedEntry = useMemo(
-    () => findCodeConnectEntry(selectedNode, codeConnect),
-    [selectedNode, codeConnect]
-  );
 
   const copyValue = async (key: string, text: string) => {
     try {
@@ -137,25 +101,11 @@ export function InspectorPanel({
     }, 1300);
   };
 
-  const codeSnippet = useMemo(() => {
-    if (!selectedNode) return "";
-    if (codeFormat === "css") return generateNodeCss(selectedNode);
-    if (codeFormat === "tsx") return generateNodeTsx(selectedNode, matchedEntry);
-    return generateNodeTailwind(selectedNode);
-  }, [selectedNode, codeFormat, matchedEntry]);
-
-  const matchedPreviewProps = useMemo(
-    () => matchedEntry && selectedNode
-      ? mappedProps(matchedEntry.propMappings, selectedNode.instanceRef?.overrides, selectedNode.variantProperties)
-      : {},
-    [matchedEntry, selectedNode]
-  );
-
   const compLike = selectedNode ? isComponentLike(selectedNode) : false;
 
   return (
     <aside
-      aria-label="Inspetor de propriedades estilo Figma Dev Mode"
+      aria-label="Inspetor de propriedades"
       className="studio-sidebar flex shrink-0 flex-col border-l border-line bg-panel"
     >
       {/* Top Figma Segmented Inspector Tabs */}
@@ -166,7 +116,6 @@ export function InspectorPanel({
               ["chat", "Chat"],
               ["design", "Design"],
               ["prototype", "Protótipo"],
-              ["inspect", "Inspect"],
               ["ir", "IR & Audit"],
             ] as const
           ).map(([id, label]) => {
@@ -235,303 +184,24 @@ export function InspectorPanel({
       <div className="figmify-scroll flex-1 overflow-y-auto">
         {!selectedNode ? (
           <div className="p-6 text-center text-xs text-muted">
-            Clique em qualquer camada no canvas para inspecionar suas propriedades, tokens e código.
+            Clique em qualquer camada no canvas para editar suas propriedades.
           </div>
-        ) : tab === "prototype" ? prototype : tab === "inspect" ? (
-          <div className="divide-y divide-line">
-            {/* 1. Code Connect (Figma Dev Mode Top Card) */}
-            {(selectedNode.instanceRef || compLike) && (
-              <section className="p-3.5">
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-body">
-                    Code Connect
-                  </span>
-                  <span className="rounded bg-workspace px-1.5 py-0.5 font-mono text-[10px] text-muted">
-                    {selectedNode.instanceRef?.resolution ?? selectedNode.nodeType}
-                  </span>
-                </div>
-
-                {matchedEntry ? (
-                  <div className="rounded-xl border border-component/30 bg-component/8 p-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 font-mono text-xs font-semibold text-success">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>&lt;{matchedEntry.componentName} /&gt;</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          copyValue(
-                            "cc-import",
-                            componentImport({ ...matchedEntry, name: matchedEntry.componentName })
-                          )
-                        }
-                        className="flex items-center gap-1 rounded bg-panel px-1.5 py-0.5 text-[10px] text-body hover:text-ink"
-                      >
-                        {copiedKey === "cc-import" ? (
-                          <Check className="h-3 w-3 text-success" aria-hidden="true" />
-                        ) : (
-                          <Copy className="h-3 w-3" aria-hidden="true" />
-                        )}
-                        <span>Import</span>
-                      </button>
-                    </div>
-                    <p className="mt-1 truncate font-mono text-[10px] text-body">
-                      {matchedEntry.importPath}
-                    </p>
-                    <div className="figmify-canvas-grid mt-2.5 flex items-center justify-center rounded-lg border border-line p-3">
-                      <DesignSystemPreview
-                        componentName={matchedEntry.componentName}
-                        props={matchedPreviewProps}
-                        profile={activeDesignSystem}
-                        compact
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onJumpToCodeConnect(matchedEntry.id)}
-                      className="mt-2 flex items-center gap-1 text-[11px] font-medium text-component hover:text-ink"
-                    >
-                      <Link2 className="h-3 w-3" aria-hidden="true" />
-                      <span>Comparar lado a lado no Code Connect</span>
-                    </button>
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-warning/35 bg-warning/8 p-2.5">
-                    <div className="flex items-center gap-1.5 text-xs font-medium text-warning">
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>Componente sem vínculo com o DS</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onCreateMappingForNode(selectedNode)}
-                      className="mt-2 rounded-lg bg-warning/8 px-2.5 py-1 text-[11px] font-semibold text-warning hover:bg-warning/15"
-                    >
-                      + Mapear no Code Connect
-                    </button>
-                  </div>
-                )}
-              </section>
-            )}
-
-            {/* 2. Figma Layout & Position Readout Grid */}
-            <section className="p-3.5">
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-[11px] font-semibold text-body">Layout</h3>
-                <span className="text-[10px] text-muted">Clique p/ copiar</span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1.5">
-                <FigmaMetricField
-                  prefix="X"
-                  value={`${Math.round(selectedNode.x)}`}
-                  copied={copiedKey === "x"}
-                  onCopy={() => copyValue("x", `${Math.round(selectedNode.x)}px`)}
-                />
-                <FigmaMetricField
-                  prefix="Y"
-                  value={`${Math.round(selectedNode.y)}`}
-                  copied={copiedKey === "y"}
-                  onCopy={() => copyValue("y", `${Math.round(selectedNode.y)}px`)}
-                />
-                <FigmaMetricField
-                  prefix="W"
-                  value={`${Math.round(selectedNode.width)}`}
-                  copied={copiedKey === "w"}
-                  onCopy={() => copyValue("w", `${Math.round(selectedNode.width)}px`)}
-                />
-                <FigmaMetricField
-                  prefix="H"
-                  value={`${Math.round(selectedNode.height)}`}
-                  copied={copiedKey === "h"}
-                  onCopy={() => copyValue("h", `${Math.round(selectedNode.height)}px`)}
-                />
-                <FigmaMetricField
-                  prefix="╭"
-                  value={
-                    selectedNode.cornerRadius >= 999
-                      ? "Full"
-                      : `${Math.round(selectedNode.cornerRadius)}`
-                  }
-                  copied={copiedKey === "r"}
-                  onCopy={() =>
-                    copyValue("r", `${Math.round(selectedNode.cornerRadius)}px`)
-                  }
-                />
-                <FigmaMetricField
-                  prefix="%"
-                  value={`${Math.round(selectedNode.opacity * 100)}%`}
-                  copied={copiedKey === "op"}
-                  onCopy={() => copyValue("op", selectedNode.opacity.toFixed(2))}
-                />
-              </div>
-
-              {/* Figma Dev Mode Box Model Visualizer */}
-              {selectedNode.autoLayout && (
-                <FigmaBoxModelDiagram
-                  autoLayout={selectedNode.autoLayout}
-                  width={selectedNode.width}
-                  height={selectedNode.height}
-                />
-              )}
-            </section>
-
-            {/* 3. Typography (Text nodes) */}
-            {selectedNode.text && (
-              <section className="p-3.5">
-                <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-[11px] font-semibold text-body">
-                    Typography
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => copyValue("txt", selectedNode.text!.characters)}
-                    className="flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-muted hover:bg-hover hover:text-ink"
-                  >
-                    {copiedKey === "txt" ? (
-                      <Check className="h-3 w-3 text-success" aria-hidden="true" />
-                    ) : (
-                      <Copy className="h-3 w-3" aria-hidden="true" />
-                    )}
-                    <span>Texto</span>
-                  </button>
-                </div>
-
-                <div className="rounded-lg border border-line bg-workspace p-2 text-xs text-body">
-                  “{selectedNode.text.characters}”
-                </div>
-
-                <div className="mt-2 grid grid-cols-2 gap-1.5">
-                  <FigmaMetricField
-                    prefix="Aa"
-                    value={selectedNode.text.fontFamily}
-                    copied={copiedKey === "ff"}
-                    onCopy={() => copyValue("ff", selectedNode.text!.fontFamily)}
-                  />
-                  <FigmaMetricField
-                    prefix="Wt"
-                    value={`${selectedNode.text.fontWeight}`}
-                    copied={copiedKey === "fw"}
-                    onCopy={() => copyValue("fw", String(selectedNode.text!.fontWeight))}
-                  />
-                  <FigmaMetricField
-                    prefix="Sz"
-                    value={`${Math.round(selectedNode.text.fontSize)}px`}
-                    copied={copiedKey === "fs"}
-                    onCopy={() =>
-                      copyValue("fs", `${Math.round(selectedNode.text!.fontSize)}px`)
-                    }
-                  />
-                  <FigmaMetricField
-                    prefix="LH"
-                    value={
-                      selectedNode.text.lineHeight
-                        ? `${Math.round(selectedNode.text.lineHeight)}px`
-                        : "Auto"
-                    }
-                    copied={copiedKey === "lh"}
-                    onCopy={() =>
-                      copyValue(
-                        "lh",
-                        selectedNode.text!.lineHeight
-                          ? `${Math.round(selectedNode.text!.lineHeight)}px`
-                          : "normal"
-                      )
-                    }
-                  />
-                </div>
-              </section>
-            )}
-
-            {/* 4. Colors (Fills & Strokes in Figma Swatch Style) */}
-            {(selectedNode.fills.length > 0 || selectedNode.strokes.length > 0) && (
-              <section className="p-3.5">
-                <h3 className="mb-2 text-[11px] font-semibold text-body">
-                  Colors &amp; Tokens
-                </h3>
-                <div className="space-y-1.5">
-                  {selectedNode.fills
-                    .filter((f) => f.visible)
-                    .map((paint, idx) => (
-                      <ColorSwatchRow
-                        key={`fill-${idx}`}
-                        label={selectedNode.nodeType === "TEXT" ? "Text" : "Fill"}
-                        paint={paint}
-                        copied={copiedKey === `fill-${idx}`}
-                        onCopy={(v) => copyValue(`fill-${idx}`, v)}
-                      />
-                    ))}
-                  {selectedNode.strokes
-                    .filter((s) => s.visible)
-                    .map((paint, idx) => (
-                      <ColorSwatchRow
-                        key={`stroke-${idx}`}
-                        label={`Stroke ${Math.max(1, Math.round(selectedNode.strokeWeight))}px`}
-                        paint={paint}
-                        copied={copiedKey === `stroke-${idx}`}
-                        onCopy={(v) => copyValue(`stroke-${idx}`, v)}
-                      />
-                    ))}
-                </div>
-              </section>
-            )}
-
-            {/* 5. Figma Dev Mode Live Code Snippet */}
-            <section className="p-3.5">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <Code2 className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-                  <h3 className="text-[11px] font-semibold text-body">Code</h3>
-                </div>
-
-                <div className="flex items-center gap-1">
-                  <div className="flex rounded-md bg-workspace p-0.5 text-[10px]">
-                    {(
-                      [
-                        ["tailwind", "TW"],
-                        ["css", "CSS"],
-                        ["tsx", "TSX"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setCodeFormat(id)}
-                        className={`rounded px-1.5 py-0.5 font-medium ${
-                          codeFormat === id
-                            ? "bg-action text-white"
-                            : "text-muted hover:text-body"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Copiar código da camada"
-                    onClick={() => copyValue("code", codeSnippet)}
-                    className="rounded p-1 text-muted hover:bg-hover hover:text-ink"
-                  >
-                    {copiedKey === "code" ? (
-                      <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <pre className="figmify-scroll max-h-44 overflow-auto rounded-lg border border-line bg-workspace p-2.5 font-mono text-[11px] leading-relaxed text-accent">
-                {codeSnippet || "/* Sem estilos explícitos */"}
-              </pre>
-            </section>
-          </div>
-        ) : tab === "design" ? (
+        ) : tab === "prototype" ? prototype : tab === "design" ? (
           /* Live Editable Figma Design Properties Tab */
           <DesignEditorPanel
             onImportImages={onImportImages}
             node={selectedNode}
+            codeConnect={
+              <CodeConnectCard
+                node={selectedNode}
+                registry={codeConnect}
+                profile={activeDesignSystem}
+                copied={copiedKey === "cc-import"}
+                onCopy={(text) => void copyValue("cc-import", text)}
+                onCreateMapping={onCreateMappingForNode}
+                onOpenMapping={onJumpToCodeConnect}
+              />
+            }
             isRootFrame={isRootFrame}
             parentHasAutoLayout={parentHasAutoLayout}
             activeDesignSystem={activeDesignSystem}
@@ -719,167 +389,5 @@ export function InspectorPanel({
       </div>
       </>}
     </aside>
-  );
-}
-
-function FigmaMetricField({
-  prefix,
-  value,
-  copied,
-  onCopy,
-}: {
-  prefix: string;
-  value: string;
-  copied: boolean;
-  onCopy: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onCopy}
-      className="flex h-7 items-center justify-between gap-2 rounded-md border border-transparent bg-workspace px-2 text-left transition-colors hover:border-edge"
-    >
-      <span className="font-mono text-[10px] text-muted">{prefix}</span>
-      <span className="truncate font-mono text-[11px] text-body">
-        {copied ? "✓" : value}
-      </span>
-    </button>
-  );
-}
-
-function FigmaBoxModelDiagram({
-  autoLayout,
-  width,
-  height,
-}: {
-  autoLayout: AutoLayout;
-  width: number;
-  height: number;
-}) {
-  const isVert = autoLayout.mode === "VERTICAL";
-  const alignCol =
-    autoLayout.primaryAlign === "CENTER"
-      ? 1
-      : autoLayout.primaryAlign === "MAX"
-        ? 2
-        : 0;
-  const alignRow =
-    autoLayout.counterAlign === "CENTER"
-      ? 1
-      : autoLayout.counterAlign === "MAX"
-        ? 2
-        : 0;
-
-  return (
-    <div className="mt-3 rounded-xl border border-line bg-workspace p-2.5">
-      <div className="mb-2 flex items-center justify-between text-[10px]">
-        <span className="flex items-center gap-1 font-medium text-accent">
-          {isVert ? (
-            <ArrowDown className="h-3 w-3" aria-hidden="true" />
-          ) : (
-            <ArrowRight className="h-3 w-3" aria-hidden="true" />
-          )}
-          Auto Layout · {isVert ? "Vertical" : "Horizontal"}
-        </span>
-        <span className="rounded bg-surface px-1.5 py-0.5 font-mono text-body">
-          gap {Math.round(autoLayout.spacing)}
-        </span>
-      </div>
-
-      {/* Concentric Figma Dev Mode Box Model */}
-      <div className="flex items-center gap-2.5">
-        <div className="relative flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-accent/50 bg-accent/5 px-6 py-4 font-mono text-[10px] text-muted">
-          <span className="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] text-accent">
-            {Math.round(autoLayout.paddingTop)}
-          </span>
-          <span className="absolute bottom-1 left-1/2 -translate-x-1/2 text-[9px] text-accent">
-            {Math.round(autoLayout.paddingBottom)}
-          </span>
-          <span className="absolute top-1/2 left-1.5 -translate-y-1/2 text-[9px] text-accent">
-            {Math.round(autoLayout.paddingLeft)}
-          </span>
-          <span className="absolute top-1/2 right-1.5 -translate-y-1/2 text-[9px] text-accent">
-            {Math.round(autoLayout.paddingRight)}
-          </span>
-          <div className="rounded border border-accent/60 bg-panel px-2.5 py-1 text-[10px] font-semibold text-ink">
-            {Math.round(width)} × {Math.round(height)}
-          </div>
-        </div>
-
-        {/* Miniature 3x3 Figma Alignment Matrix */}
-        <div
-          aria-label={`Alinhamento ${autoLayout.primaryAlign} / ${autoLayout.counterAlign}`}
-          className="grid h-12 w-12 shrink-0 grid-cols-3 grid-rows-3 place-items-center rounded-lg border border-line bg-panel p-1"
-        >
-          {[0, 1, 2].map((r) =>
-            [0, 1, 2].map((c) => {
-              const active = isVert
-                ? r === alignCol && c === alignRow
-                : c === alignCol && r === alignRow;
-              return (
-                <span
-                  key={`${r}-${c}`}
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    active ? "bg-accent" : "bg-hover"
-                  }`}
-                />
-              );
-            })
-          )}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ColorSwatchRow({
-  label,
-  paint,
-  copied,
-  onCopy,
-}: {
-  label: string;
-  paint: Paint;
-  copied: boolean;
-  onCopy: (text: string) => void;
-}) {
-  const hex = paintToHex(paint) ?? "#000000";
-  const css = paintToCssColor(paint) ?? hex;
-  const opacityPct = Math.round((paint.color?.a ?? 1) * paint.opacity * 100);
-  const copyVal = paint.boundVariable
-    ? `var(${tokenToCssVar(paint.boundVariable)}, ${css})`
-    : css;
-
-  return (
-    <button
-      type="button"
-      onClick={() => onCopy(copyVal)}
-      className="flex w-full items-center justify-between gap-2 rounded-lg border border-transparent bg-workspace px-2 py-1.5 text-left transition-colors hover:border-edge"
-    >
-      <div className="flex min-w-0 items-center gap-2">
-        <span
-          className="h-4 w-4 shrink-0 rounded border border-edge shadow-inner"
-          style={{ backgroundColor: css }}
-        />
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="font-mono text-[11px] font-medium text-ink">
-              {copied ? "Copiado!" : hex}
-            </span>
-            <span className="text-[10px] text-muted">{opacityPct}%</span>
-          </div>
-          {paint.boundVariable ? (
-            <span className="mt-0.5 inline-block truncate rounded bg-selected px-1.5 py-px font-mono text-[9px] text-accent">
-              {paint.boundVariable}
-            </span>
-          ) : (
-            <span className="mt-0.5 inline-block text-[9px] text-warning">
-              {label} · Hardcoded
-            </span>
-          )}
-        </div>
-      </div>
-      <Copy className="h-3 w-3 shrink-0 text-muted" aria-hidden="true" />
-    </button>
   );
 }

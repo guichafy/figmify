@@ -92,11 +92,20 @@ const KNOWN_PROTOCOLS: &[&str] = &[
 ];
 const GLOB: &[char] = &['*', '?', '[', '{', '('];
 
+/// Whether a file written at `path` would choose packages by itself. APFS also opens a known name
+/// written with equivalent Unicode letters, so any other alphabet counts as one.
+pub(crate) fn chooses_packages(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    !path.is_ascii() || MANIFESTS.iter().chain(LOCKS).any(|known| known.eq_ignore_ascii_case(name))
+}
+
 pub(super) struct Revision {
     /// Root, package manager, manifests, configuration and locks.
     pub hash: String,
     /// The same files without the locks, which the package manager itself may rewrite.
     pub manifests: String,
+    /// What is left without the root `package.json` too, which a package manager also rewrites.
+    pub settings: String,
     pub complete: bool,
 }
 
@@ -121,17 +130,22 @@ impl Revision {
             tag,
         ];
         let mut manifests: Vec<&[u8]> = vec![b"figmify-install-manifests-v1", tag];
+        let mut settings: Vec<&[u8]> = vec![b"figmify-install-settings-v1", tag];
         for (path, digest) in &inputs.files {
             let record = [path.as_bytes(), digest.as_bytes()];
             all.extend(record);
             let name = path.rsplit('/').next().unwrap_or(path);
             if !LOCKS.contains(&name) {
                 manifests.extend(record);
+                if path != "package.json" {
+                    settings.extend(record);
+                }
             }
         }
         Self {
             hash: sha256_b64(&all),
             manifests: sha256_b64(&manifests),
+            settings: sha256_b64(&settings),
             complete: inputs.complete,
         }
     }

@@ -202,7 +202,7 @@ fn newest_node_first(mut versions: Vec<PathBuf>) -> Vec<PathBuf> {
     versions
 }
 
-pub(super) fn binary_names(binary_name: &str) -> Vec<String> {
+pub(crate) fn binary_names(binary_name: &str) -> Vec<String> {
     if cfg!(windows) {
         vec![
             format!("{binary_name}.exe"),
@@ -255,12 +255,12 @@ fn dirs_outside_repo(dirs: &[PathBuf], repo_root: &Path) -> Vec<PathBuf> {
 
 /// `PATH` for programs that run on behalf of the repository. Package managers still add
 /// `node_modules/.bin` on their own when they run a script.
-pub(super) fn path_outside_repo(dirs: &[PathBuf], repo_root: &Path) -> OsString {
+pub(crate) fn path_outside_repo(dirs: &[PathBuf], repo_root: &Path) -> OsString {
     std::env::join_paths(dirs_outside_repo(dirs, repo_root)).unwrap_or_default()
 }
 
 /// First of `names` in the folders outside the repository that does not resolve into it.
-pub(super) fn find_outside_repo(
+pub(crate) fn find_outside_repo(
     names: &[String],
     dirs: &[PathBuf],
     repo_root: &Path,

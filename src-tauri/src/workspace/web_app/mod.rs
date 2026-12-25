@@ -61,6 +61,9 @@ pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebF
     for layer in layers {
         add_layer(&mut files, layer);
     }
+    if stack == Stack::Shadcn {
+        files.get_mut("AGENTS.md").expect("template file").extend(SHADCN_GUIDE.as_bytes());
+    }
     if ds.id == "acme-ds" {
         add_layer(&mut files, "profiles/acme-ds");
     }
@@ -88,6 +91,21 @@ pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebF
     let files = files.into_iter();
     Ok(files.map(|(path, bytes)| WebFile { path, bytes }).collect())
 }
+
+/// The script keeps the version that Figmify itself runs.
+const SHADCN_GUIDE: &str = r#"
+## Componentes do shadcn/ui
+
+Use a CLI pelo script do projeto, que fixa a versão:
+
+```bash
+npm run shadcn -- search @shadcn --query=login
+npm run shadcn -- add @shadcn/login-01 --dry-run
+npm run shadcn -- add @shadcn/login-01
+```
+
+Antes de instalar, revise os arquivos e pacotes com `--dry-run`. Mesmo com `--yes`, `add` pergunta antes de substituir um arquivo e, sem resposta, para no meio sem indicar erro: confira se todos os arquivos previstos foram criados. Use `--overwrite` somente quando a substituição for pedida. O projeto já tem `components.json`: não rode `init`.
+"#;
 
 /// What a light page needs besides the colors in `theme.css`. The templates are dark, except for Tailwind.
 fn light_changes(stack: Stack) -> &'static [(&'static str, &'static str, &'static str)] {

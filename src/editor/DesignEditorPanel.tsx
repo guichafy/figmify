@@ -39,6 +39,7 @@ import type {
 interface DesignEditorPanelProps {
   onImportImages: ImportImages;
   node: FigNode;
+  codeConnect: React.ReactNode;
   isRootFrame: boolean;
   parentHasAutoLayout: boolean;
   activeDesignSystem: DesignSystemProfile | null;
@@ -76,6 +77,7 @@ function isHexColor(val: string): boolean {
 export function DesignEditorPanel({
   onImportImages,
   node,
+  codeConnect,
   isRootFrame,
   parentHasAutoLayout,
   activeDesignSystem,
@@ -219,6 +221,8 @@ export function DesignEditorPanel({
           </div>
         )}
       </section>
+
+      {codeConnect}
 
       {/* 2. Frame Geometry (Scrubbable X / Y / W / H / Radius / Opacity) */}
       <section className="space-y-2 p-3.5">

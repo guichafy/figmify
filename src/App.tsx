@@ -10,6 +10,7 @@ import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
 import { DesignSystemsDialog, type ProfileSwitch } from "./design-system/DesignSystemsDialog";
+import { AgentToolkit } from "./design-system/AgentToolkit";
 import { ShadcnRegistries } from "./design-system/ShadcnRegistries";
 import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
 import { TokensView } from "./design-system/TokensView";
@@ -1296,8 +1297,6 @@ export default function App() {
                 <ShadcnRegistries
                   project={workspace.detectedShadcn}
                   hasRepo={!!workspace.targetRepoPath}
-                  config={workspace.acpConfig}
-                  agent={code}
                   busy={agentBusy}
                   onDraft={(text) => prepareCodePrompt(text, { attach: false })}
                   onUpdate={(detectedShadcn, componentCatalog) => setWorkspace((current) =>
@@ -1305,6 +1304,17 @@ export default function App() {
                       ? { ...current, detectedShadcn, componentCatalog: componentCatalog ?? current.componentCatalog }
                       : current
                   )}
+                />
+              )}
+              toolkit={activeDesignSystem && (
+                <AgentToolkit
+                  // Cupertino gets the shadcn set only with a `components.json`.
+                  key={String(!!workspace.detectedShadcn)}
+                  profile={activeDesignSystem.name}
+                  hasRepo={!!workspace.targetRepoPath}
+                  config={workspace.acpConfig}
+                  agent={code}
+                  busy={agentBusy}
                 />
               )}
               storageKey={`figmify.componentTemplates.${catalogKey}`}

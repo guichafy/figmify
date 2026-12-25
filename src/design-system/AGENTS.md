@@ -9,7 +9,8 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [DesignSystemPreview.tsx](DesignSystemPreview.tsx) — renderização de prévia simulada ou indisponível de componente no catálogo.
 - [LiveComponentPreview.tsx](LiveComponentPreview.tsx) — host iframe da aplicação real via Vite com inspetor visual React (`postMessage` autenticado por token de sessão, modos **Na página** / **Focar**, seletor de instâncias, picker de componentes no DOM e escala externa do viewport real).
 - [ComponentCatalogView.tsx](ComponentCatalogView.tsx) e [ComponentTemplates.tsx](ComponentTemplates.tsx) — catálogo local do perfil e do projeto com prévia Vite opcional e templates de JSX por repositório e perfil.
-- [ShadcnRegistries.tsx](ShadcnRegistries.tsx) — origens do projeto, diretório público, conexão opcional do MCP shadcn e rascunhos para revisão no chat de Code.
+- [ShadcnRegistries.tsx](ShadcnRegistries.tsx) — origens do projeto, diretório público, busca, revisão e instalação pela CLI, inicialização e registry próprio.
+- [AgentToolkit.tsx](AgentToolkit.tsx) — skills e MCPs do perfil ativo: instalação confirmada, conexão por sessão e personalização do conjunto.
 - [MetricComparison.tsx](MetricComparison.tsx) — medidas de tipografia, espaçamentos e raios agrupadas por propriedade e declaração no TSX.
 - [ComponentStyleFix.tsx](ComponentStyleFix.tsx) — sugestão de variáveis CSS medidas na instância React, revisão da troca, aplicação direta no TSX e reversão do último ajuste.
 - [LinkedStylesReport.tsx](LinkedStylesReport.tsx) e [linkedStyles.ts](../lib/linkedStyles.ts) — relatório dos vínculos salvos na página e em montagens isoladas via Vite, detecção de declarações compartilhadas e revisão do lote por arquivo.
@@ -24,7 +25,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - **Code Connect vive em Code:** mantenha o fluxo dentro da área **Code**, usando apenas componentes reais do repositório ou cadastrados no perfil ativo (sem reintroduzir catálogos de demonstração removidos como Banco Laranja).
 - **Estilos:** em Code Connect, separe as cores e medidas observadas na instância React dos valores dos tokens do repositório. Reserve a simulação do perfil ao catálogo.
 - **Transparência no Workbench:** nunca adicione novos mocks estáticos em `DesignSystemPreview.tsx` para componentes customizados do repositório; indique explicitamente prévia real (Vite) vs. prévia simulada vs. indisponível. Ver [docs/storybook-workbench-preview.md](../../docs/storybook-workbench-preview.md).
-- **Cadastrar ≠ instalar:** diálogos de criação de perfil e cadastro de componente npm nunca disparam instalações de pacote.
+- **Cadastrar ≠ instalar:** diálogos de criação de perfil e cadastro de componente npm nunca disparam instalações de pacote. Em **Registries** e **Skills e MCPs**, toda execução parte de um clique que mostra antes o que será feito.
 
 ## Validação
 

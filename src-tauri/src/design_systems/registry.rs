@@ -65,6 +65,18 @@ pub(super) fn read_config(repo: &Path) -> Option<Value> {
     .then_some(config)
 }
 
+/// Primitives that the CLI installs, in the names of `init --base`.
+const BASES: [&str; 4] = ["base", "radix", "aria", "ui-sdk"];
+
+/// Styles name their base, except the original ones, which are all Radix.
+fn style_base(style: &str) -> Option<&'static str> {
+    if matches!(style, "default" | "new-york" | "new-york-v4") {
+        return Some("radix");
+    }
+    let named = |base: &&str| style.strip_prefix(*base).is_some_and(|rest| rest.starts_with('-'));
+    BASES.into_iter().find(named)
+}
+
 pub fn detect_shadcn_components_json(repo: &Path) -> Option<DetectedShadcnConfig> {
     read_config(repo).map(|val| project_config(&val))
 }
@@ -105,8 +117,8 @@ pub(super) fn project_config(val: &Value) -> DetectedShadcnConfig {
     registries.sort();
     let style = field(&val["style"]);
     let base = field(&val["base"])
-        .or_else(|| style.as_deref()?.split_once('-').map(|(b, _)| b.to_owned()))
-        .filter(|b| matches!(b.as_str(), "base" | "radix" | "aria"));
+        .filter(|base| BASES.contains(&base.as_str()))
+        .or_else(|| style.as_deref().and_then(style_base).map(str::to_owned));
     DetectedShadcnConfig {
         style,
         ui_alias,
@@ -241,11 +253,18 @@ pub fn parse_shadcn_registry_json(
     package_scope: &str,
 ) -> AppResult<RegistryImportResult> {
     let root: Value = serde_json::from_str(raw_json)?;
+    if root["include"].as_array().is_some_and(|files| !files.is_empty()) {
+        return Err(AppError::InvalidInput(
+            "Este registry.json reúne outros arquivos com include. Gere o índice com shadcn build e use o public/r/registry.json resultante.".into(),
+        ));
+    }
     let items: Vec<&Value> = if let Some(arr) = root.get("items").and_then(|v| v.as_array()) {
         arr.iter().collect()
     } else if let Some(arr) = root.as_array() {
         arr.iter().collect()
-    } else if root.get("name").is_some() {
+    } else if root.get("name").is_some()
+        && (root.get("type").is_some() || root.get("files").is_some())
+    {
         vec![&root]
     } else {
         return Err(AppError::InvalidInput(
@@ -405,5 +424,36 @@ mod tests {
             res.components[0].import_path,
             "@/components/ui/segmented-control"
         );
+    }
+
+    #[test]
+    fn an_index_that_only_includes_others_is_never_taken_for_a_component() {
+        for items in ["", r#","items":[{"name":"card","type":"registry:ui"}]"#] {
+            let sample = format!(
+                r#"{{"name":"acme","homepage":"https://acme.com","include":["ui/registry.json"]{items}}}"#
+            );
+            let error = parse_shadcn_registry_json(&sample, "acme", "@/ui").unwrap_err();
+            assert!(error.to_string().contains("shadcn build"), "{error}");
+        }
+        let empty = r#"{"name":"acme","homepage":"https://acme.com","include":[]}"#;
+        assert!(parse_shadcn_registry_json(empty, "acme", "@/ui").is_err());
+        let item = r#"{"name":"card","type":"registry:ui"}"#;
+        assert_eq!(parse_shadcn_registry_json(item, "acme", "@/ui").unwrap().imported_count, 1);
+    }
+
+    #[test]
+    fn the_base_follows_the_styles_that_the_cli_knows() {
+        for (style, base) in [
+            ("new-york", Some("radix")),
+            ("default", Some("radix")),
+            ("radix-nova", Some("radix")),
+            ("base-nova", Some("base")),
+            ("aria-nova", Some("aria")),
+            ("ui-sdk-nova", Some("ui-sdk")),
+            ("custom", None),
+        ] {
+            let config = project_config(&serde_json::json!({ "style": style, "aliases": {} }));
+            assert_eq!(config.base.as_deref(), base, "{style}");
+        }
     }
 }
