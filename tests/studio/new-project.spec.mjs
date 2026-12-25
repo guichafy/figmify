@@ -907,7 +907,7 @@ test("the manager stays as it was when the switch is cancelled", async ({ page }
   await expect(manager(page).getByText(/adicionado ao catálogo/)).toHaveCount(0);
 
   // The manager closes and Tokens opens only for the profile that was chosen.
-  const tokens = button(manager(page), "Gerenciar tokens com Devin");
+  const tokens = button(manager(page), "Gerenciar tokens com o agente");
   await tokens.click();
   await button(question(page), "Cancelar").click();
   await expect(tokens).toBeVisible();
