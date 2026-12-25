@@ -2,6 +2,7 @@
 //! person confirms a project, so it must never execute anything stored in the repository.
 
 use super::detect::{self, read_limited, safe_file, PackageManager};
+use super::install::InstallStore;
 use super::runner::{self, manager_command, signal_process_group};
 use crate::error::{AppError, AppResult};
 use node_semver::Version;
@@ -61,16 +62,12 @@ fn manager_help(manager: PackageManager) -> &'static str {
 
 /// `root` must be canonical.
 fn locate(root: &Path, manager: PackageManager, dirs: &[PathBuf], chrome: bool) -> Tools {
-    let inside = |path: &Path| path.canonicalize().is_ok_and(|real| real.starts_with(root));
-    // npm and Corepack shims start with `/usr/bin/env node`, which searches `PATH` again.
-    let safe_dirs = dirs
-        .iter()
-        .filter(|dir| !inside(dir) && !inside(&dir.join("node")));
     Tools {
         node: runner::find_outside_repo(&runner::binary_names("node"), dirs, root),
         manager,
         manager_binary: runner::find_outside_repo(&runner::manager_names(manager), dirs, root),
-        path: std::env::join_paths(safe_dirs).unwrap_or_default(),
+        // npm and Corepack shims start with `/usr/bin/env node`, which searches `PATH` again.
+        path: runner::path_outside_repo(dirs, root),
         chrome,
     }
 }
@@ -97,23 +94,24 @@ async fn probe_version(binary: &Path, path: &OsStr, limit: Duration) -> Option<S
     let stdout = child.stdout.take()?;
     // A grandchild can keep the pipe open, so reading shares the deadline with waiting.
     let answer = tokio::time::timeout(limit, async {
-        let mut output = String::new();
+        let mut output = Vec::new();
         stdout
             .take(MAX_PROBE_OUTPUT)
-            .read_to_string(&mut output)
+            .read_to_end(&mut output)
             .await
             .ok()?;
         child.wait().await.ok()?.success().then_some(output)
     })
     .await;
-    let Ok(output) = answer else {
+    // Every way of not getting an answer also ends whatever the program left running.
+    let Ok(Some(output)) = answer else {
         if let Some(pid) = pid {
             signal_process_group(pid, true);
         }
         let _ = child.kill().await;
         return None;
     };
-    let output = output?;
+    let output = String::from_utf8_lossy(&output);
     let text = output.trim();
     Version::parse(text.strip_prefix('v').unwrap_or(text))
         .ok()
@@ -197,36 +195,46 @@ fn required_engine(root: &Path, cwd_relative: &str) -> Option<String> {
         .or_else(|| read("package.json"))
 }
 
+/// Everything that is read from disk. `installs` tells whether Figmify created the project.
+fn inspect_in(
+    repo: &Path,
+    target_id: &str,
+    installs: Option<&InstallStore>,
+    dirs: &[PathBuf],
+    chrome: bool,
+) -> AppResult<(Tools, bool, Option<String>)> {
+    let root = repo.canonicalize().map_err(|_| {
+        AppError::InvalidInput("Não foi possível acessar a pasta do repositório.".into())
+    })?;
+    let plan = detect::inspect_with_stores(&root, None, installs)
+        .map_err(AppError::InvalidInput)?
+        .ok_or_else(|| {
+            AppError::InvalidInput(
+                "Nenhum servidor de desenvolvimento identificado neste repositório.".into(),
+            )
+        })?;
+    let target = plan
+        .targets
+        .iter()
+        .find(|t| t.id == target_id)
+        .ok_or_else(|| {
+            AppError::InvalidInput("O script selecionado mudou. Atualize e tente novamente.".into())
+        })?;
+    let tools = locate(&root, target.package_manager, dirs, chrome);
+    let engines = required_engine(&root, &target.cwd_relative);
+    Ok((tools, target.install.created, engines))
+}
+
 /// Checks what the script `target_id` of the repository needs.
 pub(super) async fn inspect(repo: PathBuf, target_id: String) -> AppResult<EnvironmentReport> {
     let (tools, created, engines) = tokio::task::spawn_blocking(move || {
-        let root = repo.canonicalize().map_err(|_| {
-            AppError::InvalidInput("Não foi possível acessar a pasta do repositório.".into())
-        })?;
-        let plan = detect::inspect(&root)
-            .map_err(AppError::InvalidInput)?
-            .ok_or_else(|| {
-                AppError::InvalidInput(
-                    "Nenhum servidor de desenvolvimento identificado neste repositório.".into(),
-                )
-            })?;
-        let target = plan
-            .targets
-            .iter()
-            .find(|t| t.id == target_id)
-            .ok_or_else(|| {
-                AppError::InvalidInput(
-                    "O script selecionado mudou. Atualize e tente novamente.".into(),
-                )
-            })?;
-        let tools = locate(
-            &root,
-            target.package_manager,
+        inspect_in(
+            &repo,
+            &target_id,
+            InstallStore::local().ok().as_ref(),
             &runner::candidate_bin_dirs(),
             crate::browser::chrome_executable().is_ok(),
-        );
-        let engines = required_engine(&root, &target.cwd_relative);
-        Ok::<_, AppError>((tools, target.install.created, engines))
+        )
     })
     .await
     .map_err(|_| AppError::InvalidInput("Falha ao verificar o ambiente.".into()))??;
@@ -290,6 +298,20 @@ mod tests {
             .status()
             .unwrap()
             .success()
+    }
+
+    async fn assert_all_gone(pids: &Path) {
+        let pids = fs::read_to_string(pids).unwrap();
+        for pid in pids.split_whitespace() {
+            // An orphaned grandchild is reaped by the system a moment after the signal.
+            for _ in 0..100 {
+                if !alive(pid) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(!alive(pid), "process {pid} survived");
+        }
     }
 
     #[tokio::test]
@@ -412,17 +434,70 @@ mod tests {
         let version = probe_version(&fixture.bin.join("node"), &path, Duration::from_secs(2)).await;
 
         assert_eq!(version, None);
-        let pids = fs::read_to_string(pids).unwrap();
-        for pid in pids.split_whitespace() {
-            // An orphaned grandchild is reaped by the system a moment after the signal.
-            for _ in 0..100 {
-                if !alive(pid) {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            assert!(!alive(pid), "process {pid} survived the timeout");
-        }
+        assert_all_gone(&pids).await;
+    }
+
+    #[tokio::test]
+    async fn output_that_is_not_utf8_at_the_cap_still_kills_the_group() {
+        let fixture = Fixture::new();
+        let pids = fixture.file("pids");
+        script(
+            &fixture.bin.join("node"),
+            &format!(
+                "#!/bin/sh\n/bin/sleep 30 &\necho \"$$ $!\" > '{}'\nprintf 'a{}'\nwait\n",
+                pids.display(),
+                "é".repeat(200)
+            ),
+        );
+        let path = std::env::join_paths([&fixture.bin]).unwrap();
+
+        let version = probe_version(&fixture.bin.join("node"), &path, Duration::from_secs(2)).await;
+
+        assert_eq!(version, None);
+        assert_all_gone(&pids).await;
+    }
+
+    #[tokio::test]
+    async fn very_chatty_executable_is_cut_off() {
+        let fixture = Fixture::new();
+        script(
+            &fixture.bin.join("node"),
+            "#!/bin/sh\nexec /usr/bin/yes 1.0.0\n",
+        );
+        let path = std::env::join_paths([&fixture.bin]).unwrap();
+        let node = fixture.bin.join("node");
+        let probe = probe_version(&node, &path, LIMIT);
+        let version = tokio::time::timeout(Duration::from_secs(10), probe)
+            .await
+            .unwrap();
+        assert_eq!(version, None);
+    }
+
+    #[test]
+    fn inspection_reads_the_created_mark_and_the_chrome_flag() {
+        let fixture = Fixture::new();
+        fs::write(
+            fixture.repo.join("package.json"),
+            r#"{"scripts":{"dev":"vite"}}"#,
+        )
+        .unwrap();
+        let ledger = fixture.file("install.json");
+        let inspect = |target: &str, chrome: bool| {
+            let installs = InstallStore::at(ledger.clone());
+            inspect_in(&fixture.repo, target, Some(&installs), &[], chrome)
+        };
+
+        let missing = inspect("root:gone", true).err().unwrap();
+        assert!(missing.to_string().contains("O script selecionado mudou"));
+
+        let (tools, created, _) = inspect("root:dev", false).unwrap();
+        assert!(!created && !tools.chrome);
+
+        InstallStore::at(ledger.clone())
+            .approve_created(&fixture.repo, "revision")
+            .unwrap();
+        let (tools, created, _) = inspect("root:dev", true).unwrap();
+        assert!(created && tools.chrome);
     }
 
     #[test]

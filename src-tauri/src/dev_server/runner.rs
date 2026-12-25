@@ -222,13 +222,42 @@ pub(super) fn manager_names(manager: PackageManager) -> Vec<String> {
     }
 }
 
-/// First of `names` in `dirs` that does not resolve into the repository.
+/// Folders that the repository has no say in. Relative and empty entries resolve against the
+/// working directory, and a link stored in the repository can be repointed by it. Selecting such a
+/// link also breaks shims that look for `node` next to the path they were started by.
+fn dirs_outside_repo(dirs: &[PathBuf], repo_root: &Path) -> Vec<PathBuf> {
+    let root = repo_root
+        .canonicalize()
+        .unwrap_or_else(|_| repo_root.to_owned());
+    let inside = |path: &Path| {
+        path.canonicalize()
+            .is_ok_and(|real| real.starts_with(&root))
+    };
+    dirs.iter()
+        .filter(|dir| {
+            dir.is_absolute()
+                && dir.is_dir()
+                && !dir.ancestors().any(inside)
+                // A folder that cannot be written in `PATH` would discard the whole list.
+                && std::env::join_paths([dir]).is_ok()
+        })
+        .cloned()
+        .collect()
+}
+
+/// `PATH` for programs that run on behalf of the repository. Package managers still add
+/// `node_modules/.bin` on their own when they run a script.
+pub(super) fn path_outside_repo(dirs: &[PathBuf], repo_root: &Path) -> OsString {
+    std::env::join_paths(dirs_outside_repo(dirs, repo_root)).unwrap_or_default()
+}
+
+/// First of `names` in the folders outside the repository that does not resolve into it.
 pub(super) fn find_outside_repo(
     names: &[String],
     dirs: &[PathBuf],
     repo_root: &Path,
 ) -> Option<PathBuf> {
-    dirs.iter().find_map(|dir| {
+    dirs_outside_repo(dirs, repo_root).iter().find_map(|dir| {
         names.iter().find_map(|name| {
             let candidate = dir.join(name);
             if candidate.is_file()
@@ -254,27 +283,28 @@ pub(crate) fn resolve_binary_outside_repo(
             "Não encontrei {binary_name} no PATH. Confira a instalação do Node.js e tente novamente."
         )
     })?;
-
-    let joined_path = std::env::join_paths(&dirs)
-        .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default());
-    Ok((binary, joined_path))
+    Ok((binary, path_outside_repo(&dirs, repo_root)))
 }
 
 pub(crate) fn resolve_manager(
     manager: PackageManager,
     repo_root: &Path,
 ) -> Result<(PathBuf, OsString), String> {
-    let dirs = candidate_bin_dirs();
-    let binary = find_outside_repo(&manager_names(manager), &dirs, repo_root).ok_or_else(|| {
+    resolve_manager_in(&candidate_bin_dirs(), manager, repo_root)
+}
+
+fn resolve_manager_in(
+    dirs: &[PathBuf],
+    manager: PackageManager,
+    repo_root: &Path,
+) -> Result<(PathBuf, OsString), String> {
+    let binary = find_outside_repo(&manager_names(manager), dirs, repo_root).ok_or_else(|| {
         format!(
             "Não encontrei {} no PATH. Confira a instalação do Node.js e do gerenciador e tente novamente.",
             manager.binary_name()
         )
     })?;
-
-    let joined_path = std::env::join_paths(&dirs)
-        .unwrap_or_else(|_| std::env::var_os("PATH").unwrap_or_default());
-    Ok((binary, joined_path))
+    Ok((binary, path_outside_repo(dirs, repo_root)))
 }
 
 /// Every package manager process must start from here. Corepack reads `.corepack.env` from the
@@ -291,7 +321,16 @@ pub(crate) fn spawn_dev_server(
     repo_root: &Path,
     working_dir: &Path,
 ) -> Result<(Child, Option<u32>), String> {
-    let (binary, path_env) = resolve_manager(manager, repo_root)?;
+    let resolved = resolve_manager(manager, repo_root)?;
+    spawn_resolved(resolved, manager, script_name, working_dir)
+}
+
+fn spawn_resolved(
+    (binary, path_env): (PathBuf, OsString),
+    manager: PackageManager,
+    script_name: &str,
+    working_dir: &Path,
+) -> Result<(Child, Option<u32>), String> {
     let mut cmd = manager_command(&binary);
     cmd.args(manager.run_args(script_name))
         .current_dir(working_dir)
@@ -375,6 +414,72 @@ pub(crate) async fn terminate_child(mut child: Child, pid: Option<u32>) {
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn script(path: &Path, body: &str) {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// `repo/bin/pnpm` links to a trusted shim that looks for `node` next to itself, as the
+    /// pnpm and Corepack shims do.
+    fn linked_shim() -> (tempfile::TempDir, PathBuf, Vec<PathBuf>) {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let (repo, outside) = (base.join("repo"), base.join("outside"));
+        fs::create_dir_all(repo.join("bin")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        script(
+            &outside.join("pnpm"),
+            "#!/bin/sh\nbasedir=$(/usr/bin/dirname \"$0\")\n[ -x \"$basedir/node\" ] && exec \"$basedir/node\"\nexec node\n",
+        );
+        script(&outside.join("node"), "#!/bin/sh\necho \"trusted $PATH\"\n");
+        script(&repo.join("bin/node"), "#!/bin/sh\necho repository\n");
+        symlink(outside.join("pnpm"), repo.join("bin/pnpm")).unwrap();
+        let dirs = vec![repo.join("bin"), outside];
+        (temp, repo, dirs)
+    }
+
+    #[test]
+    fn repository_links_to_outside_programs_are_never_selected() {
+        let (_temp, repo, dirs) = linked_shim();
+        let outside = dirs[1].clone();
+        let (binary, path) = resolve_manager_in(&dirs, PackageManager::Pnpm, &repo).unwrap();
+        assert_eq!(binary, outside.join("pnpm"));
+        assert_eq!(std::env::split_paths(&path).collect::<Vec<_>>(), [outside]);
+    }
+
+    #[test]
+    fn path_entries_that_the_repository_controls_are_dropped() {
+        let (temp, repo, dirs) = linked_shim();
+        let outside = dirs[1].clone();
+        let alias = temp.path().canonicalize().unwrap().join("alias");
+        symlink(&repo, &alias).unwrap();
+        symlink(&outside, repo.join("tools")).unwrap();
+        let entries = [
+            PathBuf::new(),
+            PathBuf::from("bin"),
+            repo.join("missing"),
+            repo.join("tools"),
+            alias.join("bin"),
+            outside.clone(),
+        ];
+        assert_eq!(dirs_outside_repo(&entries, &repo), [outside]);
+    }
+
+    #[tokio::test]
+    async fn server_start_runs_the_outside_manager_without_repository_folders() {
+        let (_temp, repo, dirs) = linked_shim();
+        let resolved = resolve_manager_in(&dirs, PackageManager::Pnpm, &repo).unwrap();
+        let (child, _) = spawn_resolved(resolved, PackageManager::Pnpm, "dev", &repo).unwrap();
+        let output = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
+            .await
+            .unwrap()
+            .unwrap();
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(printed.trim(), format!("trusted {}", dirs[1].display()));
+    }
 
     #[test]
     fn newest_node_first_compares_versions_numerically() {
