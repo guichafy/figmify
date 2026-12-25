@@ -26,10 +26,14 @@ pub(crate) fn complete_export(root: &Path, content: &str, tokens: &[DesignToken]
     let tokens: Vec<_> = tokens.iter().map(|token| app.in_mode(token)).collect();
     app.take_brand(&tokens);
     let css = app.complete(export, &tokens);
-    if app.finds_brand(&css) {
+    // The variables in the brand may not exist anymore, because the export replaces the whole file.
+    if !app.finds(&css, "--brand", &app.brand) {
+        app.ignore_brand();
+    } else if !app.finds(&css, "--brand-foreground", &app.brand_foreground) {
+        app.brand_foreground = readable_on(&app.brand).into();
+    } else {
         return css;
     }
-    app.ignore_brand();
     app.complete(export, &tokens)
 }
 
@@ -103,7 +107,7 @@ impl App {
             return None;
         };
         // Modes in the export do not count: they do not change a page that is always light or dark.
-        let follows_system = matches(&styles, r"prefers-color-scheme\s*:\s*dark");
+        let follows_system = matches(&styles, r"prefers-color-scheme\s*:\s*(?:dark|light)");
         let mut app = Self {
             stack,
             light: light.filter(|_| !follows_system),
@@ -165,13 +169,13 @@ impl App {
         self.brand_foreground = readable_on(&self.brand).into();
     }
 
-    /// Whether the variables in the brand still exist, because the export replaces the whole file.
-    fn finds_brand(&self, css: &str) -> bool {
+    /// Whether the variables in the value of `name` are in the export or in the styles.
+    fn finds(&self, css: &str, name: &str, value: &str) -> bool {
         let variable = Regex::new(r"var\(\s*(--[^\s,()]+)\s*\)").expect("valid pattern");
-        let mut names = variable.captures_iter(&self.brand);
+        let mut names = variable.captures_iter(value);
         names.all(|found| {
             let declaration = format!("{}:", &found[1]);
-            &found[1] != "--brand"
+            &found[1] != name
                 && [css, &self.styles]
                     .iter()
                     .any(|css| css.contains(&declaration))

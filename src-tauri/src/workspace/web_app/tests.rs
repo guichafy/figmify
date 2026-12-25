@@ -872,6 +872,34 @@ fn an_export_keeps_any_valid_brand_and_lists_the_others() {
     );
 }
 
+// The export replaces the whole file, and the variables of the person go with it.
+#[test]
+fn a_brand_foreground_without_its_variable_is_calculated_again() {
+    let ds = builtin("shadcn-ui");
+    let export = |foreground: &str| {
+        let dir = app(&ds);
+        let edited = format!(
+            ":root {{\n  --brand: teal;\n  --brand-foreground: {foreground};\n  --minha: #123456;\n}}\n"
+        );
+        std::fs::write(dir.path().join(THEME_FILE), edited).unwrap();
+        values(&exported(dir.path(), &ds, "css"), &[":root"])
+    };
+    for (foreground, written) in [
+        ("var(--minha)", readable_on("teal")),
+        (
+            "color-mix(in oklab, var( --minha ), white)",
+            readable_on("teal"),
+        ),
+        ("var(--brand-foreground)", readable_on("teal")),
+        ("var(--minha, ivory)", "var(--minha, ivory)"),
+        ("var(--background)", "var(--background)"),
+    ] {
+        let root = export(foreground);
+        assert_eq!(root["--brand"], "teal", "{foreground}");
+        assert_eq!(root["--brand-foreground"], written, "{foreground}");
+    }
+}
+
 /// Maps a token of the file to the brand, as a person does in **Tokens**.
 fn with_brand_token(id: &str, light: &str, dark: &str) -> DesignSystemProfile {
     let mut ds = synced_light(id);
@@ -985,11 +1013,14 @@ fn pages_that_switch_modes_only_receive_the_brand() {
                 css.contains("@media (prefers-color-scheme: dark)") && !is_brand_only(&css),
                 "{id} {format}: {css}"
             );
-            edit(dir.path(), "src/styles/index.css", |css| {
-                format!("{css}\n@media (prefers-color-scheme: dark) {{\n  :root {{\n    color-scheme: dark;\n  }}\n}}\n")
-            });
-            let css = exported(dir.path(), &ds, format);
-            assert!(is_brand_only(&css), "{id} {format}: {css}");
+            for scheme in ["dark", "light"] {
+                let dir = app(&synced_light(id));
+                edit(dir.path(), "src/styles/index.css", |css| {
+                    format!("{css}\n@media (prefers-color-scheme: {scheme}) {{\n  :root {{\n    color-scheme: {scheme};\n  }}\n}}\n")
+                });
+                let css = exported(dir.path(), &ds, format);
+                assert!(is_brand_only(&css), "{id} {format} {scheme}: {css}");
+            }
         }
     }
     // A Material theme for each mode.
@@ -1459,20 +1490,25 @@ fn generated_apps_install_build_and_run() {
     // After **Exportar** in Tokens, whose default target is the theme file of the app.
     let mut branded = builtin("acme-ds");
     branded.brand_color = "#0F766E".into();
-    let mut texts = synced_light("shadcn-ui");
-    texts.reference_tokens.extend([
+    // Any design file has texts like these, and names that mean something else to Tailwind.
+    let texts = [
         token("--slogan", "string", "Marca d'água }"),
         token("--title", "typography", "700 24px/32px \"Inter\""),
-    ]);
-    let mut material = synced_light("material-design-3");
-    material.reference_tokens.extend([
         token("--chamada", "string", "Compre agora!"),
         token("--imagem", "string", "Use url(foto !.png)"),
-    ]);
+        token(
+            "--logo",
+            "string",
+            "url(https://exemplo.com/@important/logo.png)",
+        ),
+        token("--foto", "string", "url(https://exemplo.com/a[1.png)"),
+        token("--breakpoint-sm", "string", "Tablet"),
+        token("--container-md", "string", "Até 640!"),
+    ];
     let exported = [
         ("Acme", branded.clone(), "css"),
         ("Acme Tailwind", branded, "tailwind"),
-        ("shadcn", texts, "css"),
+        ("shadcn", synced_light("shadcn-ui"), "css"),
         (
             "shadcn com modos",
             with_modes("shadcn-ui", "class-dark"),
@@ -1480,7 +1516,7 @@ fn generated_apps_install_build_and_run() {
         ),
         ("shadcn Tailwind", synced_light("shadcn-ui"), "tailwind"),
         ("Cupertino", synced_light("cupertino-ui"), "css"),
-        ("Material", material, "css"),
+        ("Material", synced_light("material-design-3"), "css"),
         (
             "Material Tailwind",
             synced_light("material-design-3"),
@@ -1508,7 +1544,10 @@ fn generated_apps_install_build_and_run() {
             "tailwind",
         ),
     ];
-    let exported = exported.map(|(name, ds, format)| (format!("Exportado {name}"), ds, format));
+    let exported = exported.map(|(name, mut ds, format)| {
+        ds.reference_tokens.extend(texts.clone());
+        (format!("Exportado {name}"), ds, format)
+    });
     let named = |ds: DesignSystemProfile| (format!("Portal da Ação {}", ds.id), ds);
     let pending: Vec<_> = [builtins(), vec![plain]]
         .concat()
@@ -1537,9 +1576,15 @@ fn generated_apps_install_build_and_run() {
                 false => ds.brand_color.clone(),
             };
             let colors = scheme::theme(&ds, stack_for(&ds)).colors;
-            let page = ["--background", "--md-sys-color-surface"];
+            let page = [
+                "--background",
+                "--cupertino-window",
+                "--md-sys-color-surface",
+            ];
             let page = page.iter().find_map(|name| colors.get(name).cloned());
-            (name, root, [brand, page.unwrap_or_default()])
+            // Without a design system of its own, the page is `bg-slate-50` of Tailwind.
+            let page = page.unwrap_or_else(|| "oklch(98.4% 0.003 247.858)".into());
+            (name, root, [brand, page])
         })
         .collect();
     let total = pending.len();

@@ -9,7 +9,7 @@ import { basename, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { chromium } from "@playwright/test";
 
-assert(process.argv[3], "Uso: node scripts/test-web-app.mjs <pasta do app> <cor da marca> [cor da página]");
+assert(process.argv[4], "Uso: node scripts/test-web-app.mjs <pasta do app> <cor da marca> <cor da página>");
 const root = await realpath(process.argv[2]);
 const brand = process.argv[3];
 const background = process.argv[4];
@@ -379,16 +379,18 @@ try {
     const colors = {
       styles: getComputedStyle(document.documentElement).getPropertyValue("--brand").trim(),
       expected: fill(element),
-      button: fill(document.querySelector(".MuiButton-containedPrimary")) ?? fill(element),
+      button: fill(document.querySelector(".MuiButton-contained.MuiButton-colorPrimary")),
     };
     element.remove();
     return colors;
   }, brand);
   assert.equal(shown.styles, brand, "Os estilos perderam a cor da marca.");
-  assert.equal(shown.button, shown.expected, "O botão do Material não tem a cor da marca.");
+  if (JSON.parse(before[0]).dependencies["@mui/material"]) {
+    assert.equal(shown.button, shown.expected, "O botão do Material não tem a cor da marca.");
+  }
   await checkMocks(page);
   await checkContrast(page);
-  if (background) await checkBackground(page);
+  await checkBackground(page);
   await page.close();
   await checkCatalog(url);
   await checkBrokenMocks(url);
