@@ -66,9 +66,10 @@ async function devUrl(child) {
   assert.fail(`npm run dev não informou o endereço:\n${child.log}`);
 }
 
-// Occupies Vite's default port. When something else already does, that works too.
+// Occupies Vite's default port. When something else already does, that works too. A connection left
+// open, such as one that a browser makes ahead of time, would keep this script from ending.
 async function occupy(host) {
-  const server = createServer().listen(5173, host);
+  const server = createServer((socket) => socket.destroy()).listen(5173, host);
   try {
     await once(server, "listening");
     return server;
