@@ -551,18 +551,32 @@ mod tests {
     #[test]
     fn created_material_apps_have_a_single_mode() {
         let parent = tempfile::tempdir().unwrap();
-        for (profile, modes) in [("material-design-3", "none"), ("shadcn-ui", "class-dark")] {
+        let mut light = DesignSystemStore::with_builtin_presets();
+        light.active_id = "material-design-3".into();
+        light.sync_reference_tokens_into_active(vec![crate::figma::tokens::DesignToken::profile_token(
+            "surface", "md/sys/color/surface", "--md-sys-color-surface", "Cores", "color", "#FEF7FF", "DS.fig",
+        )]);
+        let dark = DesignSystemStore::default();
+        for (name, store, profile, modes) in [
+            ("Material", &dark, "material-design-3", "none"),
+            ("Material claro", &light, "material-design-3", "none"),
+            ("shadcn", &dark, "shadcn-ui", "class-dark"),
+        ] {
             let request: ProjectRequest = serde_json::from_value(json!({
-                "kind":"create", "parent":parent.path(), "name":profile, "profileId":profile,
+                "kind":"create", "parent":parent.path(), "name":name, "profileId":profile,
                 "source":{"mode":"blank", "preset":"desktop"}
             }))
             .unwrap();
-            let ws = request.load(&DesignSystemStore::default()).unwrap();
+            let ws = request.load(store).unwrap();
             let root = ws.target_repo_path.as_deref().unwrap();
+            if profile == "material-design-3" {
+                let theme = fs::read_to_string(Path::new(root).join("src/theme.ts")).unwrap();
+                assert_eq!(theme.contains(r#"mode: "light""#), name == "Material claro");
+            }
             let ds = ws.active_ds();
-            assert_eq!(ds.token_config.mode_strategy, modes, "{profile}");
+            assert_eq!(ds.token_config.mode_strategy, modes, "{name}");
             let scan = crate::design_systems::tokens_scanner::scan_repository_tokens(root, ds, &[], &[]).unwrap();
-            assert_eq!(scan.detected_mode_strategy, modes, "{profile}");
+            assert_eq!(scan.detected_mode_strategy, modes, "{name}");
         }
     }
 

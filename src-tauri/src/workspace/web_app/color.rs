@@ -21,8 +21,10 @@ impl Color {
         let (function, rest) = value.split_once('(')?;
         let [a, b, c, alpha] = arguments(rest.strip_suffix(')')?)?;
         let rgb = match function {
-            "rgb" => [a, b, c].map(|n| linear((n.of(255.0) / 255.0).clamp(0.0, 1.0))),
-            "hsl" if !a.percent => from_hsl(a.value, b.of(100.0) / 100.0, c.of(100.0) / 100.0),
+            "rgb" | "rgba" => [a, b, c].map(|n| linear((n.of(255.0) / 255.0).clamp(0.0, 1.0))),
+            "hsl" | "hsla" if !a.percent => {
+                from_hsl(a.value, b.of(100.0) / 100.0, c.of(100.0) / 100.0)
+            }
             "oklch" if !c.percent => {
                 let (chroma, hue) = (b.of(0.4).max(0.0), c.value.to_radians());
                 let lab = [
@@ -264,6 +266,8 @@ mod tests {
         for half in [
             "#00000080",
             "rgb(0, 0, 0, 0.502)",
+            "rgba(0, 0, 0, 0.502)",
+            "hsla(0, 0%, 0%, 0.502)",
             "rgb(0 0 0 / 50.2%)",
             "hsl(0 0% 0% / 0.502)",
             "oklch(0 0 0 / 0.502)",
@@ -292,7 +296,7 @@ mod tests {
             "rgb(1..2 2 3)",
             "rgb(nan 0 0)",
             "rgb(1 2 3",
-            "rgba(1, 2, 3, 1)",
+            "rgbaa(1, 2, 3, 1)",
             "hsl(10% 1% 1%)",
             "oklch(0.5 0.1 10%)",
             "var(--x)",
