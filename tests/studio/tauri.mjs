@@ -464,10 +464,26 @@ export function installTauri() {
             ? structuredClone(window.missingImports[args.profileId] ?? []) : [];
         case "create_design_system": {
           window.designSystemRequests.push({ command, input: args.input });
+          const { cloneFromId, packageScope } = args.input;
+          const source = workspace.designSystems.find((ds) => ds.id === cloneFromId);
+          if (cloneFromId && !source) throw new Error(`Not found: Design System '${cloneFromId}' not found`);
+          // As in the backend, a copy keeps the components and the links, under its own scope.
+          const oldScope = source?.packageScope.replace(/\/+$/, "");
+          const newScope = packageScope.trim().replace(/\/+$/, "");
+          const rebased = (item) => {
+            const inside = oldScope && newScope && (item.importPath + "/").startsWith(oldScope + "/");
+            return { ...item, importPath: inside ? newScope + item.importPath.slice(oldScope.length) : item.importPath };
+          };
           const profile = {
             ...args.input, id: "custom-ui", framework: "react", isBuiltin: false,
-            referenceTokens: [], tokenConfig: structuredClone(defaultTokenConfig), catalogComponents: [],
-            codeConnect: { ...codeConnect, styling: args.input.styling, entries: [] },
+            referenceTokens: structuredClone(source?.referenceTokens ?? []),
+            tokenConfig: structuredClone(source?.tokenConfig ?? defaultTokenConfig),
+            catalogComponents: (source?.catalogComponents ?? [])
+              .map((item, index) => ({ ...rebased(item), id: `custom-ui-component-${index}` })),
+            codeConnect: {
+              ...(source?.codeConnect ?? codeConnect), styling: args.input.styling,
+              entries: (source?.codeConnect.entries ?? []).map(rebased),
+            },
           };
           workspace.designSystems = [...workspace.designSystems, profile];
           workspace.activeDesignSystemId = profile.id;

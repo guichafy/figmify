@@ -391,12 +391,27 @@ for (const answered of [false, true]) {
 }
 
 test("leaving before the computer was checked installs nothing in either project", async ({ page }) => {
+  // The answer of the first project is a failure that the second one could show as its own, since it
+  // also has libraries to install.
+  await page.evaluate(() => {
+    const tool = (name, ok) => ({ name, ok, version: null, required: null, helpUrl: "https://nodejs.org/pt-br/download" });
+    window.projectEnvironment = {
+      node: tool("Node.js", false), manager: tool("npm", false), chrome: tool("Google Chrome", true),
+    };
+  });
   const check = await holdAnswer(page, "project_environment");
   await create(page);
   await check.held();
+  await page.evaluate((path) => {
+    window.devServerPlans[path] = { ...structuredClone(window.devServerPlans["/projects/Vitrine"]), repoPath: path };
+  }, "/projects/Blog");
   await open(page, "/projects/Blog");
+  await expect(run(page)).toBeEnabled();
   await check.release();
   await twoFrames(page);
+  await expect(run(page)).toBeVisible();
+  await expect(run(page, "Tentar novamente")).toHaveCount(0);
+  await expect(failure(page)).toHaveCount(0);
   expect(await commands(page)).toEqual([]);
 });
 
@@ -583,21 +598,6 @@ test("a web repository without a design opens in Navegador and runs nothing", as
   await expect(codeArea(page)).toHaveAttribute("aria-current", "page");
 });
 
-for (const left of ["Navegador", "Componentes"]) {
-  test(`the next web repository also opens in Navegador after leaving from ${left}`, async ({ page }) => {
-    await openFrom(page, blog);
-    await expect(codeTool(page, "Navegador")).toHaveAttribute("aria-current", "page");
-    await codeTool(page, left).click();
-    await button(page, "Projetos").click();
-    await openFrom(page, "/projects/Site");
-    await expect(codeArea(page)).toHaveAttribute("aria-current", "page");
-    await expect(codeTool(page, "Navegador")).toHaveAttribute("aria-current", "page");
-    await expectNothingRan(page);
-  });
-}
-
-test("a repository with a design opens on Canvas", async ({ page }) => {
-  await openFrom(page, blog, { design: true });
 test("a clone without its dependencies opens its app after one confirmation in Navegador", async ({ page }) => {
   await openFrom(page, blog, { state: "missing" });
   await button(browser(page), "Rodar projeto").click();
@@ -616,6 +616,21 @@ test("a clone without its dependencies opens its app after one confirmation in N
   expect(others).toEqual([]);
 });
 
+for (const left of ["Navegador", "Componentes"]) {
+  test(`the next web repository also opens in Navegador after leaving from ${left}`, async ({ page }) => {
+    await openFrom(page, blog);
+    await expect(codeTool(page, "Navegador")).toHaveAttribute("aria-current", "page");
+    await codeTool(page, left).click();
+    await button(page, "Projetos").click();
+    await openFrom(page, "/projects/Site");
+    await expect(codeArea(page)).toHaveAttribute("aria-current", "page");
+    await expect(codeTool(page, "Navegador")).toHaveAttribute("aria-current", "page");
+    await expectNothingRan(page);
+  });
+}
+
+test("a repository with a design opens on Canvas", async ({ page }) => {
+  await openFrom(page, blog, { design: true });
   await expect(run(page)).toBeVisible();
   await expectNothingRan(page);
   await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
@@ -849,6 +864,20 @@ test("choosing the active profile again gives up a switch that is still being ch
   expect(await active(page)).toBe("shadcn");
 });
 
+test("deleting a profile gives up a switch that is still being checked", async ({ page }) => {
+  await createWithProfiles(page);
+  const check = await holdAnswer(page, "unresolved_profile_imports");
+  await pick(page);
+  await check.held();
+  await openManager(page);
+  await button(manager(page), "Excluir Material 3").click();
+  await expect(manager(page).getByRole("listitem")).toHaveCount(2);
+  await check.release();
+  await twoFrames(page);
+  await expect(question(page)).toHaveCount(0);
+  expect(await active(page)).toBe("shadcn");
+});
+
 test("a project opened during the check is not switched", async ({ page }) => {
   await createWithProfiles(page);
   const check = await holdAnswer(page, "unresolved_profile_imports");
@@ -864,20 +893,6 @@ test("the manager stays as it was when the switch is cancelled", async ({ page }
   await createWithProfiles(page);
   await openManager(page);
   const use = button(manager(page), "Usar este DS");
-test("deleting a profile gives up a switch that is still being checked", async ({ page }) => {
-  await createWithProfiles(page);
-  const check = await holdAnswer(page, "unresolved_profile_imports");
-  await pick(page);
-  await check.held();
-  await openManager(page);
-  await button(manager(page), "Excluir Material 3").click();
-  await expect(manager(page).getByRole("listitem")).toHaveCount(2);
-  await check.release();
-  await twoFrames(page);
-  await expect(question(page)).toHaveCount(0);
-  expect(await active(page)).toBe("shadcn");
-});
-
   await use.click();
   await expect(question(page)).toContainText(missingText);
   await button(question(page), "Cancelar").click();
@@ -933,7 +948,7 @@ for (const [missing, notice] of [
     await button(manager(page), "Criar e ativar").click();
     await expect(manager(page).getByText('Design System "Marca" criado e ativado!')).toHaveClass(/text-success/);
     const warning = manager(page).getByText(/neste projeto\.$/);
-    if (notice) await expect(warning).toHaveText("1 componente de Marca não existe neste projeto.");
+    if (notice) await expect(warning).toHaveText("2 componentes de Marca não existem neste projeto.");
     else await expect(warning).toHaveCount(0);
     await expect(question(page)).toHaveCount(0);
 
