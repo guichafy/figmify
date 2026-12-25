@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +38,14 @@ pub(super) fn data_dir() -> AppResult<PathBuf> {
         AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
     })?;
     Ok(base.join("dev.figmify.app"))
+}
+
+/// Held while a ledger is read, changed and written, so that no approval is lost. Creating a project
+/// records its approvals while another operation of the server may be running.
+pub(super) fn lock_ledgers() -> MutexGuard<'static, ()> {
+    static LEDGERS: Mutex<()> = Mutex::new(());
+    // Nothing is left half changed in memory by a panic.
+    LEDGERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Creates the folder, which does not exist before the first approval on a computer.
@@ -89,6 +98,7 @@ impl TrustStore {
         target_id: &str,
         fingerprint: &str,
     ) -> AppResult<()> {
+        let _ledgers = lock_ledgers();
         let mut ledger = self.load();
         ledger.version = 1;
         ledger.entries.insert(

@@ -1,4 +1,5 @@
 use super::dependencies::{inspect, DependencyState};
+use super::install::InstallStore;
 use super::detect::{inspect_with_store, FrameworkKind, PackageManager};
 use super::runner::{detect_server_signal, redact_secrets, sanitize_log_line, ServerSignal};
 use super::trust::TrustStore;
@@ -311,6 +312,54 @@ fn strips_ansi_and_redacts_secrets_in_logs() {
     assert!(!secret_line.contains("sk-123456"));
     assert!(!secret_line.contains("superpass"));
     assert!(secret_line.contains("[oculto]"));
+}
+
+#[test]
+fn redacts_credentials_in_urls_but_not_scoped_paths() {
+    for (line, expected) in [
+        ("GET https://ghp_hidden@github.test/a/b.git", "GET https://[oculto]@github.test/a/b.git"),
+        ("GET HTTPS://:hidden@registry.test/zod", "GET HTTPS://[oculto]@registry.test/zod"),
+        ("git+https://hidden@host.test/a", "git+https://[oculto]@host.test/a"),
+        ("https://me:hid#den@host.test/a", "https://[oculto]@host.test/a"),
+        ("https://me:hid@den@host.test/a", "https://[oculto]@host.test/a"),
+    ] {
+        assert_eq!(redact_secrets(line), expected);
+    }
+    for line in [
+        "GET https://registry.npmjs.org/@scope/pkg 200",
+        "http://localhost:5173/@vite/client",
+        "http://localhost:5173/src/a@2x.png",
+        "https://host.test?email=a@b.test",
+        "https://host.test#a@b.test",
+        "see https://host.test or write to a@b.test",
+    ] {
+        assert_eq!(redact_secrets(line), line);
+    }
+}
+
+/// Creating a project approves it while another one may be recording an install.
+#[test]
+fn simultaneous_approvals_are_all_kept() {
+    let data = tempfile::tempdir().unwrap();
+    let repos: Vec<_> = (0..16).map(|_| tempfile::tempdir().unwrap()).collect();
+    let trust = data.path().join("trust.json");
+    let installs = data.path().join("installs.json");
+    let start = std::sync::Barrier::new(repos.len());
+    std::thread::scope(|scope| {
+        for repo in &repos {
+            scope.spawn(|| {
+                start.wait();
+                TrustStore::at(trust.clone()).record_trust(repo.path(), "root:dev", "print").unwrap();
+                InstallStore::at(installs.clone()).approve(repo.path(), "revision").unwrap();
+            });
+        }
+    });
+    let trust = TrustStore::at(trust);
+    let trusted = |repo: &&TempDir| trust.is_trusted(repo.path(), "root:dev", "print");
+    assert_eq!(repos.iter().filter(trusted).count(), repos.len());
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&fs::read(&installs).unwrap()).unwrap();
+    assert_eq!(ledger["entries"].as_object().unwrap().len(), repos.len());
 }
 
 #[tokio::test]

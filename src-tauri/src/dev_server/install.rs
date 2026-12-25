@@ -4,7 +4,7 @@
 use super::dependencies::{contained, inspect, DependencyState};
 use super::detect::{package_manager, DevServerTarget, PackageManager, VITE_CONFIG_FILES};
 use super::revision::{files_digest, Revision};
-use super::trust::{data_dir, write_ledger, TrustStore, MAX_ENTRIES};
+use super::trust::{data_dir, lock_ledgers, write_ledger, TrustStore, MAX_ENTRIES};
 use crate::error::{AppError, AppResult};
 use crate::storybook::preview::approve_root_preview;
 use chrono::{DateTime, Utc};
@@ -118,6 +118,7 @@ impl InstallStore {
     /// A ledger that exists but cannot be opened is an error, so that saving does not discard
     /// approvals that may still be valid.
     fn update<T>(&self, change: impl FnOnce(&mut InstallLedger) -> T) -> AppResult<T> {
+        let _ledgers = lock_ledgers();
         let mut ledger = self.load()?;
         let result = change(&mut ledger);
         ledger.version = 1;

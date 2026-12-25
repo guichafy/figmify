@@ -37,7 +37,11 @@ pub(crate) fn redact_secrets(input: &str) -> String {
     static BEARER_RE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)\b(bearer)\s+[^\s'\x22;,]+").unwrap());
     static URL_CREDS_RE: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new(r"(https?://)([^/\s:@]+:[^/\s@]+)@").unwrap());
+        // With a password, or a token alone. The host ends at the first slash, so scoped paths such
+        // as `/@scope/pkg` stay visible, and so do addresses in the query.
+        LazyLock::new(|| {
+            regex::Regex::new(r"(?i)(https?://)(?:[^/\s:@]+:[^/\s]+|[^/\s?#]+)@").unwrap()
+        });
     static KEY_VALUE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
             r#"(?i)\b([a-z0-9_.-]*(?:token|secret|api[_-]?key|password|passwd|credential|authorization|cookie|private[_-]?key)[a-z0-9_.-]*)\s*([:=])\s*(?:'[^']*'|"[^"]*"|[^\s,;]+)"#,
