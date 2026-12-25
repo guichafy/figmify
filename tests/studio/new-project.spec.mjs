@@ -55,6 +55,24 @@ test("the form says what will be created before it is", async ({ page }) => {
   expect(await commands(page)).toEqual([]);
 });
 
+test("the form follows the stack of the chosen Design System", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { designSystems } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
+    const [base] = structuredClone(designSystems);
+    designSystems.push(
+      { ...base, id: "shadcn-ui", name: "shadcn real" },
+      { ...base, id: "material-design-3", name: "Material", spec: "material-design", primitives: "material-ui", styling: "mui_sx" },
+    );
+  });
+  await page.getByRole("button", { name: /^Em branco/ }).click();
+  await page.getByText("Ver detalhes").click();
+  const tools = page.getByRole("list", { name: "Tecnologias" }).getByRole("listitem");
+  await page.getByLabel("Design System", { exact: true }).selectOption("shadcn-ui");
+  await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Tailwind CSS", "Radix UI", "npm"]);
+  await page.getByLabel("Design System", { exact: true }).selectOption("material-design-3");
+  await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Material UI", "npm"]);
+});
+
 async function open(page, path) {
   await button(page, "Projetos").click();
   await page.evaluate((value) => { window.dialogPath = value; }, path);
@@ -451,6 +469,19 @@ test("a web repository without a design opens in Navegador and runs nothing", as
   await openFrom(page, "/projects/Site");
   await expect(codeArea(page)).toHaveAttribute("aria-current", "page");
 });
+
+for (const left of ["Navegador", "Componentes"]) {
+  test(`the next web repository also opens in Navegador after leaving from ${left}`, async ({ page }) => {
+    await openFrom(page, blog);
+    await expect(codeTool(page, "Navegador")).toHaveAttribute("aria-current", "page");
+    await codeTool(page, left).click();
+    await button(page, "Projetos").click();
+    await openFrom(page, "/projects/Site");
+    await expect(codeArea(page)).toHaveAttribute("aria-current", "page");
+    await expect(codeTool(page, "Navegador")).toHaveAttribute("aria-current", "page");
+    await expectNothingRan(page);
+  });
+}
 
 test("a repository with a design opens on Canvas", async ({ page }) => {
   await openFrom(page, blog, { design: true });
