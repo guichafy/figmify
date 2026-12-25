@@ -32,7 +32,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Child;
-use tokio::sync::{oneshot, Mutex, OwnedMutexGuard};
+use tokio::sync::{oneshot, Mutex, MutexGuard, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 use trust::TrustStore;
 
@@ -162,8 +162,6 @@ struct InnerState {
     /// Lock on `node_modules`, between the end of an install process and the next step. While the
     /// process runs, the task that waits for it holds the lock.
     node_modules: Option<OwnedMutexGuard<()>>,
-    /// `DevServerManager::stop_requests` when the last install started.
-    stops_before_install: u64,
 }
 
 impl Default for InnerState {
@@ -188,7 +186,6 @@ impl Default for InnerState {
             suggest_install: false,
             process: None,
             node_modules: None,
-            stops_before_install: 0,
         }
     }
 }
@@ -311,6 +308,9 @@ struct Host {
     data_dir: Option<PathBuf>,
     bin_dirs: Option<Vec<PathBuf>>,
     install_limit: Duration,
+    /// Runs when the step after an install begins.
+    #[cfg(test)]
+    on_next_step: Option<fn()>,
 }
 
 impl Default for Host {
@@ -319,6 +319,8 @@ impl Default for Host {
             data_dir: None,
             bin_dirs: None,
             install_limit: INSTALL_LIMIT,
+            #[cfg(test)]
+            on_next_step: None,
         }
     }
 }
@@ -404,11 +406,24 @@ impl DevServerManager {
         self.stop(emit_to.cloned().map(emitter).as_ref()).await;
     }
 
-    /// Whether a stop arrived after the last install started. It may still be waiting for
-    /// `op_lock`, held by the step that asks.
-    async fn stop_requested_since_install(&self) -> bool {
-        let before = self.inner.lock().await.stops_before_install;
-        self.stop_requests.load(Ordering::Acquire) != before
+    /// Waits for the turn of an operation that starts something. A stop that arrives after this
+    /// call, even while it waits, must win: the operation gives the returned count to
+    /// `refuse_if_stopped` right before each process that it starts.
+    async fn enter(&self) -> (MutexGuard<'_, ()>, u64) {
+        let stops = self.stop_requests.load(Ordering::Acquire);
+        (self.op_lock.lock().await, stops)
+    }
+
+    /// The stop may still be waiting for `op_lock`, held by the operation that asks.
+    fn stopped_since(&self, stops: u64) -> bool {
+        self.stop_requests.load(Ordering::Acquire) != stops
+    }
+
+    fn refuse_if_stopped(&self, stops: u64) -> AppResult<()> {
+        if self.stopped_since(stops) {
+            return Err(AppError::InvalidInput("O início foi cancelado.".into()));
+        }
+        Ok(())
     }
 
     async fn stop(&self, emit_to: Option<&Emit>) -> DevServerSnapshot {
@@ -468,13 +483,17 @@ impl DevServerManager {
             if let Some(stop_tx) = running.stop_tx.take() {
                 let _ = stop_tx.send(());
             }
-            if let Some(waiter) = running.waiter_task.take() {
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(6), waiter).await;
-            } else if let Some(pid) = running.pid {
+            let limit = Duration::from_secs(6);
+            let collected = match running.waiter_task.take() {
+                Some(waiter) => matches!(tokio::time::timeout(limit, waiter).await, Ok(Ok(()))),
+                None => false,
+            };
+            // Cleared so that Drop does not signal the group of a collected process, whose id may
+            // already belong to another one.
+            let pid = running.pid.take();
+            if let Some(pid) = pid.filter(|_| !collected) {
                 signal_process_group(pid, true);
             }
-            // Clear pid so Drop does not re-signal an already reaped process group.
-            running.pid = None;
         }
 
         let snap = {
@@ -620,7 +639,7 @@ impl DevServerManager {
         });
     }
 
-    /// `keep_logs` when it follows an install of the same request.
+    /// `keep_logs` when it follows an install of the same request. `stops` comes from `enter`.
     #[allow(clippy::too_many_arguments)]
     async fn start_target_locked(
         &self,
@@ -630,6 +649,7 @@ impl DevServerManager {
         trust: bool,
         resolution: Option<(ConflictAction, conflict::Conflict)>,
         keep_logs: bool,
+        stops: u64,
         emit: Emit,
     ) -> AppResult<DevServerSnapshot> {
         if self.inner.lock().await.external {
@@ -658,10 +678,13 @@ impl DevServerManager {
 
         if !target.trusted {
             if !trust {
-                return Err(AppError::InvalidInput(
+                // The script was approved when the install started.
+                let message = if keep_logs {
+                    "A instalação alterou o comando do projeto. Revise e confirme antes de iniciar."
+                } else {
                     "Confirme o comando do projeto antes de iniciar o servidor pela primeira vez."
-                        .into(),
-                ));
+                };
+                return Err(AppError::InvalidInput(message.into()));
             }
             let repo_for_trust = canonical.clone();
             let id_for_trust = target.id.clone();
@@ -732,19 +755,16 @@ impl DevServerManager {
             self.stop_locked(Some(&emit)).await;
         }
 
-        // Reading the project and looking for a running Vite took a while.
-        if keep_logs && self.stop_requested_since_install().await {
-            return Err(AppError::InvalidInput("O início foi cancelado.".into()));
-        }
-
-        let (mut child, pid) = self
+        let manager = target.package_manager;
+        let resolved = self
             .host
-            .resolve_manager(target.package_manager, &canonical)
-            .and_then(|resolved| {
-                let (manager, script) = (target.package_manager, &target.script_name);
-                spawn_resolved(resolved, manager, script, &target.working_dir)
-            })
+            .resolve_manager(manager, &canonical)
             .map_err(AppError::InvalidInput)?;
+        // Everything above took a while. Nothing may come between this and the process.
+        self.refuse_if_stopped(stops)?;
+        let (mut child, pid) =
+            spawn_resolved(resolved, manager, &target.script_name, &target.working_dir)
+                .map_err(AppError::InvalidInput)?;
 
         // Spawn readers/waiter and register `state.process` under a single lock so
         // an immediate child exit cannot race ahead of storing the process handle.
@@ -1039,12 +1059,12 @@ pub(crate) async fn start_dev_server(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
-    let _op = state.dev_server.op_lock.lock().await;
+    let (_op, stops) = state.dev_server.enter().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
     state
         .dev_server
-        .start_target_locked(repo, target_id, Some(revision), trust, None, false, emitter(app))
+        .start_target_locked(repo, target_id, Some(revision), trust, None, false, stops, emitter(app))
         .await
 }
 
@@ -1062,7 +1082,7 @@ pub(crate) async fn resolve_dev_server_conflict(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
-    let _op = state.dev_server.op_lock.lock().await;
+    let (_op, stops) = state.dev_server.enter().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
     let (target_id, ticket) = state.dev_server.inner.lock().await.take_candidate(&conflict_id)?;
@@ -1075,6 +1095,7 @@ pub(crate) async fn resolve_dev_server_conflict(
             false,
             Some((action, ticket)),
             false,
+            stops,
             emitter(app.clone()),
         )
         .await;
@@ -1111,7 +1132,7 @@ pub(crate) async fn restart_dev_server(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
-    let _op = state.dev_server.op_lock.lock().await;
+    let (_op, stops) = state.dev_server.enter().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
     let active_target = {
@@ -1129,7 +1150,7 @@ pub(crate) async fn restart_dev_server(
     // Restart re-checks trust on disk without bypassing confirmation if the script changed.
     state
         .dev_server
-        .start_target_locked(repo, active_target, None, false, None, false, emitter(app))
+        .start_target_locked(repo, active_target, None, false, None, false, stops, emitter(app))
         .await
 }
 
@@ -1159,7 +1180,7 @@ pub(crate) async fn run_project(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
-    let _op = state.dev_server.op_lock.lock().await;
+    let (_op, stops) = state.dev_server.enter().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
     let request = run::RunRequest {
@@ -1172,7 +1193,7 @@ pub(crate) async fn run_project(
     let node_modules = state.node_modules.clone();
     state
         .dev_server
-        .run_locked(repo, request, node_modules, emitter(app))
+        .run_locked(repo, request, node_modules, stops, emitter(app))
         .await
 }
 
@@ -1184,13 +1205,13 @@ pub(crate) async fn install_dependencies(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DevServerSnapshot> {
-    let _op = state.dev_server.op_lock.lock().await;
+    let (_op, stops) = state.dev_server.enter().await;
     let repo = current_repo(&state)
         .ok_or_else(|| AppError::InvalidInput("Selecione a pasta do projeto.".into()))?;
     let node_modules = state.node_modules.clone();
     state
         .dev_server
-        .install_only_locked(repo, target_id, node_modules, emitter(app))
+        .install_only_locked(repo, target_id, node_modules, stops, emitter(app))
         .await
 }
 

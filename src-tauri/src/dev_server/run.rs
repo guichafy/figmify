@@ -32,6 +32,7 @@ enum InstallEnd {
 /// What follows an install process, and what it needs to know that it is still wanted.
 struct NextStep {
     run: u64,
+    stops: u64,
     root: PathBuf,
     target: DevServerTarget,
     before: InstallPlan,
@@ -58,6 +59,7 @@ impl DevServerManager {
         repo: PathBuf,
         request: RunRequest,
         node_modules: Arc<Mutex<()>>,
+        stops: u64,
         emit: Emit,
     ) -> AppResult<DevServerSnapshot> {
         let root = canonical(repo)?;
@@ -86,11 +88,11 @@ impl DevServerManager {
 
         if will_install(&target, force_install) {
             return self
-                .install_locked(root, target, approve, true, node_modules, emit)
+                .install_locked(root, target, approve, true, node_modules, stops, emit)
                 .await;
         }
         let revision = Some(target.revision);
-        self.start_target_locked(root, target.id, revision, false, None, false, emit)
+        self.start_target_locked(root, target.id, revision, false, None, false, stops, emit)
             .await
     }
 
@@ -100,6 +102,7 @@ impl DevServerManager {
         repo: PathBuf,
         target_id: String,
         node_modules: Arc<Mutex<()>>,
+        stops: u64,
         emit: Emit,
     ) -> AppResult<DevServerSnapshot> {
         let root = canonical(repo)?;
@@ -118,7 +121,7 @@ impl DevServerManager {
         if !will_install(&target, false) {
             return Ok(self.inner.lock().await.snapshot());
         }
-        self.install_locked(root, target, false, false, node_modules, emit)
+        self.install_locked(root, target, false, false, node_modules, stops, emit)
             .await
     }
 
@@ -154,6 +157,7 @@ impl DevServerManager {
         confirmed: bool,
         then_start: bool,
         node_modules: Arc<Mutex<()>>,
+        stops: u64,
         emit: Emit,
     ) -> AppResult<DevServerSnapshot> {
         // Whatever can fail comes before stopping a server and before marking the install as begun.
@@ -178,29 +182,30 @@ impl DevServerManager {
         }
         let guard = early.map_or_else(lock, Ok)?;
 
-        let (host, project, seen) = (self.host.clone(), root.clone(), target.clone());
-        let (before, shown) = blocking(move || {
-            let shown = host.inspect(&project).map_err(AppError::InvalidInput)?;
+        let (this, project, seen) = (self.clone(), root.clone(), target.clone());
+        let (before, shown, (mut child, pid)) = blocking(move || {
+            let shown = this.host.inspect(&project).map_err(AppError::InvalidInput)?;
             let Some(shown) = shown else {
                 return refuse(CHANGED);
             };
             // Nothing may come between reading this plan, marking the install and starting it.
-            let store = host.installs()?;
+            let store = this.host.installs()?;
             let before = plan(&project, &seen.cwd_relative, seen.package_manager, Some(&store));
             if before.revision != seen.install.revision {
                 return refuse(CHANGED);
             }
+            // An install that is marked but never runs would make a healthy project look broken.
+            this.refuse_if_stopped(stops)?;
             store.begin(&project, &before, confirmed)?;
-            Ok((before, shown))
+            let process = spawn_manager(program, before.manager, &before.args, &project)
+                .map_err(AppError::InvalidInput)?;
+            Ok((before, shown, process))
         })
         .await?;
 
         let mut state = self.inner.lock().await;
-        let (mut child, pid) = spawn_manager(program, before.manager, &before.args, &root)
-            .map_err(AppError::InvalidInput)?;
         state.begin_target(root.clone(), shown, &target, false);
         state.status = DevServerStatus::Installing;
-        state.stops_before_install = self.stop_requests.load(Ordering::Acquire);
         let run = state.run_seq;
         state.push_log(
             "system",
@@ -228,6 +233,7 @@ impl DevServerManager {
         });
         let next = NextStep {
             run,
+            stops,
             root,
             target,
             before,
@@ -235,14 +241,34 @@ impl DevServerManager {
             emit: emit.clone(),
         };
         // Not stored in `RunningProcess`: stopping would then wait for a task that waits for it.
-        tokio::spawn(self.clone().after_install(next, end_rx));
+        tokio::spawn(self.clone().supervise(Arc::new(next), end_rx));
         let snapshot = state.snapshot();
         drop(state);
         emit(snapshot.clone());
         Ok(snapshot)
     }
 
-    async fn after_install(self, next: NextStep, end: oneshot::Receiver<InstallEnd>) {
+    /// Nobody waits for the next step. If it panicked, the project would stay in `Installing`, with
+    /// `node_modules` locked.
+    async fn supervise(self, next: Arc<NextStep>, end: oneshot::Receiver<InstallEnd>) {
+        let step = tokio::spawn(self.clone().after_install(next.clone(), end));
+        if step.await.is_ok() {
+            return;
+        }
+        let _op = self.op_lock.lock().await;
+        {
+            let mut state = self.inner.lock().await;
+            if state.run_seq != next.run || state.status != DevServerStatus::Installing {
+                return;
+            }
+            state.process = None;
+            state.node_modules = None;
+        }
+        let message = "Não foi possível continuar depois da instalação. Tente novamente.";
+        self.end_with_error(&next, message.into()).await;
+    }
+
+    async fn after_install(self, next: Arc<NextStep>, end: oneshot::Receiver<InstallEnd>) {
         // Without an answer the install was stopped, which the checks below notice, or its waiter
         // was lost, which counts as a failure.
         let end = end.await.unwrap_or(InstallEnd::Failed);
@@ -256,7 +282,11 @@ impl DevServerManager {
             // Only still here if the waiter was lost. Dropping it kills the process.
             state.process = None;
         }
-        if self.stop_requested_since_install().await {
+        #[cfg(test)]
+        if let Some(hook) = self.host.on_next_step {
+            hook();
+        }
+        if self.stopped_since(next.stops) {
             self.stop_locked(Some(&next.emit)).await;
             return;
         }
@@ -289,7 +319,7 @@ impl DevServerManager {
                 state.push_log("system", text.into());
             }
         }
-        if self.stop_requested_since_install().await {
+        if self.stopped_since(next.stops) {
             self.stop_locked(Some(&next.emit)).await;
             return;
         }
@@ -305,10 +335,10 @@ impl DevServerManager {
         // Like a restart: a package manager may edit `package.json`, so its revision is not
         // compared, but a script that is no longer the approved one does not start.
         let (root, id, emit) = (next.root.clone(), next.target.id.clone(), next.emit.clone());
-        let started = self.start_target_locked(root, id, None, false, None, true, emit);
+        let started = self.start_target_locked(root, id, None, false, None, true, next.stops, emit);
         // Nobody waits for this answer, so a refusal has to become the state.
         if let Err(error) = started.await {
-            if self.stop_requested_since_install().await {
+            if self.stopped_since(next.stops) {
                 self.stop_locked(Some(&next.emit)).await;
                 return;
             }

@@ -114,10 +114,14 @@ impl Project {
     }
 
     async fn send(&self, request: RunRequest) -> AppResult<DevServerSnapshot> {
-        let _op = self.manager.op_lock.lock().await;
+        self.send_through(request, self.emit.clone()).await
+    }
+
+    async fn send_through(&self, request: RunRequest, emit: Emit) -> AppResult<DevServerSnapshot> {
+        let (_op, stops) = self.manager.enter().await;
         let modules = self.node_modules.clone();
         self.manager
-            .run_locked(self.root.clone(), request, modules, self.emit.clone())
+            .run_locked(self.root.clone(), request, modules, stops, emit)
             .await
     }
 
@@ -126,11 +130,34 @@ impl Project {
     }
 
     async fn install_only(&self) -> AppResult<DevServerSnapshot> {
-        let _op = self.manager.op_lock.lock().await;
-        let modules = self.node_modules.clone();
+        let (_op, stops) = self.manager.enter().await;
+        let (modules, emit) = (self.node_modules.clone(), self.emit.clone());
         self.manager
-            .install_only_locked(self.root.clone(), "root:dev".into(), modules, self.emit.clone())
+            .install_only_locked(self.root.clone(), "root:dev".into(), modules, stops, emit)
             .await
+    }
+
+    /// Like `emit`, but a stop arrives while the previous process is being replaced. That is the
+    /// last moment before the next process where a test can act.
+    fn stop_while_replacing(&self) -> Emit {
+        let (requests, emit) = (self.manager.stop_requests.clone(), self.emit.clone());
+        Arc::new(move |snapshot| {
+            if snapshot.status == DevServerStatus::Stopping {
+                requests.fetch_add(1, Ordering::AcqRel);
+            }
+            emit(snapshot);
+        })
+    }
+
+    fn approve_install(&self) {
+        let installs = self.manager.host.installs().unwrap();
+        let revision = self.target("root:dev").install.revision;
+        installs.approve(&self.root, &revision).unwrap();
+    }
+
+    fn install_was_marked(&self) -> bool {
+        let ledger = fs::read_to_string(self.base.join("data/install-trust-v1.json"));
+        ledger.unwrap_or_default().contains("startedAt")
     }
 
     async fn stop(&self) -> DevServerSnapshot {
@@ -295,7 +322,7 @@ async fn repeated_run_between_the_steps_keeps_a_single_process() {
     project.until("ended", |state| state.process.is_none()).await;
     let request = project.request("root:dev", true);
     let (modules, emit) = (project.node_modules.clone(), project.emit.clone());
-    let repeated = project.manager.run_locked(project.root.clone(), request, modules, emit);
+    let repeated = project.manager.run_locked(project.root.clone(), request, modules, 0, emit);
     assert_eq!(repeated.await.unwrap().status, DevServerStatus::Installing);
     drop(op);
     project.status(DevServerStatus::Running).await;
@@ -381,7 +408,7 @@ async fn cancel_while_the_start_is_being_prepared_spawns_nothing() {
     let (root, emit) = (project.root.clone(), project.emit.clone());
     let start = project
         .manager
-        .start_target_locked(root, target.id, None, false, None, true, emit);
+        .start_target_locked(root, target.id, None, false, None, true, 0, emit);
     let mut start = Box::pin(start);
     queue(&mut start).await;
     let mut stopping = Box::pin(project.stop());
@@ -396,6 +423,106 @@ async fn cancel_while_the_start_is_being_prepared_spawns_nothing() {
     assert!(!project.seen.lock().iter().any(started));
 }
 
+/// The request asked first, so it also gets `op_lock` first, but the person has since given up.
+#[tokio::test]
+async fn stop_queued_behind_a_request_spawns_nothing() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Case {
+        InstallAndStart,
+        ForcedInstall,
+        InstallOnly,
+        Ready,
+    }
+    for case in [Case::InstallAndStart, Case::ForcedInstall, Case::InstallOnly, Case::Ready] {
+        let project = Project::new();
+        if matches!(case, Case::ForcedInstall | Case::Ready) {
+            project.installed();
+        }
+        project.approve_install();
+        let mut request = project.request("root:dev", true);
+        request.force_install = case == Case::ForcedInstall;
+
+        let op = project.manager.op_lock.lock().await;
+        let mut asked = Box::pin(async {
+            if case == Case::InstallOnly {
+                project.install_only().await
+            } else {
+                project.send(request).await
+            }
+        });
+        queue(&mut asked).await;
+        let mut stopping = Box::pin(project.stop());
+        queue(&mut stopping).await;
+        drop(op);
+        let (refused, stopped) = tokio::join!(asked, stopping);
+        assert_eq!(message(refused), "O início foi cancelado.", "{case:?}");
+        assert_eq!(stopped.status, DevServerStatus::Stopped, "{case:?}");
+        project.assert_over().await;
+        let active = |snap: &DevServerSnapshot| {
+            matches!(snap.status, DevServerStatus::Installing | DevServerStatus::Starting)
+        };
+        assert!(!project.seen.lock().iter().any(active), "{case:?}");
+        assert!(!project.install_was_marked(), "{case:?}");
+    }
+}
+
+/// Replacing a server can take seconds, long after the first checks.
+#[tokio::test]
+async fn stop_while_the_previous_server_ends_spawns_nothing() {
+    for force_install in [true, false] {
+        let project = Project::new();
+        project.installed();
+        project.run(true).await;
+        project.status(DevServerStatus::Running).await;
+
+        let mut request = project.request("root:start", true);
+        request.force_install = force_install;
+        let refused = project.send_through(request, project.stop_while_replacing()).await;
+        assert_eq!(message(refused), "O início foi cancelado.");
+        project.stop().await;
+        project.assert_over().await;
+        assert_eq!(project.calls(), [START], "force: {force_install}");
+        assert!(!project.install_was_marked());
+        // A healthy project stays healthy.
+        assert_eq!(project.target("root:dev").install.state, DependencyState::Ready);
+    }
+}
+
+#[tokio::test]
+async fn panic_after_the_install_ends_with_an_error() {
+    let mut project = Project::new();
+    project.manager.host.on_next_step = Some(|| panic!("scripted panic"));
+    project.go();
+    project.run(true).await;
+    let failed = project.status(DevServerStatus::Error).await;
+    assert!(failed.error.is_some());
+    project.assert_over().await;
+    assert_eq!(project.calls(), [INSTALL]);
+    assert_eq!(project.seen.lock().last().unwrap().status, DevServerStatus::Error);
+
+    // The person can try again.
+    project.manager.host.on_next_step = None;
+    project.run(false).await;
+    project.status(DevServerStatus::Running).await;
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn stopping_ends_a_server_whose_waiter_was_lost() {
+    let project = Project::new();
+    project.installed();
+    project.run(true).await;
+    project.status(DevServerStatus::Running).await;
+    {
+        let state = project.manager.inner.lock().await;
+        let process = state.process.as_ref().unwrap();
+        process.waiter_task.as_ref().unwrap().abort();
+    }
+    project.stop().await;
+    project.assert_over().await;
+}
+
 /// What `start_dev_server` and `restart_dev_server` do during an install.
 #[tokio::test]
 async fn starting_directly_replaces_the_install() {
@@ -403,11 +530,11 @@ async fn starting_directly_replaces_the_install() {
     project.run(true).await;
     project.recorded(1).await;
     {
-        let _op = project.manager.op_lock.lock().await;
+        let (_op, stops) = project.manager.enter().await;
         let (root, emit) = (project.root.clone(), project.emit.clone());
         let start = project
             .manager
-            .start_target_locked(root, "root:dev".into(), None, false, None, false, emit);
+            .start_target_locked(root, "root:dev".into(), None, false, None, false, stops, emit);
         assert_eq!(start.await.unwrap().status, DevServerStatus::Starting);
     }
     assert!(project.node_modules.try_lock().is_ok());
@@ -756,7 +883,10 @@ async fn script_changed_by_the_install_does_not_start() {
     project.go();
     project.run(true).await;
     let failed = project.status(DevServerStatus::Error).await;
-    assert!(failed.error.unwrap().contains("Confirme o comando do projeto"));
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("A instalação alterou o comando do projeto. Revise e confirme antes de iniciar.")
+    );
     assert_eq!(project.seen.lock().last().unwrap().status, DevServerStatus::Error);
     assert!(!failed.plan.unwrap().targets[0].trusted);
     project.assert_over().await;
