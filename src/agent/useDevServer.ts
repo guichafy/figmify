@@ -94,7 +94,7 @@ export function useDevServer(
 ): DevServerController {
   const [snapshot, setSnapshot] = useState(EMPTY_STATE);
   const [pending, setPending] = useState(false);
-  const [logsOpen, setLogsOpen] = useState(false);
+  const [logsOpen, openLogs] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<DevServerTarget | null>(null);
   const [confirmError, setConfirmError] = useState("");
   const [visit, setVisit] = useState(() => startVisit(projectPath, repoPath));
@@ -117,7 +117,7 @@ export function useDevServer(
     setPreferredTargetId(saved?.targetId ?? null);
     setSnapshot(EMPTY_STATE);
     setPending(false);
-    setLogsOpen(false);
+    openLogs(false);
     setConfirmTarget(null);
     setConfirmError("");
   }
@@ -132,6 +132,9 @@ export function useDevServer(
     attempted.current = null;
   }, [visit]);
   const hasLeft = useCallback(() => currentVisit.current !== visit, [visit]);
+  const setLogsOpen = useCallback((open: boolean) => {
+    if (!hasLeft()) openLogs(open);
+  }, [hasLeft]);
 
   // React skips a state it already has. `again` renders even a repeated one, so that effects
   // look at it once more.
@@ -253,10 +256,10 @@ export function useDevServer(
   }, [hasLeft]);
 
   const dismissConfirm = useCallback(() => {
-    if (pending) return;
+    if (hasLeft() || pending) return;
     setConfirmTarget(null);
     setConfirmError("");
-  }, [pending]);
+  }, [hasLeft, pending]);
 
   const runStart = useCallback(
     async (target: DevServerTarget, trust: boolean) => {

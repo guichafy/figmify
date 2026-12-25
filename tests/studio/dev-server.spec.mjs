@@ -1041,7 +1041,7 @@ test("a control kept from the previous project asks for nothing", async ({ page 
   await page.evaluate(() => { window.devServerRequests = []; });
   await countCommands(page);
   for (const index of [0, 1, 2, 3]) {
-    for (const action of ["start", "confirm", "approve", "stop", "restart", "conflict", "clear", "reconnect", "select", "refresh"]) {
+    for (const action of ["start", "confirm", "approve", "stop", "restart", "conflict", "clear", "reconnect", "select", "refresh", "output"]) {
       await page.evaluate(([kept, name]) => {
         const old = window.keptControllers[kept];
         const target = old.snapshot.plan.targets[0];
@@ -1056,6 +1056,7 @@ test("a control kept from the previous project asks for nothing", async ({ page 
           reconnect: () => old.setReconnect(true),
           select: () => old.selectTarget("apps/web:dev"),
           refresh: () => old.refresh(),
+          output: () => old.setLogsOpen(true),
         })[name]();
       }, [index, action]);
       await twoFrames(page);
@@ -1065,4 +1066,24 @@ test("a control kept from the previous project asks for nothing", async ({ page 
       await expectOnlyBlog(page);
     }
   }
+
+  // The other way around: neither may close what the new project has open.
+  await button(tools(page), "Iniciar Next.js").click();
+  await expect(button(tools(page), "Next.js · :3000")).toBeVisible();
+  await button(tools(page), "Saída do servidor local").click();
+  await page.evaluate(() => {
+    const live = window.serverController();
+    live.requestStart({ ...live.snapshot.plan.targets[0], trusted: false });
+  });
+  const question = page.getByRole("dialog", { name: /Iniciar servidor de desenvolvimento/ });
+  await expect(question).toBeVisible();
+  await page.evaluate(() => {
+    for (const old of window.keptControllers) {
+      old.setLogsOpen(false);
+      old.dismissConfirm();
+    }
+  });
+  await twoFrames(page);
+  await expect(question).toBeVisible();
+  await expect(serverOutput(page)).toHaveCount(1);
 });
