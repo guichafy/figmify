@@ -1023,6 +1023,16 @@ test("a control kept from the previous project asks for nothing", async ({ page 
   await button(tools(page), "Desconectar do Vite").click();
   await expect(button(tools(page), "Iniciar Vite")).toBeEnabled();
   await keepController();
+  // With the question open, the kept controller also holds an approval ready to be given.
+  await page.evaluate(() => {
+    const live = window.serverController();
+    live.requestStart({ ...live.snapshot.plan.targets[0], trusted: false });
+  });
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await keepController();
+  expect(await page.evaluate(() => window.keptControllers[3].confirmTarget.id)).toBe("root:dev");
+  await page.evaluate(() => window.serverController().dismissConfirm());
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await openProject(page, blog);
   await button(areas(page), "Code").click();
@@ -1030,14 +1040,15 @@ test("a control kept from the previous project asks for nothing", async ({ page 
   const saved = await savedPreferences(page);
   await page.evaluate(() => { window.devServerRequests = []; });
   await countCommands(page);
-  for (const index of [0, 1, 2]) {
-    for (const action of ["start", "confirm", "stop", "restart", "conflict", "clear", "reconnect", "select", "refresh"]) {
+  for (const index of [0, 1, 2, 3]) {
+    for (const action of ["start", "confirm", "approve", "stop", "restart", "conflict", "clear", "reconnect", "select", "refresh"]) {
       await page.evaluate(([kept, name]) => {
         const old = window.keptControllers[kept];
         const target = old.snapshot.plan.targets[0];
         ({
           start: () => old.requestStart(target),
           confirm: () => old.requestStart({ ...target, trusted: false }),
+          approve: () => old.confirmAndStart(),
           stop: () => old.stop(),
           restart: () => old.restart(),
           conflict: () => old.resolveConflict("alternate", "restart"),
