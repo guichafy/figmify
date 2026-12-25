@@ -141,6 +141,7 @@ fn add_dir(files: &mut Files, dir: &Dir<'_>, layer: &Path) {
         let path = match path.to_str().expect("UTF-8 template path") {
             "_gitignore" => ".gitignore",
             "_AGENTS.md" => "AGENTS.md",
+            "_CLAUDE.md" => "CLAUDE.md",
             path => path,
         };
         files.insert(path.to_owned(), file.contents().to_vec());

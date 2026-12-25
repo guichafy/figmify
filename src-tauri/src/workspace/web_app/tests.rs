@@ -1185,6 +1185,7 @@ fn check_file_names(files: &[WebFile]) {
         ".env.example",
         ".gitignore",
         "AGENTS.md",
+        "CLAUDE.md",
         "README.md",
         "api/openapi.yaml",
         "src/mocks/handlers.ts",
