@@ -20,7 +20,7 @@ pub(crate) fn complete_export(root: &Path, content: &str, tokens: &[DesignToken]
         return content.into();
     }
     let export = content.split(START).next().unwrap_or(content);
-    let Some(mut app) = App::read(root, export) else {
+    let Some(mut app) = App::read(root) else {
         return content.into();
     };
     let tokens: Vec<_> = tokens.iter().map(|token| app.in_mode(token)).collect();
@@ -60,7 +60,7 @@ fn needed(export: &str, theme: &Theme) -> String {
 /// An app created by Figmify, as its files are now.
 struct App {
     stack: Stack,
-    /// `None` when a person made it switch modes.
+    /// `None` when a person made it switch modes or when nothing says which one it has.
     light: Option<bool>,
     styles: String,
     project_brand: String,
@@ -73,7 +73,7 @@ struct App {
 }
 
 impl App {
-    fn read(root: &Path, export: &str) -> Option<Self> {
+    fn read(root: &Path) -> Option<Self> {
         let read = |path: &str| std::fs::read_to_string(scoped_entry(root, path).ok()?).ok();
         let styles = read("src/styles/index.css")?;
         if !matches(&styles, r#"@import\s+["']\./theme\.css["']"#) {
@@ -102,9 +102,8 @@ impl App {
         } else {
             return None;
         };
-        let follows_system = [styles.as_str(), export]
-            .iter()
-            .any(|css| matches(css, r"prefers-color-scheme\s*:\s*dark"));
+        // Modes in the export do not count: they do not change a page that is always light or dark.
+        let follows_system = matches(&styles, r"prefers-color-scheme\s*:\s*dark");
         let mut app = Self {
             stack,
             light: light.filter(|_| !follows_system),
@@ -198,7 +197,7 @@ impl App {
             }
             replaced.extend(theme.replaced);
         } else {
-            css += "\n/*\n * The page switches modes, so only the brand was added. Check the contrast of the other colors in\n * each mode.\n */\n";
+            css += "\n/*\n * The page switches modes, or its mode is unknown, so only the brand was added. Variables that are\n * not above have the values in the styles of the app. Check the contrast in each mode.\n */\n";
         }
         css + &replaced_comment(&replaced)
     }

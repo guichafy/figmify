@@ -976,22 +976,21 @@ fn pages_that_switch_modes_only_receive_the_brand() {
         css.contains("  --brand: ") && !css.contains(":root:not(") && !css.contains(":root.dark")
     };
     for id in ["shadcn-ui", "cupertino-ui", "material-design-3"] {
-        // The strategy of the project.
-        let mut ds = with_modes("shadcn-ui", "media");
-        let page = synced_light(id);
-        let css = exported(app(&page).path(), &ds, "css");
-        assert!(
-            css.contains("@media (prefers-color-scheme: dark)") && is_brand_only(&css),
-            "{id}: {css}"
-        );
-        // The styles of the app.
-        ds.token_config.mode_strategy = "class-dark".into();
-        let dir = app(&page);
-        assert!(!is_brand_only(&exported(dir.path(), &ds, "css")), "{id}");
-        edit(dir.path(), "src/styles/index.css", |css| {
-            format!("{css}\n@media (prefers-color-scheme: dark) {{\n  :root {{\n    color-scheme: dark;\n  }}\n}}\n")
-        });
-        assert!(is_brand_only(&exported(dir.path(), &ds, "css")), "{id}");
+        for format in ["css", "tailwind"] {
+            // A new page has one mode, whatever the project exports.
+            let ds = with_modes("shadcn-ui", "media");
+            let dir = app(&synced_light(id));
+            let css = exported(dir.path(), &ds, format);
+            assert!(
+                css.contains("@media (prefers-color-scheme: dark)") && !is_brand_only(&css),
+                "{id} {format}: {css}"
+            );
+            edit(dir.path(), "src/styles/index.css", |css| {
+                format!("{css}\n@media (prefers-color-scheme: dark) {{\n  :root {{\n    color-scheme: dark;\n  }}\n}}\n")
+            });
+            let css = exported(dir.path(), &ds, format);
+            assert!(is_brand_only(&css), "{id} {format}: {css}");
+        }
     }
     // A Material theme for each mode.
     let ds = synced_light("material-design-3");
@@ -1492,6 +1491,22 @@ fn generated_apps_install_build_and_run() {
             with_brand_token("material-design-3", "#FDE047", "#1E3A8A"),
             "css",
         ),
+        ("shadcn sistema", with_modes("shadcn-ui", "media"), "css"),
+        (
+            "shadcn Tailwind sistema",
+            with_modes("shadcn-ui", "media"),
+            "tailwind",
+        ),
+        (
+            "Material sistema",
+            with_modes("material-design-3", "media"),
+            "css",
+        ),
+        (
+            "Material Tailwind sistema",
+            with_modes("material-design-3", "media"),
+            "tailwind",
+        ),
     ];
     let exported = exported.map(|(name, ds, format)| (format!("Exportado {name}"), ds, format));
     let named = |ds: DesignSystemProfile| (format!("Portal da Ação {}", ds.id), ds);
@@ -1519,9 +1534,12 @@ fn generated_apps_install_build_and_run() {
             std::fs::write(root.join("src/catalog.check.tsx"), catalog_check(&ds)).unwrap();
             let brand = match name.contains("outra marca") {
                 true => "#FDE047".into(),
-                false => ds.brand_color,
+                false => ds.brand_color.clone(),
             };
-            (name, root, brand)
+            let colors = scheme::theme(&ds, stack_for(&ds)).colors;
+            let page = ["--background", "--md-sys-color-surface"];
+            let page = page.iter().find_map(|name| colors.get(name).cloned());
+            (name, root, [brand, page.unwrap_or_default()])
         })
         .collect();
     let total = pending.len();
@@ -1532,12 +1550,12 @@ fn generated_apps_install_build_and_run() {
         for _ in 0..AT_ONCE {
             scope.spawn(|| loop {
                 let next = pending.lock().unwrap().pop();
-                let Some((name, root, brand)) = next else {
+                let Some((name, root, colors)) = next else {
                     break;
                 };
                 let start = Instant::now();
                 let mut node = std::process::Command::new("node");
-                let output = node.arg(&script).arg(&root).arg(brand).output().unwrap();
+                let output = node.arg(&script).arg(&root).args(colors).output().unwrap();
                 println!(
                     "== {name} ({:.0?})\n{}{}",
                     start.elapsed(),

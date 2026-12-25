@@ -9,9 +9,10 @@ import { basename, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { chromium } from "@playwright/test";
 
-assert(process.argv[3], "Uso: node scripts/test-web-app.mjs <pasta do app> <cor da marca>");
+assert(process.argv[3], "Uso: node scripts/test-web-app.mjs <pasta do app> <cor da marca> [cor da página]");
 const root = await realpath(process.argv[2]);
 const brand = process.argv[3];
+const background = process.argv[4];
 const env = { ...process.env, NO_COLOR: "1" };
 delete env.FORCE_COLOR;
 delete env.VITE_API_MODE;
@@ -276,6 +277,22 @@ async function checkContrast(page) {
   assert.deepEqual(weak, [], "Textos com pouco contraste.");
 }
 
+// The page of a new app does not follow the system, even after exporting tokens that do.
+async function checkBackground(page) {
+  for (const colorScheme of ["light", "dark"]) {
+    await page.emulateMedia({ colorScheme });
+    const colors = await page.evaluate((background) => {
+      const element = document.body.appendChild(document.createElement("i"));
+      element.style.backgroundColor = background;
+      const found = [document.body, element].map((node) => getComputedStyle(node).backgroundColor);
+      element.remove();
+      return found;
+    }, background);
+    assert.equal(colors[0], colors[1], `O fundo da página mudou com o sistema em ${colorScheme}.`);
+    await checkContrast(page);
+  }
+}
+
 // Rendering finds what the types do not, such as a component that throws or warns in the console.
 async function checkCatalog(url) {
   const page = await openApp(url);
@@ -371,6 +388,7 @@ try {
   assert.equal(shown.button, shown.expected, "O botão do Material não tem a cor da marca.");
   await checkMocks(page);
   await checkContrast(page);
+  if (background) await checkBackground(page);
   await page.close();
   await checkCatalog(url);
   await checkBrokenMocks(url);
