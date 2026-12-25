@@ -25,7 +25,7 @@ pub type EventEmitter = Arc<dyn Fn(AcpUiEvent) + Send + Sync>;
 
 use super::config_store::AdapterTrustStore;
 use super::details::{Change, SessionDetails};
-use super::files::read_scoped_file;
+use super::files::{folded_name, read_scoped_file};
 pub(crate) use super::files::write_scoped_file;
 use super::providers::{
     auth_login_hint, display_name, enforces_manual_write_guard, resolve_launch, target_acp_mode,
@@ -67,7 +67,8 @@ fn env_file(fields: &serde_json::Map<String, Value>) -> bool {
             .get(*key)
             .and_then(Value::as_str)
             .and_then(|path| path.rsplit(['/', '\\']).next())
-            .is_some_and(|name| name == ".env" || name.starts_with(".env."))
+            .map(folded_name)
+            .is_some_and(|name| name == ".ENV" || name.starts_with(".ENV."))
     })
 }
 
@@ -1966,11 +1967,11 @@ mod tests {
             permission_description(turn, json!({"toolCallId":"a","rawInput":direct})).unwrap();
         assert_eq!(details["file_path"], "new.tsx");
         assert!(!details.to_string().contains("PRIVATE"));
-        let env = json!({"file_path":"/project/.env.local","content":"FOO=PRIVATE"});
-        assert!(!permission_input(&env)
-            .unwrap()
-            .description
-            .contains("PRIVATE"));
+        // File systems that ignore case, or HFS+ for the last one, open the same files for these.
+        for name in [".env.local", ".ENV", ".Env.Local", "\u{200d}.env"] {
+            let env = json!({"file_path":format!("/project/{name}"),"content":"FOO=PRIVATE"});
+            assert!(!permission_input(&env).unwrap().description.contains("PRIVATE"), "{name}");
+        }
     }
 
     #[test]

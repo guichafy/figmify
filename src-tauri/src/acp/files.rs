@@ -4,16 +4,21 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-/// Compares names as the file systems do. APFS opens `.ssh` for `.\u{17f}sh` and `.\u{df}h`, which
-/// only the full case mappings reveal, and HFS+ also skips invisible characters.
-fn is_protected(name: &str) -> bool {
+/// A name in the form that the file systems compare, in upper case. APFS opens `.ssh` for
+/// `.\u{17f}sh` and `.\u{df}h`, which only the full case mappings reveal, and HFS+ also skips
+/// invisible characters.
+pub(super) fn folded_name(name: &str) -> String {
     let visible: String = name
         .chars()
         .filter(|c| {
             !matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
         })
         .collect();
-    let folded = visible.to_lowercase().to_uppercase();
+    visible.to_lowercase().to_uppercase()
+}
+
+fn is_protected(name: &str) -> bool {
+    let folded = folded_name(name);
     matches!(
         folded.as_str(),
         ".GIT" | ".SSH" | ".DEVIN" | ".CLAUDE" | ".CODEX" | ".VSCODE" | ".MCP.JSON"
