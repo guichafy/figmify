@@ -834,7 +834,7 @@ async fn import_shadcn_registry(
         )
     };
 
-    let result = load_shadcn_registry_source(&source, &profile_id, &scope).await?;
+    let result = load_shadcn_registry_source(&source, repo.as_deref(), &profile_id, &scope).await?;
     let is_url = source.trim().starts_with("http://") || source.trim().starts_with("https://");
 
     let mut ws = state.workspace.lock();
@@ -857,7 +857,7 @@ async fn import_shadcn_registry(
 
     Ok(ImportRegistryResponse {
         workspace: ws.to_snapshot(),
-        imported_count: added.max(result.imported_count),
+        imported_count: added,
         detected_primitives: result.detected_primitives,
     })
 }
@@ -1159,6 +1159,7 @@ async fn acp_inventory(
 #[tauri::command]
 async fn acp_connect(
     mode: Mode,
+    approve_shadcn: Option<String>,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<AcpSessionInfo> {
@@ -1171,7 +1172,7 @@ async fn acp_connect(
         .lock()
         .as_ref()
         .map(|b| (b.addr.clone(), b.token.clone()));
-    let (config, cwd, snapshot_path) = {
+    let (config, cwd, snapshot_path, shadcn_profile) = {
         let ws = state.workspace.lock();
         let cwd = ws
             .target_repo_path
@@ -1185,7 +1186,7 @@ async fn acp_connect(
         } else {
             Some(ws.write_mcp_snapshot_file()?)
         };
-        (ws.acp_config.clone(), cwd, snap)
+        (ws.acp_config.clone(), cwd, snap, ws.active_ds().spec == "shadcn-registry")
     };
 
     let emitter: EventEmitter = Arc::new(move |evt: AcpUiEvent| {
@@ -1207,6 +1208,7 @@ async fn acp_connect(
         bridge: bridge_tuple,
         read_only: mode == Mode::Code,
         devtools,
+        shadcn: providers::shadcn_server(approve_shadcn.as_deref(), mode, &config, shadcn_profile)?,
     };
     let trust = AdapterTrustStore::default_store()?;
     state
@@ -1304,7 +1306,7 @@ async fn send_prompt(
         if !session.connected
             || repo.canonicalize()? != std::path::Path::new(&session.cwd)
             || ws.acp_config.use_mock_agent != session.is_mock
-            || ws.acp_config.attach_mcp_server != session.mcp_attached
+            || (!ws.acp_config.attach_mcp_server && session.mcp_attached)
         {
             return Err(AppError::Acp("Reconecte o agente ao projeto atual.".into()));
         }
@@ -1337,6 +1339,11 @@ async fn send_prompt(
             plan.as_ref().map_or("", |p| p.context.as_str()),
             None,
         );
+        if !design && token_task.is_none() && ws.active_ds().spec == "shadcn-registry" {
+            enriched.push_str(&design_systems::shadcn::guidance(
+                &ws, session.mcp_attached, session.shadcn_attached,
+            ));
+        }
         if let Some(kind) = token_task {
             enriched.push_str(&build_token_task_instructions(&ws, repo, kind));
         } else if !design && session.devtools_attached {
@@ -1682,6 +1689,9 @@ pub fn run() {
             delete_design_system,
             add_ds_component,
             import_shadcn_registry,
+            design_systems::shadcn::list_shadcn_registries,
+            design_systems::shadcn::add_shadcn_registry,
+            design_systems::shadcn::refresh_shadcn_project,
             save_design_systems_to_repo,
             set_target_repository,
             fast_refresh::inspect_fast_refresh,

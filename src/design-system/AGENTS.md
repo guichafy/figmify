@@ -9,6 +9,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [DesignSystemPreview.tsx](DesignSystemPreview.tsx) — renderização de prévia simulada ou indisponível de componente no catálogo.
 - [LiveComponentPreview.tsx](LiveComponentPreview.tsx) — host iframe da aplicação real via Vite com inspetor visual React (`postMessage` autenticado por token de sessão, modos **Na página** / **Focar**, seletor de instâncias, picker de componentes no DOM e escala externa do viewport real).
 - [ComponentCatalogView.tsx](ComponentCatalogView.tsx) e [ComponentTemplates.tsx](ComponentTemplates.tsx) — catálogo local do perfil e do projeto com prévia Vite opcional e templates de JSX por repositório e perfil.
+- [ShadcnRegistries.tsx](ShadcnRegistries.tsx) — origens do projeto, diretório público, conexão opcional do MCP shadcn e rascunhos para revisão no chat de Code.
 - [MetricComparison.tsx](MetricComparison.tsx) — medidas de tipografia, espaçamentos e raios agrupadas por propriedade e declaração no TSX.
 - [ComponentStyleFix.tsx](ComponentStyleFix.tsx) — sugestão de variáveis CSS medidas na instância React, revisão da troca, aplicação direta no TSX e reversão do último ajuste.
 - [LinkedStylesReport.tsx](LinkedStylesReport.tsx) e [linkedStyles.ts](../lib/linkedStyles.ts) — relatório dos vínculos salvos na página e em montagens isoladas via Vite, detecção de declarações compartilhadas e revisão do lote por arquivo.

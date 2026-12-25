@@ -618,6 +618,7 @@ export interface AcpSessionInfo {
   mcpAttached: boolean;
   mcpLive: boolean;
   devtoolsAttached: boolean;
+  shadcnAttached: boolean;
   details: {
     options: AcpSetting[];
     commands: { name: string; category: string | null; description?: string | null }[] | null;
@@ -691,7 +692,17 @@ export interface DetectedShadcnConfig {
   utilsAlias: string | null;
   tailwindCss?: string | null;
   cssVariables?: boolean | null;
-  registries: Record<string, string>;
+  registries: string[];
+  base: "base" | "radix" | "aria" | null;
+  iconLibrary: string | null;
+  rtl: boolean | null;
+  tsx: boolean | null;
+  rsc: boolean | null;
+}
+
+export interface ShadcnRegistry {
+  name: string;
+  description: string;
 }
 
 export interface DesignSystemProfile {

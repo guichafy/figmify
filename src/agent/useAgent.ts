@@ -201,10 +201,10 @@ export function useAgent(
     }
   }
 
-  async function connect() {
+  async function connect(approveShadcn?: string) {
     // The event channel can deliver newer session updates before invoke resolves.
     const revision = sessionRevision.current;
-    const info = await api.acpConnect(mode);
+    const info = await api.acpConnect(mode, approveShadcn);
     if (revision === sessionRevision.current) setSession(info);
   }
 
@@ -219,7 +219,7 @@ export function useAgent(
     }
   }
 
-  async function toggleConnection() {
+  async function changeConnection(approveShadcn?: string) {
     if (busy) return;
     setPhase("connecting");
     try {
@@ -227,7 +227,8 @@ export function useAgent(
         await api.acpDisconnect(mode);
         sessionRevision.current++;
         setSession(offline);
-      } else await connect();
+      }
+      if (!session.connected || approveShadcn) await connect(approveShadcn);
     } catch (err) {
       notify(String(err));
     } finally {
@@ -400,7 +401,8 @@ export function useAgent(
     activeChatTitle,
     needsHistoryContext,
     respond,
-    toggleConnection,
+    toggleConnection: () => changeConnection(),
+    connectShadcn: (pkg: string) => changeConnection(pkg),
     setConfigOption,
     send,
     cancel,

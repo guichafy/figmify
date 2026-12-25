@@ -988,3 +988,59 @@ test("configures ordered React providers and distinguishes inherited values and 
     await expect(page.getByRole("region", { name: "Arquivos do repositório" })).toBeVisible();
   });
 });
+
+async function openRegistries(page) {
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Componentes").click();
+  await button(page, "Registries").click();
+}
+
+test("shadcn loads the directory on demand and prepares a namespaced review without sending", async ({ page }) => {
+  await page.evaluate(() => {
+    window.directoryOffline = true;
+    window.localResources = { skills: [{ name: "shadcn", triggers: [] }] };
+  });
+  await openRegistries(page);
+  await expect(button(page, "Preparar inicialização")).toBeVisible();
+  expect(await page.evaluate(() => window.shadcnRequests)).toEqual([]);
+  await button(page, "Consultar diretório").click();
+  await expect(page.getByRole("alert")).toContainText("Diretório indisponível");
+  await page.evaluate(() => { window.directoryOffline = false; });
+  await button(page, "Consultar diretório").click();
+  await page.getByLabel("Filtrar registries").fill("forms");
+  await page.getByRole("button", { name: /@community/ }).click();
+  await button(page, "Conectar com shadcn").click();
+  await expect(page.getByText(/MCP shadcn enviado/)).toBeVisible();
+  await button(page, "Verificar recursos locais").click();
+  await expect(page.getByText(/Skill shadcn encontrada/)).toBeVisible();
+  await page.getByLabel("Componente ou descrição").fill("login-01");
+  await button(page, "Revisar item pelo nome").click();
+  await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/@community\/login-01.*--dry-run/);
+  expect(await page.evaluate(() => window.prompts)).toEqual([]);
+  expect(await page.evaluate(() => window.shadcnRequests)).toEqual([
+    "list_shadcn_registries", "list_shadcn_registries", { mode: "code", pkg: "shadcn@4.24.1" },
+  ]);
+});
+
+test("shadcn keeps project origins separate and updates the local configuration explicitly", async ({ page }) => {
+  await page.evaluate(() => {
+    window.projectDocuments = {
+      detectedShadcn: { uiAlias: "@app/ui", registries: ["@studio"], base: "base", style: "base-nova" },
+    };
+  });
+  await openRegistries(page);
+  await expect(page.getByText(/@app\/ui · base-nova/)).toBeVisible();
+  await page.getByText("Cadastrar registry em components.json").click();
+  await page.getByLabel("Nome do registry").fill("@equipe");
+  await page.getByLabel("Modelo de URL").fill("https://example.org/r/{name}.json");
+  await button(page, "Salvar em components.json").click();
+  await expect(page.getByRole("heading", { name: "@equipe" })).toBeVisible();
+  await button(page, "Atualizar projeto").click();
+  await expect(page.getByText(/catálogo local atualizados/)).toBeVisible();
+  await page.getByRole("button", { name: /@studio/ }).click();
+  await page.getByLabel("Componente ou descrição").fill("menu lateral");
+  await button(page, "Preparar busca no chat").click();
+  await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/@studio.*menu lateral/);
+  expect(await page.evaluate(() => window.shadcnRequests)).toEqual(["add_shadcn_registry", "refresh_shadcn_project"]);
+});

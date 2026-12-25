@@ -3,11 +3,12 @@
 //! Enables any shadcn-spec Design System, including private registries, to auto-populate its
 //! component catalog, import aliases, and headless primitive engine (`radix-ui` vs `base-ui`).
 
+use crate::acp::files::scoped_entry;
 use crate::error::{AppError, AppResult};
-use crate::storybook::{ComponentPropSpec, ScannedComponent};
+use crate::storybook::ScannedComponent;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,7 +21,12 @@ pub struct DetectedShadcnConfig {
     pub tailwind_css: Option<String>,
     #[serde(default)]
     pub css_variables: Option<bool>,
-    pub registries: HashMap<String, String>,
+    pub registries: Vec<String>,
+    pub icon_library: Option<String>,
+    pub base: Option<String>,
+    pub rtl: Option<bool>,
+    pub tsx: Option<bool>,
+    pub rsc: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,63 +37,151 @@ pub struct RegistryImportResult {
     pub components: Vec<ScannedComponent>,
 }
 
-/// Inspect a repository directory for a standard shadcn `components.json`.
-pub fn detect_shadcn_components_json(repo_dir: &Path) -> Option<DetectedShadcnConfig> {
-    let path = repo_dir.join("components.json");
-    if !path.is_file() {
+pub(super) const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
+pub const DEFAULT_INDEX: &str = "https://ui.shadcn.com/r/styles/new-york-v4/registry.json";
+
+pub(super) fn namespace(name: &str) -> bool {
+    name.strip_prefix('@').is_some_and(|id| {
+        (1..=80).contains(&id.len())
+            && id.as_bytes()[0].is_ascii_alphanumeric()
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    })
+}
+
+pub(super) fn read_config(repo: &Path) -> Option<Value> {
+    let file = std::fs::File::open(scoped_entry(repo, "components.json").ok()?).ok()?;
+    let mut raw = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut raw).ok()?;
+    if raw.len() as u64 > MAX_CONFIG_BYTES {
         return None;
     }
-    let raw = std::fs::read_to_string(&path).ok()?;
-    let val: Value = serde_json::from_str(&raw).ok()?;
+    let config: Value = serde_json::from_slice(&raw).ok()?;
+    (config["aliases"].is_object()
+        || config["tailwind"].is_object()
+        || config["registries"].is_object())
+    .then_some(config)
+}
 
-    let style = val
-        .get("style")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let aliases = val.get("aliases");
-    let ui_alias = aliases
-        .and_then(|a| a.get("ui").or_else(|| a.get("components")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("@/components/ui")
-        .to_string();
-    let utils_alias = aliases
-        .and_then(|a| a.get("utils"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-    let tailwind = val.get("tailwind");
-    let tailwind_css = tailwind
-        .and_then(|t| t.get("css"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let css_variables = tailwind
-        .and_then(|t| t.get("cssVariables"))
-        .and_then(|v| v.as_bool());
+pub fn detect_shadcn_components_json(repo: &Path) -> Option<DetectedShadcnConfig> {
+    read_config(repo).map(|val| project_config(&val))
+}
 
-    let mut registries = HashMap::new();
-    if let Some(obj) = val.get("registries").and_then(|v| v.as_object()) {
-        for (k, v) in obj {
-            if let Some(url) = v.as_str() {
-                registries.insert(k.clone(), url.to_string());
-            } else if let Some(url) = v.get("url").and_then(|u| u.as_str()) {
-                registries.insert(k.clone(), url.to_string());
-            }
-        }
-    }
-
-    Some(DetectedShadcnConfig {
+// This projection crosses IPC, ACP and MCP. Never pass registry definitions or arbitrary fields.
+pub(super) fn project_config(val: &Value) -> DetectedShadcnConfig {
+    let field = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 256
+                    && !s.starts_with('/')
+                    && !s.contains("..")
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"@#./_-".contains(&c))
+            })
+            .map(str::to_owned)
+    };
+    let aliases = &val["aliases"];
+    let ui_alias = field(&aliases["ui"])
+        .or_else(|| {
+            field(&aliases["components"]).map(|a| format!("{}/ui", a.trim_end_matches('/')))
+        })
+        .unwrap_or_else(|| "@/components/ui".into());
+    let mut registries: Vec<_> = val["registries"]
+        .as_object()
+        .into_iter()
+        .flat_map(|obj| obj.iter())
+        .filter(|(k, v)| {
+            namespace(k)
+                && v.as_str()
+                    .or_else(|| v["url"].as_str())
+                    .is_some_and(|s| !s.is_empty())
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+    registries.sort();
+    let style = field(&val["style"]);
+    let base = field(&val["base"])
+        .or_else(|| style.as_deref()?.split_once('-').map(|(b, _)| b.to_owned()))
+        .filter(|b| matches!(b.as_str(), "base" | "radix" | "aria"));
+    DetectedShadcnConfig {
         style,
         ui_alias,
-        utils_alias,
-        tailwind_css,
-        css_variables,
         registries,
-    })
+        base,
+        utils_alias: field(&aliases["utils"]),
+        tailwind_css: field(&val["tailwind"]["css"]),
+        css_variables: val["tailwind"]["cssVariables"].as_bool(),
+        icon_library: field(&val["iconLibrary"]),
+        rtl: val["rtl"].as_bool(),
+        tsx: val["tsx"].as_bool(),
+        rsc: val["rsc"].as_bool(),
+    }
+}
+
+// Only public addresses belong in the saved profile. An authenticated registry
+// should be referenced by namespace from the project's components.json.
+pub(super) fn profile_index(value: Option<String>) -> AppResult<Option<String>> {
+    let Some(raw) = value else { return Ok(None) };
+    let address = raw.trim();
+    if address.is_empty() {
+        return Ok(None);
+    }
+    if address.contains("://") {
+        let valid = reqwest::Url::parse(address).is_ok_and(|url| {
+            matches!(url.scheme(), "https" | "http")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
+        if !valid || address.contains(['{', '}', '$']) {
+            return Err(AppError::InvalidInput(
+                "Use o índice público sem parâmetros. Configure origens privadas em components.json.".into(),
+            ));
+        }
+    }
+    Ok(Some(address.to_owned()))
+}
+
+pub(super) async fn download(url: &str) -> AppResult<String> {
+    let failed = |_| AppError::InvalidInput("Não foi possível baixar o índice do registry.".into());
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(failed)?;
+    let mut response = client
+        .get(url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(failed)?;
+    if !response.status().is_success() {
+        return Err(AppError::InvalidInput(format!(
+            "O registry retornou HTTP {}.",
+            response.status().as_u16()
+        )));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        if bytes.len() + chunk.len() > MAX_INDEX_BYTES {
+            return Err(AppError::InvalidInput(
+                "Índice do registry maior que 8 MiB.".into(),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| AppError::InvalidInput("Índice inválido. Use JSON em UTF-8.".into()))
 }
 
 /// Fetch a shadcn `registry.json` from HTTP(S) URL, local file path, or raw JSON text.
 pub async fn load_shadcn_registry_source(
     source: &str,
+    repo: Option<&Path>,
     profile_id: &str,
     package_scope: &str,
 ) -> AppResult<RegistryImportResult> {
@@ -101,38 +195,41 @@ pub async fn load_shadcn_registry_source(
     let raw_json = if trimmed.starts_with('{') || trimmed.starts_with('[') {
         trimmed.to_string()
     } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .build()
-            .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))?;
-        let resp = client
-            .get(trimmed)
-            .header("Accept", "application/json")
-            .send()
-            .await
-            .map_err(|e| {
-                AppError::InvalidInput(format!("Falha ao baixar registry '{}': {}", trimmed, e))
-            })?;
-        if !resp.status().is_success() {
-            return Err(AppError::InvalidInput(format!(
-                "Registry retornou HTTP {} para '{}'",
-                resp.status(),
-                trimmed
-            )));
-        }
-        resp.text()
-            .await
-            .map_err(|e| AppError::InvalidInput(format!("Erro lendo corpo do registry: {}", e)))?
+        profile_index(Some(trimmed.to_owned()))?;
+        download(trimmed).await?
     } else {
-        let path = Path::new(trimmed);
-        if !path.is_file() {
-            return Err(AppError::NotFound(format!(
-                "Arquivo de registry não encontrado: {}",
-                trimmed
-            )));
-        }
-        std::fs::read_to_string(path)?
+        let path = if Path::new(trimmed).is_absolute() {
+            Path::new(trimmed).to_owned()
+        } else {
+            let root = repo.ok_or_else(|| {
+                AppError::InvalidInput(
+                    "Selecione um repositório para usar um caminho relativo.".into(),
+                )
+            })?;
+            scoped_entry(root, trimmed).map_err(|_| {
+                AppError::InvalidInput("Caminho do índice fora do repositório.".into())
+            })?
+        };
+        tokio::task::spawn_blocking(move || -> AppResult<String> {
+            if !path.is_file() {
+                return Err(AppError::InvalidInput(
+                    "Arquivo de registry não encontrado.".into(),
+                ));
+            }
+            let mut body = String::new();
+            std::fs::File::open(path)?
+                .take(MAX_INDEX_BYTES as u64 + 1)
+                .read_to_string(&mut body)?;
+            Ok(body)
+        })
+        .await
+        .map_err(|_| AppError::InvalidInput("Erro ao abrir o índice.".into()))??
     };
+    if raw_json.len() > MAX_INDEX_BYTES {
+        return Err(AppError::InvalidInput(
+            "Índice do registry maior que 8 MiB.".into(),
+        ));
+    }
 
     parse_shadcn_registry_json(&raw_json, profile_id, package_scope)
 }
@@ -171,11 +268,14 @@ pub fn parse_shadcn_registry_json(
             .and_then(|v| v.as_str())
             .unwrap_or("registry:ui");
 
-        // Skip pure utility/hook/lib/theme entries
-        if item_type.contains("lib")
-            || item_type.contains("hook")
-            || item_type.contains("style")
-            || item_type.contains("theme")
+        // Blocks can span multiple files and are not importable UI exports.
+        if !matches!(item_type, "registry:ui" | "registry:component")
+            || raw_name.is_empty()
+            || raw_name.len() > 128
+            || !raw_name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            || !raw_name.as_bytes()[0].is_ascii_alphabetic()
         {
             continue;
         }
@@ -184,7 +284,10 @@ pub fn parse_shadcn_registry_json(
             for dep in deps.iter().filter_map(|d| d.as_str()) {
                 if dep.contains("@base-ui") {
                     base_ui_hits += 1;
-                } else if dep.contains("@radix-ui") {
+                } else if dep.contains("@radix-ui")
+                    || dep == "radix-ui"
+                    || dep.starts_with("radix-ui@")
+                {
                     radix_hits += 1;
                 } else if dep.contains("react-aria") {
                     aria_hits += 1;
@@ -219,23 +322,6 @@ pub fn parse_shadcn_registry_json(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
 
-        let props = vec![
-            ComponentPropSpec {
-                name: "variant".into(),
-                prop_type: "'default' | 'secondary' | 'outline'".into(),
-                required: false,
-                options: vec!["default".into(), "secondary".into(), "outline".into()],
-                default_value: Some("default".into()),
-            },
-            ComponentPropSpec {
-                name: "children".into(),
-                prop_type: "ReactNode".into(),
-                required: false,
-                options: vec![],
-                default_value: Some(pascal.clone()),
-            },
-        ];
-
         components.push(ScannedComponent {
             id: format!("{}-reg-{}", profile_id, file_slug),
             name: pascal.clone(),
@@ -243,7 +329,7 @@ pub fn parse_shadcn_registry_json(
             import_path: import_path.clone(),
             export_type: "named".into(),
             description,
-            props,
+            props: Vec::new(),
             source_preview: format!(
                 "// Imported from shadcn registry ({})\nimport {{ {} }} from '{}';",
                 item_type, pascal, import_path
@@ -315,6 +401,9 @@ mod tests {
         assert_eq!(res.imported_count, 2);
         assert_eq!(res.detected_primitives.as_deref(), Some("base-ui"));
         assert_eq!(res.components[0].name, "SegmentedControl");
-        assert_eq!(res.components[0].import_path, "@/components/ui/segmented-control");
+        assert_eq!(
+            res.components[0].import_path,
+            "@/components/ui/segmented-control"
+        );
     }
 }

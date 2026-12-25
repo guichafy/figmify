@@ -340,6 +340,39 @@ pub fn detect_agents(trust: &AdapterTrustStore) -> Vec<DetectedAgent> {
     detect_agents_with_probe(&EnvProbe::from_system(), trust)
 }
 
+pub const SHADCN_PACKAGE: &str = "shadcn@4.24.1";
+
+pub(crate) fn shadcn_server(
+    approval: Option<&str>,
+    area: Mode,
+    config: &AcpHarnessConfig,
+    shadcn_profile: bool,
+) -> AppResult<Option<serde_json::Value>> {
+    let Some(package) = approval else {
+        return Ok(None);
+    };
+    if package != SHADCN_PACKAGE
+        || area != Mode::Code
+        || !shadcn_profile
+        || config.use_mock_agent
+        || is_devin_cloud(config)
+        || is_devin_sandbox(config)
+    {
+        return Err(AppError::Acp(
+            "Confirme o MCP do shadcn em Code com um agente local e um perfil shadcn.".into(),
+        ));
+    }
+    let npx = EnvProbe::from_system()
+        .find_binary(&["npx"])
+        .ok_or_else(|| {
+            AppError::Acp("Instale o Node.js com npx para conectar o MCP do shadcn.".into())
+        })?;
+    Ok(Some(serde_json::json!({
+        "name": "shadcn", "command": path_to_string(npx),
+        "args": ["--yes", SHADCN_PACKAGE, "mcp"], "env": []
+    })))
+}
+
 fn resolve_adapter_or_npx(
     config: &AcpHarnessConfig,
     probe: &EnvProbe,

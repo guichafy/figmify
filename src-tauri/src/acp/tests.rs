@@ -370,7 +370,7 @@ fn run_provider_fixture(variant: &str) -> bool {
             let _ = next_msg();
             true
         }
-        "codex-code" => {
+        "codex-code" | "codex-code-shadcn" => {
             let expected_mode = std::env::var("FIGMIFY_TEST_EXPECTED_MODE").unwrap();
             let init = next_msg().unwrap();
             assert_eq!(init["method"], "initialize");
@@ -379,7 +379,14 @@ fn run_provider_fixture(variant: &str) -> bool {
 
             let new_sess = next_msg().unwrap();
             assert_eq!(new_sess["method"], "session/new");
-            assert_eq!(new_sess["params"]["_meta"]["mcpStartupAwaitTimeoutMs"], 5000);
+            if variant == "codex-code-shadcn" {
+                let servers = new_sess["params"]["mcpServers"].as_array().unwrap();
+                assert_eq!(servers.len(), 1);
+                assert_eq!(servers[0]["name"], "shadcn");
+                assert_eq!(new_sess["params"]["_meta"]["mcpStartupAwaitTimeoutMs"], 30000);
+            } else {
+                assert_eq!(new_sess["params"]["_meta"]["mcpStartupAwaitTimeoutMs"], 5000);
+            }
             let make_opts = |mode: &str| {
                 json!([
                     {"id": "mode", "category": "mode", "type": "select", "currentValue": mode, "options": [
@@ -409,8 +416,10 @@ fn run_provider_fixture(variant: &str) -> bool {
             let _ = next_msg();
             true
         }
-        "codex-mcp-fail-figmify" | "codex-mcp-fail-devtools" => {
-            let failing_tool = if variant == "codex-mcp-fail-figmify" {
+        "codex-mcp-fail-figmify" | "codex-mcp-fail-devtools" | "codex-mcp-fail-shadcn" => {
+            let failing_tool = if variant == "codex-mcp-fail-shadcn" {
+                "mcp__shadcn__startup"
+            } else if variant == "codex-mcp-fail-figmify" {
                 "mcp__figmify__startup"
             } else {
                 "mcp__chrome-devtools__startup"
@@ -418,7 +427,14 @@ fn run_provider_fixture(variant: &str) -> bool {
             let init = next_msg().unwrap();
             send(json!({"id": init["id"], "result": {"protocolVersion": 1}}));
             let new_sess = next_msg().unwrap();
-            assert_eq!(new_sess["params"]["_meta"]["mcpStartupAwaitTimeoutMs"], 5000);
+            let shadcn = variant == "codex-mcp-fail-shadcn";
+            assert_eq!(new_sess["params"]["_meta"]["mcpStartupAwaitTimeoutMs"], if shadcn { 30000 } else { 5000 });
+            if shadcn {
+                let servers = new_sess["params"]["mcpServers"].as_array().unwrap();
+                assert_eq!(servers.len(), 2);
+                assert_eq!(servers[0]["name"], "figmify");
+                assert_eq!(servers[1]["name"], "shadcn");
+            }
             send(json!({
                 "method": "session/update",
                 "params": {
@@ -1329,4 +1345,96 @@ async fn custom_agent_receives_no_provider_meta_or_mode_negotiation() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn shadcn_startup_failure_keeps_the_code_bridge_and_other_tools() {
+    let repo = tempfile::tempdir().unwrap();
+    let (_dir, trust) = temp_trust();
+    let client = AcpClientManager::default();
+    let mut cfg = provider_config(AgentProvider::Codex, "codex-mcp-fail-shadcn");
+    cfg.attach_mcp_server = true;
+    cfg.env.insert(
+        "FIGMIFY_TEST_EXPECTED_MODE".into(),
+        "workspace-write".into(),
+    );
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = client
+        .connect_for_area(
+            cfg,
+            Mode::Code,
+            repo.path().into(),
+            SessionServers {
+                bridge: Some(("localhost".into(), "test".into())),
+                shadcn: Some(json!({"name":"shadcn"})),
+                read_only: true,
+                ..Default::default()
+            },
+            &trust,
+            Arc::new(move |evt| {
+                let _ = tx.send(evt);
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(session.connected && session.mcp_live && !session.shadcn_attached);
+    assert!(session
+        .details
+        .mcp_tools
+        .iter()
+        .any(|n| n == "get_shadcn_context"));
+    assert!(std::iter::from_fn(|| rx.try_recv().ok())
+        .any(|evt| matches!(evt, AcpUiEvent::Error { message } if message.contains("shadcn"))));
+    client.disconnect().await;
+}
+
+#[test]
+fn shadcn_requires_an_explicit_pinned_local_code_request() {
+    use super::providers::{shadcn_server, SHADCN_PACKAGE};
+    let mut cfg = provider_config(AgentProvider::Devin, "code");
+    let pkg = Some(SHADCN_PACKAGE);
+    assert!(shadcn_server(None, Mode::Code, &cfg, true)
+        .unwrap()
+        .is_none());
+    assert!(shadcn_server(Some("shadcn@latest"), Mode::Code, &cfg, true).is_err());
+    assert!(shadcn_server(pkg, Mode::Design, &cfg, true).is_err());
+    assert!(shadcn_server(pkg, Mode::Code, &cfg, false).is_err());
+    for flag in ["--cloud", "--sandbox"] {
+        cfg.args = vec![flag.into()];
+        assert!(shadcn_server(pkg, Mode::Code, &cfg, true).is_err());
+    }
+    cfg.use_mock_agent = true;
+    assert!(shadcn_server(pkg, Mode::Code, &cfg, true).is_err());
+}
+
+#[tokio::test]
+async fn shadcn_is_independent_of_figmify_and_not_reused_on_reconnect() {
+    let repo = tempfile::tempdir().unwrap();
+    let (_dir, trust) = temp_trust();
+    let client = AcpClientManager::default();
+    for (variant, enabled) in [("codex-code-shadcn", true), ("codex-code", false)] {
+        let mut cfg = provider_config(AgentProvider::Codex, variant);
+        cfg.env.insert(
+            "FIGMIFY_TEST_EXPECTED_MODE".into(),
+            "workspace-write".into(),
+        );
+        let session = client
+            .connect_for_area(
+                cfg,
+                Mode::Code,
+                repo.path().into(),
+                SessionServers {
+                    shadcn: enabled.then(|| json!({"name":"shadcn"})),
+                    read_only: true,
+                    ..Default::default()
+                },
+                &trust,
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(session.shadcn_attached, enabled);
+        assert!(!session.mcp_attached && !session.devtools_attached);
+        client.disconnect().await;
+    }
 }

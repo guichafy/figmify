@@ -123,6 +123,16 @@ O gerenciador (`src-tauri/src/design_systems/`) separa:
 
 Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e shadcn/ui. O gerenciador permite criar ou clonar perfis, importar `registry.json` e detectar `components.json`.
 
+### Componentes do shadcn/ui
+
+1. Ative **shadcn/ui** ou um perfil de arquitetura `shadcn-registry`. Abra **Code → Componentes → Registries**. A origem oficial `@shadcn` e os nomes encontrados no `components.json` da raiz ficam disponíveis mesmo sem consultar a rede. Em monorepos, selecione a pasta da aplicação. Se faltar o arquivo, **Preparar inicialização** pede ao agente que confira o projeto e proponha um plano.
+2. Use **Consultar diretório** para obter a lista pública do [diretório do shadcn](https://ui.shadcn.com/docs/directory). Filtre por nome ou descrição. Você pode usar uma origem pública pelo nome. A configuração do projeto tem prioridade quando os nomes coincidem.
+3. Para uma origem própria, abra **Cadastrar registry em components.json**, informe por exemplo `@equipe` e `https://exemplo.com/r/{name}.json` e clique em **Salvar em components.json**. O Figmify acrescenta uma entrada em `registries`, preserva os campos existentes e regrava o JSON com recuo de dois espaços. Não substitui nomes existentes. O cadastro não testa a URL nem instala componentes. Para autenticação ou parâmetros, siga a [configuração avançada de namespaces](https://ui.shadcn.com/docs/registry/namespace) no próprio projeto. Mantenha credenciais fora do arquivo versionado.
+4. Escolha o [MCP e a skill do agente](code-e-agente.md#shadcnui-no-agente-de-code). Selecione uma origem e escreva uma descrição como “formulário de login”. **Preparar busca no chat** cria um rascunho sem anexar a seleção do Canvas. Para listar itens, deixe o campo vazio. Se souber o nome exato, digite por exemplo `button` em `@shadcn` e use **Revisar item pelo nome**.
+5. Revise e envie o pedido no chat. Confira a origem, o código, os arquivos afetados e as dependências antes de autorizar uma instalação. Depois, **Atualizar projeto** relê a configuração e procura exports no repositório. Confira os imports e vincule os componentes instalados em **Code Connect**.
+
+A importação manual em **Design Systems** usa um índice `registry.json`, um arquivo ou JSON colado. Caminhos relativos partem do repositório. O índice padrão usa o estilo New York v4. **Aplicar configuração** aproveita os aliases e a base identificada, sem trocar o índice por um modelo de URL. A importação acrescenta sugestões ao perfil e contabiliza somente novos exports. Itens `registry:ui` e `registry:component` podem entrar como sugestões. Blocos, temas e exemplos continuam disponíveis para consulta pelo agente. O índice não comprova que um componente esteja instalado nem define suas props.
+
 ### Conectar uma biblioteca React ao projeto
 
 1. Abra o repositório da aplicação. Em **Design Systems → Gerenciar → Novo Design System**, escolha **Começar do zero**. Use **Pacote npm** para uma dependência instalada ou **Biblioteca local** para componentes do próprio projeto. Informe o prefixo usado nos imports, a estilização e os primitivos reais. Clique em **Criar e ativar**.
