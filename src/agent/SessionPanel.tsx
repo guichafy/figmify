@@ -357,6 +357,9 @@ export function SessionPanel({
         <div className="session-line">MCP integrado <strong>
           {!mcp ? "Desativado" : !connected ? "Configurado" : session.mcpLive ? "Ponte ao vivo" : "Só leitura"}
         </strong></div>
+        {session.shadcnAttached && (
+          <div className="session-line">MCP shadcn <strong>Enviado à sessão</strong></div>
+        )}
         {session.devtoolsAttached && (
           <div className="session-line">Chrome DevTools MCP <strong>Enviado à sessão</strong></div>
         )}

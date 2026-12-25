@@ -57,6 +57,8 @@ pub struct McpWorkspaceSnapshot {
     #[serde(default)]
     pub active_design_system: Option<DesignSystemProfile>,
     #[serde(default)]
+    pub detected_shadcn: Option<crate::design_systems::registry::DetectedShadcnConfig>,
+    #[serde(default)]
     pub target_repo_path: Option<PathBuf>,
     #[serde(default)]
     pub read_only: bool,
@@ -525,6 +527,7 @@ pub(crate) fn load_workspace_from_snapshot(snapshot_path: &Path) -> Result<Works
     let mut ws = WorkspaceState::empty();
     ws.mcp_read_only = snap.read_only;
     ws.documents = snap.documents;
+    ws.detected_shadcn = snap.detected_shadcn;
     // A snapshot must never grant access to an arbitrary project. The actual
     // current directory is set by the MCP host, independently of this file.
     let repo = snap.target_repo_path.and_then(|p| p.canonicalize().ok());
@@ -565,14 +568,25 @@ pub(crate) fn persist_read_only_snapshot(
     persist_snapshot(ws, snapshot_path, true)
 }
 
+fn agent_profile(ds: &DesignSystemProfile) -> DesignSystemProfile {
+    let mut profile = ds.clone();
+    // A manual index address may contain private access parameters.
+    profile.registry_url = None;
+    profile
+}
+
 fn persist_snapshot(ws: &WorkspaceState, snapshot_path: &Path, read_only: bool) -> io::Result<()> {
     let active = ws.active_ds();
     let snap = McpWorkspaceSnapshot {
         read_only,
         documents: ws.documents.clone(),
         code_connect: active.code_connect.clone(),
-        component_catalog: ws.component_catalog(),
-        active_design_system: Some(active.clone()),
+        // The active profile already carries its catalog. Keep scanned exports separate.
+        component_catalog: ComponentCatalog {
+            local_components: ws.repo_scanned_components.clone(),
+        },
+        active_design_system: Some(agent_profile(active)),
+        detected_shadcn: crate::design_systems::shadcn::current_config(ws),
         target_repo_path: ws.target_repo_path.clone(),
     };
     // Private temp file (0600 on Unix), replaced atomically in the same directory.
@@ -687,9 +701,21 @@ fn schemas_for(access: Access) -> Value {
             }
         },
         {
+            "name": "get_shadcn_context",
+            "description": "Read project shadcn aliases, base, style, CSS, icon library and registry names. No network or installation. Check active before using shadcn.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
             "name": "list_components",
-            "description": "List available Design System components and TypeScript prop specs.",
-            "inputSchema": { "type": "object", "properties": {} }
+            "description": "Search local exports and Design System suggestions by name or import path. Pass query (even empty) for compact pages with origin and nextOffset. Profile entries do not prove installation. With no arguments returns the full legacy catalog.",
+            "inputSchema": {
+                "type": "object", "additionalProperties": false,
+                "properties": {
+                    "query": {"type": "string", "maxLength": 200},
+                    "offset": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+                }
+            }
         },
         {
             "name": "get_active_design_system",
@@ -954,6 +980,58 @@ enum Access {
     Standalone,
 }
 
+fn list_components(ws: &WorkspaceState, args: &Value) -> Result<String, String> {
+    if args == &json!({}) {
+        return Ok(json!(ws.component_catalog()).to_string());
+    }
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Page {
+        query: String,
+        offset: usize,
+        limit: Option<usize>,
+    }
+    let page: Page = serde_json::from_value(args.clone())
+        .map_err(|_| "Expected a query string and non-negative integer offset and limit.")?;
+    let limit = page.limit.unwrap_or(20);
+    if page.query.chars().count() > 200 || !(1..=50).contains(&limit) {
+        return Err("Use a query of up to 200 characters and a limit of 1 to 50.".into());
+    }
+    let query = page.query.trim().to_lowercase();
+    let mut items = Vec::new();
+    let mut total = 0;
+    for (index, component) in ws
+        .component_catalog()
+        .local_components
+        .into_iter()
+        .enumerate()
+    {
+        if !component.name.to_lowercase().contains(&query)
+            && !component.import_path.to_lowercase().contains(&query)
+        {
+            continue;
+        }
+        if total >= page.offset && items.len() < limit {
+            // component_catalog puts scanned exports first, then unique profile suggestions.
+            let origin = if index < ws.repo_scanned_components.len() {
+                "repository"
+            } else {
+                "profile"
+            };
+            items.push(json!({
+                "id": component.id, "name": component.name, "importPath": component.import_path,
+                "exportType": component.export_type, "origin": origin, "props": component.props,
+            }));
+        }
+        total += 1;
+    }
+    let end = page.offset.saturating_add(items.len());
+    Ok(
+        json!({"localComponents":items,"total":total,"nextOffset":(end < total).then_some(end)})
+            .to_string(),
+    )
+}
+
 fn dispatch(
     ws: &mut WorkspaceState,
     tool_name: &str,
@@ -1067,8 +1145,14 @@ fn dispatch(
         }
         "get_code_connect" => json!(ds.code_connect).to_string(),
         "get_design_tokens" => json!(ws.design_tokens()).to_string(),
-        "list_components" => json!(ws.component_catalog()).to_string(),
-        "get_active_design_system" => json!(ds).to_string(),
+        "list_components" => list_components(ws, args)?,
+        "get_shadcn_context" => {
+            if args != &json!({}) {
+                return Err("get_shadcn_context takes no arguments.".into());
+            }
+            crate::design_systems::shadcn::context(ws).to_string()
+        }
+        "get_active_design_system" => json!(agent_profile(ds)).to_string(),
         // The only route to any mutation, including future write tools.
         _ => {
             if ws.mcp_read_only || access == Access::ReadOnly {

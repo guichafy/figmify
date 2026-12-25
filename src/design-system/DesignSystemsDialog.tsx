@@ -217,9 +217,11 @@ export function DesignSystemsDialog({
     setSpec("shadcn-registry");
     setPackageScope(detectedShadcn.uiAlias);
     if (detectedShadcn.utilsAlias) setUtilsImport(detectedShadcn.utilsAlias);
-    const firstReg = Object.values(detectedShadcn.registries)[0];
-    if (firstReg) setRegistryUrl(firstReg);
-    setFeedback("Aliases do components.json aplicados ao formulário.");
+    // A namespaced item template is not a registry index.
+    if (detectedShadcn.base) {
+      setPrimitives({ radix: "radix-ui", base: "base-ui", aria: "react-aria" }[detectedShadcn.base]);
+    }
+    setFeedback("Configuração do components.json aplicada. O índice de importação foi mantido.");
   };
 
   const clearNotices = () => {
@@ -520,7 +522,7 @@ export function DesignSystemsDialog({
                 onClick={applyDetectedShadcn}
                 className="rounded bg-action px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-action-hover"
               >
-                Aplicar aliases
+                Aplicar configuração
               </button>
             </div>
           )}

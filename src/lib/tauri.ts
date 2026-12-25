@@ -25,6 +25,8 @@ import type {
   ComponentStyleChange,
   ComponentStylePlan,
   CreateDesignSystemInput,
+  DetectedShadcnConfig,
+  ShadcnRegistry,
   DesignIRDocument,
   DocumentRole,
   EditorDispatchResult,
@@ -228,6 +230,10 @@ export const api = {
     invoke<WorkspaceSnapshot>("delete_design_system", { profileId }),
   addDsComponent: (component: ScannedComponent) =>
     invoke<WorkspaceSnapshot>("add_ds_component", { component }),
+  listShadcnRegistries: () => invoke<ShadcnRegistry[]>("list_shadcn_registries"),
+  addShadcnRegistry: (name: string, template: string) =>
+    invoke<DetectedShadcnConfig>("add_shadcn_registry", { name, template }),
+  refreshShadcnProject: () => invoke<WorkspaceSnapshot>("refresh_shadcn_project"),
   importShadcnRegistry: (source: string) =>
     invoke<ImportRegistryResponse>("import_shadcn_registry", { source }),
   saveDesignSystemsToRepo: () => invoke<string>("save_design_systems_to_repo"),
@@ -309,7 +315,8 @@ export const api = {
   acpInventory: (sessionId: string) => invoke<AgentInventory>("acp_inventory", { sessionId }),
   acpSetConfigOption: (mode: AgentMode, configId: string, value: string | boolean) =>
     invoke<AcpConfigOptionUpdate>("acp_set_config_option", { mode, configId, value }),
-  acpConnect: (mode: AgentMode) => invoke<AcpSessionInfo>("acp_connect", { mode }),
+  acpConnect: (mode: AgentMode, approveShadcn?: string) =>
+    invoke<AcpSessionInfo>("acp_connect", { mode, approveShadcn }),
   acpDisconnect: (mode: AgentMode) => invoke<void>("acp_disconnect", { mode }),
   acpSendPrompt: (
     mode: AgentMode,

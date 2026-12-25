@@ -317,8 +317,12 @@ fn is_auth_error(error: &Value, message: &str) -> bool {
         .any(|word| matches!(word, "auth" | "login"))
 }
 
+const FIGMIFY_STARTUP: &str = "mcp__figmify__startup";
+const DEVTOOLS_STARTUP: &str = "mcp__chrome-devtools__startup";
+const SHADCN_STARTUP: &str = "mcp__shadcn__startup";
+
 fn is_mcp_startup_title(title: &str) -> bool {
-    matches!(title, "mcp__figmify__startup" | "mcp__chrome-devtools__startup")
+    matches!(title, FIGMIFY_STARTUP | DEVTOOLS_STARTUP | SHADCN_STARTUP)
 }
 
 #[derive(Default)]
@@ -429,6 +433,7 @@ pub(crate) struct SessionServers {
     pub bridge: Option<(String, String)>,
     pub read_only: bool,
     pub devtools: Option<Value>,
+    pub shadcn: Option<Value>,
 }
 
 #[derive(Default)]
@@ -905,6 +910,10 @@ impl Connection {
 
         let mut devtools_attached = servers.devtools.is_some();
         mcp_servers.extend(servers.devtools);
+        let mut shadcn_attached = servers.shadcn.is_some() && self.area == Mode::Code && !is_mock;
+        if shadcn_attached {
+            mcp_servers.extend(servers.shadcn);
+        }
 
         // 3. Create ACP session: `session/new`
         let mut session_params = json!({
@@ -933,7 +942,7 @@ impl Connection {
                     }))
                 }
                 (AgentProvider::Codex, _) => Some(json!({
-                    "mcpStartupAwaitTimeoutMs": 5000
+                    "mcpStartupAwaitTimeoutMs": if shadcn_attached { 30_000 } else { 5000 }
                 })),
                 _ => None,
             };
@@ -951,8 +960,6 @@ impl Connection {
             .to_string();
 
         let mut details = SessionDetails::new(&init_res, &session_res);
-        let mut figmify_failed = false;
-        let mut devtools_failed = false;
         {
             let mut state = self.state.lock();
             for (session, change) in state.early_updates.drain(..) {
@@ -960,21 +967,16 @@ impl Connection {
                     details.apply(change);
                 }
             }
-            for (session, title) in state.early_mcp_failures.drain(..) {
-                if session == session_id {
-                    match title.as_str() {
-                        "mcp__figmify__startup" => figmify_failed = true,
-                        "mcp__chrome-devtools__startup" => devtools_failed = true,
-                        _ => {}
-                    }
-                }
+            // Abort Design before mode negotiation. Keep all startup reports until
+            // negotiation completes since later notifications may still arrive.
+            if mcp_attached && self.area == Mode::Design && state.early_mcp_failures.iter()
+                .any(|(session, title)| session == &session_id && title == FIGMIFY_STARTUP)
+            {
+                return Err(AppError::Acp(
+                    "O servidor MCP do Figmify não iniciou nesta sessão de Design. Reconecte ou verifique o agente configurado."
+                        .into(),
+                ));
             }
-        }
-        if mcp_attached && figmify_failed && self.area == Mode::Design {
-            return Err(AppError::Acp(
-                "O servidor MCP do Figmify não iniciou nesta sessão de Design. Reconecte ou verifique o agente configurado."
-                    .into(),
-            ));
         }
 
         if let Some(requested) = self.target_mode {
@@ -1062,18 +1064,12 @@ impl Connection {
                 details.apply(change);
             }
         }
-        for (session, title) in state.early_mcp_failures.drain(..) {
-            if session == session_id {
-                match title.as_str() {
-                    "mcp__figmify__startup" => figmify_failed = true,
-                    "mcp__chrome-devtools__startup" => devtools_failed = true,
-                    _ => {}
-                }
-            }
-        }
+        let failed: BTreeSet<_> = state.early_mcp_failures.drain(..)
+            .filter_map(|(session, title)| (session == session_id).then_some(title))
+            .collect();
         state.early_tool_titles.clear();
 
-        if mcp_attached && figmify_failed {
+        if mcp_attached && failed.contains(FIGMIFY_STARTUP) {
             mcp_attached = false;
             mcp_live = false;
             details.mcp_tools.clear();
@@ -1088,7 +1084,11 @@ impl Connection {
                     .to_owned(),
             );
         }
-        if devtools_attached && devtools_failed {
+        if shadcn_attached && failed.contains(SHADCN_STARTUP) {
+            shadcn_attached = false;
+            startup_errors.push("O MCP do shadcn não iniciou. Confira o npx e a conexão de rede antes de reconectar.".into());
+        }
+        if devtools_attached && failed.contains(DEVTOOLS_STARTUP) {
             devtools_attached = false;
             startup_errors.push(
                 "O servidor Chrome DevTools MCP não iniciou nesta sessão. A inspeção do navegador compartilhado ficará indisponível."
@@ -1108,6 +1108,7 @@ impl Connection {
             mcp_attached,
             mcp_live,
             devtools_attached,
+            shadcn_attached,
         };
         self.check_mode(&info)?;
         state.info = info.clone();

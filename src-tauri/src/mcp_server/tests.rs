@@ -817,3 +817,65 @@ fn mcp_write_history_labels_are_agent_neutral() {
     .unwrap();
     assert_last_label(&ws, "delete_nodes");
 }
+
+#[test]
+fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_addresses() {
+    let repo = tempfile::tempdir().unwrap();
+    let mut ws = WorkspaceState::empty();
+    ws.design_systems.set_active("shadcn-ui").unwrap();
+    ws.target_repo_path = Some(repo.path().into());
+    ws.active_ds_mut().registry_url = Some("https://example.org/index.json".into());
+    std::fs::write(
+        repo.path().join("components.json"),
+        json!({
+            "style":"radix-nova","aliases":{"ui":"@app/ui"},
+            "registries":{"@squad":{"url":"https://example.org/r/{name}.json","headers":{}}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut button = ws.active_ds().catalog_components[0].clone();
+    button.import_path = "@app/ui/button".into();
+    ws.repo_scanned_components.push(button);
+    let snapshot = repo.path().join("snapshot.json");
+    persist_read_only_snapshot(&ws, &snapshot).unwrap();
+    assert!(!std::fs::read_to_string(&snapshot)
+        .unwrap()
+        .contains("example.org"));
+    let mut saved = load_workspace_from_snapshot(&snapshot).unwrap();
+    assert_eq!(session_tool_names(true).len(), 25);
+    assert_eq!(code_tool_names().len(), 13);
+    for state in [&mut ws, &mut saved] {
+        let read = |state: &mut WorkspaceState, tool, args: Value| {
+            let (text, changed) = dispatch(state, tool, &args, Access::ReadOnly).unwrap();
+            assert!(!changed && !text.contains("example.org"));
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let ctx = read(state, "get_shadcn_context", json!({}));
+        assert_eq!(ctx["componentsJson"]["registries"], json!(["@squad"]));
+        assert_eq!(ctx["componentsJson"]["uiAlias"], "@app/ui");
+        assert_eq!(ctx["active"], true);
+        assert!(read(state, "get_active_design_system", json!({}))["registryUrl"].is_null());
+        let first = read(
+            state,
+            "list_components",
+            json!({"query":"BUTTON","limit":1}),
+        );
+        assert_eq!(first["nextOffset"], 1);
+        assert_eq!(first["localComponents"][0]["origin"], "repository");
+        assert!(first["localComponents"][0].get("sourcePreview").is_none());
+        let second = read(
+            state,
+            "list_components",
+            json!({"query":"button","offset":1}),
+        );
+        assert_eq!(second["localComponents"][0]["origin"], "profile");
+        assert!(second["nextOffset"].is_null());
+        assert_eq!(
+            read(state, "list_components", json!({})),
+            json!(state.component_catalog())
+        );
+        assert!(try_execute(state, "list_components", &json!({"limit":51})).is_err());
+        assert!(try_execute(state, "get_shadcn_context", &json!({"path":"another"})).is_err());
+    }
+}

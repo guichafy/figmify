@@ -335,7 +335,7 @@ export function installTauri() {
     return {
       connected, sessionId: connected ? mode : null,
       agentName: agentNameFor(workspace.acpConfig), agentVersion: "1.0.0", protocolVersion: 1,
-      isMock, cwd: path,
+      isMock, cwd: path, shadcnAttached: false,
       mcpLive: connected, mcpAttached: connected && workspace.acpConfig.attachMcpServer !== false,
       devtoolsAttached: connected && mode === "code" && !isMock && !!browser?.share,
       details: {
@@ -365,6 +365,7 @@ export function installTauri() {
   }
 
   window.prompts = [];
+  window.shadcnRequests = [];
   window.permissionRequests = [];
   window.permissionResponses = [];
   window.savedConfigs = [];
@@ -676,7 +677,7 @@ export function installTauri() {
           return `${path}/${args.relativePath}`;
         case "acp_status": return sessions.get(mode) ?? session(mode);
         case "acp_inventory":
-          return { provider: inferProvider(workspace.acpConfig), servers: [], skills: [] };
+          return { provider: inferProvider(workspace.acpConfig), servers: [], skills: [], ...window.localResources };
         case "update_acp_config": {
           const incoming = args.config;
           const approved = !!incoming.approveNpxFallback;
@@ -734,8 +735,23 @@ export function installTauri() {
           }
           return { session: structuredClone(current), config: updatedConfig };
         }
+        case "list_shadcn_registries":
+          window.shadcnRequests.push(command);
+          if (window.directoryOffline) throw new Error("Diretório indisponível");
+          return [{ name: "@community", description: "Community forms" }];
+        case "add_shadcn_registry": {
+          window.shadcnRequests.push(command);
+          const detected = workspace.detectedShadcn;
+          if (detected.registries.includes(args.name)) throw new Error("Origem já cadastrada.");
+          detected.registries.push(args.name);
+          return structuredClone(detected);
+        }
+        case "refresh_shadcn_project":
+          window.shadcnRequests.push(command);
+          return structuredClone({ ...workspace, targetRepoPath: path });
         case "acp_connect":
-          sessions.set(mode, session(mode, true));
+          if (args.approveShadcn) window.shadcnRequests.push({ mode, pkg: args.approveShadcn });
+          sessions.set(mode, { ...session(mode, true), shadcnAttached: !!args.approveShadcn });
           return sessions.get(mode);
         case "acp_disconnect":
           sessions.delete(mode);
