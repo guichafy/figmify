@@ -162,6 +162,8 @@ struct InnerState {
     /// Lock on `node_modules`, between the end of an install process and the next step. While the
     /// process runs, the task that waits for it holds the lock.
     node_modules: Option<OwnedMutexGuard<()>>,
+    /// `DevServerManager::stop_requests` when the last install started.
+    stops_before_install: u64,
 }
 
 impl Default for InnerState {
@@ -186,6 +188,7 @@ impl Default for InnerState {
             suggest_install: false,
             process: None,
             node_modules: None,
+            stops_before_install: 0,
         }
     }
 }
@@ -399,6 +402,13 @@ impl DevServerManager {
 
     pub async fn stop_if_running(&self, emit_to: Option<&AppHandle>) {
         self.stop(emit_to.cloned().map(emitter).as_ref()).await;
+    }
+
+    /// Whether a stop arrived after the last install started. It may still be waiting for
+    /// `op_lock`, held by the step that asks.
+    async fn stop_requested_since_install(&self) -> bool {
+        let before = self.inner.lock().await.stops_before_install;
+        self.stop_requests.load(Ordering::Acquire) != before
     }
 
     async fn stop(&self, emit_to: Option<&Emit>) -> DevServerSnapshot {
@@ -720,6 +730,11 @@ impl DevServerManager {
         // Stop any existing server cleanly (and wait for its port to close) before starting.
         if had_process {
             self.stop_locked(Some(&emit)).await;
+        }
+
+        // Reading the project and looking for a running Vite took a while.
+        if keep_logs && self.stop_requested_since_install().await {
+            return Err(AppError::InvalidInput("O início foi cancelado.".into()));
         }
 
         let (mut child, pid) = self

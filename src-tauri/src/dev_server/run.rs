@@ -32,7 +32,6 @@ enum InstallEnd {
 /// What follows an install process, and what it needs to know that it is still wanted.
 struct NextStep {
     run: u64,
-    stop_requests: u64,
     root: PathBuf,
     target: DevServerTarget,
     before: InstallPlan,
@@ -201,6 +200,7 @@ impl DevServerManager {
             .map_err(AppError::InvalidInput)?;
         state.begin_target(root.clone(), shown, &target, false);
         state.status = DevServerStatus::Installing;
+        state.stops_before_install = self.stop_requests.load(Ordering::Acquire);
         let run = state.run_seq;
         state.push_log(
             "system",
@@ -228,7 +228,6 @@ impl DevServerManager {
         });
         let next = NextStep {
             run,
-            stop_requests: self.stop_requests.load(Ordering::Acquire),
             root,
             target,
             before,
@@ -257,7 +256,7 @@ impl DevServerManager {
             // Only still here if the waiter was lost. Dropping it kills the process.
             state.process = None;
         }
-        if self.stop_was_requested(&next) {
+        if self.stop_requested_since_install().await {
             self.stop_locked(Some(&next.emit)).await;
             return;
         }
@@ -290,7 +289,7 @@ impl DevServerManager {
                 state.push_log("system", text.into());
             }
         }
-        if self.stop_was_requested(&next) {
+        if self.stop_requested_since_install().await {
             self.stop_locked(Some(&next.emit)).await;
             return;
         }
@@ -309,17 +308,16 @@ impl DevServerManager {
         let started = self.start_target_locked(root, id, None, false, None, true, emit);
         // Nobody waits for this answer, so a refusal has to become the state.
         if let Err(error) = started.await {
+            if self.stop_requested_since_install().await {
+                self.stop_locked(Some(&next.emit)).await;
+                return;
+            }
             let message = match error {
                 AppError::InvalidInput(text) => text,
                 _ => "Não foi possível iniciar o servidor.".to_owned(),
             };
             self.end_with_error(&next, message).await;
         }
-    }
-
-    /// A stop is waiting for `op_lock`, behind this step.
-    fn stop_was_requested(&self, next: &NextStep) -> bool {
-        self.stop_requests.load(Ordering::Acquire) != next.stop_requests
     }
 
     async fn end_with_error(&self, next: &NextStep, message: String) {

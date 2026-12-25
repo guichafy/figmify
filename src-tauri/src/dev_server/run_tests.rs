@@ -366,6 +366,58 @@ async fn cancel_as_install_finishes_returns_promptly() {
     }
 }
 
+/// The start reads the project again and looks for a running Vite, which takes a while.
+#[tokio::test]
+async fn cancel_while_the_start_is_being_prepared_spawns_nothing() {
+    let project = Project::new();
+    project.installed();
+    let target = project.target("root:dev");
+    let trust = project.manager.host.trust().unwrap();
+    trust.record_trust(&project.root, &target.id, &target.trust_fingerprint).unwrap();
+
+    // The start is past every check of the previous step and waits for the state.
+    let op = project.manager.op_lock.lock().await;
+    let state = project.manager.inner.lock().await;
+    let (root, emit) = (project.root.clone(), project.emit.clone());
+    let start = project
+        .manager
+        .start_target_locked(root, target.id, None, false, None, true, emit);
+    let mut start = Box::pin(start);
+    queue(&mut start).await;
+    let mut stopping = Box::pin(project.stop());
+    queue(&mut stopping).await;
+    drop(state);
+
+    message(start.await);
+    drop(op);
+    assert_eq!(stopping.await.status, DevServerStatus::Stopped);
+    project.assert_over().await;
+    let started = |snap: &DevServerSnapshot| snap.status == DevServerStatus::Starting;
+    assert!(!project.seen.lock().iter().any(started));
+}
+
+/// What `start_dev_server` and `restart_dev_server` do during an install.
+#[tokio::test]
+async fn starting_directly_replaces_the_install() {
+    let project = Project::new();
+    project.run(true).await;
+    project.recorded(1).await;
+    {
+        let _op = project.manager.op_lock.lock().await;
+        let (root, emit) = (project.root.clone(), project.emit.clone());
+        let start = project
+            .manager
+            .start_target_locked(root, "root:dev".into(), None, false, None, false, emit);
+        assert_eq!(start.await.unwrap().status, DevServerStatus::Starting);
+    }
+    assert!(project.node_modules.try_lock().is_ok());
+    project.go();
+    project.status(DevServerStatus::Running).await;
+    project.stop().await;
+    project.assert_over().await;
+    assert_eq!(project.calls(), [INSTALL, START]);
+}
+
 #[tokio::test]
 async fn project_switch_during_install_drops_the_pending_start() {
     for finished in [false, true] {
