@@ -45,6 +45,7 @@ interface ComponentCatalogViewProps {
   catalog: ComponentCatalog;
   storageKey: string;
   onSelectRepo: () => void;
+  registries?: React.ReactNode;
 }
 
 const VIEWPORT_OPTIONS: { id: WorkbenchViewportPreset; label: string }[] = [
@@ -60,8 +61,11 @@ export function ComponentCatalogView({
   catalog,
   storageKey,
   onSelectRepo,
+  registries,
 }: ComponentCatalogViewProps) {
-  const [templates, setTemplates] = useState(false);
+  const [chosenView, setView] = useState("Componentes");
+  // The registries can stop being offered while they are open.
+  const view = chosenView === "Registries" && !registries ? "Componentes" : chosenView;
   const [parts, setParts] = useState<Part[]>([]);
   const [query, setQuery] = useState("");
   const {
@@ -289,14 +293,14 @@ export function ComponentCatalogView({
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-sm font-semibold text-ink">Catálogo</h1>
           <div className="flex rounded-lg bg-workspace p-1 text-xs">
-            {["Componentes", "Templates"].map((label, i) => (
-              <button key={label} aria-pressed={templates === (i === 1)} onClick={() => setTemplates(i === 1)}
+            {["Componentes", "Templates", ...(registries ? ["Registries"] : [])].map((label) => (
+              <button key={label} aria-pressed={view === label} onClick={() => setView(label)}
                 className="rounded-md px-3 py-1.5 font-medium text-muted aria-pressed:bg-selected aria-pressed:text-accent">
                 {label}
               </button>
             ))}
           </div>
-          {livePreview?.plan && (
+          {view !== "Registries" && livePreview?.plan && (
             <div className="flex items-center gap-1.5">
               {liveRunning ? (
                 <>
@@ -402,11 +406,12 @@ export function ComponentCatalogView({
         </div>
       )}
 
-      <div className={templates ? "flex min-h-0 flex-1" : "hidden"}>
+      {view === "Registries" && registries}
+      <div className={view === "Templates" ? "flex min-h-0 flex-1" : "hidden"}>
         <ComponentTemplates storageKey={storageKey} components={orderedComponents} profile={activeDesignSystem}
-          parts={parts} setParts={setParts} onUseInAgent={onUseInAgent} onAdd={() => setTemplates(false)} />
+          parts={parts} setParts={setParts} onUseInAgent={onUseInAgent} onAdd={() => setView("Componentes")} />
       </div>
-      {!templates && (
+      {view === "Componentes" && (
         <div className="flex flex-1 overflow-hidden">
           <aside className="figmify-scroll w-68 shrink-0 overflow-y-auto border-r border-line bg-panel p-3">
             <input type="search" aria-label="Buscar componente" placeholder="Buscar componente ou import…"
@@ -484,7 +489,7 @@ export function ComponentCatalogView({
                     onClick={() => {
                       const { name, importPath, exportType } = selectedComp;
                       setParts([...parts, { name, importPath, exportType, props: effectiveProps }]);
-                      setTemplates(true);
+                      setView("Templates");
                     }}>
                     Adicionar ao template
                   </button>

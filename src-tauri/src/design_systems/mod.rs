@@ -9,6 +9,7 @@
 
 pub(crate) mod mui_modes;
 pub mod registry;
+pub mod shadcn;
 pub mod token_agent;
 pub mod tokens_scanner;
 
@@ -212,13 +213,6 @@ impl DesignSystemProfile {
             _ => "Native semantic HTML5 / Web Components primitives (`<button>`, `<dialog>`, `<details>`, `popover`) with standard accessibility attributes.",
         };
 
-        let registry_line = self
-            .registry_url
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .map(|u| format!("\n- **Registry URL:** `{}`", u))
-            .unwrap_or_default();
-
         let token_files = if self.token_config.target_files.is_empty() {
             "not configured yet".to_string()
         } else {
@@ -259,7 +253,7 @@ impl DesignSystemProfile {
         format!(
             "### Active Design System Profile (3-Layer Specification)\n\
 - **Layer 1 — Design System / Brand:** `{name}` (accent `{brand}`)\n\
-- **Layer 2 — Architecture / Spec:** `{spec}` — {spec_note}{registry}\n\
+- **Layer 2 — Architecture / Spec:** `{spec}` — {spec_note}\n\
 - **Layer 3 — Headless Primitives:** `{primitives}` — {primitives_note}\n\
 - **Target Stack:** React 19 + TypeScript (`{styling}`)\n\n\
 #### Brand & Accuracy Guidelines\n\
@@ -268,7 +262,6 @@ impl DesignSystemProfile {
             brand = self.brand_color,
             spec = self.spec,
             spec_note = spec_note,
-            registry = registry_line,
             primitives = self.primitives,
             primitives_note = primitives_note,
             styling = self.styling,
@@ -464,7 +457,7 @@ impl DesignSystemStore {
             description: input.description.trim().to_string(),
             brand_color: input.brand_color,
             spec: input.spec,
-            registry_url: input.registry_url.filter(|s| !s.trim().is_empty()),
+            registry_url: registry::profile_index(input.registry_url)?,
             package_scope: input.package_scope.trim().to_string(),
             utils_import: input.utils_import.filter(|s| !s.trim().is_empty()),
             primitives: input.primitives,
@@ -493,11 +486,11 @@ impl DesignSystemStore {
             .find(|p| p.id == input.id)
             .ok_or_else(|| AppError::NotFound(format!("Design System '{}' not found", input.id)))?;
 
+        profile.registry_url = registry::profile_index(input.registry_url)?;
         profile.name = input.name.trim().to_string();
         profile.description = input.description.trim().to_string();
         profile.brand_color = input.brand_color;
         profile.spec = input.spec;
-        profile.registry_url = input.registry_url.filter(|s| !s.trim().is_empty());
         profile.package_scope = input.package_scope.trim().to_string();
         profile.utils_import = input.utils_import.filter(|s| !s.trim().is_empty());
         profile.primitives = input.primitives;
@@ -704,6 +697,11 @@ impl DesignSystemStore {
         }
         let raw = std::fs::read_to_string(&path)?;
         let mut loaded: Self = serde_json::from_str(&raw)?;
+        for profile in &mut loaded.profiles {
+            if profile.registry_url.as_deref() == Some("https://ui.shadcn.com/r/registry.json") {
+                profile.registry_url = Some(registry::DEFAULT_INDEX.into());
+            }
+        }
         loaded.profiles.retain(|p| !p.is_retired_preset());
         let defaults = Self::with_builtin_presets();
         for builtin in defaults.profiles {
@@ -1017,7 +1015,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         description: "Design System padrão New York/Default construído na spec shadcn Registry com Radix UI + Tailwind v4.".into(),
         brand_color: "#E4E4E7".into(),
         spec: "shadcn-registry".into(),
-        registry_url: None,
+        registry_url: Some(registry::DEFAULT_INDEX.into()),
         package_scope: "@/components/ui".into(),
         utils_import: Some("@/lib/utils".into()),
         primitives: "radix-ui".into(),

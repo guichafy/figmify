@@ -9,6 +9,7 @@ import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
 import { DesignSystemsDialog, type ProfileSwitch } from "./design-system/DesignSystemsDialog";
+import { ShadcnRegistries } from "./design-system/ShadcnRegistries";
 import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
 import { TokensView } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
@@ -1288,6 +1289,23 @@ export default function App() {
               onOpenComponentCode={handleOpenComponentCode}
               activeDesignSystem={activeDesignSystem}
               catalog={workspace.componentCatalog}
+              registries={activeDesignSystem?.spec === "shadcn-registry"
+                // As in `uses_registry`: shadcn components replace the local ones of Cupertino.
+                && (activeDesignSystem.id !== "cupertino-ui" || !!workspace.detectedShadcn) && (
+                <ShadcnRegistries
+                  project={workspace.detectedShadcn}
+                  hasRepo={!!workspace.targetRepoPath}
+                  config={workspace.acpConfig}
+                  agent={code}
+                  busy={agentBusy}
+                  onDraft={(text) => prepareCodePrompt(text, { attach: false })}
+                  onUpdate={(detectedShadcn, componentCatalog) => setWorkspace((current) =>
+                    current && current.targetRepoPath === workspace.targetRepoPath
+                      ? { ...current, detectedShadcn, componentCatalog: componentCatalog ?? current.componentCatalog }
+                      : current
+                  )}
+                />
+              )}
               storageKey={`figmify.componentTemplates.${catalogKey}`}
             />
           )}
