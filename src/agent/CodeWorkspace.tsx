@@ -10,7 +10,7 @@ import {
 } from "./DevServerControl";
 import { FastRefresh } from "./FastRefresh";
 import { RepositoryFiles, type RequestedRepositoryFile } from "./RepositoryFiles";
-import { useDevServer } from "./useDevServer";
+import type { DevServerController } from "./useDevServer";
 
 const pages = [
   ["files", "Arquivos", Files],
@@ -22,9 +22,9 @@ const pages = [
 export type CodePage = (typeof pages)[number][0];
 
 interface Props {
-  projectPath: string;
   workspace: WorkspaceSnapshot;
   agent: AgentController;
+  devServer: DevServerController;
   docId: string | null;
   selection: FigNode | null;
   visible: boolean;
@@ -37,16 +37,15 @@ interface Props {
   onSelectRepo: () => void;
   onInspectSite: () => void;
   onReportIssue: (issue: VisualIssue) => void;
-  notify: (message: string) => void;
   colorRevision: number;
   requestedFile?: RequestedRepositoryFile | null;
   children: ReactNode;
 }
 
 export function CodeWorkspace({
-  projectPath,
   workspace,
   agent,
+  devServer,
   docId,
   selection,
   visible,
@@ -59,7 +58,6 @@ export function CodeWorkspace({
   onSelectRepo,
   onInspectSite,
   onReportIssue,
-  notify,
   requestedFile,
   colorRevision,
   children,
@@ -71,13 +69,6 @@ export function CodeWorkspace({
   const lastTurn = turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
   const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
   const locked = busy || busyElsewhere;
-  const devServer = useDevServer(
-    projectPath,
-    workspace.targetRepoPath,
-    visible,
-    lastTurn + "/" + configRevision,
-    notify,
-  );
 
   useEffect(() => {
     if (visible && page === "files") setFilesVisited(true);
@@ -137,7 +128,10 @@ export function CodeWorkspace({
             }
             restartingServer={devServer.pending || devServer.snapshot.status === "stopping"}
             onRestartServer={() => void devServer.restart()}
-            onConfigured={() => setConfigRevision((n) => n + 1)}
+            onConfigured={() => {
+              setConfigRevision((n) => n + 1);
+              void devServer.refresh();
+            }}
           />
           <DevServerTrustDialog controller={devServer} repoPath={workspace.targetRepoPath} />
         </>

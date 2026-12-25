@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, isTauriRuntime } from "../lib/tauri";
 import {
   connectedVite,
@@ -48,10 +48,37 @@ export interface DevServerController {
   refresh: () => Promise<DevServerSnapshot | null>;
 }
 
+// One stay in a project. Coming back to it later is another visit.
+interface Visit {
+  projectPath: string | null;
+  repoPath: string | null;
+  storageKey: string | null;
+}
+
+function startVisit(projectPath: string | null, repoPath: string | null): Visit {
+  return {
+    projectPath,
+    repoPath,
+    storageKey: projectPath && repoPath && vitePreferenceKey(projectPath, repoPath),
+  };
+}
+
+function readPreference({ storageKey }: Visit): VitePreference | null {
+  try {
+    return storageKey ? parseVitePreference(localStorage.getItem(storageKey)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Local server of the open project, shared by Canvas and Code. `codeVisible` limits what
+ * happens on its own: polling, reconnecting and opening the output.
+ */
 export function useDevServer(
-  projectPath: string,
+  projectPath: string | null,
   repoPath: string | null,
-  visible: boolean,
+  codeVisible: boolean,
   revisionKey: string,
   notify: (message: string) => void,
 ): DevServerController {
@@ -60,73 +87,101 @@ export function useDevServer(
   const [logsOpen, setLogsOpen] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<DevServerTarget | null>(null);
   const [confirmError, setConfirmError] = useState("");
-  const prevError = useRef<string | null>(null);
+  const [visit, setVisit] = useState(() => startVisit(projectPath, repoPath));
+  const [preference, setPreference] = useState(() => readPreference(visit));
+  // Restore the workspace script before discovery, even if it isn't the recommended one.
+  const [preferredTargetId, setPreferredTargetId] = useState(preference?.targetId ?? null);
+  const shownError = useRef<string | null>(null);
+  const shownOffer = useRef(false);
   const refreshSeq = useRef(0);
   const connecting = useRef(false);
+  const attempted = useRef<DevServerSnapshot | null>(null);
 
-  // CodeWorkspace remounts for each project/repository pair. Restore the
-  // workspace script before discovery, even if it isn't the recommended one.
-  const storageKey = useMemo(() => repoPath && vitePreferenceKey(projectPath, repoPath), [projectPath, repoPath]);
-  const [preference, setPreference] = useState<VitePreference | null>(() => {
-    try {
-      return storageKey ? parseVitePreference(localStorage.getItem(storageKey)) : null;
-    } catch {
-      return null;
-    }
-  });
-  const [preferredTargetId, setPreferredTargetId] = useState(preference?.targetId ?? null);
+  // Start over during render, not in an effect: React discards this pass, so no frame
+  // shows the new project with the state of the previous one.
+  if (visit.projectPath !== projectPath || visit.repoPath !== repoPath) {
+    const next = startVisit(projectPath, repoPath);
+    const saved = readPreference(next);
+    setVisit(next);
+    setPreference(saved);
+    setPreferredTargetId(saved?.targetId ?? null);
+    setSnapshot(EMPTY_SNAPSHOT);
+    setPending(false);
+    setLogsOpen(false);
+    setConfirmTarget(null);
+    setConfirmError("");
+  }
+
+  // An answer that arrives late compares the visit it belongs to with this one.
+  const currentVisit = useRef(visit);
+  useLayoutEffect(() => {
+    currentVisit.current = visit;
+    shownError.current = null;
+    shownOffer.current = false;
+    connecting.current = false;
+    attempted.current = null;
+  }, [visit]);
+  const hasLeft = useCallback(() => currentVisit.current !== visit, [visit]);
 
   const savePreference = useCallback((value: VitePreference | null) => {
     setPreference(value);
-    if (!storageKey) return;
+    if (!visit.storageKey) return;
     try {
-      if (value) localStorage.setItem(storageKey, JSON.stringify(value));
-      else localStorage.removeItem(storageKey);
+      if (value) localStorage.setItem(visit.storageKey, JSON.stringify(value));
+      else localStorage.removeItem(visit.storageKey);
     } catch {
       notify("Não foi possível salvar a preferência do Vite neste dispositivo.");
     }
-  }, [storageKey, notify]);
+  }, [visit, notify]);
 
   const refresh = useCallback(async (): Promise<DevServerSnapshot | null> => {
-    if (!isTauriRuntime() || !repoPath) {
-      setSnapshot(EMPTY_SNAPSHOT);
-      return null;
-    }
+    if (hasLeft() || !isTauriRuntime() || !visit.repoPath) return null;
     const seq = ++refreshSeq.current;
     try {
       const next = await api.devServerState(preferredTargetId);
-      if (seq !== refreshSeq.current || next.repoPath !== repoPath) return null;
+      if (hasLeft() || seq !== refreshSeq.current || next.repoPath !== visit.repoPath) return null;
       setSnapshot(next);
       return next;
     } catch {
       return null;
     }
-  }, [repoPath, preferredTargetId]);
+  }, [visit, hasLeft, preferredTargetId]);
 
+  // `refresh` changes with the project and the target. An empty revision only means that
+  // the conversation was cleared, as when a project opens.
+  const discovered = useRef<{ refresh?: typeof refresh; revisionKey?: string; codeVisible?: boolean }>({});
   useEffect(() => {
-    if (visible) void refresh();
-  }, [refresh, visible, revisionKey]);
+    const last = discovered.current;
+    discovered.current = { refresh, revisionKey, codeVisible };
+    const entered = codeVisible && !last.codeVisible;
+    // Reconnect only to an instance seen after entering Code: the known one may be long gone.
+    if (entered) attempted.current = snapshot;
+    if (entered || last.refresh !== refresh || (revisionKey && revisionKey !== last.revisionKey)) void refresh();
+  }, [refresh, codeVisible, revisionKey]);
 
+  // Subscribed once: listening again for each project would lose the updates in between.
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let disposed = false;
     const subscription = api.listenDevServerUpdates((next) => {
-      if (disposed || (next.repoPath && next.repoPath !== repoPath)) return;
-      refreshSeq.current++;
-      setSnapshot(next);
+      if (disposed || !next.repoPath || next.repoPath !== currentVisit.current.repoPath) return;
+      // Opening a project announces it before reading its plan, and that can arrive after
+      // the first discovery.
+      if (next.plan) refreshSeq.current++;
+      setSnapshot((known) => (next.plan || !known.plan ? next : known));
     });
     return () => {
       disposed = true;
       void subscription.then((unlisten) => unlisten());
     };
-  }, [repoPath]);
+  }, []);
 
+  // In Canvas, a new error waits for Code. One already shown in Code does not open again.
   useEffect(() => {
-    if (snapshot.error && snapshot.error !== prevError.current) {
-      setLogsOpen(true);
-    }
-    prevError.current = snapshot.error;
-  }, [snapshot.error]);
+    if (snapshot.error && !codeVisible) return;
+    if (snapshot.error && snapshot.error !== shownError.current) setLogsOpen(true);
+    shownError.current = snapshot.error;
+  }, [snapshot.error, codeVisible, visit]);
 
   const selectedTarget = useMemo(
     () => resolveSelectedTarget(snapshot.plan, preferredTargetId, snapshot.activeTargetId),
@@ -134,19 +189,22 @@ export function useDevServer(
   );
   const remembered = selectedTarget?.trusted && selectedTarget.framework === "vite"
     && selectedTarget.id === preference?.targetId && (!preferredTargetId || preferredTargetId === selectedTarget.id)
-    && snapshot.repoPath === repoPath ? preference : null;
+    && snapshot.repoPath === visit.repoPath ? preference : null;
   const rememberedId = remembered && rememberedViteId(snapshot, remembered);
   const reconnectId = remembered?.enabled ? rememberedId : null;
   const setReconnect = useCallback((enabled: boolean) => {
     if (remembered) savePreference({ ...remembered, enabled });
   }, [remembered, savePreference]);
 
+  const offering = snapshot.status === "available" && !reconnectId;
   useEffect(() => {
-    if (snapshot.status === "available" && !reconnectId) setLogsOpen(true);
-  }, [snapshot.status, reconnectId]);
+    if (offering && !codeVisible) return;
+    if (offering && !shownOffer.current) setLogsOpen(true);
+    shownOffer.current = offering;
+  }, [offering, codeVisible, visit]);
 
   useEffect(() => {
-    if (!visible || pending || confirmTarget || !selectedTarget?.trusted || selectedTarget.framework !== "vite"
+    if (!codeVisible || pending || confirmTarget || !selectedTarget?.trusted || selectedTarget.framework !== "vite"
       || (snapshot.status !== "stopped" && snapshot.status !== "available")) return;
     let checking = false;
     const onFocus = async () => {
@@ -164,7 +222,7 @@ export function useDevServer(
       window.removeEventListener("focus", onFocus);
       window.clearInterval(timer);
     };
-  }, [visible, pending, confirmTarget, selectedTarget, snapshot.status, refresh, remembered]);
+  }, [codeVisible, pending, confirmTarget, selectedTarget, snapshot.status, refresh, remembered]);
 
   const selectTarget = useCallback((targetId: string) => {
     setPreferredTargetId(targetId);
@@ -183,12 +241,14 @@ export function useDevServer(
       setConfirmError("");
       try {
         const next = await api.startDevServer(target.id, target.revision, trust);
+        if (hasLeft()) return;
         if (next.status === "starting" || next.status === "running") setReconnect(false);
         setSnapshot(next);
         setConfirmTarget(null);
       } catch (err) {
         const message = String(err).replace(/^Invalid input:\s*/i, "");
         const updated = await refresh();
+        if (hasLeft()) return;
         const refreshedTarget =
           updated?.plan?.targets.find((item) => item.id === target.id) ?? null;
         if (!trust && refreshedTarget && !refreshedTarget.trusted) {
@@ -202,10 +262,10 @@ export function useDevServer(
           notify(message);
         }
       } finally {
-        setPending(false);
+        if (!hasLeft()) setPending(false);
       }
     },
-    [pending, refresh, notify, setReconnect],
+    [pending, hasLeft, refresh, notify, setReconnect],
   );
 
   const requestStart = useCallback(
@@ -238,9 +298,10 @@ export function useDevServer(
     setPending(true);
     try {
       const next = await api.resolveDevServerConflict(id, action);
+      if (hasLeft()) return;
       setSnapshot(next);
       if (next.external) {
-        if (!automatic && next.repoPath === repoPath) savePreference(connectedVite(next));
+        if (!automatic && next.repoPath === visit.repoPath) savePreference(connectedVite(next));
         setLogsOpen(false);
         if (automatic) notify(`Vite reconectado na porta ${next.port}.`);
       } else if (action === "restart") {
@@ -251,44 +312,48 @@ export function useDevServer(
       // Wait for the next polling cycle instead of retrying in a tight loop.
       if (automatic) return;
       const updated = await refresh();
+      if (hasLeft()) return;
       if (!updated?.error || updated.candidates.length) notify(String(err).replace(/^Invalid input:\s*/i, ""));
     } finally {
-      connecting.current = false;
-      setPending(false);
+      if (!hasLeft()) {
+        connecting.current = false;
+        setPending(false);
+      }
     }
-  }, [pending, snapshot.candidates, refresh, notify, repoPath, savePreference, setReconnect]);
+  }, [pending, snapshot.candidates, visit, hasLeft, refresh, notify, savePreference, setReconnect]);
 
-  const attempted = useRef<DevServerSnapshot | null>(null);
   useEffect(() => {
-    if (!reconnectId || pending || !visible || confirmTarget || document.hidden
+    if (!reconnectId || pending || !codeVisible || confirmTarget || document.hidden
       || document.querySelector("dialog[open]") || attempted.current === snapshot) return;
     attempted.current = snapshot;
     void resolveConflict(reconnectId, "connect", true);
-  }, [snapshot, reconnectId, pending, visible, confirmTarget, resolveConflict]);
+  }, [snapshot, reconnectId, pending, codeVisible, confirmTarget, resolveConflict]);
 
   const stop = useCallback(async () => {
     if (pending) return;
     setPending(true);
     try {
       const next = await api.stopDevServer();
+      if (hasLeft()) return;
       setReconnect(false);
       setSnapshot(next);
     } catch (err) {
-      notify(String(err));
+      if (!hasLeft()) notify(String(err));
     } finally {
-      setPending(false);
+      if (!hasLeft()) setPending(false);
     }
-  }, [pending, notify, setReconnect]);
+  }, [pending, hasLeft, notify, setReconnect]);
 
   const restart = useCallback(async () => {
     if (pending) return;
     setPending(true);
     try {
       const next = await api.restartDevServer();
-      setSnapshot(next);
+      if (!hasLeft()) setSnapshot(next);
     } catch (err) {
       const message = String(err).replace(/^Invalid input:\s*/i, "");
       const updated = await refresh();
+      if (hasLeft()) return;
       const targetId = updated?.activeTargetId ?? selectedTarget?.id ?? null;
       const refreshedTarget =
         updated?.plan?.targets.find((item) => item.id === targetId) ?? null;
@@ -299,18 +364,18 @@ export function useDevServer(
         notify(message);
       }
     } finally {
-      setPending(false);
+      if (!hasLeft()) setPending(false);
     }
-  }, [pending, refresh, selectedTarget?.id, notify]);
+  }, [pending, hasLeft, refresh, selectedTarget?.id, notify]);
 
   const clearLogs = useCallback(async () => {
     try {
       const next = await api.clearDevServerLogs();
-      setSnapshot(next);
+      if (!hasLeft()) setSnapshot(next);
     } catch (err) {
-      notify(String(err));
+      if (!hasLeft()) notify(String(err));
     }
-  }, [notify]);
+  }, [hasLeft, notify]);
 
   return {
     snapshot,

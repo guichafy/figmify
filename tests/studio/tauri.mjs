@@ -136,7 +136,7 @@ export function installTauri() {
   const offerVite = (target) => {
     if (!target?.trusted || target.framework !== "vite" || !window.viteInstances?.length) return false;
     devServer = {
-      repoPath: path, status: "available", external: false, activeTargetId: target.id,
+      repoPath: devServer.repoPath, status: "available", external: false, activeTargetId: target.id,
       url: null, port: null, error: null, candidates: structuredClone(window.viteInstances), logs: [],
     };
     return true;
@@ -183,7 +183,7 @@ export function installTauri() {
     const url = window.devServerUrl ?? `http://localhost:${port}/`;
     const logs = keepLogs ? devServer.logs : [];
     devServer = {
-      repoPath: path, external: false, activeTargetId: target.id, error: null, candidates: [],
+      repoPath: devServer.repoPath, external: false, activeTargetId: target.id, error: null, candidates: [],
       status: starting ? "starting" : "running", url: starting ? null : url, port: starting ? null : port,
       logs: [...logs, {
         id: logs.length + 1, stream: "system",
@@ -194,7 +194,7 @@ export function installTauri() {
   };
   const startInstall = (target, thenStart) => {
     devServer = {
-      repoPath: path, status: "installing", external: false, activeTargetId: target.id,
+      repoPath: devServer.repoPath, status: "installing", external: false, activeTargetId: target.id,
       url: null, port: null, error: null, candidates: [],
       logs: [{ id: 1, stream: "system", text: `Instalando dependências com \`${target.install.displayCommand}\`…` }],
     };
@@ -209,6 +209,17 @@ export function installTauri() {
     const snap = devServerSnapshot();
     listeners.get("dev-server:updated")?.({ payload: snap });
     return snap;
+  };
+  // Another repository ends the server and is announced before its plan is read. Specs that
+  // switch projects list one plan for each path in `devServerPlans`.
+  const openRepository = (repoPath) => {
+    if (!repoPath || repoPath === devServer.repoPath) return;
+    pendingInstall = null;
+    devServer = {
+      repoPath, status: "stopped", external: false, activeTargetId: null, url: null, port: null, error: null, candidates: [], logs: [],
+    };
+    window.devServerPlan = window.devServerPlans?.[repoPath] ?? null;
+    listeners.get("dev-server:updated")?.({ payload: structuredClone({ suggestInstall: false, ...devServer, plan: null }) });
   };
   const emitWorkbenchPreview = () => {
     const snap = structuredClone({
@@ -330,7 +341,11 @@ export function installTauri() {
           return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: null };
         case "start_project":
           Object.assign(workspace, window.projectDocuments);
+          openRepository(args.request.path);
           return { ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: args.request.path };
+        case "set_target_repository":
+          openRepository(args.repoPath);
+          return { ...workspace, targetRepoPath: args.repoPath };
         case "plugin:dialog|message": {
           window.confirmRequests.push({ title: args.title, message: args.message });
           return args.buttons.OkCancelCustom[window.confirmAnswer ? 0 : 1];
@@ -733,7 +748,7 @@ export function installTauri() {
           const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
           const port = target.defaultPort ?? 5173;
           devServer = {
-            repoPath: path,
+            repoPath: devServer.repoPath,
             external: false,
             status: window.devServerStayStarting ? "starting" : "running",
             activeTargetId: target.id,
@@ -824,7 +839,7 @@ export function installTauri() {
           const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
           const port = target.defaultPort ?? 5173;
           devServer = {
-            repoPath: path,
+            repoPath: devServer.repoPath,
             status: "running",
             external: false,
             activeTargetId: target.id,

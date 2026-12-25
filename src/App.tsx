@@ -3,6 +3,7 @@ import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
 import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
+import { useDevServer } from "./agent/useDevServer";
 import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
@@ -166,6 +167,8 @@ export default function App() {
   );
   const agentBusy = canvas.busy || code.busy;
   const activeAgent = activeTab === "code" ? code : canvas;
+  const lastCodeTurn = code.turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
+  const devServer = useDevServer(projectPath, workspace?.targetRepoPath ?? null, activeTab === "code", lastCodeTurn, notify);
 
   const inTokens = activeTab === "code" && codePage === "tokens";
   const showCodeChat = activeTab === "code" && (codePage === "files" || codePage === "browser" || (inTokens && tokensChatOpen));
@@ -773,6 +776,8 @@ export default function App() {
       setSelectedCodeConnectId(null);
       setRequestedCodeFile(null);
       setWorkspace(snap);
+      // Another folder is discovered by itself. Choosing the same one means looking again.
+      if (snap.targetRepoPath === workspace?.targetRepoPath) void devServer.refresh();
       const count = snap.componentCatalog.localComponents.filter((comp) => comp.id.startsWith("repo-")).length;
       notify(`Repositório conectado · ${count} ${count === 1 ? "componente encontrado" : "componentes encontrados"} no código.`);
     } catch (err) {
@@ -1173,9 +1178,9 @@ export default function App() {
 
         <CodeWorkspace
           key={scope}
-          projectPath={projectPath}
           workspace={workspace}
           agent={code}
+          devServer={devServer}
           docId={selectedDocId}
           selection={selectedNode}
           busyElsewhere={canvas.busy}
@@ -1194,7 +1199,6 @@ export default function App() {
           onSelectRepo={handleSelectRepo}
           onInspectSite={handleInspectSite}
           onReportIssue={(issue) => void handleReportVisualIssue(issue)}
-          notify={notify}
           colorRevision={colorRevision}
           requestedFile={requestedCodeFile}
         >
