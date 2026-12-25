@@ -38,11 +38,11 @@ Ao abrir um projeto, em qualquer área, e ao entrar em **Code**, o Figmify lê e
 - **Projeto recém-criado:** a [instalação em segundo plano](guia-de-uso.md#o-app-do-projeto) não inicia o servidor nem abre o app. Um clique no botão nesse momento continua a mesma instalação e abre o app no fim. Se o agente de **Code** estiver conectando ou trabalhando, a instalação espera ele terminar.
 - **Pedidos em Code:** enquanto as dependências são instaladas, o envio em **Code** fica bloqueado, e o texto digitado é mantido. O Canvas continua livre.
 - **Com o agente trabalhando:** se for preciso instalar, o pedido espera o agente de Code terminar. A sessão conectada continua: o app abre em uma aba isolada. Se o agente já usa outra aba, o **Navegador** só preenche o endereço, e abrir a página depende de você.
-- **Falhas:** o aviso mostra o motivo, a versão do Node.js que o projeto pede, a versão em uso e a opção de tentar novamente. Se o motivo puder ser uma instalação incompleta, a opção também instala. Uma instalação que passa de 10 minutos é encerrada.
+- **Falhas:** o aviso mostra o motivo e a opção de tentar novamente. Se o servidor de um repositório que o Figmify não criou encerrar com erro e o projeto declarar uma versão do Node.js, o aviso também mostra essa versão e a que está em uso. Se o motivo puder ser uma instalação incompleta, a opção também instala. Uma instalação que passa de 10 minutos é encerrada.
 
 Se o servidor estava parado e a aba do app continuou aberta, ela é recarregada no mesmo endereço. Trocar de projeto descarta o pedido. Iniciar o servidor pela barra de **Code** ou reconectar ao Vite nunca abre o app.
 
-Criar e rodar projetos só foi testado no macOS.
+Criar e rodar projetos só foi testado no macOS. Windows, Linux, o Node.js 22.12 e o Yarn 4 não foram testados.
 
 #### Quando o Vite já está em execução ou a porta está ocupada
 

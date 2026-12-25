@@ -29,10 +29,11 @@ Para que um arquivo ou uma colagem pequena não esgote a memória, o Figmify rec
 Todo projeto criado já é um app que roda. Ele começa com uma página inicial simples, feita para ser substituída. As telas do `.fig` não viram código sozinhas: use **Implementar** para pedir isso ao agente.
 
 - **Instalação:** depois de criar, o Figmify baixa as bibliotecas do app em segundo plano, uma única vez. Isso usa a internet, e você pode editar o Canvas enquanto espera. Se faltar o Node.js ou a internet, o projeto continua criado, e a barra superior mostra **Tentar novamente**. Reabrir o projeto não instala nada: se faltar algo, a instalação acontece em **Rodar projeto**.
+- **Biblioteca nova com o app rodando:** ela só aparece depois de **Reiniciar**, no menu ao lado de **Ver app**, que pergunta antes de atualizar o projeto.
 - **Programas necessários:** Node.js 22.12 ou mais recente e, para ver o app dentro do Figmify, o Google Chrome. O Figmify avisa o que falta, mas não instala esses programas.
 - **Componentes:** com um Design System incluído, o app já traz os componentes dele. Acme, shadcn/ui e Cupertino UI usam Tailwind CSS, e Material Design 3 usa Material UI. Com um perfil personalizado, o app recebe as cores e medidas, mas os componentes que o perfil cita precisam ser criados ou instalados.
 - **Claro ou escuro:** em shadcn/ui, Cupertino UI e Material, a página acompanha a cor de fundo do perfil e fica escura quando ele não tem uma. Nos demais, a página é clara.
-- **Dados de exemplo:** enquanto você desenvolve, o app recebe respostas fictícias no lugar da API. Uma chamada sem resposta definida falha e aparece no console do navegador. O `README.md` do projeto explica como criar respostas em `src/mocks/` e como usar uma API de verdade. A versão de produção não inclui os exemplos. WebSocket, EventSource e chamadas síncronas não recebem respostas de exemplo e vão à rede.
+- **Dados de exemplo:** enquanto você desenvolve, o app recebe respostas fictícias no lugar da API. Uma chamada sem resposta definida falha e aparece no console do navegador. O `README.md` do projeto mostra onde ficam as respostas e como usar uma API de verdade. A versão de produção não inclui os exemplos. WebSocket, EventSource e chamadas síncronas não recebem respostas de exemplo e vão à rede.
 - **Sem o Figmify:** em outro computador, bastam `npm install` e `npm run dev`. O `AGENTS.md` do projeto mostra a agentes e devs onde fica cada coisa.
 
 **Ver detalhes**, abaixo de **Criar projeto**, lista as tecnologias e as pastas principais antes da criação.
@@ -193,6 +194,8 @@ Os perfis ficam em `.figmify/design-systems.json`. Esse arquivo tem prioridade s
 #### Configurar providers e contexto
 
 Em **Code → Code Connect → Contexto das prévias** ou no botão **Contexto** do relatório, escolha **Adicionar provider**. Selecione um export TSX do repositório que receba `children`. Adicione quantos forem necessários, do mais externo ao mais interno. Use a seta para alterar a ordem. Por exemplo, se o provider da loja lê o tema, coloque o provider de tema acima dele.
+
+Nos projetos criados com Material Design 3, o tema é aplicado em `src/main.tsx`, que não faz parte de uma montagem isolada. Sem um provider, os componentes do Material UI aparecem nela com as cores padrão da biblioteca, e não com a marca do projeto. Para usar o tema, crie um componente TSX que receba `children` e os envolva com `ThemeProvider` e o `theme` de `src/theme.ts`, e escolha esse componente em **Contexto**. O app aberto na prévia real sempre usa o tema.
 
 As props opcionais de cada provider recebem um objeto JSON. Use o contrato que o componente do projeto já aceita. Um exemplo para um componente que prepara tema, rota e carrinho é `{"theme":"dark","initialEntries":["/ofertas"],"initialState":{"cart":[]}}`. Esses nomes dependem do projeto. O Figmify fornece `children` automaticamente. Funções, instâncias de stores e objetos de bibliotecas devem ser criados pelo TSX.
 

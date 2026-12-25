@@ -228,4 +228,5 @@ Divisão interna dos módulos, nomes de comandos e tipos, limites de tempo da in
 
 - **Conferência no app:** o resultado do passo 4 da tarefa 12 do plano ainda não foi registrado aqui.
 - **Plataformas:** só o macOS foi exercitado. Windows, Linux, Node.js 22.12 e Yarn 4 não foram testados.
+- **Tema nas montagens isoladas:** em um app com Material UI, a verificação de estilos monta os componentes sem o `ThemeProvider` de `src/main.tsx`, então eles aparecem com as cores padrão da biblioteca. Hoje a pessoa precisa criar um provider e escolhê-lo em **Contexto**, como explica o [guia](../../guia-de-uso.md#design-systems-code-connect-e-componentes). Falta decidir se o projeto criado já deve trazer esse provider escolhido.
 - **Limites aceitos:** o que a aprovação e a verificação do ambiente não cobrem está em [Rodar projeto](../../code-e-agente.md#rodar-projeto). O que muda na exportação está em [Exportar tokens em CSS e Tailwind](../../guia-de-uso.md#exportar-tokens-em-css-e-tailwind). O que a aprovação da prévia não cobre está em [Componentes e templates](../../guia-de-uso.md#componentes-e-templates).
