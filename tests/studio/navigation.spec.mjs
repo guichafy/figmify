@@ -191,6 +191,7 @@ test("Code measures an attached selection at 1x and keeps the comparison out of 
   await expect(browser.getByRole("img")).toBeVisible();
   expect(await page.evaluate(() => window.browserRequests[0])).toMatchObject({ width: 1040, height: 720 });
   await button(browser, "Inspecionar e corrigir").click();
+  await button(browser, "Página inteira").click();
   await expect(prompt(page)).toHaveValue(/compare_preview_to_figma/);
   await expect(prompt(page)).toHaveValue(/Fast Refresh/);
   await expect(prompt(page)).toHaveValue(/autorização antes de recarregar/);
@@ -244,6 +245,7 @@ test("Code chat shows the saved Chrome capture inline and opens it in a lightbox
     };
   });
   await button(browser, "Inspecionar e corrigir").click();
+  await button(browser, "Página inteira").click();
   await button(page, "Enviar pedido").click();
   const log = page.getByRole("log");
   await expect(log).toContainText(".figmify/preview-studio.png");
@@ -745,6 +747,7 @@ test("navigates a local site without a frame and prepares a DevTools review", as
   await expect(address).toHaveValue(products);
 
   await button(browser, "Inspecionar e corrigir").click();
+  await button(browser, "Página inteira").click();
   await expect(prompt(page)).toHaveValue(/Chrome DevTools MCP/);
   await expect(prompt(page)).toHaveValue(/autorização antes de recarregar/);
   expect(await page.evaluate(() => window.prompts.map((p) => p.prompt))).toEqual(["Confira o projeto"]);

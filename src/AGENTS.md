@@ -12,7 +12,7 @@ Regras transversais da interface do Figmify. Leia também o `AGENTS.md` específ
 - `src/design-system/` — Code Connect, perfis DS, componentes e tokens ([design-system/AGENTS.md](design-system/AGENTS.md)).
 - `src/projects/` — tela inicial de projetos e construtor de templates ([projects/AGENTS.md](projects/AGENTS.md)).
 - `src/shell/` — casca da janela e diálogos globais (`TopBar`, `ThemeSwitch`, `SettingsDialog`, `ClipboardDialog`).
-- `src/lib/` — camada IPC (`tauri.ts`) e funções puras testadas diretamente no Node (`componentSnippet.ts`, `figmaClipboard.ts`, `figmaGeometry.ts`, `interactive.ts`, `projects.ts`, `prototype.ts`).
+- `src/lib/` — camada IPC (`tauri.ts`) e funções puras testadas diretamente no Node (`agentMarkdown.ts`, `codeHighlight.ts`, `componentSnippet.ts`, `figmaClipboard.ts`, `figmaGeometry.ts`, `interactive.ts`, `projects.ts`, `prototype.ts`).
 - `src/types/index.ts` — espelho dos tipos serializados pelo Rust (alguns tipos locais de área ficam em `src/agent/browser.ts`, `src/agent/visualReview.tsx`, etc.).
 
 ## Contratos obrigatórios

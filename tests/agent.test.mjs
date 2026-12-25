@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pagePoint, queueAction } from "../src/agent/browser.ts";
+import {
+  buildInspectPrompt,
+  elementOverlayBox,
+  formatElementLabel,
+  pagePoint,
+  queueAction,
+} from "../src/agent/browser.ts";
 import {
   connectedVite,
   formatRunningLabel,
@@ -582,4 +588,76 @@ test("hasModelArg detects explicit --model flags only for Devin", () => {
   assert.equal(hasModelArg({ provider: "claude_code", binary: "", args: ["--model", "sonnet"] }), false);
   assert.equal(hasModelArg({ provider: "codex", binary: "", args: ["--model=gpt-5"] }), false);
   assert.equal(hasModelArg({ provider: "custom", binary: "my-agent", args: ["--model", "m"] }), false);
+});
+
+test("buildInspectPrompt builds full-page and element-scoped inspection prompts with context", () => {
+  const fullWithMeasure = buildInspectPrompt({ measure: true });
+  assert.match(fullWithMeasure, /Chrome DevTools MCP/);
+  assert.match(fullWithMeasure, /Fast Refresh/);
+  assert.match(fullWithMeasure, /autorização antes de recarregar/);
+  assert.match(fullWithMeasure, /compare_preview_to_figma/);
+
+  const fullWithoutMeasure = buildInspectPrompt({ measure: false });
+  assert.match(fullWithoutMeasure, /Chrome DevTools MCP/);
+  assert.doesNotMatch(fullWithoutMeasure, /compare_preview_to_figma/);
+
+  const element = {
+    tag: "button",
+    id: "checkout-cta",
+    classes: ["btn", "btn-primary"],
+    selector: "button#checkout-cta",
+    role: "button",
+    ariaLabel: "Finalizar pedido",
+    testId: "submit-order",
+    textPreview: "Finalizar pedido",
+    componentName: "PrimaryButton",
+    componentStack: ["PrimaryButton", "CheckoutForm", "CheckoutPage"],
+    sourceLocation: "src/components/PrimaryButton.tsx:42",
+    rect: { x: 92, y: 126, width: 180, height: 48 },
+    styles: {
+      display: "inline-flex",
+      color: "rgb(255, 255, 255)",
+      backgroundColor: "rgb(72, 59, 232)",
+      fontSize: "14px",
+      padding: "10px 16px",
+      borderRadius: "8px",
+    },
+    ancestorDepth: 0,
+    hasParent: true,
+    pageUrl: "http://localhost:5173/checkout",
+  };
+
+  const scoped = buildInspectPrompt({ measure: true, element });
+  assert.match(scoped, /elemento selecionado/i);
+  assert.match(scoped, /Chrome DevTools MCP/);
+  assert.match(scoped, /compare_preview_to_figma/);
+  assert.match(scoped, /PrimaryButton/);
+  assert.match(scoped, /CheckoutPage > CheckoutForm > PrimaryButton/);
+  assert.match(scoped, /src\/components\/PrimaryButton\.tsx:42/);
+  assert.match(scoped, /button#checkout-cta/);
+  assert.match(scoped, /submit-order/);
+  assert.match(scoped, /Finalizar pedido/);
+  assert.match(scoped, /180 × 48 px/);
+  assert.match(scoped, /http:\/\/localhost:5173\/checkout/);
+
+  assert.equal(formatElementLabel(element), "PrimaryButton · button#checkout-cta");
+  assert.equal(
+    formatElementLabel({ ...element, componentName: null }),
+    "button#checkout-cta",
+  );
+});
+
+test("elementOverlayBox clamps and maps viewport element rects to percentage coordinates", () => {
+  const frame = { width: 1000, height: 500 };
+  assert.deepEqual(
+    elementOverlayBox({ x: 100, y: 50, width: 200, height: 100 }, frame),
+    { leftPct: 10, topPct: 10, widthPct: 20, heightPct: 20 },
+  );
+  // Elements partially outside the viewport clamp cleanly inside [0, 100].
+  assert.deepEqual(
+    elementOverlayBox({ x: -50, y: 450, width: 150, height: 100 }, frame),
+    { leftPct: 0, topPct: 90, widthPct: 10, heightPct: 10 },
+  );
+  assert.equal(elementOverlayBox({ x: 1200, y: 0, width: 50, height: 50 }, frame), null);
+  assert.equal(elementOverlayBox({ x: 0, y: 0, width: 0, height: 20 }, frame), null);
 });

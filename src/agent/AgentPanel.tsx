@@ -9,7 +9,6 @@ import {
   ChevronDown,
   CircleAlert,
   CodeXml,
-  Copy,
   Eye,
   FileCheck2,
   FolderGit2,
@@ -32,13 +31,14 @@ import {
   WandSparkles,
   X,
 } from "lucide-react";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatHistoryView } from "./ChatHistoryView";
 import { PermissionActions } from "./PermissionActions";
 import { PreviewModal, type PreviewModalPayload } from "./PreviewModal";
 import { agentDisplayName } from "./providers";
 import { permissionModesFor, permissionSettings } from "./session";
 import { SessionBar, SessionPanel } from "./SessionPanel";
-import { artifacts, messageParts, type Turn } from "./turn";
+import { artifacts, type Turn } from "./turn";
 import type { AgentController } from "./useAgent";
 import { api } from "../lib/tauri";
 import { extractTokenProposal } from "../lib/tokenConfig";
@@ -105,44 +105,6 @@ const designSuggestions = [
   [Box, "Ajustar a seleção", "No frame selecionado, ajuste "],
 ] as const;
 
-function InlineCodeBlock({
-  language,
-  code,
-  notify,
-}: {
-  language: string;
-  code: string;
-  notify: (message: string) => void;
-}) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="agent-code-block">
-      <div className="agent-code-head">
-        <span>{language}</span>
-        <button
-          type="button"
-          className="min-h-6 px-2 py-0.5 text-[11px]"
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(code);
-              setCopied(true);
-              setTimeout(() => setCopied(false), 1500);
-            } catch (err) {
-              notify(String(err));
-            }
-          }}
-        >
-          {copied ? <Check size={12} /> : <Copy size={12} />}
-          {copied ? "Copiado" : "Copiar"}
-        </button>
-      </div>
-      <pre className="figmify-scroll">
-        <code>{code}</code>
-      </pre>
-    </div>
-  );
-}
-
 function TurnMessage({
   turn,
   name,
@@ -159,7 +121,6 @@ function TurnMessage({
   onOpenTokens?: () => void;
 }) {
   const { result, error } = turn;
-  const parts = useMemo(() => messageParts(turn.response), [turn.response]);
   const proposal = useMemo(() => extractTokenProposal(turn.response), [turn.response]);
   const htmlPreview = useMemo(() => (turn.mock ? artifacts(turn.response).html : undefined), [turn.mock, turn.response]);
   const screenshot = result?.screenshot ?? null;
@@ -210,13 +171,7 @@ function TurnMessage({
           {file}
         </div>
       ))}
-      {parts.map((part, idx) =>
-        part.kind === "text" ? (
-          <p key={idx}>{part.text}</p>
-        ) : (
-          <InlineCodeBlock key={idx} language={part.language} code={part.code} notify={notify} />
-        ),
-      )}
+      {turn.response && <AgentMarkdown content={turn.response} notify={notify} />}
       {proposal && (
         <div className="agent-proposal-card">
           <div className="flex items-center justify-between gap-2">

@@ -243,6 +243,8 @@ export function installTauri() {
     ? listeners.get("tauri://close-requested")({ event: "tauri://close-requested", id: 0, payload: null })
     : (window.windowDestroyed = true);
   window.exportedAssets = [];
+  window.openedUrls = [];
+  window.inspectedPoints = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener: (name) => listeners.delete(name),
   };
@@ -259,6 +261,9 @@ export function installTauri() {
         case "plugin:event|unlisten": return;
         case "plugin:dialog|open": return window.dialogPath ?? path;
         case "plugin:dialog|save": return `${path}/saida`;
+        case "plugin:opener|open_url":
+          window.openedUrls.push(args.url);
+          return;
         case "export_asset_file":
           window.exportedAssets.push(args);
           return { path: args.path, format: args.format, bytesWritten: args.payload.length };
@@ -609,15 +614,20 @@ export function installTauri() {
               } });
             })
           ));
-          const tokenReply =
+          const defaultReply =
             (args.taskKind === "tokens_suggest" || args.taskKind === "tokens_configure") &&
             window.mockTokenProposal
               ? `Analisei os tokens do projeto.\n\n\`\`\`figmify-token-proposal\n${JSON.stringify(window.mockTokenProposal, null, 2)}\n\`\`\``
               : "Resposta de " + mode;
-          listeners.get("acp:" + mode)({ payload: {
-            eventType: "session_update", session_id: current.sessionId,
-            update_type: "agent_message_chunk", text: tokenReply,
-          } });
+          const replyChunks = Array.isArray(window.mockAgentReply)
+            ? window.mockAgentReply
+            : [typeof window.mockAgentReply === "string" ? window.mockAgentReply : defaultReply];
+          for (const chunk of replyChunks) {
+            listeners.get("acp:" + mode)({ payload: {
+              eventType: "session_update", session_id: current.sessionId,
+              update_type: "agent_message_chunk", text: chunk,
+            } });
+          }
           return {
             model: "modelo-" + mode, appliedSkills: [], stopReason: "end_turn", warnings: [],
             activity: { completedTools: 0, failedTools: 0, filesWritten: [] }, screenshot: null,
@@ -879,6 +889,68 @@ export function installTauri() {
           } else if (args.action.kind === "back") index--;
           else if (args.action.kind === "forward") index++;
           return frame();
+        case "inspect_code_browser_element": {
+          if (!browser || args.id !== "browser-1") break;
+          window.inspectedPoints.push(args);
+          const depth = args.ancestorDepth ?? 0;
+          if (Array.isArray(window.mockInspectedElements)) {
+            return window.mockInspectedElements[depth] ?? null;
+          }
+          const pageUrl = history[index] ?? browser.url;
+          if (depth === 0) {
+            return {
+              tag: "button",
+              id: "checkout-cta",
+              classes: ["btn", "btn-primary"],
+              selector: "button#checkout-cta",
+              role: "button",
+              ariaLabel: "Finalizar pedido",
+              testId: "submit-order",
+              textPreview: "Finalizar pedido",
+              componentName: "PrimaryButton",
+              componentStack: ["PrimaryButton", "CheckoutForm", "CheckoutPage"],
+              sourceLocation: "src/components/PrimaryButton.tsx:42",
+              rect: { x: 92, y: 126, width: 180, height: 48 },
+              styles: {
+                display: "inline-flex",
+                color: "rgb(255, 255, 255)",
+                backgroundColor: "rgb(72, 59, 232)",
+                fontFamily: "Inter",
+                fontSize: "14px",
+                fontWeight: "600",
+                padding: "10px 16px",
+                borderRadius: "8px",
+              },
+              ancestorDepth: 0,
+              hasParent: true,
+              pageUrl,
+            };
+          }
+          return {
+            tag: "section",
+            id: null,
+            classes: ["checkout-card"],
+            selector: "section.checkout-card",
+            role: null,
+            ariaLabel: null,
+            testId: "checkout-card",
+            textPreview: "Resumo do pedido Finalizar pedido",
+            componentName: "CheckoutForm",
+            componentStack: ["CheckoutForm", "CheckoutPage"],
+            sourceLocation: "src/components/CheckoutForm.tsx:18",
+            rect: { x: 40, y: 80, width: 320, height: 200 },
+            styles: {
+              display: "flex",
+              backgroundColor: "rgb(255, 255, 255)",
+              padding: "24px",
+              gap: "16px",
+              borderRadius: "12px",
+            },
+            ancestorDepth: depth,
+            hasParent: false,
+            pageUrl,
+          };
+        }
         case "close_code_browser":
           if (args.id !== "browser-1") break;
           if (browser.share && sessions.delete("code")) {

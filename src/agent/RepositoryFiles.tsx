@@ -14,6 +14,8 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { api } from "../lib/tauri";
+import { detectLanguageFromPath } from "../lib/codeHighlight";
+import { HighlightedCode } from "./HighlightedCode";
 import "./repositoryFiles.css";
 
 export interface RequestedRepositoryFile {
@@ -158,6 +160,10 @@ function Source({
     () => text?.split(/\r\n?|\n/).map((_, i) => i + 1).join("\n"),
     [text],
   );
+  const language = useMemo(
+    () => detectLanguageFromPath(path) ?? (sourceKind === "profile" ? "typescript" : null),
+    [path, sourceKind],
+  );
   useEffect(() => {
     if (!copy) return;
     const timeout = setTimeout(() => setCopy(""), 2500);
@@ -229,7 +235,9 @@ function Source({
       ) : (
         <div className="repo-code figmify-scroll" role="region" tabIndex={0} aria-label="Conteúdo do arquivo">
           <pre aria-hidden="true">{numbers}</pre>
-          <pre><code>{text}</code></pre>
+          <pre>
+            <HighlightedCode code={text} language={language} />
+          </pre>
         </div>
       )}
     </section>

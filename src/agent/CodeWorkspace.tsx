@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Component, Files, Globe, Link2, SwatchBook } from "lucide-react";
 import type { FigNode, VisualIssue, WorkspaceSnapshot } from "../types";
+import type { InspectedElement } from "./browser";
 import type { AgentController } from "./useAgent";
 import { CodeBrowser } from "./CodeBrowser";
 import {
@@ -35,7 +36,8 @@ interface Props {
   onPage: (page: CodePage) => void;
   onPrepare: (request: string) => void;
   onSelectRepo: () => void;
-  onInspectSite: () => void;
+  onInspectSite: (element?: InspectedElement | null) => void;
+  inspectRequestNonce?: number;
   onReportIssue: (issue: VisualIssue) => void;
   notify: (message: string) => void;
   colorRevision: number;
@@ -58,6 +60,7 @@ export function CodeWorkspace({
   onPrepare,
   onSelectRepo,
   onInspectSite,
+  inspectRequestNonce,
   onReportIssue,
   notify,
   requestedFile,
@@ -170,6 +173,7 @@ export function CodeWorkspace({
             docId={docId}
             images={images}
             onShared={onShared}
+            inspectRequestNonce={inspectRequestNonce}
             onInspect={onInspectSite}
             onIssue={onReportIssue}
           />

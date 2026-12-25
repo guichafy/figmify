@@ -34,9 +34,12 @@
     "@tauri-apps/plugin-opener": "^2.2.0",
     "canvaskit-wasm": "^0.42.0",
     "chrome-devtools-mcp": "1.17.0",
+    "lowlight": "^3.3.0",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
     "@playwright/test": "1.59.1",

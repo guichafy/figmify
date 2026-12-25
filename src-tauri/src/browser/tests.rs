@@ -874,3 +874,114 @@ async fn chrome_preview_navigation_and_input() {
     sleep(Duration::from_millis(100)).await;
     assert!(!profile.exists());
 }
+
+#[test]
+fn inspect_point_validation_and_source_location_sanitization_protect_boundaries() {
+    assert_eq!(inspect::validate_inspect_point(120.5, 240.0).unwrap(), (120.5, 240.0));
+    for (x, y) in [(-1.0, 10.0), (10.0, -0.5), (3841.0, 10.0), (10.0, 2161.0), (f64::NAN, 10.0), (f64::INFINITY, 0.0)] {
+        assert!(inspect::validate_inspect_point(x, y).is_err(), "{x},{y}");
+    }
+
+    let repo = std::path::Path::new("/Users/alice/projects/store");
+    assert_eq!(
+        inspect::sanitize_source_location(
+            Some("/Users/alice/projects/store/src/components/Button.tsx:42"),
+            Some(repo),
+        )
+        .as_deref(),
+        Some("src/components/Button.tsx:42")
+    );
+    // Outside paths must never expose home directories or absolute paths.
+    assert_eq!(
+        inspect::sanitize_source_location(
+            Some("/Users/alice/secret/private-lib/Widget.tsx:18"),
+            Some(repo),
+        )
+        .as_deref(),
+        Some("Widget.tsx:18")
+    );
+    assert_eq!(
+        inspect::sanitize_source_location(Some("src/App.tsx?t=1234:15"), Some(repo)).as_deref(),
+        Some("src/App.tsx:15")
+    );
+    assert_eq!(inspect::sanitize_source_location(Some(""), Some(repo)), None);
+    assert_eq!(inspect::sanitize_source_location(None, Some(repo)), None);
+}
+
+#[cfg(feature = "integration-inputs")]
+#[tokio::test]
+#[ignore = "Requer Google Chrome local e sockets loopback"]
+async fn chrome_inspects_element_and_walks_parents_without_mutating_page() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    let html = r#"<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><style>
+        body { margin: 0; font-family: sans-serif; }
+        .card { position: absolute; left: 40px; top: 40px; width: 260px; height: 140px; padding: 16px; background: rgb(245, 247, 250); border-radius: 12px; }
+        #cta { width: 180px; height: 44px; background: rgb(72, 59, 232); color: rgb(255, 255, 255); border: 0; border-radius: 8px; }
+        #secret { position: absolute; left: 40px; top: 220px; width: 180px; height: 32px; }
+    </style></head><body>
+        <section class="card" data-testid="checkout-card">
+            <button id="cta" aria-label="Finalizar compra" onclick="window.__clicked = true">Finalizar</button>
+        </section>
+        <input id="secret" type="password" value="super-secret-token" />
+    </body></html>"#;
+
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/checkout", server.local_addr().unwrap());
+    let body = html.to_owned();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = server.accept().await {
+            let body = body.clone();
+            tokio::spawn(async move {
+                let mut buf = [0; 4096];
+                if let Ok(1..) = client.read(&mut buf).await {
+                    let _ = client
+                        .write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                }
+            });
+        }
+    });
+
+    let mut chrome = Browser::open(&url, 640, 400).await.unwrap();
+    let button = chrome
+        .inspect_element(100.0, 72.0, 0, None)
+        .await
+        .unwrap()
+        .expect("button element should be found");
+    assert_eq!(button.tag, "button");
+    assert_eq!(button.id.as_deref(), Some("cta"));
+    assert_eq!(button.aria_label.as_deref(), Some("Finalizar compra"));
+    assert_eq!(button.text_preview.as_deref(), Some("Finalizar"));
+    assert!(button.has_parent);
+    assert_eq!(button.page_url, url);
+
+    // Walking up one ancestor selects the enclosing card section without clicking the button.
+    let card = chrome
+        .inspect_element(100.0, 72.0, 1, None)
+        .await
+        .unwrap()
+        .expect("parent card should be found");
+    assert_eq!(card.tag, "section");
+    assert_eq!(card.test_id.as_deref(), Some("checkout-card"));
+    assert_eq!(card.ancestor_depth, 1);
+
+    // Password inputs must NEVER expose their value in textPreview.
+    let password = chrome
+        .inspect_element(80.0, 232.0, 0, None)
+        .await
+        .unwrap()
+        .expect("input element should be found");
+    assert_eq!(password.tag, "input");
+    assert_eq!(password.text_preview, None);
+    let serialized = serde_json::to_string(&password).unwrap();
+    assert!(!serialized.contains("super-secret-token"));
+}

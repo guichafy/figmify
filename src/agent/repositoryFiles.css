@@ -117,12 +117,18 @@
   overflow: auto;
   tab-size: 2;
   line-height: 20px;
+  background: var(--color-panel);
+  color: var(--color-ink);
   font-variant-ligatures: none;
 }
 .repo-code pre {
+  margin: 0;
   padding: 12px 14px;
   flex: none;
   font: 12px/20px ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+.repo-code pre:last-child {
+  flex: 1 0 auto;
 }
 .repo-code pre:first-child {
   position: sticky;
