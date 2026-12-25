@@ -18,7 +18,8 @@ use crate::workspace::web_app::unresolved_imports;
 use crate::ManagedAppState;
 use dependencies::DependencyState;
 use detect::{DevServerPlan, DevServerTarget};
-pub(crate) use detect::{read_limited, safe_file, PackageManager};
+pub(crate) use detect::{read_limited, safe_file, PackageManager, VITE_CONFIG_FILES};
+pub(crate) use revision::files_digest;
 pub(crate) use trust::{lock_ledgers, write_ledger};
 use install::InstallStore;
 use runner::{

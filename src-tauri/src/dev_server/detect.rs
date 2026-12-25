@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
 const MAX_WORKSPACE_PACKAGES: usize = 24;
-pub(super) const VITE_CONFIG_FILES: &[&str] = &[
+pub(crate) const VITE_CONFIG_FILES: &[&str] = &[
     "vite.config.js",
     "vite.config.mjs",
     "vite.config.ts",

@@ -11,7 +11,7 @@ Descobre os componentes React/TypeScript do repositório local e oferece uma pr�
 
 - **Análise estática segura:** o scanner de componentes e a detecção de prévia real (`preview.rs`) leem apenas arquivos via `scoped_entry`; nunca execute código ou scripts do repositório alvo sem aprovação explícita da pessoa.
 - **Prévia real isolada e sem sujeira (`preview.rs`):** o runner Node/Vite e o manifesto de componentes ficam em diretório temporário fora do repositório, nunca alteram o projeto alvo, escutam apenas em `127.0.0.1` com token de sessão, executam `node` diretamente sem shell em grupo de processos próprio e encerram ao trocar de projeto/repositório ou sair do app.
-- **O que a aprovação cobre (`preview.rs`):** o hash inclui `package.json` e só o primeiro `vite.config.*` de `VITE_CONFIG_FILES`. Limites aceitos: mudar `dev-mocks.ts` ou a configuração do PostCSS, ou acrescentar um `vite.config.js` ao lado do `.ts`, não derruba uma aprovação existente.
+- **O que a aprovação cobre (`preview.rs`):** o hash inclui `package.json` e todos os nomes de `VITE_CONFIG_FILES`, presentes ou não, porque o Vite carrega só o primeiro da ordem dele. Se um deles não puder ser conferido (link simbólico, pasta, arquivo ilegível), `trust_fingerprint` é `None`: a prévia nunca é confiável, e a confirmação vale só para aquele início. Limites aceitos: mudar `dev-mocks.ts` ou a configuração do PostCSS não derruba uma aprovação existente.
 - **Projetos criados pelo Figmify:** `approve_root_preview` aprova a prévia sem perguntar. Só `dev_server` pode chamá-la, na criação do projeto ou depois de conferir que a configuração do Vite ainda é a original.
 
 ## Validação

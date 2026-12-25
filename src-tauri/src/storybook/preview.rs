@@ -12,7 +12,7 @@ use crate::acp::files::scoped_entry;
 use crate::dev_server::runner::{
     resolve_binary_outside_repo, sanitize_log_line, signal_process_group, terminate_child,
 };
-use crate::dev_server::{lock_ledgers, write_ledger};
+use crate::dev_server::{files_digest, lock_ledgers, write_ledger, VITE_CONFIG_FILES};
 use crate::error::{AppError, AppResult};
 use crate::fs_atomic::write_atomic;
 use crate::storybook::{ComponentPropSpec, ScannedComponent};
@@ -39,18 +39,8 @@ use uuid::Uuid;
 const WORKBENCH_PREVIEW_EVENT: &str = "workbench-preview:updated";
 const READY_MARKER: &str = "FIGMIFY_WORKBENCH_READY ";
 const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
-const MAX_TEXT_INSPECT_BYTES: u64 = 256 * 1024;
 const MAX_LOG_LINES: usize = 200;
 const MAX_WORKSPACE_PACKAGES: usize = 24;
-
-const VITE_CONFIG_FILES: &[&str] = &[
-    "vite.config.ts",
-    "vite.config.mts",
-    "vite.config.js",
-    "vite.config.mjs",
-    "vite.config.cts",
-    "vite.config.cjs",
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -85,8 +75,9 @@ pub struct WorkbenchPreviewPlan {
     pub warnings: Vec<String>,
     #[serde(skip_serializing)]
     pub(crate) project_root: PathBuf,
+    /// `None` when the Vite configuration cannot be checked, which is never trusted.
     #[serde(skip_serializing)]
-    pub(crate) trust_fingerprint: String,
+    pub(crate) trust_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -507,19 +498,21 @@ impl WorkbenchPreviewManager {
                         .into(),
                 ));
             }
-            let repo_for_trust = canonical.clone();
-            let rel_for_trust = plan.project_root_relative.clone();
-            let fp_for_trust = plan.trust_fingerprint.clone();
-            tokio::task::spawn_blocking(move || {
-                WorkbenchTrustStore::local()?.record_trust(
-                    &repo_for_trust,
-                    &rel_for_trust,
-                    &fp_for_trust,
-                )
-            })
-            .await
-            .map_err(|_| AppError::InvalidInput("Falha ao registrar confiança do projeto.".into()))??;
-            plan.trusted = true;
+            // Without a fingerprint, the confirmation is worth only this once.
+            if let Some(fp_for_trust) = plan.trust_fingerprint.clone() {
+                let repo_for_trust = canonical.clone();
+                let rel_for_trust = plan.project_root_relative.clone();
+                tokio::task::spawn_blocking(move || {
+                    WorkbenchTrustStore::local()?.record_trust(
+                        &repo_for_trust,
+                        &rel_for_trust,
+                        &fp_for_trust,
+                    )
+                })
+                .await
+                .map_err(|_| AppError::InvalidInput("Falha ao registrar confiança do projeto.".into()))??;
+                plan.trusted = true;
+            }
         }
 
         if self.inner.lock().await.process.is_some() {
@@ -902,10 +895,10 @@ fn inspect_workbench_preview_with_store(
 
         let vite_config_file = VITE_CONFIG_FILES.iter().find_map(|cfg| {
             let rel = join_rel(&project_rel, cfg);
+            // A link is refused here, but Vite follows it.
             scoped_entry(repo_root, &rel)
-                .ok()
-                .filter(|p| p.is_file())
-                .map(|_| (*cfg).to_owned())
+                .map_or(true, |p| p.is_file())
+                .then(|| (*cfg).to_owned())
         });
 
         let has_vite = has_dep(&pkg_json, "vite")
@@ -937,28 +930,36 @@ fn inspect_workbench_preview_with_store(
                 .map_err(|_| "Pasta do projeto Vite inválida.".to_owned())?
         };
 
-        let vite_config_text = vite_config_file
-            .as_deref()
-            .and_then(|cfg| read_scoped_text(repo_root, &join_rel(&project_rel, cfg), MAX_TEXT_INSPECT_BYTES))
-            .unwrap_or_default();
-
         let dependencies_installed = has_vite_installed(repo_root, &project_rel);
 
+        // Every name counts, present or not, because Vite loads only the first one of its order.
+        let configs: Vec<String> =
+            VITE_CONFIG_FILES.iter().map(|cfg| join_rel(&project_rel, cfg)).collect();
+        let configs: Vec<&str> = configs.iter().map(String::as_str).collect();
+        let configs = files_digest(repo_root, &configs);
+
         let mut hash = Sha256::new();
-        hash.update(b"figmify-workbench-preview-v2:");
+        hash.update(b"figmify-workbench-preview-v3:");
         hash.update(project_rel.as_bytes());
         hash.update(b"\0");
         hash.update(pkg_text.as_bytes());
         hash.update(b"\0");
-        hash.update(vite_config_text.as_bytes());
-        let trust_fingerprint = URL_SAFE_NO_PAD.encode(hash.finalize());
-        let revision = trust_fingerprint.chars().take(24).collect();
+        hash.update(configs.as_deref().unwrap_or("unverified").as_bytes());
+        let fingerprint = URL_SAFE_NO_PAD.encode(hash.finalize());
+        let revision = fingerprint.chars().take(24).collect();
+        let trust_fingerprint = configs.map(|_| fingerprint);
 
         let trusted = trust_store
-            .map(|store| store.is_trusted(repo_root, &project_rel, &trust_fingerprint))
-            .unwrap_or(false);
+            .zip(trust_fingerprint.as_ref())
+            .is_some_and(|(store, print)| store.is_trusted(repo_root, &project_rel, print));
 
         let mut warnings = Vec::new();
+        if trust_fingerprint.is_none() {
+            warnings.push(
+                "Não foi possível conferir toda a configuração do Vite. O Figmify pedirá esta confirmação sempre que a prévia iniciar."
+                    .into(),
+            );
+        }
         if !dependencies_installed {
             warnings.push(
                 "Dependências não encontradas em node_modules/vite. Instale os pacotes antes de iniciar."
@@ -1022,11 +1023,10 @@ pub(crate) fn approve_root_preview(repo_root: &Path, data_dir: &Path) -> AppResu
             "O app da raiz do projeto não foi encontrado.".into(),
         ));
     }
-    WorkbenchTrustStore::at(data_dir.join(LEDGER_FILE)).record_trust(
-        repo_root,
-        "",
-        &plan.trust_fingerprint,
-    )
+    let fingerprint = plan.trust_fingerprint.ok_or_else(|| {
+        AppError::InvalidInput("Não foi possível conferir a configuração do Vite.".into())
+    })?;
+    WorkbenchTrustStore::at(data_dir.join(LEDGER_FILE)).record_trust(repo_root, "", &fingerprint)
 }
 
 #[cfg(test)]
@@ -1190,7 +1190,7 @@ mod tests {
         assert!(!plan.trusted);
 
         store
-            .record_trust(repo, &plan.project_root_relative, &plan.trust_fingerprint)
+            .record_trust(repo, &plan.project_root_relative, plan.trust_fingerprint.as_ref().unwrap())
             .unwrap();
         let trusted_plan = inspect_workbench_preview_with_store(repo, Some(&store)).unwrap();
         assert!(trusted_plan.trusted);
@@ -1204,6 +1204,91 @@ mod tests {
         let mutated = inspect_workbench_preview_with_store(repo, Some(&store)).unwrap();
         assert_ne!(mutated.revision, plan.revision);
         assert!(!mutated.trusted);
+    }
+
+    /// A React app in `project_rel` of `repo`, whose Vite configuration the caller writes.
+    fn write_vite_app(repo: &Path, project_rel: &str) -> PathBuf {
+        let app = repo.join(project_rel);
+        fs::create_dir_all(&app).unwrap();
+        fs::write(repo.join("package.json"), r#"{"name":"demo","workspaces":["apps/*"]}"#).unwrap();
+        fs::write(
+            app.join("package.json"),
+            r#"{"name":"app","dependencies":{"react":"^19.0.0","vite":"^6.0.0"}}"#,
+        )
+        .unwrap();
+        fs::write(app.join("index.html"), "<!doctype html>").unwrap();
+        app
+    }
+
+    /// Vite takes the first name of its own order, so any of them can replace the approved code.
+    #[test]
+    fn a_configuration_added_beside_the_approved_one_needs_another_approval() {
+        for project_rel in ["", "apps/web"] {
+            for name in VITE_CONFIG_FILES.iter().filter(|name| **name != "vite.config.ts") {
+                let (repo, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+                let app = write_vite_app(repo.path(), project_rel);
+                fs::write(app.join("vite.config.ts"), "export default {};").unwrap();
+                let store = WorkbenchTrustStore::at(data.path().join(LEDGER_FILE));
+                let inspect = || inspect_workbench_preview_with_store(repo.path(), Some(&store)).unwrap();
+                let approved = inspect();
+                assert_eq!(approved.project_root_relative, project_rel);
+                let fingerprint = approved.trust_fingerprint.unwrap();
+                store.record_trust(repo.path(), project_rel, &fingerprint).unwrap();
+                assert!(inspect().trusted);
+
+                fs::write(app.join(name), "export default {};").unwrap();
+                let changed = inspect();
+                assert!(!changed.trusted, "{name} in {project_rel:?}");
+                assert_ne!(changed.revision, approved.revision);
+                fs::remove_file(app.join(name)).unwrap();
+                assert!(inspect().trusted);
+            }
+        }
+    }
+
+    #[test]
+    fn a_large_configuration_is_checked_whole() {
+        let (repo, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let app = write_vite_app(repo.path(), "");
+        let config = |end: &str| {
+            let text = format!("//{}\nexport default {{ base: '{end}' }};", "x".repeat(300 * 1024));
+            fs::write(app.join("vite.config.ts"), text).unwrap();
+        };
+        let store = WorkbenchTrustStore::at(data.path().join(LEDGER_FILE));
+        let inspect = || inspect_workbench_preview_with_store(repo.path(), Some(&store)).unwrap();
+        config("/a/");
+        store.record_trust(repo.path(), "", &inspect().trust_fingerprint.unwrap()).unwrap();
+        assert!(inspect().trusted);
+        config("/b/");
+        assert!(!inspect().trusted);
+    }
+
+    /// Vite follows links and reads what Figmify could not, so nothing says what would run.
+    #[cfg(unix)]
+    #[test]
+    fn a_configuration_that_cannot_be_checked_is_never_trusted() {
+        let (repo, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let app = write_vite_app(repo.path(), "");
+        fs::write(app.join("vite.config.ts"), "export default {};").unwrap();
+        fs::write(repo.path().join("other.js"), "export default {};").unwrap();
+        let store = WorkbenchTrustStore::at(data.path().join(LEDGER_FILE));
+        let inspect = || inspect_workbench_preview_with_store(repo.path(), Some(&store)).unwrap();
+        approve_root_preview(repo.path(), data.path()).unwrap();
+        assert!(inspect().trusted);
+
+        let link = app.join("vite.config.js");
+        std::os::unix::fs::symlink("other.js", &link).unwrap();
+        let linked = inspect();
+        assert!(!linked.trusted);
+        // There is nothing to approve, so not even a confirmation makes it trusted.
+        assert_eq!(linked.trust_fingerprint, None);
+        assert_eq!(linked.vite_config_file.as_deref(), Some("vite.config.js"));
+        assert!(approve_root_preview(repo.path(), data.path()).is_err());
+        fs::remove_file(&link).unwrap();
+
+        fs::create_dir(&link).unwrap();
+        assert!(approve_root_preview(repo.path(), data.path()).is_err());
+        assert!(!inspect().trusted);
     }
 
     /// The first approval on a computer may be the one of the preview, and creating a project may

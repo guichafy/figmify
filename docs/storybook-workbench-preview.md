@@ -47,7 +47,7 @@ Numa primeira tentativa de prévia real, montamos cada arquivo `.tsx` individual
 ### 2. Frente A revisada — App real (Vite) + Inspetor React no DOM (estilo React DevTools)
 
 - **Detecção 100% estática (`src-tauri/src/storybook/preview.rs`):** identifica projetos React + Vite com `index.html`, sem executar nada automaticamente.
-- **Aprovação explícita com confiança persistida por hash:** exige confirmação na primeira execução (`Confiar e iniciar`), gravando apenas o hash SHA-256 do projeto e do fingerprint de `package.json` + `vite.config.*` (repede aprovação se a configuração mudar).
+- **Aprovação explícita com confiança persistida por hash:** exige confirmação na primeira execução (`Confiar e iniciar`), gravando apenas o hash SHA-256 do projeto e do fingerprint de `package.json` e de todos os nomes de `vite.config.*` que o Vite lê, presentes ou não (repede aprovação se um deles mudar ou aparecer).
 - **Zero poluição no repositório alvo:** o runner Node + Vite e o manifesto de componentes ficam em diretório temporário fora do repositório. O servidor serve o **`index.html` e `src/main.tsx` reais do projeto** em `127.0.0.1` (porta efêmera) e registra em memória a identidade dos exports TSX do manifesto durante a transformação do Vite e injeta via `transformIndexHtml` um script inspetor virtual (`/@figmify-workbench/inspector.js`) cujo overlay vive em Shadow DOM isolado (zero interferência no CSS da aplicação).
 - **Inspeção visual estilo React DevTools:**
   - Percorre a árvore de Fibers do React (`__reactContainer$` / `__reactFiber$`) diretamente no app rodando, preservando todos os providers globais, rotas, estilos, Tailwind, fontes e props reais.

@@ -138,7 +138,7 @@ impl Revision {
 }
 
 /// Fingerprint of the named root files, present or not. `None` when one cannot be verified.
-pub(super) fn files_digest(root: &Path, names: &[&str]) -> Option<String> {
+pub(crate) fn files_digest(root: &Path, names: &[&str]) -> Option<String> {
     let mut parts = Vec::new();
     for name in names {
         let path = scoped_entry(root, name).ok()?;
