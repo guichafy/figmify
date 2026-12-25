@@ -723,6 +723,43 @@ fn an_export_keeps_a_brand_changed_in_the_styles() {
     assert_eq!(css["--brand-foreground"], "#111");
 }
 
+// A token of the file may have the name of the brand of the app, before and after an earlier export.
+#[test]
+fn repeated_exports_keep_the_brand_of_the_app() {
+    let mut ds = builtin("acme-ds");
+    let app = render("Loja", &ds).unwrap();
+    ds.token_config.css_prefix = None;
+    ds.reference_tokens
+        .push(token("--brand", "color", "#FF00FF"));
+    let dir = tempfile::tempdir().unwrap();
+    write_all(dir.path(), &app);
+    let mut written = Vec::new();
+    for _ in 0..2 {
+        export(dir.path(), &ds, "css");
+        written.push(std::fs::read_to_string(dir.path().join(THEME_FILE)).unwrap());
+    }
+    let brand = &values(&text(&app, THEME_FILE), &[":root"])["--brand"];
+    assert_eq!(&values(&written[0], &[":root"])["--brand"], brand);
+    assert_eq!(written[0], written[1]);
+}
+
+// The person made the app switch modes, so no value is right for all of them.
+#[test]
+fn an_export_does_not_choose_a_mode_for_an_app_that_switches() {
+    let ds = synced_light("material-design-3");
+    let dir = tempfile::tempdir().unwrap();
+    write_all(dir.path(), &render("Loja", &ds).unwrap());
+    let theme = dir.path().join("src/theme.ts");
+    let source = std::fs::read_to_string(&theme).unwrap();
+    std::fs::write(&theme, source.replace("mode: \"light\"", "mode")).unwrap();
+    export(dir.path(), &ds, "css");
+    let css = std::fs::read_to_string(dir.path().join(THEME_FILE)).unwrap();
+    assert!(
+        css.contains("--brand: #4285F4;") && !css.contains(":root:not("),
+        "{css}"
+    );
+}
+
 #[test]
 fn other_repositories_and_files_are_exported_as_they_are() {
     let ds = builtin("shadcn-ui");
@@ -1163,7 +1200,8 @@ fn generated_apps_install_build_and_run() {
         token("--title", "typography", "700 24px/32px \"Inter\""),
     ]);
     let exported = [
-        ("Acme", branded, "css"),
+        ("Acme", branded.clone(), "css"),
+        ("Acme Tailwind", branded, "tailwind"),
         ("shadcn", texts, "css"),
         (
             "shadcn com modos",

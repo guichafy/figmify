@@ -20,14 +20,17 @@ pub(crate) fn complete_export(root: &Path, content: &str, tokens: &[DesignToken]
     };
     let export = content.split(START).next().unwrap_or(content);
     let tokens: Vec<_> = tokens.iter().map(|token| app.in_mode(token)).collect();
-    let theme = scheme::resolve(&tokens, &app.brand, app.stack, Some(app.light));
     let mut css = format!(
         "{export}{START}:root {{\n  --brand: {};\n  --brand-foreground: {};\n}}\n",
         app.brand, app.brand_foreground
     );
+    let Some(light) = app.light else {
+        return css;
+    };
+    let theme = scheme::resolve(&tokens, &app.brand, app.stack, Some(light));
     let values = needed(export, &theme);
     if !values.is_empty() {
-        let page = if app.light { "light" } else { "dark" };
+        let page = if light { "light" } else { "dark" };
         css += &format!(
             "\n/*\n * Values for the page as it is now, which is {page}. They replace the ones above.\n * In a page with another mode, the ones above apply.\n */\n{} {{\n{values}}}\n",
             app.selector()
@@ -63,7 +66,8 @@ fn needed(export: &str, theme: &Theme) -> String {
 /// An app created by Figmify, as its files are now.
 struct App {
     stack: Stack,
-    light: bool,
+    /// `None` when a person made it switch modes.
+    light: Option<bool>,
     brand: String,
     brand_foreground: String,
 }
@@ -80,18 +84,26 @@ impl App {
         let mui =
             read("src/theme.ts").filter(|theme| theme.contains("var(--md-sys-color-surface,"));
         let (stack, light) = if let Some(theme) = mui {
-            (Stack::Mui, !is_dark_theme(&theme))
+            (Stack::Mui, literal_mode(&theme))
         } else if styles.contains("var(--background,") {
-            (Stack::Shadcn, !has_dark_class(&read("index.html")?))
+            (Stack::Shadcn, Some(!has_dark_class(&read("index.html")?)))
         } else if styles.contains("var(--cupertino-window,") {
-            (Stack::Cupertino, !has_dark_class(&read("index.html")?))
+            (
+                Stack::Cupertino,
+                Some(!has_dark_class(&read("index.html")?)),
+            )
         } else if styles.contains("var(--brand)") {
-            (Stack::Tailwind, true)
+            (Stack::Tailwind, Some(true))
         } else {
             return None;
         };
         // A person may have changed the brand in the styles. MUI only reads the one of the project.
         let theme = read(THEME_FILE).filter(|_| stack != Stack::Mui);
+        // An earlier export may have tokens with the same names above what the app needs.
+        let theme = theme.map(|css| match css.split_once(START) {
+            Some((_, needed)) => needed.to_owned(),
+            None => css,
+        });
         let changed = |name: &str| color_after(theme.as_deref()?, &format!(r"\s{name}: "));
         let brand = changed("--brand").unwrap_or(project_brand);
         Some(Self {
@@ -105,10 +117,9 @@ impl App {
 
     /// The token with the value that it has in the mode of the page.
     fn in_mode(&self, token: &DesignToken) -> DesignToken {
-        let names: &[&str] = if self.light {
-            &["light", "default"]
-        } else {
-            &["dark"]
+        let names: &[&str] = match self.light {
+            Some(false) => &["dark"],
+            _ => &["light", "default"],
         };
         let mut modes = token.mode_values.iter();
         let found = modes.find(|(mode, _)| names.contains(&mode.to_lowercase().as_str()));
@@ -122,8 +133,8 @@ impl App {
     /// Only the page as it is now, so the modes of the export still work in a page that changes.
     fn selector(&self) -> &'static str {
         match (self.stack, self.light) {
-            (Stack::Shadcn | Stack::Cupertino, false) => ":root.dark:not([data-theme])",
-            (Stack::Shadcn | Stack::Cupertino, true) => ":root:not(.dark):not([data-theme])",
+            (Stack::Shadcn | Stack::Cupertino, Some(false)) => ":root.dark:not([data-theme])",
+            (Stack::Shadcn | Stack::Cupertino, _) => ":root:not(.dark):not([data-theme])",
             _ => ":root:not([data-theme])",
         }
     }
@@ -135,9 +146,10 @@ fn color_after(source: &str, prefix: &str) -> Option<String> {
     Color::parse(&value).map(|_| value)
 }
 
-fn is_dark_theme(theme: &str) -> bool {
-    let mode = Regex::new(r#"\bmode:\s*["']dark["']"#).expect("valid pattern");
-    mode.is_match(theme)
+/// Whether the theme is light, when it has one mode.
+fn literal_mode(theme: &str) -> Option<bool> {
+    let mode = Regex::new(r#"\bmode:\s*["'](light|dark)["']"#).expect("valid pattern");
+    Some(&mode.captures(theme)?[1] == "light")
 }
 
 fn has_dark_class(html: &str) -> bool {
