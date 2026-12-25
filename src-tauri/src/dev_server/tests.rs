@@ -442,11 +442,11 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     for changing_project in [false, true] {
         {
             let mut inner = manager.inner.lock().await;
-            inner.begin_target(root.clone(), plan.clone(), &strict);
+            inner.begin_target(root.clone(), plan.clone(), &strict, false);
             inner.offer_vite(vec![available.clone()]);
             assert_eq!(inner.snapshot().status, super::DevServerStatus::Available);
             assert!(inner.snapshot().url.is_none());
-            inner.begin_target(root.clone(), plan.clone(), &strict);
+            inner.begin_target(root.clone(), plan.clone(), &strict, false);
             inner.attach_vite(url.clone(), port);
             assert!(inner.snapshot().external);
             assert!(inner.process.is_none());
@@ -483,7 +483,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
     assert!(child.try_wait().unwrap().is_none());
     let run = {
         let mut inner = manager.inner.lock().await;
-        inner.begin_target(root.clone(), plan, &target);
+        inner.begin_target(root.clone(), plan, &target, false);
         inner.attach_vite(url.clone(), port);
         inner.run_seq
     };
@@ -506,7 +506,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
 }
 
 #[cfg(target_os = "macos")]
-async fn temporary_vite(root: &std::path::Path) -> (tokio::process::Child, u16) {
+pub(super) async fn temporary_vite(root: &std::path::Path) -> (tokio::process::Child, u16) {
     use std::net::TcpListener;
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, BufReader};
@@ -567,7 +567,7 @@ async fn discovers_only_vite_instances_in_the_selected_workspace_and_connects_by
     target.default_port = Some(a.max(b));
     let mut state = super::InnerState::default();
     plan.targets[0].trusted = true;
-    state.begin_target(root, plan, &target);
+    state.begin_target(root, plan, &target, false);
     state.offer_vite(tickets);
     let chosen = state.candidates[0].id.clone();
     state.offer_vite(discover(&target).await);

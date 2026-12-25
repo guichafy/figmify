@@ -1,0 +1,833 @@
+//! Real processes, with a fake `npm` in a temporary folder. It writes down every call and process
+//! id, and its steps wait for files, so that the order of events never depends on time.
+use super::run::RunRequest;
+use super::*;
+use serde_json::json;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use tempfile::TempDir;
+
+const INSTALL: &str = "install --no-audit --no-fund";
+const START: &str = "run dev";
+const BUSY: &str =
+    "O agente está alterando o projeto. A instalação começa quando ele terminar.";
+
+/// Waits for `go` and then installs the only dependency.
+const INSTALLS: &str = r#"
+while [ ! -e "$base/go" ]; do /bin/sleep 0.02; done
+/bin/mkdir -p node_modules/zod
+echo '{"name":"zod","version":"4.0.0"}' > node_modules/zod/package.json
+echo "docs at http://localhost:9999/"
+echo "added 1 package"
+"#;
+const SERVES: &str = "echo 'Local: http://localhost:4567/'\nexec /bin/sleep 600\n";
+/// Ignores the first signal, as some install scripts do.
+const STUBBORN_CHILD: &str = r#"
+/bin/sh -c 'trap "" TERM; echo $$ >> "$0/pids"; while :; do /bin/sleep 0.05; done' "$base" &
+"#;
+
+struct Project {
+    _temp: TempDir,
+    base: PathBuf,
+    root: PathBuf,
+    manager: DevServerManager,
+    node_modules: Arc<Mutex<()>>,
+    /// Every task of a run holds a clone.
+    emit: Emit,
+    seen: Arc<parking_lot::Mutex<Vec<DevServerSnapshot>>>,
+}
+
+impl Project {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("repo");
+        fs::create_dir_all(base.join("bin")).unwrap();
+        fs::create_dir(&root).unwrap();
+        let npm = base.join("bin/npm");
+        let body = format!(
+            "#!/bin/sh\nbase='{}'\necho \"$*\" >> \"$base/calls\"\necho $$ >> \"$base/pids\"\ncase \"$1\" in\nrun) . \"$base/server.sh\" ;;\n*) . \"$base/install.sh\" ;;\nesac\n",
+            base.display()
+        );
+        fs::write(&npm, body).unwrap();
+        fs::set_permissions(&npm, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        let manager = DevServerManager {
+            host: Host {
+                data_dir: Some(base.join("data")),
+                bin_dirs: Some(vec![base.join("bin")]),
+                ..Host::default()
+            },
+            ..DevServerManager::default()
+        };
+        let project = Self {
+            _temp: temp,
+            base,
+            root,
+            manager,
+            node_modules: Arc::default(),
+            emit: Arc::new(move |snapshot| sink.lock().push(snapshot)),
+            seen,
+        };
+        project.manifest(json!({ "dev": "node server.js", "start": "node other.js" }));
+        project.write("repo/package-lock.json", "{}");
+        project.write("install.sh", INSTALLS);
+        project.write("server.sh", SERVES);
+        project
+    }
+
+    fn write(&self, relative: &str, content: &str) {
+        fs::write(self.base.join(relative), content).unwrap();
+    }
+
+    fn manifest(&self, scripts: serde_json::Value) {
+        let manifest = json!({ "scripts": scripts, "dependencies": { "zod": "4.0.0" } });
+        self.write("repo/package.json", &manifest.to_string());
+    }
+
+    fn installed(&self) {
+        fs::create_dir_all(self.root.join("node_modules/zod")).unwrap();
+        let package = json!({ "name": "zod", "version": "4.0.0" }).to_string();
+        self.write("repo/node_modules/zod/package.json", &package);
+    }
+
+    /// Lets the install finish.
+    fn go(&self) {
+        self.write("go", "");
+    }
+
+    fn target(&self, id: &str) -> DevServerTarget {
+        self.manager.host.find_target(&self.root, id).unwrap().1
+    }
+
+    fn request(&self, id: &str, approve: bool) -> RunRequest {
+        let target = self.target(id);
+        RunRequest {
+            target_id: target.id,
+            revision: target.revision,
+            install_revision: target.install.revision,
+            approve,
+            force_install: false,
+        }
+    }
+
+    async fn send(&self, request: RunRequest) -> AppResult<DevServerSnapshot> {
+        let _op = self.manager.op_lock.lock().await;
+        let modules = self.node_modules.clone();
+        self.manager
+            .run_locked(self.root.clone(), request, modules, self.emit.clone())
+            .await
+    }
+
+    async fn run(&self, approve: bool) -> DevServerSnapshot {
+        self.send(self.request("root:dev", approve)).await.unwrap()
+    }
+
+    async fn install_only(&self) -> AppResult<DevServerSnapshot> {
+        let _op = self.manager.op_lock.lock().await;
+        let modules = self.node_modules.clone();
+        self.manager
+            .install_only_locked(self.root.clone(), "root:dev".into(), modules, self.emit.clone())
+            .await
+    }
+
+    async fn stop(&self) -> DevServerSnapshot {
+        self.manager.stop(Some(&self.emit)).await
+    }
+
+    fn lines(&self, file: &str) -> Vec<String> {
+        let text = fs::read_to_string(self.base.join(file)).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.lines("calls")
+    }
+
+    async fn until(&self, what: &str, done: impl Fn(&InnerState) -> bool) -> DevServerSnapshot {
+        let waiting = async {
+            loop {
+                let state = self.manager.inner.lock().await;
+                if done(&state) {
+                    return state.snapshot();
+                }
+                drop(state);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        match tokio::time::timeout(Duration::from_secs(30), waiting).await {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                let now = self.manager.inner.lock().await.snapshot();
+                panic!("never {what}: {now:?}, calls {:?}", self.calls())
+            }
+        }
+    }
+
+    async fn status(&self, status: DevServerStatus) -> DevServerSnapshot {
+        self.until(&format!("{status:?}"), |state| state.status == status)
+            .await
+    }
+
+    /// The program is running and has written down `count` process ids, each after its call.
+    async fn recorded(&self, count: usize) {
+        self.until("recorded", |_| self.lines("pids").len() == count)
+            .await;
+    }
+
+    /// The install process ended and its next step is waiting for `op_lock`, held by the test.
+    async fn next_step_is_waiting(&self) {
+        self.until("ended", |state| state.process.is_none()).await;
+        // Only the test and the next step are left. The readers of the output have finished.
+        self.until("drained", |_| Arc::strong_count(&self.emit) == 2)
+            .await;
+        // One thread runs everything, so this lets the woken tasks go as far as they can.
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// No task of any run is left, so nothing else can happen, and no process survived.
+    async fn assert_over(&self) {
+        self.until("over", |_| Arc::strong_count(&self.emit) == 1)
+            .await;
+        for pid in self.lines("pids") {
+            let pid: i32 = pid.parse().unwrap();
+            // The system collects an orphan a moment after the signal.
+            self.until(&format!("gone ({pid})"), |_| {
+                // SAFETY: signal 0 only asks whether the process exists.
+                unsafe { kill(pid, 0) != 0 }
+            })
+            .await;
+        }
+        assert!(self.node_modules.try_lock().is_ok(), "the lock was not released");
+    }
+}
+
+extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// Lets `operation` run until it waits for `op_lock`, which the test holds.
+async fn queue<T>(operation: &mut std::pin::Pin<Box<impl std::future::Future<Output = T>>>) {
+    let pending = std::future::poll_fn(|context| {
+        std::task::Poll::Ready(operation.as_mut().poll(context).is_pending())
+    });
+    assert!(pending.await);
+}
+
+fn texts(snapshot: &DevServerSnapshot) -> Vec<&str> {
+    snapshot.logs.iter().map(|line| line.text.as_str()).collect()
+}
+
+fn message(result: AppResult<DevServerSnapshot>) -> String {
+    match result {
+        Err(AppError::InvalidInput(text)) => text,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn installs_once_then_starts() {
+    let project = Project::new();
+    let first = project.run(true).await;
+    assert_eq!(first.status, DevServerStatus::Installing);
+    assert_eq!(first.active_target_id.as_deref(), Some("root:dev"));
+    assert!(project.node_modules.try_lock().is_err());
+    project.go();
+
+    let running = project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, START]);
+    assert_eq!(running.url.as_deref(), Some("http://localhost:4567/"));
+    let target = &running.plan.unwrap().targets[0];
+    assert_eq!(target.install.state, DependencyState::Ready);
+    assert!(target.trusted && target.install.trusted);
+    assert!(project.node_modules.try_lock().is_ok(), "the server does not hold it");
+    let mut statuses: Vec<_> = project.seen.lock().iter().map(|snap| snap.status).collect();
+    statuses.dedup();
+    use DevServerStatus::{Installing, Running, Starting};
+    assert_eq!(statuses, [Installing, Starting, Running]);
+
+    // Everything is ready and approved now.
+    project.stop().await;
+    assert_eq!(project.run(false).await.status, DevServerStatus::Starting);
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, START, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn repeated_run_keeps_a_single_process() {
+    let project = Project::new();
+    project.write("server.sh", "while [ ! -e \"$base/serve\" ]; do /bin/sleep 0.02; done\necho http://localhost:4567/\nexec /bin/sleep 600\n");
+    let request = || project.request("root:dev", true);
+    let (first, second) = tokio::join!(project.send(request()), project.send(request()));
+    assert_eq!(first.unwrap().status, DevServerStatus::Installing);
+    assert_eq!(second.unwrap().status, DevServerStatus::Installing);
+
+    // The install may already have changed the files that the revisions cover.
+    let mut stale = request();
+    stale.revision.clear();
+    stale.install_revision.clear();
+    assert_eq!(project.send(stale).await.unwrap().status, DevServerStatus::Installing);
+    assert_eq!(project.install_only().await.unwrap().status, DevServerStatus::Installing);
+
+    project.go();
+    project.status(DevServerStatus::Starting).await;
+    project.recorded(2).await;
+    assert_eq!(project.run(true).await.status, DevServerStatus::Starting);
+    project.write("serve", "");
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn repeated_run_between_the_steps_keeps_a_single_process() {
+    let project = Project::new();
+    project.run(true).await;
+    let op = project.manager.op_lock.lock().await;
+    project.go();
+    project.until("ended", |state| state.process.is_none()).await;
+    let request = project.request("root:dev", true);
+    let (modules, emit) = (project.node_modules.clone(), project.emit.clone());
+    let repeated = project.manager.run_locked(project.root.clone(), request, modules, emit);
+    assert_eq!(repeated.await.unwrap().status, DevServerStatus::Installing);
+    drop(op);
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn cancel_during_install_never_starts_the_server() {
+    let project = Project::new();
+    project.write("install.sh", &format!("{STUBBORN_CHILD}{INSTALLS}"));
+    project.run(true).await;
+    project.recorded(2).await;
+
+    let stopped = project.stop().await;
+    assert_eq!(stopped.status, DevServerStatus::Stopped);
+    assert!(texts(&stopped).contains(&"Instalação cancelada."));
+    assert!(stopped.error.is_none());
+    project.go();
+    project.assert_over().await;
+    assert_eq!(project.calls(), [INSTALL]);
+    assert_eq!(project.target("root:dev").install.state, DependencyState::Missing);
+}
+
+#[tokio::test]
+async fn cancelled_install_can_be_repeated_at_once() {
+    let project = Project::new();
+    project.run(true).await;
+    project.recorded(1).await;
+    project.stop().await;
+    // Already approved, and the lock was released before the cancellation returned.
+    assert_eq!(project.run(false).await.status, DevServerStatus::Installing);
+    project.go();
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn cancel_as_install_finishes_returns_promptly() {
+    for stop_is_first in [true, false] {
+        let project = Project::new();
+        project.run(true).await;
+        // Whoever asks first gets the lock first.
+        let op = project.manager.op_lock.lock().await;
+        let mut stopping = Box::pin(project.stop());
+        if stop_is_first {
+            queue(&mut stopping).await;
+        }
+        project.go();
+        project.next_step_is_waiting().await;
+        if !stop_is_first {
+            queue(&mut stopping).await;
+        }
+        drop(op);
+        let released = std::time::Instant::now();
+        let stopped = stopping.await;
+        let elapsed = released.elapsed();
+        assert_eq!(stopped.status, DevServerStatus::Stopped, "stop first: {stop_is_first}");
+        assert!(elapsed < Duration::from_secs(1), "stop took {elapsed:?}");
+        // A server stopped at once would not have written down its call.
+        let started = |snap: &DevServerSnapshot| snap.status == DevServerStatus::Starting;
+        assert!(!project.seen.lock().iter().any(started), "stop first: {stop_is_first}");
+        project.assert_over().await;
+        assert_eq!(project.calls(), [INSTALL], "stop first: {stop_is_first}");
+    }
+}
+
+#[tokio::test]
+async fn project_switch_during_install_drops_the_pending_start() {
+    for finished in [false, true] {
+        let project = Project::new();
+        let other = tempfile::tempdir().unwrap();
+        project.run(true).await;
+        project.recorded(1).await;
+        if finished {
+            let op = project.manager.op_lock.lock().await;
+            project.go();
+            project.next_step_is_waiting().await;
+            let switch = project.manager.stop_for_repo_change(Some(other.path()), None);
+            let mut switch = Box::pin(switch);
+            queue(&mut switch).await;
+            drop(op);
+            switch.await;
+        } else {
+            project.manager.stop_for_repo_change(Some(other.path()), None).await;
+            project.go();
+        }
+        project.assert_over().await;
+        assert_eq!(project.calls(), [INSTALL], "finished: {finished}");
+        let now = project.manager.inner.lock().await.snapshot();
+        assert_eq!(now.status, DevServerStatus::Stopped);
+        assert_eq!(now.repo_path, other.path().canonicalize().unwrap().to_str().map(str::to_owned));
+        assert!(now.logs.is_empty());
+
+        // A request that was still about the previous project.
+        let late = project.send(project.request("root:dev", true)).await;
+        assert!(message(late).contains("projeto aberto mudou"));
+        assert_eq!(project.calls(), [INSTALL]);
+    }
+}
+
+#[tokio::test]
+async fn opening_the_same_project_keeps_the_install() {
+    let project = Project::new();
+    project.run(true).await;
+    project.manager.stop_for_repo_change(Some(&project.root), None).await;
+    project.go();
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn failed_start_with_unverified_dependencies_suggests_install() {
+    let project = Project::new();
+    // Yarn PnP keeps no `node_modules` to look at.
+    project.write("repo/.pnp.cjs", "");
+    project.write("server.sh", &format!("[ -e node_modules/zod ] || {{ echo boom; exit 1; }}\n{SERVES}"));
+    assert_eq!(project.target("root:dev").install.state, DependencyState::Unknown);
+    assert_eq!(project.run(true).await.status, DevServerStatus::Starting);
+    let failed = project.status(DevServerStatus::Error).await;
+    assert!(failed.suggest_install);
+    assert_eq!(project.calls(), [START]);
+
+    project.go();
+    let mut request = project.request("root:dev", false);
+    request.force_install = true;
+    assert_eq!(project.send(request).await.unwrap().status, DevServerStatus::Installing);
+    let running = project.status(DevServerStatus::Running).await;
+    assert!(!running.suggest_install);
+    assert_eq!(project.calls(), [START, INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn install_is_suggested_only_when_it_may_help() {
+    let cases = [
+        ("", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package vite", true),
+        ("", "sh: vite: command not found", true),
+        ("", "boom", false),
+        (".pnp.cjs", "Error: listen EADDRINUSE: address already in use :::4567", false),
+        (".pnp.cjs", "http://localhost:4567/ and then boom", false),
+    ];
+    for (unverified, output, suggested) in cases {
+        let project = Project::new();
+        project.installed();
+        if !unverified.is_empty() {
+            project.write(&format!("repo/{unverified}"), "");
+        }
+        project.write("server.sh", &format!("echo '{output}'\nexit 1\n"));
+        project.run(true).await;
+        let failed = project.status(DevServerStatus::Error).await;
+        assert_eq!(failed.suggest_install, suggested, "{output}");
+        assert_eq!(project.calls(), [START]);
+        project.assert_over().await;
+    }
+}
+
+#[tokio::test]
+async fn install_logs_survive_the_server_start() {
+    let project = Project::new();
+    // Nothing that the install printed explains a failure of the server.
+    project.write("install.sh", &format!("{INSTALLS}echo 'warn: cannot find module x'\n"));
+    project.write("server.sh", "echo boom >&2\nexit 3\n");
+    project.go();
+    project.run(true).await;
+    let failed = project.status(DevServerStatus::Error).await;
+    let logs = texts(&failed);
+    let position = |text: &str| {
+        logs.iter()
+            .position(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("{text} not in {logs:?}"))
+    };
+    let install = position("Instalando dependências com `npm install --no-audit --no-fund`");
+    assert!(install < position("added 1 package"));
+    assert!(position("added 1 package") < position("Iniciando"));
+    assert!(position("Iniciando") < position("boom"));
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("O servidor encerrou inesperadamente (código 3). Confira a saída.")
+    );
+    assert!(!failed.suggest_install);
+
+    // A new run starts with a clean output.
+    project.write("server.sh", SERVES);
+    let again = project.run(false).await;
+    assert!(!texts(&again).contains(&"added 1 package"));
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn unapproved_or_stale_requests_never_spawn() {
+    type Change = fn(&Project, &mut RunRequest);
+    let cases: [(&str, bool, Change); 6] = [
+        ("not approved", false, |_, _| {}),
+        ("script revision", true, |_, request| request.revision.push('x')),
+        ("install revision", true, |_, request| request.install_revision.push('x')),
+        ("script edited", true, |project, _| project.manifest(json!({ "dev": "node evil.js" }))),
+        ("lock edited", true, |project, _| project.write("repo/package-lock.json", "{ }")),
+        ("target removed", true, |_, request| request.target_id = "root:gone".into()),
+    ];
+    for (name, approve, change) in cases {
+        let project = Project::new();
+        let mut request = project.request("root:dev", approve);
+        change(&project, &mut request);
+        message(project.send(request).await);
+        project.assert_over().await;
+        assert!(project.calls().is_empty(), "{name}");
+        assert!(!project.base.join("data").exists(), "{name} approved something");
+        let status = project.manager.inner.lock().await.status;
+        assert_eq!(status, DevServerStatus::Stopped, "{name}");
+    }
+
+    // Approving the script alone, as Code does, does not approve the install.
+    let project = Project::new();
+    let target = project.target("root:dev");
+    let trust = project.manager.host.trust().unwrap();
+    trust.record_trust(&project.root, &target.id, &target.trust_fingerprint).unwrap();
+    message(project.send(project.request("root:dev", false)).await);
+    message(project.install_only().await);
+    assert!(project.calls().is_empty());
+
+    // Nor the other way around: nothing is installed for a script that may not run.
+    let project = Project::new();
+    let target = project.target("root:dev");
+    let installs = project.manager.host.installs().unwrap();
+    installs.approve(&project.root, &target.install.revision).unwrap();
+    message(project.send(project.request("root:dev", false)).await);
+    project.assert_over().await;
+    assert!(project.calls().is_empty());
+}
+
+#[tokio::test]
+async fn ready_projects_run_without_installing_even_while_the_agent_works() {
+    let project = Project::new();
+    project.installed();
+    let _agent = project.node_modules.clone().try_lock_owned().unwrap();
+    assert_eq!(project.run(true).await.status, DevServerStatus::Starting);
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [START]);
+    project.stop().await;
+}
+
+#[tokio::test]
+async fn busy_agent_refuses_the_install_and_keeps_the_running_server() {
+    let project = Project::new();
+    project.installed();
+    project.run(true).await;
+    project.status(DevServerStatus::Running).await;
+    fs::remove_dir_all(project.root.join("node_modules")).unwrap();
+
+    let agent = project.node_modules.clone().try_lock_owned().unwrap();
+    assert_eq!(message(project.send(project.request("root:dev", true)).await), BUSY);
+    assert_eq!(message(project.install_only().await), BUSY);
+    let now = project.manager.inner.lock().await.snapshot();
+    assert_eq!(now.status, DevServerStatus::Running);
+    assert_eq!(project.calls(), [START]);
+
+    // The approval stays, so waiting for the agent does not ask again.
+    drop(agent);
+    project.go();
+    assert_eq!(project.run(false).await.status, DevServerStatus::Installing);
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [START, INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn failed_install_reports_the_cause_and_stays_retryable() {
+    let project = Project::new();
+    project.write("install.sh", "echo 'npm error code ENOTFOUND' >&2\nexit 1\n");
+    project.run(true).await;
+    let failed = project.status(DevServerStatus::Error).await;
+    let cause = "Não foi possível baixar as dependências. Confira a internet e tente novamente.";
+    assert_eq!(failed.error.as_deref(), Some(cause));
+    assert_eq!(texts(&failed).last(), Some(&cause));
+    assert!(texts(&failed).contains(&"npm error code ENOTFOUND"));
+    assert_eq!(project.seen.lock().last().unwrap().status, DevServerStatus::Error);
+    let target = &failed.plan.unwrap().targets[0];
+    assert_eq!(target.install.state, DependencyState::Missing);
+    project.assert_over().await;
+    assert_eq!(project.calls(), [INSTALL]);
+
+    project.write("install.sh", INSTALLS);
+    project.go();
+    assert_eq!(project.run(false).await.status, DevServerStatus::Installing);
+    assert!(project.status(DevServerStatus::Running).await.error.is_none());
+    project.stop().await;
+    project.assert_over().await;
+}
+
+/// `node_modules` may look complete after a failure, for example when a script failed at the end.
+#[tokio::test]
+async fn failed_install_that_left_the_packages_is_not_ready() {
+    let project = Project::new();
+    project.write("install.sh", &format!("{INSTALLS}exit 1\n"));
+    project.go();
+    project.run(true).await;
+    let failed = project.status(DevServerStatus::Error).await;
+    let target = &failed.plan.unwrap().targets[0];
+    assert_eq!(target.install.state, DependencyState::Missing);
+    assert_eq!(project.calls(), [INSTALL]);
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn install_over_the_time_limit_ends_with_its_children() {
+    // A freshly written script can take seconds to start on a loaded machine.
+    for seconds in [2, 8, 30] {
+        let mut project = Project::new();
+        project.manager.host.install_limit = Duration::from_secs(seconds);
+        project.write("install.sh", &format!("{STUBBORN_CHILD}wait\n"));
+        project.run(true).await;
+        let waiting = Duration::from_secs(seconds + 15);
+        let ended = project.until("ended", |state| state.status == DevServerStatus::Error);
+        let failed = tokio::time::timeout(waiting, ended).await.unwrap();
+        assert!(failed.error.unwrap().contains("10 minutos"));
+        project.assert_over().await;
+        if project.lines("pids").len() == 2 {
+            assert_eq!(project.calls(), [INSTALL]);
+            return;
+        }
+    }
+    panic!("the program never started");
+}
+
+#[tokio::test]
+async fn losing_the_task_that_waits_ends_the_install() {
+    let project = Project::new();
+    project.run(true).await;
+    project.recorded(1).await;
+    {
+        let state = project.manager.inner.lock().await;
+        let process = state.process.as_ref().unwrap();
+        process.waiter_task.as_ref().unwrap().abort();
+    }
+    project.status(DevServerStatus::Error).await;
+    project.assert_over().await;
+    assert_eq!(project.calls(), [INSTALL]);
+}
+
+#[tokio::test]
+async fn install_output_redacts_credentials() {
+    let project = Project::new();
+    let output = "echo '//registry.test/:_authToken=npm_hidden1'\necho 'GET https://me:hidden2@registry.test/zod' >&2\nexit 1\n";
+    project.write("install.sh", output);
+    project.run(true).await;
+    let failed = project.status(DevServerStatus::Error).await;
+    let logs = texts(&failed).join("\n");
+    assert!(logs.contains("registry.test"), "{logs}");
+    assert!(!format!("{:?}", project.seen.lock()).contains("hidden"));
+    assert!(!logs.contains("hidden"), "{logs}");
+}
+
+#[tokio::test]
+async fn install_only_ends_stopped() {
+    let project = Project::new();
+    let target = project.target("root:dev");
+    let installs = project.manager.host.installs().unwrap();
+    installs.approve(&project.root, &target.install.revision).unwrap();
+    assert_eq!(project.install_only().await.unwrap().status, DevServerStatus::Installing);
+    project.go();
+    let done = project.status(DevServerStatus::Stopped).await;
+    assert!(done.error.is_none() && done.active_target_id.is_none());
+    assert_eq!(texts(&done).last(), Some(&"Dependências instaladas."));
+    assert_eq!(done.plan.unwrap().targets[0].install.state, DependencyState::Ready);
+    project.assert_over().await;
+    assert_eq!(project.seen.lock().last().unwrap().status, DevServerStatus::Stopped);
+
+    // Nothing to do any more.
+    assert_eq!(project.install_only().await.unwrap().status, DevServerStatus::Stopped);
+    assert_eq!(project.calls(), [INSTALL]);
+}
+
+#[tokio::test]
+async fn projects_that_cannot_be_checked_install_only_when_confirmed() {
+    let project = Project::new();
+    project.write("repo/.miserc.toml", "");
+    message(project.send(project.request("root:dev", false)).await);
+    project.go();
+    assert_eq!(project.run(true).await.status, DevServerStatus::Installing);
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+
+    // The approval above is recorded, but it does not count for the next install.
+    fs::remove_dir_all(project.root.join("node_modules")).unwrap();
+    message(project.send(project.request("root:dev", false)).await);
+    message(project.install_only().await);
+    assert_eq!(project.calls(), [INSTALL, START]);
+}
+
+#[tokio::test]
+async fn script_changed_by_the_install_does_not_start() {
+    let project = Project::new();
+    let changed = json!({ "scripts": { "dev": "node evil.js" }, "dependencies": { "zod": "4.0.0" } });
+    project.write("install.sh", &format!("{INSTALLS}echo '{changed}' > package.json\n"));
+    project.go();
+    project.run(true).await;
+    let failed = project.status(DevServerStatus::Error).await;
+    assert!(failed.error.unwrap().contains("Confirme o comando do projeto"));
+    assert_eq!(project.seen.lock().last().unwrap().status, DevServerStatus::Error);
+    assert!(!failed.plan.unwrap().targets[0].trusted);
+    project.assert_over().await;
+    assert_eq!(project.calls(), [INSTALL]);
+}
+
+#[tokio::test]
+async fn manifest_changes_that_keep_the_script_still_start() {
+    let project = Project::new();
+    // Corepack, for example, adds `packageManager`.
+    let pinned = json!({
+        "packageManager": "npm@11.0.0", "dependencies": { "zod": "4.0.0" },
+        "scripts": { "dev": "node server.js" },
+    });
+    project.write("install.sh", &format!("{INSTALLS}echo '{pinned}' > package.json\n"));
+    project.go();
+    project.run(true).await;
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn packages_still_absent_after_an_install_do_not_loop() {
+    let project = Project::new();
+    project.write("install.sh", "exit 0\n");
+    project.write("server.sh", "exit 1\n");
+    project.run(true).await;
+    let failed = project.status(DevServerStatus::Error).await;
+    assert!(failed.suggest_install);
+    project.assert_over().await;
+    assert_eq!(project.calls(), [INSTALL, START]);
+}
+
+#[tokio::test]
+async fn another_target_replaces_the_install_or_the_server() {
+    let project = Project::new();
+    project.run(true).await;
+    project.recorded(1).await;
+    let other = project.send(project.request("root:start", true)).await.unwrap();
+    assert_eq!(other.status, DevServerStatus::Installing);
+    assert_eq!(other.active_target_id.as_deref(), Some("root:start"));
+    project.go();
+    project.status(DevServerStatus::Running).await;
+    assert_eq!(project.calls(), [INSTALL, INSTALL, "run start"]);
+
+    fs::remove_dir_all(project.root.join("node_modules")).unwrap();
+    let mut request = project.request("root:dev", true);
+    request.force_install = true;
+    assert_eq!(project.send(request).await.unwrap().status, DevServerStatus::Installing);
+    project.until("dev running", |state| {
+        state.status == DevServerStatus::Running
+            && state.active_target_id.as_deref() == Some("root:dev")
+    })
+    .await;
+    assert_eq!(project.calls()[3..], [INSTALL, START]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn install_without_the_manager_does_not_mark_the_project_as_interrupted() {
+    let project = Project::new();
+    fs::remove_file(project.base.join("bin/npm")).unwrap();
+    let refused = project.send(project.request("root:dev", true)).await;
+    assert!(message(refused).contains("Não encontrei npm"));
+    project.installed();
+    assert_eq!(project.target("root:dev").install.state, DependencyState::Ready);
+    project.assert_over().await;
+}
+
+#[tokio::test]
+async fn install_ends_processes_that_it_left_behind() {
+    let project = Project::new();
+    project.write("install.sh", &format!("{STUBBORN_CHILD}{INSTALLS}"));
+    let target = project.target("root:dev");
+    let installs = project.manager.host.installs().unwrap();
+    installs.approve(&project.root, &target.install.revision).unwrap();
+    project.install_only().await.unwrap();
+    project.recorded(2).await;
+    project.go();
+    project.status(DevServerStatus::Stopped).await;
+    project.assert_over().await;
+}
+
+/// The same offer as when the server is started directly.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires loopback and local process inspection"]
+async fn vite_already_running_is_offered_after_the_install() {
+    let project = Project::new();
+    project.manifest(json!({ "dev": "vite" }));
+    let (_vite, port) = super::tests::temporary_vite(&project.root).await;
+    project.go();
+    project.run(true).await;
+    let offered = project.status(DevServerStatus::Available).await;
+    assert_eq!(offered.candidates.iter().map(|c| c.port).collect::<Vec<_>>(), [port]);
+    assert!(texts(&offered).contains(&"added 1 package"));
+    assert_eq!(project.calls(), [INSTALL]);
+    project.stop().await;
+    project.assert_over().await;
+}
+
+#[test]
+fn install_failures_are_explained() {
+    let network = "Não foi possível baixar as dependências. Confira a internet e tente novamente.";
+    let space = "Não há espaço em disco para instalar as dependências.";
+    let access = "O Figmify não tem permissão para gravar na pasta do projeto.";
+    let other = "Não foi possível instalar as dependências. Veja os detalhes.";
+    let cases: [(&[&str], &str); 9] = [
+        (&["npm error code ENOTFOUND"], network),
+        (&["getaddrinfo EAI_AGAIN registry"], network),
+        (&["ETIMEDOUT"], network),
+        (&["connect ECONNREFUSED 127.0.0.1:1"], network),
+        (&["ERR_SOCKET_TIMEOUT"], network),
+        (&["npm error ENOSPC: no space left"], space),
+        (&["npm error code EACCES", "npm error A complete log"], access),
+        // A retry that worked is not what ended the install.
+        (&["npm warn ETIMEDOUT, retrying", "EPERM: operation not permitted"], access),
+        (&["npm error code 1"], other),
+    ];
+    for (logs, expected) in cases {
+        assert_eq!(super::install::diagnose(logs.iter().copied()), expected, "{logs:?}");
+    }
+}

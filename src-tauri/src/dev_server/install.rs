@@ -4,9 +4,8 @@
 use super::dependencies::{contained, inspect, DependencyState};
 use super::detect::{package_manager, DevServerTarget, PackageManager, VITE_CONFIG_FILES};
 use super::revision::{files_digest, Revision};
-use super::trust::{data_dir, TrustStore, MAX_ENTRIES};
+use super::trust::{data_dir, write_ledger, TrustStore, MAX_ENTRIES};
 use crate::error::{AppError, AppResult};
-use crate::fs_atomic::write_atomic;
 use crate::storybook::preview::approve_root_preview;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -41,12 +40,9 @@ pub(crate) struct InstallPlan {
     /// Hash of every manifest and package manager configuration, without the locks.
     #[serde(skip)]
     pub manifests: String,
-    // Read by the install step (Task 8), like `args`.
     #[serde(skip)]
-    #[allow(dead_code)]
     pub manager: PackageManager,
     #[serde(skip)]
-    #[allow(dead_code)]
     pub args: Vec<&'static str>,
 }
 
@@ -134,7 +130,7 @@ impl InstallStore {
             let Some(oldest) = oldest else { break };
             ledger.entries.remove(&oldest);
         }
-        write_atomic(&self.path, &serde_json::to_vec_pretty(&ledger)?)?;
+        write_ledger(&self.path, &ledger)?;
         Ok(result)
     }
 
@@ -143,8 +139,6 @@ impl InstallStore {
     }
 
     /// Records the person's approval of `revision`, which the caller has just read from disk.
-    // Called when the person confirms an install (Task 8).
-    #[allow(dead_code)]
     pub(crate) fn approve(&self, root: &Path, revision: &str) -> AppResult<()> {
         let key = Self::key(root)?;
         let created = self.update(|ledger| {
@@ -201,8 +195,6 @@ impl InstallStore {
     /// Marks the install as running. Fails when `before` is not the approved revision. `confirmed`
     /// means that the person has just approved it: a repository that cannot be fully checked is
     /// never trusted, so an earlier approval does not count.
-    // Called right before the install process starts (Task 8).
-    #[allow(dead_code)]
     pub(crate) fn begin(&self, root: &Path, before: &InstallPlan, confirmed: bool) -> AppResult<()> {
         let unapproved = || {
             AppError::InvalidInput("Confirme a instalação das dependências antes de continuar.".into())
@@ -226,8 +218,6 @@ impl InstallStore {
     ///
     /// The package manager may rewrite the lock, so the resulting revision inherits the approval,
     /// unless a manifest or configuration changed meanwhile.
-    // Called when the install process succeeds (Task 8).
-    #[allow(dead_code)]
     pub(crate) fn finish(
         &self,
         root: &Path,
@@ -263,20 +253,50 @@ fn preview_config(root: &Path) -> Option<String> {
 }
 
 /// Whether running `target` executes something the person has not approved.
-// Consulted before running a project (Task 8).
-#[allow(dead_code)]
 pub(crate) fn needs_approval(target: &DevServerTarget, force_install: bool) -> bool {
-    let will_install = force_install
+    !target.trusted || (will_install(target, force_install) && !target.install.trusted)
+}
+
+/// Whether running `target` installs first. What cannot be checked is started as it is.
+pub(super) fn will_install(target: &DevServerTarget, force_install: bool) -> bool {
+    force_install
         || matches!(
             target.install.state,
             DependencyState::Missing | DependencyState::Outdated
-        );
-    !target.trusted || (will_install && !target.install.trusted)
+        )
+}
+
+/// Explains a failed install from its output, oldest line first. The last known error decides,
+/// because package managers also print the ones they recovered from.
+pub(super) fn diagnose<'a>(logs: impl DoubleEndedIterator<Item = &'a str>) -> String {
+    const CAUSES: &[(&[&str], &str)] = &[
+        (
+            &["ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNREFUSED", "ERR_SOCKET_TIMEOUT"],
+            "Não foi possível baixar as dependências. Confira a internet e tente novamente.",
+        ),
+        (
+            &["ENOSPC"],
+            "Não há espaço em disco para instalar as dependências.",
+        ),
+        (
+            &["EACCES", "EPERM"],
+            "O Figmify não tem permissão para gravar na pasta do projeto.",
+        ),
+    ];
+    logs.rev()
+        .find_map(|line| {
+            CAUSES
+                .iter()
+                .find(|(codes, _)| codes.iter().any(|code| line.contains(code)))
+        })
+        .map_or(
+            "Não foi possível instalar as dependências. Veja os detalhes.",
+            |(_, message)| message,
+        )
+        .to_owned()
 }
 
 /// Reads the current plan. `cwd` is the folder of the script, relative to the root.
-// Rebuilds the plan when an install ends (Task 8).
-#[allow(dead_code)]
 pub(crate) fn plan(
     root: &Path,
     cwd: &str,

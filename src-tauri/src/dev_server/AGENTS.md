@@ -4,7 +4,8 @@ Detecta servidores de desenvolvimento Node/JS no repositório selecionado (Vite,
 
 ## Mapa do módulo
 
-- [mod.rs](mod.rs) — `DevServerManager`, ciclo de vida assíncrono, eventos `dev-server:updated`, diagnóstico de falhas e comandos Tauri (`dev_server_state`, `start_dev_server`, `stop_dev_server`, `restart_dev_server`, `resolve_dev_server_conflict`, `clear_dev_server_logs`, `project_environment`).
+- [mod.rs](mod.rs) — `DevServerManager`, ciclo de vida assíncrono, eventos `dev-server:updated`, diagnóstico de falhas e comandos Tauri (`dev_server_state`, `start_dev_server`, `stop_dev_server`, `restart_dev_server`, `resolve_dev_server_conflict`, `clear_dev_server_logs`, `project_environment`, `run_project`, `install_dependencies`).
+- [run.rs](run.rs) — instala as dependências e depois inicia o servidor, como uma sequência única que pode ser cancelada (`DevServerStatus::Installing`).
 - [detect.rs](detect.rs) — análise puramente estática de `package.json`, lockfiles, workspaces e `vite.config.*` via `scoped_entry` (sem executar código do repositório).
 - [dependencies.rs](dependencies.rs) — verificação puramente estática das dependências instaladas (`Ready`, `Missing`, `Outdated`, `Unknown`).
 - [revision.rs](revision.rs) — hash de tudo o que decide o que uma instalação baixa e executa: manifestos da raiz e dos workspaces, configuração dos gerenciadores e arquivos de travamento.
@@ -14,12 +15,18 @@ Detecta servidores de desenvolvimento Node/JS no repositório selecionado (Vite,
 - [conflict.rs](conflict.rs) — diagnóstico de porta ocupada, validação do Vite local e identificação do processo Node.js para conexão ou encerramento confirmado.
 - [trust.rs](trust.rs) — registro local de aprovação por projeto/script em `dev.figmify.app/dev-server-trust-v1.json` usando apenas hashes SHA-256 e timestamps.
 - [tests.rs](tests.rs) — testes unitários de detecção, confiança, redação, extração de URLs e encerramento de processo real.
+- [run_tests.rs](run_tests.rs) — testes da sequência de instalação com processos reais e um `npm` falso. A ordem dos eventos vem de arquivos e travas, nunca de esperas por tempo.
 
 ## Invariantes críticos
 
 - **Análise puramente estática (`detect.rs`):** leia arquivos do repositório somente via `crate::acp::files::scoped_entry` (rejeita links simbólicos e travessia); nunca execute código ou comandos durante a detecção. A única exceção é a leitura de `node_modules` em `dependencies.rs`, que segue links (pnpm, workspaces) desde que o destino canônico fique dentro do repositório.
 - **Execução sem shell e sem comando livre da UI (`mod.rs`, `runner.rs`):** para iniciar, a interface envia apenas `targetId` + `revision` + `trust`. O backend revalida o plano no disco, exige aprovação quando o fingerprint do script, ou dos scripts `pre` e `post` que rodam com ele, muda e executa o binário do gerenciador diretamente (nunca dentro do repositório alvo e nunca via `sh`/`bash`/`cmd`).
 - **Aprovação da instalação (`install.rs`, `revision.rs`):** é separada da aprovação do script e vale só para a revisão exata. O que não puder ser lido ou acompanhado (link simbólico, dependência local como `file:`, padrão de workspace desconhecido, pasta dentro de outro workspace) deixa a revisão incompleta, que nunca é confiável. Um registro corrompido não aprova nada, `begin`/`finish` nunca criam aprovação, e `begin` exige plano confiável ou confirmação feita agora. Procure arquivos conhecidos pelo caminho, nunca comparando nomes listados: o APFS abre `package.json` também por nomes com letras Unicode equivalentes.
+- **Sequência de instalação (`run.rs`):** a instalação ocupa `InnerState::process`, então parar, trocar de projeto e sair do app a encerram como fazem com o servidor. O comando responde logo após iniciar o processo, e `op_lock` fica livre durante a instalação.
+  - A tarefa que espera o processo apenas o recolhe. Quem continua é outra tarefa, que não fica em `RunningProcess` (`stop_locked` espera as tarefas dali com `op_lock` na mão). Ela pega `op_lock`, desiste se `run_seq` mudou ou se há uma parada na fila (`stop_requests`) e só o solta depois que o servidor iniciou.
+  - Leia o plano de novo logo antes de `begin` e do processo, e recuse se a revisão não for a que a pessoa viu. `approve` registra só as revisões exatas recebidas. `finish` só roda depois de uma instalação que terminou bem.
+  - O servidor só inicia se o script ainda for o aprovado, mesmo que a instalação tenha alterado o `package.json`.
+- **`node_modules` tem um só escritor:** `ManagedAppState::node_modules` fica com a instalação, com a configuração do Fast Refresh ou com o pedido ao agente em Code. Use sempre `try_lock`, nunca espere. Iniciar um projeto pronto e conversar no Canvas não usam essa trava.
 - **Projeto criado pelo Figmify:** `trust_created_project` só pode ser chamada por `start_project`, logo após a criação. A marca vale para a pasta canônica neste computador, e cópias ou pastas movidas não a herdam. A prévia de **Componentes** só é renovada enquanto `vite.config.ts` e `dev-mocks.ts` forem os originais.
 - **Programas do repositório nunca são escolhidos (`runner.rs`):** antes de procurar um binário, saem da lista as pastas relativas, vazias ou que passam pelo repositório (mesmo por link), e as pastas cujo `node` aponta para dentro dele. Essa mesma lista é o `PATH` do processo filho.
 - **Todo processo de gerenciador começa em `runner::manager_command`:** ele impede o Corepack de ler `.corepack.env` do projeto, que poderia trocar o gerenciador por um programa do repositório.

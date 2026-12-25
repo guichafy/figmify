@@ -228,6 +228,21 @@ export const api = {
     invoke<EnvironmentReport>("project_environment", { targetId }),
   startDevServer: (targetId: string, revision: string, trust: boolean) =>
     invoke<DevServerSnapshot>("start_dev_server", { targetId, revision, trust }),
+  // Installs what is missing and then starts the server. The answer comes right after the install
+  // starts; the rest arrives through `listenDevServerUpdates`.
+  runProject: (
+    targetId: string,
+    revision: string,
+    installRevision: string,
+    approve: boolean,
+    forceInstall: boolean,
+  ) =>
+    invoke<DevServerSnapshot>("run_project", {
+      targetId, revision, installRevision, approve, forceInstall,
+    }),
+  // Only for an install that is already approved. Never starts the server.
+  installDependencies: (targetId: string) =>
+    invoke<DevServerSnapshot>("install_dependencies", { targetId }),
   resolveDevServerConflict: (conflictId: string, action: ConflictAction) =>
     invoke<DevServerSnapshot>("resolve_dev_server_conflict", { conflictId, action }),
   stopDevServer: () => invoke<DevServerSnapshot>("stop_dev_server"),

@@ -141,8 +141,72 @@ export function installTauri() {
     };
     return true;
   };
+  // Specs that are not about the install may leave it out of their plan.
+  const devServerSnapshot = () => {
+    for (const target of window.devServerPlan?.targets ?? []) {
+      target.lifecycleCommands ??= [];
+      target.install ??= {
+        state: "ready", packages: [], displayCommand: `${target.packageManager} install`,
+        trusted: true, created: false, revision: "install-1",
+      };
+    }
+    return structuredClone({ suggestInstall: false, ...devServer, plan: window.devServerPlan ?? null });
+  };
+  // One step for each install: "success" (also when there is none), "wait" (until
+  // `finishInstall`) or { error }.
+  window.installSteps = [];
+  let pendingInstall = null;
+  const finishInstall = (step = "success") => {
+    const install = pendingInstall;
+    if (!install || step === "wait") return;
+    pendingInstall = null;
+    const log = (stream, text) => ({ id: devServer.logs.length + 1, stream, text });
+    if (step.error) {
+      devServer = { ...devServer, status: "error", error: step.error, logs: [...devServer.logs, log("system", step.error)] };
+      emitDevServer();
+      return;
+    }
+    const target = window.devServerPlan.targets.find(t => t.id === install.targetId);
+    target.install = { ...target.install, state: "ready", packages: [] };
+    devServer = { ...devServer, logs: [...devServer.logs, log("stdout", "added 1 package")] };
+    if (install.thenStart) return startInstalled(target);
+    devServer = {
+      ...devServer, status: "stopped", activeTargetId: null,
+      logs: [...devServer.logs, log("system", "Dependências instaladas.")],
+    };
+    emitDevServer();
+  };
+  window.finishInstall = finishInstall;
+  const startInstalled = (target, keepLogs = true) => {
+    const starting = !!window.devServerStayStarting;
+    const port = target.defaultPort ?? 5173;
+    const url = window.devServerUrl ?? `http://localhost:${port}/`;
+    const logs = keepLogs ? devServer.logs : [];
+    devServer = {
+      repoPath: path, external: false, activeTargetId: target.id, error: null, candidates: [],
+      status: starting ? "starting" : "running", url: starting ? null : url, port: starting ? null : port,
+      logs: [...logs, {
+        id: logs.length + 1, stream: "system",
+        text: `Iniciando ${target.frameworkLabel} com \`${target.displayCommand}\`…`,
+      }],
+    };
+    return emitDevServer();
+  };
+  const startInstall = (target, thenStart) => {
+    devServer = {
+      repoPath: path, status: "installing", external: false, activeTargetId: target.id,
+      url: null, port: null, error: null, candidates: [],
+      logs: [{ id: 1, stream: "system", text: `Instalando dependências com \`${target.install.displayCommand}\`…` }],
+    };
+    const install = { targetId: target.id, thenStart };
+    pendingInstall = install;
+    const step = window.installSteps.shift();
+    // The command answers before the install ends. Stopping it in between drops the step.
+    setTimeout(() => { if (pendingInstall === install) finishInstall(step); });
+    return emitDevServer();
+  };
   const emitDevServer = () => {
-    const snap = structuredClone({ ...devServer, plan: window.devServerPlan ?? null });
+    const snap = devServerSnapshot();
     listeners.get("dev-server:updated")?.({ payload: snap });
     return snap;
   };
@@ -647,7 +711,7 @@ export function installTauri() {
                 logs: [{ id: 1, stream: "system", text: "Nenhuma instância do Vite disponível para este projeto." }] };
             }
           }
-          return structuredClone({ ...devServer, plan: plan ?? null });
+          return devServerSnapshot();
         }
         case "project_environment": {
           const tool = (name, version, helpUrl) => ({ name, ok: true, version, required: null, helpUrl });
@@ -685,8 +749,38 @@ export function installTauri() {
           };
           return emitDevServer();
         }
+        case "run_project":
+        case "install_dependencies": {
+          window.devServerRequests.push({ command, ...args });
+          const target = devServerSnapshot().plan?.targets.find(t => t.id === args.targetId)
+            && window.devServerPlan.targets.find(t => t.id === args.targetId);
+          if (!target) throw new Error("Invalid input: O script selecionado mudou.");
+          if (["installing", "starting"].includes(devServer.status) && devServer.activeTargetId === target.id) {
+            return devServerSnapshot();
+          }
+          const absent = ["missing", "outdated"].includes(target.install.state);
+          if (command === "install_dependencies") {
+            if (!target.install.trusted) {
+              throw new Error("Invalid input: Confirme a instalação das dependências antes de continuar.");
+            }
+            return absent ? startInstall(target, false) : devServerSnapshot();
+          }
+          if (args.revision !== target.revision || args.installRevision !== target.install.revision) {
+            throw new Error("Invalid input: A configuração do projeto mudou. Revise os comandos novamente antes de rodar.");
+          }
+          const installs = absent || args.forceInstall;
+          if (args.approve) {
+            target.trusted = true;
+            target.install.trusted = true;
+          } else if (!target.trusted || (installs && !target.install.trusted)) {
+            throw new Error("Invalid input: Confirme a execução do projeto antes de continuar.");
+          }
+          if (installs) return startInstall(target, true);
+          return offerVite(target) ? emitDevServer() : startInstalled(target, false);
+        }
         case "stop_dev_server":
           window.devServerRequests.push({ command });
+          pendingInstall = null;
           devServer = {
             ...devServer,
             status: "stopped",

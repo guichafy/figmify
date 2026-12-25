@@ -427,3 +427,52 @@ test("does not reconnect a remembered Vite if the script needs approval again", 
   await button(dialog, "Cancelar").click();
   expect(await page.evaluate(() => window.devServerRequests)).toEqual([]);
 });
+
+// Until Code asks for the install itself, its commands are called as the interface will.
+const invoke = (page, command, args) => page.evaluate(
+  ([name, input]) => window.__TAURI_INTERNALS__.invoke(name, input), [command, args],
+);
+const runArgs = {
+  targetId: "root:dev", revision: "rev-vite-1", installRevision: "install-1", approve: true, forceInstall: false,
+};
+async function enterWithoutDependencies(page, steps) {
+  await page.evaluate(([plan, installSteps]) => {
+    plan.targets[0].install = {
+      state: "missing", packages: [], displayCommand: "pnpm install",
+      trusted: false, created: false, revision: "install-1",
+    };
+    window.devServerPlan = plan;
+    window.installSteps = installSteps;
+  }, [samplePlan(), steps]);
+  await button(areas(page), "Code").click();
+}
+
+test("shows a running install, never offers to start over it, and cancels it", async ({ page }) => {
+  await enterWithoutDependencies(page, ["wait", "wait"]);
+  expect((await invoke(page, "run_project", runArgs)).status).toBe("installing");
+  await expect(tools(page)).toContainText("Instalando dependências…");
+  await expect(button(tools(page), "Iniciar Vite")).toHaveCount(0);
+
+  await button(tools(page), "Navegador").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  await expect(browser).toContainText("Instalando dependências…");
+  await expect(browser.getByRole("button", { name: /^Iniciar / })).toHaveCount(0);
+  await button(browser, "Cancelar instalação").click();
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
+
+  expect((await invoke(page, "run_project", { ...runArgs, approve: false })).status).toBe("installing");
+  await button(tools(page), "Cancelar instalação").click();
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
+  await page.evaluate(() => window.finishInstall());
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
+});
+
+test("starts the server after the install and shows why an install failed", async ({ page }) => {
+  await enterWithoutDependencies(page, [{ error: "Não há espaço em disco para instalar as dependências." }, "wait"]);
+  await invoke(page, "run_project", runArgs);
+  await expect(page.getByRole("alert")).toContainText("Não há espaço em disco");
+  await invoke(page, "run_project", { ...runArgs, approve: false });
+  await expect(tools(page)).toContainText("Instalando dependências…");
+  await page.evaluate(() => window.finishInstall());
+  await expect(button(tools(page), "Vite · :5173")).toBeVisible();
+});

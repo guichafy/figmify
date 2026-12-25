@@ -39,15 +39,20 @@ pub(super) fn data_dir() -> AppResult<PathBuf> {
     Ok(base.join("dev.figmify.app"))
 }
 
+/// Creates the folder, which does not exist before the first approval on a computer.
+pub(super) fn write_ledger(path: &Path, ledger: &impl Serialize) -> AppResult<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    write_atomic(path, &serde_json::to_vec_pretty(ledger)?)?;
+    Ok(())
+}
+
 pub(crate) struct TrustStore {
     path: PathBuf,
 }
 
 impl TrustStore {
-    pub(crate) fn local() -> AppResult<Self> {
-        Ok(Self::at(data_dir()?.join(LEDGER_FILE)))
-    }
-
     pub(crate) fn at(path: PathBuf) -> Self {
         Self { path }
     }
@@ -102,8 +107,6 @@ impl TrustStore {
             let Some(oldest) = oldest else { break };
             ledger.entries.remove(&oldest);
         }
-        let bytes = serde_json::to_vec_pretty(&ledger)?;
-        write_atomic(&self.path, &bytes)?;
-        Ok(())
+        write_ledger(&self.path, &ledger)
     }
 }

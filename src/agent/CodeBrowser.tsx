@@ -15,7 +15,12 @@ import {
 } from "lucide-react";
 import { api } from "../lib/tauri";
 import type { AcpHarnessConfig, AcpSessionInfo, FigNode, VisualIssue } from "../types";
-import { formatServerActionLabel, shouldAutoFillAddress } from "./devServer";
+import {
+  formatPreparingLabel,
+  formatServerActionLabel,
+  isPreparing,
+  shouldAutoFillAddress,
+} from "./devServer";
 import type { DevServerController } from "./useDevServer";
 import { localPreviewUrl } from "./turn";
 import { canShareCodeBrowser } from "./providers";
@@ -595,11 +600,11 @@ export function CodeBrowser({
                       </button>
                     </div>
                   </div>
-                ) : devServer.snapshot.status === "starting" ? (
+                ) : isPreparing(devServer.snapshot.status) ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="flex items-center gap-2 font-medium text-ink">
                       <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden="true" />
-                      Iniciando {devServer.selectedTarget.frameworkLabel}…
+                      {formatPreparingLabel(devServer.snapshot.status, devServer.selectedTarget)}
                     </span>
                     <button
                       type="button"
@@ -615,7 +620,7 @@ export function CodeBrowser({
                       onClick={() => void devServer.stop()}
                     >
                       <Square size={12} fill="currentColor" aria-hidden="true" />
-                      Parar
+                      {devServer.snapshot.status === "installing" ? "Cancelar instalação" : "Parar"}
                     </button>
                   </div>
                 ) : (

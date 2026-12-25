@@ -3,7 +3,7 @@
 
 use super::detect::PackageManager;
 use std::collections::HashSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::LazyLock;
@@ -290,13 +290,6 @@ pub(crate) fn resolve_binary_outside_repo(
     Ok((binary, path_outside_repo(&dirs, repo_root)))
 }
 
-pub(crate) fn resolve_manager(
-    manager: PackageManager,
-    repo_root: &Path,
-) -> Result<(PathBuf, OsString), String> {
-    resolve_manager_in(&candidate_bin_dirs(), manager, repo_root)
-}
-
 pub(crate) fn resolve_manager_in(
     dirs: &[PathBuf],
     manager: PackageManager,
@@ -319,24 +312,24 @@ pub(crate) fn manager_command(binary: &Path) -> Command {
     cmd
 }
 
-pub(crate) fn spawn_dev_server(
+/// Starts a script of the project with the program and `PATH` of `resolve_manager_in`.
+pub(super) fn spawn_resolved(
+    resolved: (PathBuf, OsString),
     manager: PackageManager,
     script_name: &str,
-    repo_root: &Path,
     working_dir: &Path,
 ) -> Result<(Child, Option<u32>), String> {
-    let resolved = resolve_manager(manager, repo_root)?;
-    spawn_resolved(resolved, manager, script_name, working_dir)
+    spawn_manager(resolved, manager, &manager.run_args(script_name), working_dir)
 }
 
-fn spawn_resolved(
+pub(super) fn spawn_manager(
     (binary, path_env): (PathBuf, OsString),
     manager: PackageManager,
-    script_name: &str,
+    args: &[impl AsRef<OsStr>],
     working_dir: &Path,
 ) -> Result<(Child, Option<u32>), String> {
     let mut cmd = manager_command(&binary);
-    cmd.args(manager.run_args(script_name))
+    cmd.args(args)
         .current_dir(working_dir)
         .env("PATH", path_env)
         .env("BROWSER", "none")
@@ -348,7 +341,7 @@ fn spawn_resolved(
 
     #[cfg(unix)]
     {
-        // Put the dev server in its own process group so stopping kills child bundlers too.
+        // Its own process group, so stopping also kills child bundlers and install scripts.
         cmd.process_group(0);
     }
 

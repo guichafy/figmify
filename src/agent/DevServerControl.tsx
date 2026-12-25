@@ -16,8 +16,10 @@ import {
   X,
 } from "lucide-react";
 import {
+  formatPreparingLabel,
   formatRunningLabel,
   formatServerActionLabel,
+  isPreparing,
 } from "./devServer";
 import type { DevServerController } from "./useDevServer";
 
@@ -47,7 +49,7 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
   if (!selectedTarget && status === "stopped" && !error) return null;
 
   const isRunning = status === "running";
-  const isStarting = status === "starting";
+  const stopLabel = status === "installing" ? "Cancelar instalação" : "Parar servidor local";
   const isStopping = status === "stopping";
   const isError = status === "error";
   const waiting = status === "stopped" && controller.remembered?.enabled;
@@ -136,20 +138,20 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
             <Plug size={14} aria-hidden="true" />
             {snapshot.candidates.length > 1 ? `Vite · ${snapshot.candidates.length} instâncias` : "Vite disponível"}
           </button>
-        ) : isStarting ? (
+        ) : isPreparing(status) ? (
           <>
             <span className="flex items-center gap-1.5 px-2 py-1 font-medium text-body">
               <LoaderCircle size={13} className="animate-spin text-accent" aria-hidden="true" />
               <span className="whitespace-nowrap">
-                Iniciando {selectedTarget?.frameworkLabel ?? "servidor"}…
+                {formatPreparingLabel(status, selectedTarget)}
               </span>
             </span>
             <button
               type="button"
               disabled={pending}
               onClick={() => void stop()}
-              title="Parar servidor local"
-              aria-label="Parar servidor local"
+              title={stopLabel}
+              aria-label={stopLabel}
               className="rounded p-1 text-danger hover:bg-hover"
             >
               <Square size={12} fill="currentColor" aria-hidden="true" />

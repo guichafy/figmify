@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { pagePoint, queueAction } from "../src/agent/browser.ts";
 import {
   connectedVite,
+  formatPreparingLabel,
   formatRunningLabel,
   formatServerActionLabel,
+  isPreparing,
   parseVitePreference,
   rememberedViteId,
   resolveSelectedTarget,
@@ -315,6 +317,15 @@ test("dev server helpers resolve active, preferred, and recommended targets and 
   assert.equal(shouldAutoFillAddress("http://localhost:5173/", false, "http://localhost:5173/"), true);
   assert.equal(shouldAutoFillAddress("http://localhost:3000/custom", false, "http://localhost:5173/"), false);
   assert.equal(shouldAutoFillAddress("", true, null), false);
+});
+
+test("an install counts as preparing and has its own label", () => {
+  const vite = { frameworkLabel: "Vite" };
+  assert.equal(formatPreparingLabel("installing", vite), "Instalando dependências…");
+  assert.equal(formatPreparingLabel("starting", vite), "Iniciando Vite…");
+  assert.equal(formatPreparingLabel("starting", null), "Iniciando servidor…");
+  const all = ["stopped", "available", "installing", "starting", "running", "stopping", "error"];
+  assert.deepEqual(all.filter(isPreparing), ["installing", "starting"]);
 });
 
 test("messageParts keeps visible code blocks inline while hiding token proposals and unclosed fences", () => {

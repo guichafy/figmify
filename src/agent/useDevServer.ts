@@ -20,6 +20,7 @@ const EMPTY_SNAPSHOT: DevServerSnapshot = {
   url: null,
   port: null,
   error: null,
+  suggestInstall: false,
   candidates: [],
   plan: null,
   logs: [],

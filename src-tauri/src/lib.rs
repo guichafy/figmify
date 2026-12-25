@@ -86,6 +86,9 @@ pub struct ManagedAppState {
     visual_gate: visual_review::Gate,
     canvas_write: Arc<AtomicBool>,
     turn: tokio::sync::Mutex<()>,
+    /// Held by whoever may change `node_modules`: an install, the Fast Refresh setup or a Code
+    /// request to the agent.
+    node_modules: Arc<tokio::sync::Mutex<()>>,
     mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
     code_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
 }
@@ -1284,6 +1287,13 @@ async fn send_prompt(
         .turn
         .try_lock()
         .map_err(|_| AppError::Acp("Já existe uma execução em andamento.".into()))?;
+    // Held until the turn ends. The Canvas chat never touches the project's files.
+    let _node_modules = match mode {
+        Mode::Design => None,
+        Mode::Code => Some(state.node_modules.clone().try_lock_owned().map_err(|_| {
+            AppError::Acp("Aguarde a instalação das dependências para enviar o pedido.".into())
+        })?),
+    };
     let cancel = state.client(mode).cancellation();
     let session = state.client(mode).status().await;
     let design = mode == agent_turn::Mode::Design;
@@ -1593,6 +1603,7 @@ pub fn run() {
     let managed = ManagedAppState {
         canvas_write: canvas_write.clone(),
         turn: tokio::sync::Mutex::new(()),
+        node_modules: Default::default(),
         workspace: workspace.clone(),
         design: AcpClientManager::default(),
         code: AcpClientManager::default(),
@@ -1697,6 +1708,8 @@ pub fn run() {
             dev_server::dev_server_state,
             dev_server::project_environment,
             dev_server::start_dev_server,
+            dev_server::run_project,
+            dev_server::install_dependencies,
             dev_server::resolve_dev_server_conflict,
             dev_server::stop_dev_server,
             dev_server::restart_dev_server,

@@ -1,7 +1,14 @@
 // Pure types and helpers for the local dev-server manager in Code.
 // Tested directly with `node --experimental-strip-types` (no JSX, no enum).
 
-export type DevServerStatus = "stopped" | "available" | "starting" | "running" | "stopping" | "error";
+export type DevServerStatus =
+  | "stopped"
+  | "available"
+  | "installing"
+  | "starting"
+  | "running"
+  | "stopping"
+  | "error";
 
 export type DevServerPackageManager = "pnpm" | "npm" | "yarn" | "bun";
 
@@ -20,6 +27,18 @@ export type DevServerFramework =
   | "webpack"
   | "node-script";
 
+export interface InstallPlan {
+  state: "ready" | "missing" | "outdated" | "unknown";
+  // Absent or out-of-range packages, only filled for "outdated".
+  packages: string[];
+  displayCommand: string;
+  // Whether installing this exact revision is approved.
+  trusted: boolean;
+  // Figmify created the project in this folder, on this computer.
+  created: boolean;
+  revision: string;
+}
+
 export interface DevServerTarget {
   id: string;
   name: string;
@@ -28,6 +47,8 @@ export interface DevServerTarget {
   packageManager: DevServerPackageManager;
   scriptName: string;
   scriptCommand: string;
+  // `pre` and `post` scripts that also run, as "name: command".
+  lifecycleCommands: string[];
   displayCommand: string;
   cwdRelative: string;
   defaultPort: number | null;
@@ -35,6 +56,7 @@ export interface DevServerTarget {
   trusted: boolean;
   dependenciesInstalled: boolean;
   portBlocked: boolean;
+  install: InstallPlan;
 }
 
 export interface DevServerPlan {
@@ -60,6 +82,8 @@ export interface DevServerSnapshot {
   url: string | null;
   port: number | null;
   error: string | null;
+  // The start failed and installing the dependencies may solve it.
+  suggestInstall: boolean;
   candidates: { id: string; port: number; pid: number; url: string | null }[];
   plan: DevServerPlan | null;
   logs: DevServerLogLine[];
@@ -153,6 +177,16 @@ export function formatServerActionLabel(target: DevServerTarget): string {
     return target.cwdRelative ? `Iniciar ${target.name}` : `Iniciar ${target.scriptName}`;
   }
   return `Iniciar ${target.frameworkLabel}`;
+}
+
+// Both can be stopped, and starting again would interrupt them.
+export function isPreparing(status: DevServerStatus): boolean {
+  return status === "installing" || status === "starting";
+}
+
+export function formatPreparingLabel(status: DevServerStatus, target: DevServerTarget | null): string {
+  if (status === "installing") return "Instalando dependências…";
+  return `Iniciando ${target?.frameworkLabel ?? "servidor"}…`;
 }
 
 export function formatRunningLabel(

@@ -255,6 +255,10 @@ pub(crate) async fn configure_fast_refresh(
     let _turn = state
         .reserve_turn()
         .map_err(|_| "Aguarde a execução atual para configurar o Fast Refresh.")?;
+    let _node_modules = state
+        .node_modules
+        .try_lock()
+        .map_err(|_| "Aguarde a instalação das dependências para configurar o Fast Refresh.")?;
     configure(&selected(&state)?, &revision).await
 }
 

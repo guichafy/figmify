@@ -940,9 +940,3 @@ pub(super) fn inspect_with_stores(
         warnings,
     }))
 }
-
-pub(crate) fn inspect(root: &Path) -> Result<Option<DevServerPlan>, String> {
-    let trust = TrustStore::local().ok();
-    let installs = InstallStore::local().ok();
-    inspect_with_stores(root, trust.as_ref(), installs.as_ref())
-}
