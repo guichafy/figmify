@@ -17,6 +17,7 @@ use crate::ManagedAppState;
 use dependencies::DependencyState;
 use detect::{DevServerPlan, DevServerTarget};
 pub(crate) use detect::{read_limited, safe_file, PackageManager};
+pub(crate) use trust::{lock_ledgers, write_ledger};
 use install::InstallStore;
 use runner::{
     detect_server_signal, sanitize_log_line, signal_process_group, spawn_resolved, terminate_child,

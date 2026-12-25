@@ -12,6 +12,7 @@ use crate::acp::files::scoped_entry;
 use crate::dev_server::runner::{
     resolve_binary_outside_repo, sanitize_log_line, signal_process_group, terminate_child,
 };
+use crate::dev_server::{lock_ledgers, write_ledger};
 use crate::error::{AppError, AppResult};
 use crate::fs_atomic::write_atomic;
 use crate::storybook::{ComponentPropSpec, ScannedComponent};
@@ -165,6 +166,7 @@ impl WorkbenchTrustStore {
         project_root_relative: &str,
         fingerprint: &str,
     ) -> AppResult<()> {
+        let _ledgers = lock_ledgers();
         let mut ledger = self.load();
         ledger.version = 1;
         ledger.entries.insert(
@@ -184,9 +186,7 @@ impl WorkbenchTrustStore {
             let Some(oldest) = oldest else { break };
             ledger.entries.remove(&oldest);
         }
-        let bytes = serde_json::to_vec_pretty(&ledger)?;
-        write_atomic(&self.path, &bytes)?;
-        Ok(())
+        write_ledger(&self.path, &ledger)
     }
 }
 
@@ -1204,6 +1204,33 @@ mod tests {
         let mutated = inspect_workbench_preview_with_store(repo, Some(&store)).unwrap();
         assert_ne!(mutated.revision, plan.revision);
         assert!(!mutated.trusted);
+    }
+
+    /// The first approval on a computer may be the one of the preview, and creating a project may
+    /// record another at the same time.
+    #[test]
+    fn simultaneous_approvals_in_a_new_folder_are_all_kept() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("dev.figmify.app").join(LEDGER_FILE);
+        let repos: Vec<_> = (0..16).map(|index| PathBuf::from(format!("/repo-{index}"))).collect();
+        let start = std::sync::Barrier::new(repos.len());
+        let approved = std::thread::scope(|scope| {
+            let approvals: Vec<_> = repos
+                .iter()
+                .map(|repo| {
+                    scope.spawn(|| {
+                        start.wait();
+                        WorkbenchTrustStore::at(path.clone()).record_trust(repo, "", "print")
+                    })
+                })
+                .collect();
+            approvals.into_iter().map(|approval| approval.join().unwrap()).collect::<Vec<_>>()
+        });
+        for result in approved {
+            result.unwrap();
+        }
+        let store = WorkbenchTrustStore::at(path);
+        assert!(repos.iter().all(|repo| store.is_trusted(repo, "", "print")));
     }
 
     #[test]

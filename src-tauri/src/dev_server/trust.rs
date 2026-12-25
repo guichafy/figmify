@@ -42,14 +42,14 @@ pub(super) fn data_dir() -> AppResult<PathBuf> {
 
 /// Held while a ledger is read, changed and written, so that no approval is lost. Creating a project
 /// records its approvals while another operation of the server may be running.
-pub(super) fn lock_ledgers() -> MutexGuard<'static, ()> {
+pub(crate) fn lock_ledgers() -> MutexGuard<'static, ()> {
     static LEDGERS: Mutex<()> = Mutex::new(());
     // Nothing is left half changed in memory by a panic.
     LEDGERS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Creates the folder, which does not exist before the first approval on a computer.
-pub(super) fn write_ledger(path: &Path, ledger: &impl Serialize) -> AppResult<()> {
+pub(crate) fn write_ledger(path: &Path, ledger: &impl Serialize) -> AppResult<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
