@@ -12,6 +12,7 @@ Domínio responsável por decodificar, inspecionar, exportar e gravar arquivos `
 - [text_layout.rs](text_layout.rs) — reconstrução de `derivedTextData` e glifos usando a fonte embutida Inter 3.19.
 - [vectors.rs](vectors.rs) — decodificação binária de `commandsBlob` e `vectorNetworkBlob`.
 - [image_recovery.rs](image_recovery.rs) — recuperação de imagens ausentes a partir de arquivos `.fig` locais.
+- [css.rs](css.rs) — única regra para gravar nomes e valores de tokens em CSS: só fica sem aspas o texto inteiro formado por partes conhecidas (palavras, números, cores, strings e funções da lista). Para aceitar um valor novo, amplie a lista e os testes; não crie exceções para textos que quebram o build.
 - [ir.rs](ir.rs), [tokens.rs](tokens.rs), [exporter.rs](exporter.rs) — IR semântica + auditoria de cobertura DS, extração de tokens em 3 níveis (Variables com `VARIABLE_ALIAS` e Modes → Styles `FILL`/`TEXT` → valores observados das camadas) com exportação W3C DTCG/CSS/Tailwind v4 e exportação PNG/SVG/PDF.
 - [sample.rs](sample.rs), [showcase.rs](showcase.rs) — geradores sintéticos de demonstração e testes.
 
