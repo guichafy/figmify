@@ -332,6 +332,7 @@ function approval(
   // With the script approved, only the libraries are news. When none changed, they are just missing.
   const update = target.trusted && target.install.state === "outdated";
   const install = target.trusted && !update;
+  const commands = runCommands(target, force);
   return {
     title: update ? "Atualizar o projeto?" : install ? "Instalar as dependências?" : "Rodar este projeto?",
     body: (
@@ -351,7 +352,10 @@ function approval(
         </p>
         {!(update && target.install.created) && (
           <div className="space-y-2 rounded-lg bg-surface p-4">
-            <CommandList commands={runCommands(target, force)} />
+            <CommandList
+              commands={commands}
+              label={commands.length === 1 ? "1 comando será executado" : `${commands.length} comandos serão executados, em ordem`}
+            />
             <p className="font-mono text-[11px] wrap-anywhere text-muted">
               {repoPath}{target.cwdRelative && `/${target.cwdRelative}`}
             </p>

@@ -174,7 +174,11 @@ for (const place of ["a barra", "Code"]) {
     ];
     await expect(dialog.getByRole("listitem")).toHaveText(rows);
     expect(await dialog.getByRole("listitem").first().evaluate((el) => getComputedStyle(el).listStyleType)).toBe("decimal");
-    await expect(dialog).toContainText(`${rows.length} comandos`);
+    // In Code the list explains the command above it, instead of adding commands to it.
+    if (place === "Code") {
+      await expect(dialog).toContainText("O que este comando executa");
+      await expect(dialog).not.toContainText("comandos serão executados");
+    } else await expect(dialog).toContainText(`${rows.length} comandos serão executados, em ordem`);
   });
 }
 
@@ -718,6 +722,49 @@ test("canceling the install in Code also ends the request", async ({ page }) => 
 const invoke = (page, command, args) => page.evaluate(
   ([name, input]) => window.__TAURI_INTERNALS__.invoke(name, input), [command, args],
 );
+
+// Something else asks only for the install after the click looked at the project and before the
+// backend serves it. The backend then answers with that install, and starts nothing after it.
+const overlapInstall = (page) => page.evaluate(() => {
+  const tauri = window.__TAURI_INTERNALS__;
+  const invoke = tauri.invoke;
+  let overlapped = false;
+  tauri.invoke = async (command, args) => {
+    if (command === "run_project" && !overlapped) {
+      overlapped = true;
+      await invoke("install_dependencies", { targetId: args.targetId });
+    }
+    return invoke(command, args);
+  };
+});
+
+test("starts the app after an install that overlapped the click", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }), ["wait"]);
+  await overlapInstall(page);
+  await run(page).click();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await finishInstall(page);
+  await expectAppOpen(page);
+  expect((await requests(page)).map(({ command }) => command)).toEqual([
+    "install_dependencies", "run_project", "run_project",
+  ]);
+  expect(await opened(page)).toHaveLength(1);
+});
+
+test("canceling in Code an install that overlapped the click ends the request", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }), ["wait"]);
+  await codeArea(page).click();
+  await overlapInstall(page);
+  await run(page).click();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await button(tools(page), "Cancelar instalação").click();
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect((await requests(page)).map(({ command }) => command)).toEqual([
+    "install_dependencies", "run_project", "stop_dev_server",
+  ]);
+  expect(await opened(page)).toEqual([]);
+});
 
 test("canceling a forced install in Code does not install again", async ({ page }) => {
   await open(page, plan(shop, { install: install({ created: false, state: "unknown" }) }), ["wait"]);

@@ -65,6 +65,8 @@ interface Request {
   approved: string | null;
   // Whether the backend accepted it. Without that, it only follows what others started.
   sent: boolean;
+  // Whether libraries were missing when it was sent, apart from a forced install.
+  lacked: boolean;
   // Whether the server was seen starting for this request.
   started: boolean;
   resent: boolean;
@@ -146,7 +148,7 @@ export function useRunProject(
   function begin(kind: Request["kind"], target: DevServerTarget, force = false) {
     const item: Request = {
       kind, hasLeft, targetId: target.id, force, stage: "idle", report: null,
-      approved: null, sent: false, started: false, resent: false,
+      approved: null, sent: false, lacked: false, started: false, resent: false,
     };
     request.current = item;
     setUsed(true);
@@ -240,7 +242,7 @@ export function useRunProject(
     const { busy, refusal: message } = await server.runProject(target, approve, item.force);
     if (dropped(item)) return;
     if (message === undefined) {
-      if (!busy) item.sent = true;
+      if (!busy) Object.assign(item, { sent: true, lacked: willInstall(target, false) });
       return move(item, "following");
     }
     if (message === CANCELLED) return end();
@@ -294,12 +296,15 @@ export function useRunProject(
         setFailures((count) => count + 1);
         break;
       case "stopped": {
-        // What this request sent, or a start that it followed, only ends like this when someone
-        // stops it. The plan cannot tell: after a stop it is still the one from before the install.
-        if (item.sent || item.started) return end();
-        // It followed an install that was only an install.
+        // Someone stopped the server.
+        if (item.started) return end();
+        // The end of an install that was only an install, or a cancelled one. An accepted request
+        // can also get the first kind, when `install_dependencies` was served just before it. Only
+        // a finished install reads the plan again, so libraries that were missing no longer are.
         const target = snapshot.plan?.targets.find(({ id }) => id === item.targetId);
-        if (target && willInstall(target, false)) {
+        const missing = !!target && willInstall(target, false);
+        if (item.sent && (missing || !item.lacked)) return end();
+        if (missing) {
           end();
           notify("Ainda faltam dependências, então o app não foi aberto.");
         } else void advance(item);

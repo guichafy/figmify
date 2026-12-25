@@ -349,7 +349,7 @@ export function DevServerTrustDialog({ controller, repoPath }: DialogProps) {
           <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
             <code>{visibleCommand(confirmTarget.displayCommand)}</code>
           </pre>
-          <CommandList commands={scriptCommands(confirmTarget)} />
+          <CommandList commands={scriptCommands(confirmTarget)} label="O que este comando executa" />
         </div>
 
         {warnings.length > 0 && (
