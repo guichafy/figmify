@@ -47,9 +47,13 @@ async function openProject(page, path) {
   await expect(page.getByTitle(`Trocar repositório de código · ${path}`)).toBeVisible();
 }
 
-// The project opens on Canvas, with its server already found.
+// The project has a design, so it opens on Canvas, with its server already found.
 async function open(page, shopPlan, steps = []) {
   await page.evaluate(([plans, installSteps]) => {
+    window.projectDocuments = { ...window.projectDocuments, documents: [{
+      id: "telas", name: "Telas.fig", filePath: "/projects/Loja/Telas.fig", role: "screen", images: {}, components: {},
+      variableCollections: [], variables: [], nodeCount: 0, pages: [],
+    }] };
     window.devServerPlans = plans;
     window.devServerPlan = plans["/projects/Loja"];
     window.installSteps = installSteps;
@@ -296,12 +300,14 @@ test("opens apart from a connected Code session, idle or working, and keeps it",
   expect(await read(page, "disconnections")).toEqual([]);
 });
 
-test("a session that connects during the install also keeps going", async ({ page }) => {
-  await open(page, plan(shop, { install: missing() }), ["wait"]);
+// Sending in Code waits for an install, so a session can only connect after it.
+test("a session that connects while the app starts also keeps going", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }));
+  await page.evaluate(() => { window.devServerStayStarting = true; });
   await run(page).click();
-  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await expect(run(page, "Iniciando o app…")).toBeVisible();
   await converse(page);
-  await finishInstall(page);
+  await update(page, { status: "running", url: appUrl, port: 5173 });
   await expectAppOpen(page);
   expect((await opened(page)).map(({ share }) => share)).toEqual([false]);
   expect(await read(page, "disconnections")).toEqual([]);

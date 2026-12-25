@@ -32,6 +32,8 @@ const EMPTY_STATE: DevServerState = {
 
 export interface DevServerController {
   snapshot: DevServerState;
+  // Whether the project was read. Before that, not having a plan means nothing.
+  discovered: boolean;
   // Read with `useSyncExternalStore`, only where the output is shown.
   logs: ServerLogs;
   selectedTarget: DevServerTarget | null;
@@ -114,6 +116,7 @@ export function useDevServer(
   notify: (message: string) => void,
 ): DevServerController {
   const [snapshot, setSnapshot] = useState(EMPTY_STATE);
+  const [discovered, setDiscovered] = useState(false);
   const [pending, showPending] = useState(false);
   const [logsOpen, openLogs] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<DevServerTarget | null>(null);
@@ -146,6 +149,7 @@ export function useDevServer(
     setPreference(saved);
     setPreferredTargetId(saved?.targetId ?? null);
     setSnapshot(EMPTY_STATE);
+    setDiscovered(false);
     showPending(false);
     openLogs(false);
     setConfirmTarget(null);
@@ -200,6 +204,7 @@ export function useDevServer(
       if (hasLeft() || seq !== refreshSeq.current || next.repoPath !== visit.repoPath) return null;
       // An instance already tried, or known before entering Code, may be tried again now.
       show(visit, next, attempted.current === visit.known);
+      setDiscovered(true);
       return next;
     } catch {
       return null;
@@ -208,10 +213,10 @@ export function useDevServer(
 
   // `refresh` changes with the project and the target. An empty revision only means that
   // the conversation was cleared, as when a project opens.
-  const discovered = useRef<{ refresh?: typeof refresh; revisionKey?: string; codeVisible?: boolean }>({});
+  const lastRead = useRef<{ refresh?: typeof refresh; revisionKey?: string; codeVisible?: boolean }>({});
   useEffect(() => {
-    const last = discovered.current;
-    discovered.current = { refresh, revisionKey, codeVisible };
+    const last = lastRead.current;
+    lastRead.current = { refresh, revisionKey, codeVisible };
     const entered = codeVisible && !last.codeVisible;
     // Reconnect only to an instance seen after entering Code: the known one may be long gone.
     if (entered) attempted.current = snapshot;
@@ -229,8 +234,11 @@ export function useDevServer(
       // the first discovery. A live server may also lose its plan, but it has other news.
       const opening = !next.plan && next.status === "stopped" && !next.error && !next.logs.length;
       if (opening && open.known.plan) return;
-      if (!opening) refreshSeq.current++;
       show(open, next);
+      // This also drops an answer still on its way, so it counts as one.
+      if (opening) return;
+      refreshSeq.current++;
+      setDiscovered(true);
     });
     return () => {
       disposed = true;
@@ -491,6 +499,7 @@ export function useDevServer(
 
   return {
     snapshot,
+    discovered,
     logs: visit.logs,
     selectedTarget,
     remembered,

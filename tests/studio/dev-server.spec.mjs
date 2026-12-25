@@ -500,9 +500,16 @@ const usePlans = (page, target = {}) => page.evaluate((plans) => {
   [blog]: trustedPlan(blog, { framework: "next", frameworkLabel: "Next.js", defaultPort: 3000 }),
 });
 
+// The project has a design, so it opens on Canvas.
 async function openProject(page, path) {
   await button(page, "Projetos").click();
-  await page.evaluate((value) => { window.dialogPath = value; }, path);
+  await page.evaluate((value) => {
+    window.dialogPath = value;
+    window.projectDocuments = { ...window.projectDocuments, documents: [{
+      id: "telas", name: "Telas.fig", filePath: `${value}/Telas.fig`, role: "screen", images: {}, components: {},
+      variableCollections: [], variables: [], nodeCount: 0, pages: [],
+    }] };
+  }, path);
   await button(page, "Abrir projeto").click();
   await expect(page.getByTitle(`Trocar repositório de código · ${path}`)).toBeVisible();
 }

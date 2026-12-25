@@ -368,3 +368,165 @@ test("leaving before the computer was checked installs nothing in either project
   await twoFrames(page);
   expect(await commands(page)).toEqual([]);
 });
+
+const noApp = "Esta pasta não tem um app web. Crie um projeto novo ou abra uma pasta com package.json.";
+const blog = "/projects/Blog";
+const codeTool = (page, name) => tools(page).getByRole("button", { name: new RegExp(`^${name}`) });
+const plan = (path, state = "ready") => ({
+  repoPath: path, recommendedId: "root:dev", warnings: [],
+  targets: [{
+    id: "root:dev", name: "dev", framework: "vite", frameworkLabel: "Vite", packageManager: "npm",
+    scriptName: "dev", scriptCommand: "vite", lifecycleCommands: [], displayCommand: "npm run dev", cwdRelative: "",
+    defaultPort: 5173, revision: "script-1", trusted: false, dependenciesInstalled: state === "ready", portBlocked: false,
+    install: {
+      state, packages: [], displayCommand: "npm install --no-audit --no-fund",
+      trusted: false, created: false, revision: "install-1",
+    },
+  }],
+});
+
+async function openFrom(page, path, { app = true, design = false } = {}) {
+  await page.evaluate(([folder, value, fig]) => {
+    window.dialogPath = folder;
+    window.devServerPlans = { [folder]: value };
+    window.projectDocuments = { documents: fig ? [{
+      id: "login", name: "Login.fig", filePath: `${folder}/Login.fig`, role: "screen", images: {}, components: {},
+      variableCollections: [], variables: [], nodeCount: 0, pages: [],
+    }] : [] };
+  }, [path, app ? plan(path) : null, design]);
+  await button(page, "Abrir projeto").click();
+  await expect(page.getByTitle(`Trocar repositório de código · ${path}`)).toBeVisible();
+}
+
+// Entering Code reads the project again, so every answer waits.
+async function holdReading(page) {
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    const read = new Promise((resolve) => { window.readProject = resolve; });
+    tauri.invoke = async (command, ...args) => {
+      if (command === "dev_server_state") await read;
+      return invoke(command, ...args);
+    };
+  });
+  return () => page.evaluate(() => window.readProject());
+}
+
+async function expectNothingRan(page) {
+  await twoFrames(page);
+  expect(await commands(page)).toEqual([]);
+  expect(await opened(page)).toEqual([]);
+  expect(await read(page, "prompts")).toEqual([]);
+  expect(await read(page, "environmentRequests")).toEqual([]);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+}
+
+test("a web repository without a design opens in Navegador and runs nothing", async ({ page }) => {
+  await openFrom(page, blog);
+  await expect(codeArea(page)).toHaveAttribute("aria-current", "page");
+  await expect(codeTool(page, "Navegador")).toHaveAttribute("aria-current", "page");
+  await expect(button(browser(page), "Iniciar Vite")).toBeVisible();
+  await expect(page.getByText(noApp)).toHaveCount(0);
+  await expectNothingRan(page);
+
+  // Leaving is respected, and only another opening decides again.
+  await canvasArea(page).click();
+  await page.evaluate(() => window.emitDevServerUpdate({ logs: [{ id: 1, stream: "system", text: "Olá" }] }));
+  await twoFrames(page);
+  await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
+  await button(page, "Projetos").click();
+  await openFrom(page, "/projects/Site");
+  await expect(codeArea(page)).toHaveAttribute("aria-current", "page");
+});
+
+test("a repository with a design opens on Canvas", async ({ page }) => {
+  await openFrom(page, blog, { design: true });
+  await expect(run(page)).toBeVisible();
+  await expectNothingRan(page);
+  await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
+});
+
+test("a folder without an app opens on Canvas and Navegador says what to do", async ({ page }) => {
+  const read = await holdReading(page);
+  await openFrom(page, blog, { app: false });
+  await codeArea(page).click();
+  await codeTool(page, "Navegador").click();
+  await expect(browser(page).getByRole("heading", { name: "Abra o site do projeto" })).toBeVisible();
+  await expect(page.getByText(noApp)).toHaveCount(0);
+  await read();
+  await expect(browser(page).getByText(noApp)).toBeVisible();
+  // An address can still be opened by hand.
+  await expect(browser(page).getByLabel("URL do servidor local")).toBeEnabled();
+  await expectNothingRan(page);
+
+  // An app that appears later changes the text, not the place where the person is.
+  await canvasArea(page).click();
+  await page.evaluate((value) => { window.devServerPlan = value; window.emitDevServerUpdate({}); }, plan(blog));
+  await expect(run(page)).toBeVisible();
+  await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
+  await codeArea(page).click();
+  await expect(page.getByText(noApp)).toHaveCount(0);
+});
+
+test("a package.json that cannot be read is not a folder without an app", async ({ page }) => {
+  await openFrom(page, blog, { app: false });
+  const error = "Não foi possível analisar o package.json do repositório.";
+  await page.evaluate((text) => window.emitDevServerUpdate({ error: text }), error);
+  await codeArea(page).click();
+  await codeTool(page, "Navegador").click();
+  await expect(browser(page).getByRole("heading")).toBeVisible();
+  await expect(page.getByText(noApp)).toHaveCount(0);
+});
+
+for (const back of [false, true]) {
+  test(`whoever moved before the project was read stays where they are (${back ? "back on Canvas" : "in Code"})`, async ({ page }) => {
+    const read = await holdReading(page);
+    await openFrom(page, blog);
+    await codeArea(page).click();
+    await codeTool(page, "Tokens").click();
+    if (back) await canvasArea(page).click();
+    await read();
+    await expect(run(page)).toBeVisible();
+    await twoFrames(page);
+    if (back) await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
+    else await expect(codeTool(page, "Tokens")).toHaveAttribute("aria-current", "page");
+  });
+}
+
+test("going back to the projects before the project was read does not move either", async ({ page }) => {
+  const read = await holdReading(page);
+  await openFrom(page, blog);
+  await button(page, "Projetos").click();
+  await read();
+  await button(page, "Voltar ao editor").click();
+  await expect(run(page)).toBeVisible();
+  await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
+});
+
+test("only Code waits for the install before sending, and keeps the text", async ({ page }) => {
+  const reason = "Aguarde a instalação das dependências.";
+  await create(page);
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  const input = page.getByRole("textbox", { name: "Pedido ao agente" });
+  const submit = button(page, "Enviar pedido");
+  await expect(page.getByText(reason)).toBeHidden();
+  await input.fill("Crie um cabeçalho");
+  await expect(submit).toBeEnabled();
+  await input.press("Enter");
+  await expect(page.getByRole("log")).toContainText("Resposta de design");
+
+  await codeArea(page).click();
+  await expect(page.getByText(reason)).toBeVisible();
+  await input.fill("Ajuste o botão");
+  await expect(submit).toBeDisabled();
+  await input.press("Enter");
+  await twoFrames(page);
+  await expect(input).toHaveValue("Ajuste o botão");
+  expect((await read(page, "prompts")).map(({ mode }) => mode)).toEqual(["design"]);
+
+  await finishInstall(page);
+  await expect(page.getByText(reason)).toHaveCount(0);
+  await expect(input).toHaveValue("Ajuste o botão");
+  await submit.click();
+  await expect(page.getByRole("log")).toContainText("Resposta de code");
+});

@@ -4,7 +4,7 @@ import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
 import { useDevServer } from "./agent/useDevServer";
-import { useRunProject, type CreatedProject } from "./agent/useRunProject";
+import { useRunProject } from "./agent/useRunProject";
 import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
@@ -27,6 +27,7 @@ import { RunProject } from "./shell/RunProject";
 import { SettingsDialog } from "./shell/SettingsDialog";
 import { ThemeSwitch } from "./shell/ThemeSwitch";
 import { FigmifyBrand, TopBar } from "./shell/TopBar";
+import { useLanding, type ProjectEntry } from "./shell/useLanding";
 import {
   api,
   isTauriRuntime,
@@ -171,11 +172,16 @@ export default function App() {
   const activeAgent = activeTab === "code" ? code : canvas;
   const lastCodeTurn = code.turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
   const devServer = useDevServer(projectPath, workspace?.targetRepoPath ?? null, activeTab === "code", lastCodeTurn, notify);
-  const [created, setCreated] = useState<CreatedProject | null>(null);
+  const [entry, setEntry] = useState<ProjectEntry | null>(null);
   const runner = useRunProject(devServer, code, notify, (page) => {
     openArea("code");
     if (page) setCodePage(page);
-  }, created);
+  }, entry?.created ? entry : null);
+  const moved = showProjects || activeTab !== "canvas" || codePage !== "files";
+  useLanding(entry, devServer, workspace?.documents.length ?? 0, moved, () => {
+    openArea("code");
+    setCodePage("browser");
+  });
 
   const inTokens = activeTab === "code" && codePage === "tokens";
   const showCodeChat = activeTab === "code" && (codePage === "files" || codePage === "browser" || (inTokens && tokensChatOpen));
@@ -511,7 +517,7 @@ export default function App() {
     setWorkspace(snap);
     setProjectPath(snap.targetRepoPath);
     setProjectRevision((revision) => revision + 1);
-    setCreated(isNew && snap.targetRepoPath ? { path: snap.targetRepoPath } : null);
+    setEntry(snap.targetRepoPath ? { path: snap.targetRepoPath, created: isNew } : null);
     setCodePage("files");
     setInspector("chat");
     setSelectedDocId(init.docId);
@@ -1319,6 +1325,7 @@ export default function App() {
             agent={code}
             contextArea={inTokens ? "tokens" : "code"}
             busyElsewhere={canvas.busy}
+            blocked={devServer.snapshot.status === "installing" ? "Aguarde a instalação das dependências." : ""}
             visible={showCodeChat}
             prefill={agentPrefillPrompt}
             prefillOptions={agentPrefillOptions}

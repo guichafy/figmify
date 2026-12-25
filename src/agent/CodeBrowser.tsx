@@ -90,6 +90,9 @@ export function CodeBrowser({
   // Opening replaces the Chrome that this session uses, so it ends even without sharing.
   const attachedElsewhere = !browser && session.devtoolsAttached;
   const closeBlocked = Boolean(browser?.devtools && busy);
+  // Only once the project was read, and not when reading it failed.
+  const withoutApp = devServer?.discovered && devServer.snapshot.status === "stopped"
+    && !devServer.snapshot.plan && !devServer.snapshot.error;
   const compareBlocked = Boolean(browser?.devtools ? busy : canvasBusy);
   const resizeBlocked = Boolean(browser?.devtools && busy);
   const selection = selectionSize(node);
@@ -592,10 +595,11 @@ export function CodeBrowser({
         <div className="figmify-canvas-grid flex flex-1 items-center justify-center">
           <div className="max-w-[390px] px-6 text-body">
             <Globe className="mb-4 text-accent" size={34} strokeWidth={1.5} />
-            <h2 className="text-ink">Abra o site do projeto</h2>
+            <h2 className="text-ink">{withoutApp ? "Nenhum app para abrir" : "Abra o site do projeto"}</h2>
             <p className="mt-2">
-              Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa
-              um perfil temporário.
+              {withoutApp
+                ? "Esta pasta não tem um app web. Crie um projeto novo ou abra uma pasta com package.json."
+                : "Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa um perfil temporário."}
             </p>
             {devServer?.selectedTarget && (
               <div className="mt-4 rounded-xl border border-line bg-panel p-3.5 text-xs">
