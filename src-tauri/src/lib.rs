@@ -1290,9 +1290,10 @@ async fn send_prompt(
     // Held until the turn ends. The Canvas chat never touches the project's files.
     let _node_modules = match mode {
         Mode::Design => None,
-        Mode::Code => Some(state.node_modules.clone().try_lock_owned().map_err(|_| {
-            AppError::Acp("Aguarde a instalação das dependências para enviar o pedido.".into())
-        })?),
+        Mode::Code => {
+            let lock = state.node_modules.clone().try_lock_owned();
+            Some(lock.map_err(|_| AppError::InstallRunning)?)
+        }
     };
     let cancel = state.client(mode).cancellation();
     let session = state.client(mode).status().await;

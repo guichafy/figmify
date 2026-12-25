@@ -140,8 +140,9 @@ async fn code_turn_and_install_exclude_each_other() {
     // An install is running. The refused request must not keep the turn either.
     let install = state.node_modules.clone().try_lock_owned().unwrap();
     let refused = ask_as(Mode::Code, state.clone(), emitter.clone()).await.unwrap_err();
-    let AppError::Acp(message) = refused else { panic!("{refused:?}") };
-    assert_eq!(message, "Aguarde a instalação das dependências para enviar o pedido.");
+    // The chat shows the whole text.
+    let shown = refused.to_string();
+    assert_eq!(shown, "Aguarde a instalação das dependências para enviar o pedido.");
     assert!(idle(&state));
     assert!(!held.load(Ordering::Acquire), "the agent was asked");
     drop(install);
