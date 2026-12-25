@@ -1,7 +1,7 @@
 # Criar e rodar um projeto web
 
 - **Data:** 24/12/2026
-- **Situação:** aprovada em 24/12/2026, com as recomendações. Ainda não implementada. Ver o [plano](../plans/2026-12-24-criar-e-rodar-projeto.md).
+- **Situação:** implementada em 25/12/2026, com [pendências](#pendências). Aprovada em 24/12/2026, com as recomendações. Ver o [plano](../plans/2026-12-24-criar-e-rodar-projeto.md).
 - **Posição:** primeira de quatro entregas. As próximas são mocks, revisão de mudanças e simplificação.
 
 O que está marcado com **(proposta)** foi sugerido por mim e aceito na aprovação.
@@ -177,7 +177,7 @@ Esta entrega muda contratos de [product-decisions.md](../../product-decisions.md
 Regras que valem em qualquer alternativa:
 
 - A aprovação da instalação fica vinculada às dependências, aos scripts do `package.json`, ao arquivo de travamento e ao gerenciador. Se algo mudar, inclusive por ação do agente, o Figmify mostra o que mudou e pede confirmação.
-- Em um projeto criado pelo Figmify, essa confirmação é escrita em linguagem comum, como “O projeto passou a usar 1 biblioteca: zod.”, e também renova as demais aprovações do projeto.
+- Em um projeto criado pelo Figmify, essa confirmação é escrita em linguagem comum, como “O projeto passou a usar 1 biblioteca: zod.”, e também renova a aprovação da prévia de **Componentes**, desde que `vite.config.ts` e `dev-mocks.ts` ainda sejam os originais.
 - A primeira instalação do modelo desativa scripts de instalação. Em repositórios externos, vale o comportamento do gerenciador, sob confirmação.
 - O executável vem do ambiente do usuário, nunca de dentro do repositório. Os argumentos são fixos e não passam por shell.
 - A saída segue os limites e a ocultação de credenciais do servidor atual.
@@ -188,7 +188,7 @@ Regras que valem em qualquer alternativa:
 - **Criação (`workspace/project.rs`):** grava o modelo depois do design. Se algo falhar, remove apenas os arquivos e as pastas vazias que criou. Hoje essa lista é fixa e precisa passar a registrar cada arquivo gravado.
 - **Modelo:** arquivos-fonte versionados neste repositório e embutidos no binário. `node_modules` e `dist` do modelo nunca entram no Git.
 - **Instalação (`dev_server/`):** nova etapa anterior ao início, cancelável, encerrada ao trocar de projeto ou sair do app. O estado `dependencies_installed` já existe e precisa também reconhecer dependências alteradas.
-- **Aprovação:** reaproveita `dev-server-trust-v1.json` e `workbench-preview-trust-v1.json`, que guardam apenas hashes.
+- **Aprovação:** reaproveita `dev-server-trust-v1.json` e `workbench-preview-trust-v1.json` e acrescenta `install-trust-v1.json`. Os três guardam apenas hashes e datas.
 - **Interface:** `useDevServer` vive em `CodeWorkspace`. O estado precisa subir para a barra superior, com um único controlador.
 - **Node.js:** a verificação deve usar o mesmo executável que rodará o projeto. A busca atual ordena versões do nvm como texto, o que coloca `v9` à frente de `v24`, e precisa ser corrigida.
 - **Documentação:** atualizar `product-decisions.md`, `guia-de-uso.md`, `code-e-agente.md`, `testes-e-qualidade.md`, os `AGENTS.md` locais e o README, que hoje descreve o produto apenas como editor de `.fig` com geração de código.
@@ -223,3 +223,9 @@ A nova suíte fica fora de `pnpm test:ci`, como `test:fast-refresh`, e roda em u
 ## O que fica a critério de quem implementar
 
 Divisão interna dos módulos, nomes de comandos e tipos, limites de tempo da instalação, aparência exata da página inicial e formato do registro da última instalação feita pelo Figmify.
+
+## Pendências
+
+- **Conferência no app:** o resultado do passo 4 da tarefa 12 do plano ainda não foi registrado aqui.
+- **Plataformas:** só o macOS foi exercitado. Windows, Linux, Node.js 22.12 e Yarn 4 não foram testados.
+- **Limites aceitos:** o que a aprovação e a verificação do ambiente não cobrem está em [Rodar projeto](../../code-e-agente.md#rodar-projeto). O que muda na exportação está em [Exportar tokens em CSS e Tailwind](../../guia-de-uso.md#exportar-tokens-em-css-e-tailwind). O que a aprovação da prévia não cobre está em [Componentes e templates](../../guia-de-uso.md#componentes-e-templates).

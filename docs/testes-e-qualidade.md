@@ -4,7 +4,7 @@ Guia completo das suítes automatizadas, manutenção de fixtures e snapshots, S
 
 ## Suíte automatizada de CI
 
-Na raiz do repositório, use Node.js 24, `pnpm` e Rust estável. Na primeira execução, instale o Chromium usado pelo Playwright. O comando completo é o mesmo do [GitHub Actions](../.github/workflows/tests.yml).
+Na raiz do repositório, use Node.js 24, `pnpm` e Rust estável. Na primeira execução, instale o Chromium usado pelo Playwright. O comando completo é o mesmo do job `checks` do [GitHub Actions](../.github/workflows/tests.yml). O job `template` roda `pnpm test:template`, que usa a internet e fica fora de `pnpm test:ci`.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -23,6 +23,7 @@ A suíte roda sem Figma Desktop, arquivos privados ou credenciais do Devin. Os t
 | `pnpm test:figma` | Apenas o ciclo de salvar e reabrir, a recuperação de imagens e a importação do HTML da seleção |
 | `pnpm test:studio` | Build do frontend, navegação e protótipos no Chromium em 1100 × 700 e 1440 × 900, com IPC do Tauri simulado |
 | `pnpm test:fast-refresh` | Teste opcional com npm, pnpm, registro de pacotes e Chromium. Configura projetos temporários com Vite 8 e 6, edita um componente React e verifica o DOM, a rolagem, a animação e o estado do componente |
+| `pnpm test:template` | Teste opcional com npm, registro de pacotes e Chromium. Gera apps de cada Design System incluído, de um perfil personalizado, com cores claras e com tokens exportados. Instala, compila e abre cada um em uma pasta com espaços e acentos e com a porta 5173 ocupada. Confere os componentes do catálogo, o contraste, a marca, as respostas de exemplo, a ausência delas no build e o arquivo de travamento |
 | `pnpm test:ci` | `check:harness`, `test`, `test:studio`, `test:rust` e testes locais da ponte MCP |
 | `pnpm test:browser` | Testes opcionais com Chrome, servidor local temporário e DevTools MCP reais. Verificam navegação, comparação na origem com animações estabilizadas, restauração da página ao cancelar, suspensão de medições instáveis, prévias após edição pelo terminal, limpeza do perfil, recarga lenta e isolamento da referência 1× |
 
@@ -30,7 +31,7 @@ Os [testes do servidor local](../tests/studio/dev-server.spec.mjs) cobrem o avis
 
 Os [testes de Rodar projeto](../tests/studio/run-project.spec.mjs) usam IPC simulado para cobrir o botão da barra superior: confirmação com os comandos exibidos, espera pelo agente, cancelamento em cada fase, troca de projeto durante o pedido, falhas, ambiente incompleto, sessão de Code preservada e largura mínima da janela. A abertura no Chrome real continua em `pnpm test:browser`.
 
-Os [testes de projeto novo](../tests/studio/new-project.spec.mjs) cobrem, também com IPC simulado, a instalação em segundo plano e os cliques em **Rodar projeto** em cada momento dela, a área em que cada projeto abre, o envio bloqueado em **Code** e a confirmação ao trocar o Design System. Eles não instalam pacotes.
+Os [testes de projeto novo](../tests/studio/new-project.spec.mjs) cobrem, também com IPC simulado, a instalação em segundo plano e os cliques em **Rodar projeto** em cada momento dela, a área em que cada projeto abre, o envio bloqueado em **Code** e a confirmação ao trocar o Design System. Eles não instalam pacotes: isso fica com `pnpm test:template`.
 
 ### Comandos Rust opcionais
 

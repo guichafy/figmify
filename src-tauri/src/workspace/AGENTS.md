@@ -5,7 +5,8 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 ## Mapa do módulo
 
 - [mod.rs](mod.rs) — `WorkspaceState`, `WorkspaceSnapshot`, troca de repositório, snapshot MCP somente leitura e estado de histórico/modos.
-- [project.rs](project.rs) — abertura e criação de projetos (pasta de repositório com `.fig` na raiz e `.ds.fig` como biblioteca). A criação também grava o app de [web_app/](web_app/mod.rs).
+- [project.rs](project.rs) — abertura e criação de projetos (pasta de repositório com `.fig` na raiz e `.ds.fig` como biblioteca). A criação também grava o app de `web_app/`.
+- [web_app/mod.rs](web_app/mod.rs) — escolhe a base do app (`stack_for`) e monta os arquivos de [templates/web/](../../templates/web) em camadas, em que a última substitui as anteriores. [web_app/theme.rs](web_app/theme.rs) e [web_app/scheme.rs](web_app/scheme.rs) escolhem as cores e validam o que vem do perfil.
 - [web_app/imports.rs](web_app/imports.rs) — confere, sem executar nada, quais importações de um perfil não existem no projeto. Os caminhos vêm de perfis editáveis: o que não puder ser conferido conta como ausente. É a única verificação usada ao trocar o Design System.
 - [web_app/export.rs](web_app/export.rs) — completa o CSS exportado em Tokens com o que o app criado precisa (marca e cores legíveis), porque a exportação substitui `src/styles/theme.css` por inteiro. Só acrescenta conteúdo ao que já seria gravado e nunca altera outros arquivos. A marca vem do token vinculado a `--brand`, depois do `--brand` que já está no arquivo e, por fim, de `src/project.ts`. A interface e o MCP recebem o mesmo CSS por `WorkspaceState::design_tokens`.
 - [library.rs](library.rs) — biblioteca local de templates pessoais e isolamento de cópias.
@@ -16,6 +17,7 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 
 - **Staging isolado ao trocar projeto (`project.rs`):** prepare o próximo `WorkspaceState` isoladamente antes de substituir o atual, para que uma falha de abertura deixe o editor intacto.
 - **Criação sem sobrescrita (`project.rs`):** todo arquivo novo passa por `Created`, que falha se o arquivo já existir e, em caso de erro, remove só o que gravou. Não use `write_atomic` ali, pois ele substitui o destino.
+- **Modelo do app (`templates/web/`):** use versões exatas e um `package-lock.json` com os binários opcionais de todas as plataformas. `_gitignore` e `_AGENTS.md` têm outro nome porque o Git e os agentes aplicariam os originais a este repositório. Todo import do catálogo e do Code Connect de um perfil incluído precisa existir no app. Ao mudar `stack_for`, mude também `appDetails` em `src/lib/projects.ts`.
 - **Templates como snapshots independentes (`library.rs`, `template_studio.rs`):** cada template pessoal guarda cópia própria do `.fig` e do perfil de Design System; nunca mantenha referência ao arquivo original, a uma sessão do editor nem à configuração de agente do projeto. O construtor usa sessão ACP, canal de eventos e workspace separados — só entra na biblioteca após salvamento explícito, e em modo `Bypass` a geração em pasta temporária deve voltar para `Manual`.
 - **Limites do leitor de repositório (`repository_files.rs`):** todo acesso passa por `crate::acp::files::scoped_entry` (rejeita links simbólicos e travessia), aceita apenas texto UTF-8 até 1 MiB e 20.000 linhas, exibe até 1.000 entradas por pasta e omite ocultos, symlinks e pastas de dependências/build.
 - **Limites do digest (`implementation_digest`):** ignora ocultos (`.figmify`), symlinks, `node_modules`, `dist`, `build`, `coverage`, e aborta com erro claro acima de 50.000 entradas ou 256 MiB para não travar o fim do turno.
@@ -26,4 +28,5 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 ```bash
 pnpm test:rust
 pnpm test:studio
+pnpm test:template # ao mexer em web_app/ ou templates/web/
 ```

@@ -521,9 +521,9 @@ Mensagem: `feat(shell): run and view the project from the top bar`
 - **Formulário:** sob o botão, “O Figmify cria um app React e instala as dependências. A instalação usa a internet.” **Ver detalhes** lista React, Vite, TypeScript, npm e as pastas principais.
 - **Após criar:** abre no Canvas e chama `installDependencies` uma vez. Ambiente incompleto ou falha não interrompe a edição; o botão mostra **Tentar novamente**.
 - **Após abrir:** com `landsInCode`, vai para **Code → Navegador**. Caso contrário, Canvas.
-- **Sem app:** o **Navegador** mostra “Esta pasta não tem um app web. Crie um projeto novo ou abra uma pasta com package.json.”
+- **Sem app:** o **Navegador** mostra “Esta pasta não tem um app web que o Figmify consiga iniciar. Crie um projeto novo ou abra a pasta de um app web.”
 - **Durante a instalação:** o envio em **Code** fica desabilitado com “Aguarde a instalação das dependências.” O Canvas continua livre.
-- **Trocar de perfil:** se houver imports ausentes, confirmar com o título “Trocar o Design System?” e o texto “O app foi criado com outra base. N componentes de X não existem neste projeto, e nada será convertido.” Os botões são **Trocar mesmo assim** e **Cancelar**. A regra vale para a barra superior e para o gerenciador, pois ambos usam `handleSelectDesignSystem`.
+- **Trocar de perfil:** se houver imports ausentes, confirmar com o título “Trocar o Design System?” e o texto “N componentes de X não existem neste projeto, e nada será convertido.” Os botões são **Trocar mesmo assim** e **Cancelar**. A regra vale para a barra superior e para o gerenciador, pois ambos usam `handleSelectDesignSystem`.
 - **Ver detalhes:** quando o próprio perfil ativo cita imports ausentes, a saída do projeto os lista.
 
 - [ ] **Passo 1:** escrever os testes que devem falhar: texto do formulário; uma instalação após criar e nenhuma abertura do navegador; criação concluída mesmo com falha de rede; repositório sem `.fig` abre em **Code**; repositório com `.fig` abre no Canvas; pasta sem app mostra a orientação; envio bloqueado só em **Code**; troca de perfil com cancelar, confirmar e sem aviso quando nada falta.

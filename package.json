@@ -2,7 +2,7 @@
   "name": "figmify",
   "private": true,
   "version": "0.1.0",
-  "description": "Offline Figma (.fig / Kiwi) to Design System code converter powered by Local Code Connect, a local component catalog, and Devin CLI via ACP",
+  "description": "Desktop app to create and modify web projects, from local Figma (.fig) designs and with coding agents via ACP",
   "type": "module",
   "scripts": {
     "dev": "vite",

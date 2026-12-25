@@ -38,7 +38,7 @@ Leia o `AGENTS.md` do diretório antes de alterar arquivos daquele domínio.
 | `src-tauri/src/browser/` | Chrome isolado, CDP, `code_browser`, `visual_review`, `visual_diff` | [browser/AGENTS.md](src-tauri/src/browser/AGENTS.md) |
 | `src-tauri/src/dev_server/` | Detecção estática e ciclo de vida do servidor local em Code | [dev_server/AGENTS.md](src-tauri/src/dev_server/AGENTS.md) |
 | `src-tauri/src/fast_refresh/` | Análise AST e configuração do plugin Vite React | [fast_refresh/AGENTS.md](src-tauri/src/fast_refresh/AGENTS.md) |
-| `src-tauri/src/workspace/` | Projetos, templates (`template_studio.rs`), `repository_files.rs` | [workspace/AGENTS.md](src-tauri/src/workspace/AGENTS.md) |
+| `src-tauri/src/workspace/` | Projetos, app dos projetos criados (`web_app/`), templates (`template_studio.rs`), `repository_files.rs` | [workspace/AGENTS.md](src-tauri/src/workspace/AGENTS.md) |
 | `src-tauri/src/design_systems/` | Perfis multi-DS em 3 camadas e importação shadcn | [design_systems/AGENTS.md](src-tauri/src/design_systems/AGENTS.md) |
 | `src-tauri/src/code_connect/` | Vínculos locais (`figmify.connect.json`) e descoberta | [code_connect/AGENTS.md](src-tauri/src/code_connect/AGENTS.md) |
 | `src-tauri/src/storybook/` | Catálogo de componentes e prévia Vite | [storybook/AGENTS.md](src-tauri/src/storybook/AGENTS.md) |
@@ -82,9 +82,10 @@ Rode o que corresponde à área alterada e, antes de concluir uma mudança ampla
 | Catálogo e descoberta de componentes | `pnpm test:studio` e `pnpm test:rust` |
 | Navegador, CDP ou comparação visual | `pnpm test:browser` (requer Google Chrome) |
 | Fast Refresh | `pnpm test:fast-refresh` (requer npm, pnpm e internet) |
+| App dos projetos criados (`src-tauri/templates/web/`, `web_app/`) ou CSS exportado em Tokens | `pnpm test:template` (requer npm e internet) |
 | Regras do Semgrep em `.semgrep/` | `pnpm test:semgrep` e `pnpm lint:semgrep` (requer `uv`) |
 
-`pnpm test:ci` **não** inclui `test:browser`, `test:fast-refresh` nem `test:compat`. Rode os dois primeiros à parte ao mexer nessas áreas; `test:compat` usa arquivos locais e só deve rodar quando pedido.
+`pnpm test:ci` **não** inclui `test:browser`, `test:fast-refresh`, `test:template` nem `test:compat`. Rode os três primeiros à parte ao mexer nessas áreas; `test:compat` usa arquivos locais e só deve rodar quando pedido.
 
 Para rodar um único teste:
 
