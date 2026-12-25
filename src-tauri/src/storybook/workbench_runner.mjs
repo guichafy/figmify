@@ -1496,6 +1496,22 @@ function figmifyInspectorPlugin() {
   };
 }
 
+let server;
+const shutdown = async () => {
+  // An open connection or a plugin of the project may keep Vite from closing.
+  setTimeout(() => process.exit(0), 2000).unref();
+  try {
+    await server?.close();
+  } finally {
+    process.exit(0);
+  }
+};
+process.on("SIGTERM", shutdown);
+process.on("SIGINT", shutdown);
+// Figmify holds the other end of the input. The system closes it even when Figmify crashes, which
+// would leave this server running with nobody to stop it.
+process.stdin.on("close", shutdown).on("error", () => {}).resume();
+
 const vite = await loadVite(projectRoot);
 let previewPort = await pickEphemeralPort();
 if (previewPort === 1420 || previewPort === 0) {
@@ -1510,7 +1526,7 @@ const serverConfig = {
 if (repoRoot !== projectRoot) {
   serverConfig.fs = { allow: [projectRoot, repoRoot] };
 }
-const server = await vite.createServer({
+server = await vite.createServer({
   root: projectRoot,
   clearScreen: false,
   server: serverConfig,
@@ -1522,13 +1538,3 @@ const address = server.httpServer?.address();
 const port = typeof address === "object" && address ? address.port : 0;
 const base = server.config.base || "/";
 console.log(`FIGMIFY_WORKBENCH_READY ${JSON.stringify({ port, base })}`);
-
-const shutdown = async () => {
-  try {
-    await server.close();
-  } finally {
-    process.exit(0);
-  }
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);

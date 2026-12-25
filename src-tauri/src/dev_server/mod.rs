@@ -20,7 +20,7 @@ use dependencies::DependencyState;
 use detect::{DevServerPlan, DevServerTarget};
 pub(crate) use detect::{read_limited, safe_file, PackageManager, VITE_CONFIG_FILES};
 pub(crate) use revision::files_digest;
-pub(crate) use trust::{lock_ledgers, write_ledger};
+pub(crate) use trust::{data_dir, lock_ledgers, write_ledger};
 use install::InstallStore;
 use runner::{
     detect_server_signal, sanitize_log_line, signal_process_group, spawn_resolved, terminate_child,
@@ -46,7 +46,7 @@ const CREATED_TARGET: &str = "root:dev";
 /// Approves what Figmify itself just wrote: the `dev` script, the install and the preview in
 /// Componentes. Only for a folder created in this same request.
 pub(crate) fn trust_created_project(root: &Path) -> AppResult<()> {
-    trust_created_project_in(root, &trust::data_dir()?)
+    trust_created_project_in(root, &data_dir()?)
 }
 
 fn trust_created_project_in(root: &Path, data_dir: &Path) -> AppResult<()> {
@@ -71,7 +71,7 @@ pub(crate) fn created_project_lacks(
     profile: &DesignSystemProfile,
     root: &Path,
 ) -> AppResult<Vec<String>> {
-    created_project_lacks_in(profile, root, &trust::data_dir()?)
+    created_project_lacks_in(profile, root, &data_dir()?)
 }
 
 fn created_project_lacks_in(
@@ -364,7 +364,7 @@ impl Default for Host {
 
 impl Host {
     fn ledger(&self, file: &str) -> AppResult<PathBuf> {
-        let dir = self.data_dir.clone().map_or_else(trust::data_dir, Ok)?;
+        let dir = self.data_dir.clone().map_or_else(data_dir, Ok)?;
         Ok(dir.join(file))
     }
 

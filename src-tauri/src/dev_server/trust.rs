@@ -33,7 +33,7 @@ pub(super) const LEDGER_FILE: &str = "dev-server-trust-v1.json";
 pub(super) const MAX_ENTRIES: usize = 256;
 
 /// Folder shared by every approval ledger.
-pub(super) fn data_dir() -> AppResult<PathBuf> {
+pub(crate) fn data_dir() -> AppResult<PathBuf> {
     let base = dirs::data_local_dir().ok_or_else(|| {
         AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
     })?;

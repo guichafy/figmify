@@ -87,7 +87,7 @@ export async function withReactPreview(page, catalog, run) {
       window.renderButtons(true);
     `);
     child = spawn(process.execPath, [resolve("src-tauri/src/storybook/workbench_runner.mjs"), manifest],
-      { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+      { cwd: dir, stdio: ["pipe", "pipe", "ignore"] });
     const lines = createInterface({ input: child.stdout });
     for await (const line of lines) {
       if (!line.startsWith("FIGMIFY_WORKBENCH_READY ")) continue;

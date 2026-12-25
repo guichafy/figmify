@@ -12,7 +12,7 @@ use crate::acp::files::scoped_entry;
 use crate::dev_server::runner::{
     resolve_binary_outside_repo, sanitize_log_line, signal_process_group, terminate_child,
 };
-use crate::dev_server::{files_digest, lock_ledgers, write_ledger, VITE_CONFIG_FILES};
+use crate::dev_server::{data_dir, files_digest, lock_ledgers, write_ledger, VITE_CONFIG_FILES};
 use crate::error::{AppError, AppResult};
 use crate::fs_atomic::write_atomic;
 use crate::storybook::{ComponentPropSpec, ScannedComponent};
@@ -25,13 +25,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
-use tokio::process::Command;
+use tokio::process::{ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -115,10 +116,7 @@ struct WorkbenchTrustStore {
 
 impl WorkbenchTrustStore {
     fn local() -> AppResult<Self> {
-        let base = dirs::data_local_dir().ok_or_else(|| {
-            AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
-        })?;
-        Ok(Self::at(base.join("dev.figmify.app").join(LEDGER_FILE)))
+        Ok(Self::at(data_dir()?.join(LEDGER_FILE)))
     }
 
     fn at(path: PathBuf) -> Self {
@@ -207,6 +205,9 @@ struct RunningPreview {
     reader_tasks: Vec<JoinHandle<()>>,
     waiter_task: Option<JoinHandle<()>>,
     manifest_path: PathBuf,
+    /// Never written to. The runner ends when it closes, which the system does even when Figmify
+    /// crashes and nothing here runs.
+    _stdin: Option<ChildStdin>,
     _temp_dir: TempDir,
 }
 
@@ -531,29 +532,15 @@ impl WorkbenchPreviewManager {
         let (node_bin, path_env) =
             resolve_binary_outside_repo("node", &canonical).map_err(AppError::InvalidInput)?;
 
-        let mut cmd = Command::new(&node_bin);
-        cmd.arg(&runner_path)
-            .arg(&manifest_path)
-            .current_dir(&plan.project_root)
-            .env("PATH", path_env)
-            .env("BROWSER", "none")
-            .env("FORCE_COLOR", "0")
-            .env("NO_COLOR", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-
-        #[cfg(unix)]
-        {
-            cmd.process_group(0);
-        }
-
-        let mut child = cmd.spawn().map_err(|err| {
+        let mut cmd = runner_command(&node_bin, path_env, &runner_path, &manifest_path);
+        let mut child = cmd.current_dir(&plan.project_root).spawn().map_err(|err| {
             AppError::InvalidInput(format!(
                 "Não foi possível iniciar o Node.js para a prévia real ({err})."
             ))
         })?;
         let pid = child.id();
+        // Taken before the task that waits: `Child::wait` closes the input that it still has.
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
@@ -654,6 +641,7 @@ impl WorkbenchPreviewManager {
                 reader_tasks,
                 waiter_task: Some(waiter_task),
                 manifest_path,
+                _stdin: stdin,
                 _temp_dir: temp_dir,
             });
             state.snapshot()
@@ -662,6 +650,23 @@ impl WorkbenchPreviewManager {
         let _ = app.emit(WORKBENCH_PREVIEW_EVENT, snap.clone());
         Ok(snap)
     }
+}
+
+/// The caller keeps the input of the process open for as long as the preview is needed.
+fn runner_command(node: &Path, path_env: OsString, runner: &Path, manifest: &Path) -> Command {
+    let mut cmd = Command::new(node);
+    cmd.arg(runner)
+        .arg(manifest)
+        .env("PATH", path_env)
+        .env("BROWSER", "none")
+        .env("FORCE_COLOR", "0")
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    cmd
 }
 
 fn spawn_log_reader<R>(
@@ -1377,19 +1382,10 @@ mod tests {
         let manifest = build_manifest(&workspace_root, &plan, token, &components);
         let (_temp, runner_path, manifest_path) = prepare_temp_runtime(&manifest).unwrap();
 
-        let mut cmd = Command::new(&node_bin);
-        cmd.arg(&runner_path)
-            .arg(&manifest_path)
-            .current_dir(&plan.project_root)
-            .env("PATH", path_env)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(unix)]
-        cmd.process_group(0);
-
-        let mut child = cmd.spawn().unwrap();
+        let mut cmd = runner_command(&node_bin, path_env, &runner_path, &manifest_path);
+        let mut child = cmd.current_dir(&plan.project_root).spawn().unwrap();
         let pid = child.id();
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take().unwrap();
         let mut lines = BufReader::new(stdout).lines();
         let ready = tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -1455,6 +1451,14 @@ mod tests {
         let inspector_js = inspector_resp.text().await.unwrap();
         assert!(inspector_js.contains("scanMountedComponents"));
 
-        terminate_child(child, pid).await;
+        // It serves for as long as Figmify lives, and not longer, even when nobody can stop it.
+        let wait = |seconds| std::time::Duration::from_secs(seconds);
+        assert!(tokio::time::timeout(wait(2), child.wait()).await.is_err());
+        drop(stdin);
+        let ended = tokio::time::timeout(wait(10), child.wait()).await;
+        if ended.is_err() {
+            terminate_child(child, pid).await;
+            panic!("the runner outlived Figmify");
+        }
     }
 }
