@@ -461,6 +461,8 @@ async fn temporary_vite(root: &std::path::Path) -> (tokio::process::Child, u16) 
             &port.to_string(),
         ])
         .current_dir(root)
+        .env("FORCE_COLOR", "0")
+        .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -469,12 +471,10 @@ async fn temporary_vite(root: &std::path::Path) -> (tokio::process::Child, u16) 
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while !lines
-            .next_line()
-            .await
-            .unwrap()
-            .expect("Vite exited")
-            .contains("Local:")
+        while !super::runner::strip_ansi(
+            &lines.next_line().await.unwrap().expect("Vite exited"),
+        )
+        .contains("Local:")
         {}
     })
     .await
