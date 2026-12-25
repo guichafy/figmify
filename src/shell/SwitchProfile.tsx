@@ -38,8 +38,8 @@ export function useProfileSwitch(projectScope: string) {
     return { allowed: accepted && current(), warning: "" };
   }
 
-  // The active profile was chosen, again or by creating another one. A switch still being checked
-  // is no longer what the person wants.
+  // The active profile was chosen, again or by creating another one, or a profile was deleted. A
+  // switch still being checked is no longer what the person wants.
   const keep = () => { last.current++; };
 
   // What to say about a profile that is already active, or nothing.

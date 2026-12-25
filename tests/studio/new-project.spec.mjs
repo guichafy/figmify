@@ -864,6 +864,20 @@ test("the manager stays as it was when the switch is cancelled", async ({ page }
   await createWithProfiles(page);
   await openManager(page);
   const use = button(manager(page), "Usar este DS");
+test("deleting a profile gives up a switch that is still being checked", async ({ page }) => {
+  await createWithProfiles(page);
+  const check = await holdAnswer(page, "unresolved_profile_imports");
+  await pick(page);
+  await check.held();
+  await openManager(page);
+  await button(manager(page), "Excluir Material 3").click();
+  await expect(manager(page).getByRole("listitem")).toHaveCount(2);
+  await check.release();
+  await twoFrames(page);
+  await expect(question(page)).toHaveCount(0);
+  expect(await active(page)).toBe("shadcn");
+});
+
   await use.click();
   await expect(question(page)).toContainText(missingText);
   await button(question(page), "Cancelar").click();

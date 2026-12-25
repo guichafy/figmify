@@ -1387,6 +1387,7 @@ export default function App() {
             notify(`Perfil "${input.name}" salvo.`);
           }}
           onDelete={async (id) => {
+            profileSwitch.keep();
             const wasActive = workspace.activeDesignSystemId === id;
             const snap = await api.deleteDesignSystem(id);
             setWorkspace(snap);
