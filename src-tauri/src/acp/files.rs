@@ -4,6 +4,22 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+/// Compares names as the file systems do. APFS opens `.ssh` for `.\u{17f}sh` and `.\u{df}h`, which
+/// only the full case mappings reveal, and HFS+ also skips invisible characters.
+fn is_protected(name: &str) -> bool {
+    let visible: String = name
+        .chars()
+        .filter(|c| {
+            !matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+        })
+        .collect();
+    let folded = visible.to_lowercase().to_uppercase();
+    matches!(
+        folded.as_str(),
+        ".GIT" | ".SSH" | ".DEVIN" | ".CLAUDE" | ".CODEX" | ".VSCODE" | ".MCP.JSON"
+    ) || folded.contains(':')
+}
+
 /// Reject traversal, links (including dangling ones) and non-regular files. Checking only
 /// the final path would miss symlinks in an existing ancestor of a new file.
 pub(crate) fn scoped_entry(cwd: &Path, requested: &str) -> Result<PathBuf, String> {
@@ -24,12 +40,7 @@ pub(crate) fn scoped_entry(cwd: &Path, requested: &str) -> Result<PathBuf, Strin
         match part {
             Component::CurDir => continue,
             Component::Normal(name) => {
-                let lower = name.to_string_lossy().to_ascii_lowercase();
-                if matches!(
-                    lower.as_str(),
-                    ".git" | ".ssh" | ".devin" | ".claude" | ".codex" | ".vscode" | ".mcp.json"
-                ) || lower.contains(':')
-                {
+                if is_protected(&name.to_string_lossy()) {
                     return Err("Protected repository path".into());
                 }
                 resolved.push(name);
@@ -144,6 +155,47 @@ mod tests {
             write_scoped_file(dir, ".codex/config.toml", ""),
             Err("Protected repository path".into())
         );
+    }
+
+    #[test]
+    fn protects_every_spelling_the_file_system_takes_for_a_protected_name() {
+        const SPELLINGS: &[(&str, &str)] = &[
+            (".ssh", ".\u{17f}\u{17f}h"),
+            (".ssh", ".\u{df}h"),
+            (".ssh", ".S\u{17f}H"),
+            (".vscode", ".v\u{17f}code"),
+            (".git", ".g\u{200c}it"),
+            (".git", "\u{feff}.git"),
+        ];
+        for exists in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path();
+            for (name, spelling) in SPELLINGS {
+                if exists {
+                    fs::create_dir_all(dir.join(name)).unwrap();
+                }
+                let path = format!("{spelling}/config");
+                assert_eq!(
+                    write_scoped_file(dir, &path, "x"),
+                    Err("Protected repository path".into()),
+                    "{path:?}, exists: {exists}"
+                );
+                assert!(!dir.join(name).join("config").exists(), "{path:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_accented_names_that_are_not_protected() {
+        let root = tempfile::tempdir().unwrap();
+        for path in [
+            "src/A\u{e7}\u{e3}o.tsx",
+            "Stra\u{df}e/\u{fb01}m.ts",
+            ".github/\u{17f}.yml",
+            "\u{65e5}\u{672c}.md",
+        ] {
+            write_scoped_file(root.path(), path, "x").unwrap();
+        }
     }
 
     #[cfg(unix)]
