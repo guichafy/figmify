@@ -607,9 +607,9 @@ async fn project_switch_during_install_drops_the_pending_start() {
             let mut switch = Box::pin(switch);
             queue(&mut switch).await;
             drop(op);
-            switch.await;
+            drop(switch.await);
         } else {
-            project.manager.stop_for_repo_change(Some(other.path()), None).await;
+            drop(project.manager.stop_for_repo_change(Some(other.path()), None).await);
             project.go();
         }
         project.assert_over().await;
@@ -634,7 +634,7 @@ async fn a_start_of_the_previous_project_runs_and_approves_nothing() {
     let other = tempfile::tempdir().unwrap();
     project.installed();
     project.manager.refresh_plan(Some(project.root.clone()), None).await.unwrap();
-    project.manager.stop_for_repo_change(Some(other.path()), None).await;
+    drop(project.manager.stop_for_repo_change(Some(other.path()), None).await);
 
     let start = |trust| {
         let (root, emit) = (project.root.clone(), project.emit.clone());
@@ -650,11 +650,25 @@ async fn a_start_of_the_previous_project_runs_and_approves_nothing() {
     assert_eq!(now.repo_path, other.path().canonicalize().unwrap().to_str().map(str::to_owned));
 }
 
+/// The workspace changes while the guard is held. Without it, a refresh in between would put the
+/// previous folder back, and the next start would be about it.
+#[tokio::test]
+async fn a_project_switch_keeps_requests_waiting_until_its_guard_is_dropped() {
+    let project = Project::new();
+    let other = tempfile::tempdir().unwrap();
+    for next in [other.path(), other.path(), &project.root] {
+        let switching = project.manager.stop_for_repo_change(Some(next), None).await;
+        assert!(project.manager.op_lock.try_lock().is_err());
+        drop(switching);
+        assert!(project.manager.op_lock.try_lock().is_ok());
+    }
+}
+
 #[tokio::test]
 async fn opening_the_same_project_keeps_the_install() {
     let project = Project::new();
     project.run(true).await;
-    project.manager.stop_for_repo_change(Some(&project.root), None).await;
+    drop(project.manager.stop_for_repo_change(Some(&project.root), None).await);
     project.go();
     project.status(DevServerStatus::Running).await;
     assert_eq!(project.calls(), [INSTALL, START]);

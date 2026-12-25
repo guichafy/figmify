@@ -15,6 +15,7 @@ import {
   type ServerLogs,
   type VitePreference,
 } from "./devServer";
+import { plainError } from "./runProject";
 
 const EMPTY_STATE: DevServerState = {
   repoPath: null,
@@ -316,7 +317,7 @@ export function useDevServer(
         show(visit, next);
         setConfirmTarget(null);
       } catch (err) {
-        const message = String(err).replace(/^Invalid input:\s*/i, "");
+        const message = plainError(err);
         const updated = await refresh();
         if (hasLeft()) return;
         const refreshedTarget =
@@ -355,7 +356,7 @@ export function useDevServer(
       if (running.current === call && seq === refreshSeq.current) show(visit, next);
       return {};
     } catch (err) {
-      const refusal = String(err).replace(/^(Error: )?(Invalid input:\s*)?/i, "");
+      const refusal = plainError(err);
       await refresh();
       return { refusal };
     } finally {
@@ -429,7 +430,7 @@ export function useDevServer(
       if (automatic) return;
       const updated = await refresh();
       if (hasLeft()) return;
-      if (!updated?.error || updated.candidates.length) notify(String(err).replace(/^Invalid input:\s*/i, ""));
+      if (!updated?.error || updated.candidates.length) notify(plainError(err));
     } finally {
       if (!hasLeft()) {
         connecting.current = false;
@@ -457,7 +458,7 @@ export function useDevServer(
       setReconnect(false);
       show(visit, next);
     } catch (err) {
-      if (!hasLeft()) notify(String(err));
+      if (!hasLeft()) notify(plainError(err));
     } finally {
       if (!hasLeft()) setPending(false);
     }
@@ -470,7 +471,7 @@ export function useDevServer(
       const next = await api.restartDevServer();
       if (!hasLeft()) show(visit, next);
     } catch (err) {
-      const message = String(err).replace(/^Invalid input:\s*/i, "");
+      const message = plainError(err);
       const updated = await refresh();
       if (hasLeft()) return;
       const targetId = updated?.activeTargetId ?? selectedTarget?.id ?? null;
@@ -493,7 +494,7 @@ export function useDevServer(
       const next = await api.clearDevServerLogs();
       if (!hasLeft()) show(visit, next);
     } catch (err) {
-      if (!hasLeft()) notify(String(err));
+      if (!hasLeft()) notify(plainError(err));
     }
   }, [hasLeft, show, notify]);
 

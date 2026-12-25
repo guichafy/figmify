@@ -18,8 +18,8 @@ use crate::workspace::web_app::unresolved_imports;
 use crate::ManagedAppState;
 use dependencies::DependencyState;
 use detect::{DevServerPlan, DevServerTarget};
-pub(crate) use detect::{read_limited, safe_file, PackageManager, VITE_CONFIG_FILES};
-pub(crate) use revision::files_digest;
+pub(crate) use detect::{read_limited, read_up_to, safe_file, PackageManager, VITE_CONFIG_FILES};
+pub(crate) use revision::{files_digest, readable_files_digest};
 pub(crate) use trust::{data_dir, lock_ledgers, write_ledger};
 use install::InstallStore;
 use runner::{
@@ -469,7 +469,14 @@ impl DevServerManager {
         self.stop_locked(emit_to).await
     }
 
-    pub async fn stop_for_repo_change(&self, next_repo: Option<&Path>, emit_to: Option<&AppHandle>) {
+    /// Keep the guard until the workspace has changed: every other operation reads the open project
+    /// after it gets `op_lock`, and would still find the previous one.
+    #[must_use]
+    pub async fn stop_for_repo_change(
+        &self,
+        next_repo: Option<&Path>,
+        emit_to: Option<&AppHandle>,
+    ) -> MutexGuard<'_, ()> {
         let emit_to = emit_to.cloned().map(emitter);
         let next_canonical = next_repo.and_then(|p| p.canonicalize().ok());
         let same_repo = || async {
@@ -479,7 +486,7 @@ impl DevServerManager {
         if !same_repo().await {
             self.stop_requests.fetch_add(1, Ordering::AcqRel);
         }
-        let _op = self.op_lock.lock().await;
+        let op = self.op_lock.lock().await;
         if !same_repo().await {
             self.stop_locked(emit_to.as_ref()).await;
             let mut state = self.inner.lock().await;
@@ -492,6 +499,7 @@ impl DevServerManager {
                 emit(snap);
             }
         }
+        op
     }
 
     async fn stop_locked(&self, emit_to: Option<&Emit>) -> DevServerSnapshot {

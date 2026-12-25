@@ -80,7 +80,7 @@ export function TopBar({
     : "Repositório";
 
   return (
-    <header className="relative z-40 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-line bg-panel px-4">
+    <header className="relative z-40 flex h-14 shrink-0 items-center gap-3 border-b border-line bg-panel px-4">
       <div className="flex min-w-0 items-center gap-3 xl:gap-5">
         <button type="button" onClick={onProjects} disabled={agentBusy}
           className="flex shrink-0 items-center gap-2 rounded-lg py-1 pr-1.5 text-xs font-medium text-body hover:bg-hover hover:text-ink"
@@ -200,6 +200,7 @@ export function TopBar({
         </div>
       </div>
 
+      {/* Beside the left group, which keeps its width: the main button changes its text while a project runs. */}
       <nav aria-label="Áreas do projeto" className="flex h-full shrink-0 items-stretch gap-1 min-[1400px]:gap-2">
         {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
           const agent = id === "canvas" ? canvas : id === "code" ? code : null;
@@ -224,7 +225,7 @@ export function TopBar({
         })}
       </nav>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {runProject}
         <div className="flex items-center">
           <button type="button" onClick={onOpenScreenFig} className={toolButton} aria-label="Abrir .fig" title="Abrir arquivo .fig de tela">

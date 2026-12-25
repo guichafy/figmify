@@ -5,11 +5,14 @@ use super::scheme::{self, shown, Theme};
 use super::theme::{is_written, readable_on, replaced_comment};
 use super::{Stack, THEME_FILE};
 use crate::design_systems::mui_modes::MuiModes;
-use crate::dev_server::{read_limited, safe_file};
+use crate::dev_server::{read_limited, read_up_to, safe_file};
 use crate::figma::css::is_value;
 use crate::figma::tokens::{DesignToken, EXPORT_HEADER};
 use regex::Regex;
 use std::path::Path;
+
+/// A person may paste a lot into the theme, and giving up on reading it would lose the brand.
+const MAX_THEME_BYTES: u64 = 8 * 1024 * 1024;
 
 const START: &str = "\n\n/* What the app needs from this file besides the tokens. */\n";
 
@@ -118,7 +121,8 @@ impl App {
             project_brand,
             ignored: Vec::new(),
         };
-        if let Some(theme) = read(THEME_FILE).filter(|_| reads_brand) {
+        let read_theme = || read_up_to(&safe_file(root, THEME_FILE).ok()??, MAX_THEME_BYTES).ok()?;
+        if let Some(theme) = read_theme().filter(|_| reads_brand) {
             app.keep_brand(&theme);
         }
         Some(app)

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle, ShieldAlert } from "lucide-react";
 import { api, isTauriRuntime } from "../lib/tauri";
+import { plainError } from "../agent/runProject";
 import type { WorkbenchPreviewSnapshot } from "../types";
 
 export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
@@ -74,9 +75,15 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
         setLogsOpen(true);
       }
     } catch (err) {
-      const message = String(err);
-      if (confirmOpen) {
+      const message = plainError(err);
+      // The refusal may be about a change in the project. Without its current plan, every new
+      // attempt would send the previous revision and be refused too.
+      const current = await api.workbenchPreviewState().catch(() => null);
+      if (current) setLivePreview(current);
+      const asksAgain = current?.plan?.repoPath === plan.repoPath && !current.plan.trusted;
+      if (confirmOpen || asksAgain) {
         setConfirmError(message);
+        setConfirmOpen(true);
       } else {
         setErrorMsg(message);
       }
@@ -104,7 +111,7 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
       const snap = await api.stopWorkbenchPreview();
       setLivePreview(snap);
     } catch (err) {
-      setErrorMsg(String(err));
+      setErrorMsg(plainError(err));
     } finally {
       setLiveActionPending(false);
     }
@@ -194,9 +201,11 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
             )}
 
             <p className="text-xs text-muted">
-              O Figmify lembra esta aprovação neste computador enquanto{" "}
-              <code>package.json</code> e a configuração do Vite não mudarem. Ao
-              trocar de projeto ou fechar o aplicativo, o servidor da prévia é
+              {livePreview.plan.approvalLasts && <>
+                O Figmify lembra esta aprovação neste computador enquanto{" "}
+                <code>package.json</code> e a configuração do Vite não mudarem.{" "}
+              </>}
+              Ao trocar de projeto ou fechar o aplicativo, o servidor da prévia é
               encerrado automaticamente.
             </p>
           </div>

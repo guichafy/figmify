@@ -139,19 +139,30 @@ impl Revision {
 
 /// Fingerprint of the named root files, present or not. `None` when one cannot be verified.
 pub(crate) fn files_digest(root: &Path, names: &[&str]) -> Option<String> {
-    let mut parts = Vec::new();
-    for name in names {
-        let path = scoped_entry(root, name).ok()?;
-        let digest = match fs::symlink_metadata(&path) {
-            Ok(_) => Some(digest(&path)?),
-            Err(error) if error.kind() == ErrorKind::NotFound => None,
-            Err(_) => return None,
-        };
-        parts.push((*name).to_owned());
-        parts.push(digest.unwrap_or_else(|| "missing".into()));
+    let digests: Option<Vec<_>> = names.iter().map(|name| entry_digest(root, name)).collect();
+    Some(named_digest(names, &digests?))
+}
+
+/// As `files_digest`, but only notes which files cannot be verified. It tells whether what a person
+/// saw changed, and never what may run.
+pub(crate) fn readable_files_digest(root: &Path, names: &[&str]) -> String {
+    let digest = |name: &&str| entry_digest(root, name).unwrap_or_else(|| "unverified".into());
+    named_digest(names, &names.iter().map(digest).collect::<Vec<_>>())
+}
+
+fn entry_digest(root: &Path, name: &str) -> Option<String> {
+    let path = scoped_entry(root, name).ok()?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) => digest(&path),
+        Err(error) if error.kind() == ErrorKind::NotFound => Some("missing".into()),
+        Err(_) => None,
     }
-    let parts: Vec<&[u8]> = parts.iter().map(String::as_bytes).collect();
-    Some(sha256_b64(&parts))
+}
+
+fn named_digest(names: &[&str], digests: &[String]) -> String {
+    let pairs = names.iter().zip(digests);
+    let parts: Vec<&[u8]> = pairs.flat_map(|(name, digest)| [name.as_bytes(), digest.as_bytes()]).collect();
+    sha256_b64(&parts)
 }
 
 /// Streams the raw bytes: locks can be large, and `bun.lockb` is not text.

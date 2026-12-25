@@ -1126,6 +1126,53 @@ test("the card of Navegador waits for the agent and can give up", async ({ page 
   expect(await requests(page)).toEqual([]);
 });
 
+test("pressing Enter twice in the card of Navegador neither cancels the run nor repeats a cancelled one", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }));
+  await openCard(page);
+  const check = await holdAnswer(page, "project_environment");
+  await button(browser(page), "Rodar projeto").press("Enter");
+  await expect(button(browser(page), "Cancelar")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await twoFrames(page);
+  await expect(button(browser(page), "Cancelar")).toBeVisible();
+  // The next Tab continues from the card instead of going back to the start of the window.
+  await page.keyboard.press("Tab");
+  await expect(button(browser(page), "Cancelar")).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(button(browser(page), "Rodar projeto")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await twoFrames(page);
+  await expect(button(browser(page), "Rodar projeto")).toBeVisible();
+  await check.release();
+  expect(await requests(page)).toEqual([]);
+});
+
+test("the card of Navegador does not ask for a click while the server stops", async ({ page }) => {
+  await open(page, plan(shop));
+  await openCard(page);
+  await update(page, { status: "stopping" });
+  await expect(button(browser(page), "Rodar projeto")).toBeDisabled();
+  await expect(browser(page)).toContainText("O servidor está encerrando. Aguarde para rodar o projeto de novo.");
+  await expect(browser(page)).not.toContainText("Clique em");
+});
+
+test("an error of the computer is shown without its technical kind", async ({ page }) => {
+  await open(page, plan(shop));
+  await openCard(page);
+  await page.evaluate(() => { window.runRefusals = ["I/O error: Sem espaço no disco."]; });
+  await button(browser(page), "Rodar projeto").click();
+  await expect(browser(page)).toContainText("Sem espaço no disco.");
+  await expect(failure(page)).toContainText("Sem espaço no disco.");
+  await expect(page.getByText("I/O error")).toHaveCount(0);
+
+  await update(page, { status: "running", url: appUrl, port: 5173 });
+  await page.evaluate(() => { window.devServerStopError = "I/O error: O processo não respondeu."; });
+  await button(tools(page), "Parar servidor local").click();
+  await expect(page.getByText("O processo não respondeu.")).toBeVisible();
+  await expect(page.getByText("I/O error")).toHaveCount(0);
+});
+
 test("the card of Navegador updates and installs again under the names of the top bar", async ({ page }) => {
   await open(page, plan(shop, { install: install({ state: "outdated", packages: ["zod"] }) }));
   await openCard(page);
@@ -1294,6 +1341,19 @@ test("the menu works with the keyboard and Escape returns to its button", async 
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect(run(page)).toBeFocused();
+});
+
+test("the areas stay in place while the main button changes its text", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }), ["wait"]);
+  const place = async () => Math.round((await areas(page).boundingBox()).x);
+  await expect(run(page)).toBeVisible();
+  const before = await place();
+  await run(page).click();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  expect(await place()).toBe(before);
+  await update(page, { status: "error", error: "O Vite não foi encontrado.", suggestInstall: true });
+  await expect(run(page, "Instalar e tentar novamente")).toBeVisible();
+  expect(await place()).toBe(before);
 });
 
 test("fits the narrowest window with its longest text and long names", async ({ page }) => {

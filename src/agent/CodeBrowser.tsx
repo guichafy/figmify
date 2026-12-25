@@ -75,6 +75,7 @@ export function CodeBrowser({
   const running = useRef(false);
   const current = useRef("");
   const field = useRef<HTMLInputElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const lastAutoUrl = useRef<string | null>(null);
   const takenRequest = useRef<number | null>(null);
   const frame = browser?.frame;
@@ -308,6 +309,7 @@ export function CodeBrowser({
         : "O servidor está em execução, mas o endereço dele não pode ser aberto aqui. Veja o motivo na saída.";
     }
     if (requested || isPreparing(status)) return "Quando o app estiver rodando, você pode abri-lo aqui.";
+    if (status === "stopping") return "O servidor está encerrando. Aguarde para rodar o projeto de novo.";
     if (status === "available") {
       return "O Vite deste projeto já está em execução. Escolha como usá-lo para abrir o app.";
     }
@@ -620,9 +622,11 @@ export function CodeBrowser({
             <h2 className="text-ink">{withoutApp ? "Nenhum app para abrir" : "Abra o site do projeto"}</h2>
             <p className="mt-2">{nextStep()}</p>
             {devServer.selectedTarget && (
-              <div className="mt-4 rounded-xl border border-line bg-panel p-3.5 text-xs">
+              // Each state has its own `key` and leaves the focus on the card. Otherwise React would
+              // turn the button just pressed into the one that undoes it, and a second Enter would act.
+              <div ref={card} tabIndex={-1} className="mt-4 rounded-xl border border-line bg-panel p-3.5 text-xs">
                 {status === "running" && serverUrl ? (
-                  <div className="space-y-2.5">
+                  <div key="running" className="space-y-2.5">
                     <div className="flex items-center gap-2 font-medium text-ink">
                       <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
                       <span className="truncate">
@@ -656,12 +660,12 @@ export function CodeBrowser({
                     </div>
                   </div>
                 ) : status === "running" ? (
-                  <button type="button" className="primary" onClick={() => devServer.setLogsOpen(true)}>
+                  <button key="output" type="button" className="primary" onClick={() => devServer.setLogsOpen(true)}>
                     <Terminal size={14} aria-hidden="true" />
                     Ver saída
                   </button>
                 ) : isPreparing(status) ? (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div key="preparing" className="flex flex-wrap items-center gap-2">
                     <span className="flex items-center gap-2 font-medium text-ink">
                       <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden="true" />
                       {formatPreparingLabel(status, devServer.selectedTarget)}
@@ -677,24 +681,34 @@ export function CodeBrowser({
                     <button
                       type="button"
                       disabled={devServer.pending}
-                      onClick={() => void devServer.stop()}
+                      onClick={() => {
+                        card.current?.focus();
+                        void devServer.stop();
+                      }}
                     >
                       <Square size={12} fill="currentColor" aria-hidden="true" />
                       {status === "installing" ? "Cancelar instalação" : "Parar"}
                     </button>
                   </div>
                 ) : requested ? (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div key="requested" className="flex flex-wrap items-center gap-2">
                     <span className="flex items-center gap-2 font-medium text-ink">
                       <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden="true" />
                       {runner.phase === "waiting-agent" ? runLabel : "Verificando o projeto…"}
                     </span>
-                    <button type="button" className="ml-auto" onClick={runner.cancel}>
+                    <button
+                      type="button"
+                      className="ml-auto"
+                      onClick={() => {
+                        card.current?.focus();
+                        runner.cancel();
+                      }}
+                    >
                       Cancelar
                     </button>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div key="idle" className="flex flex-wrap items-center gap-2">
                     {runner.error && <p className="w-full wrap-anywhere text-danger">{runner.error}</p>}
                     <button
                       type="button"
@@ -702,7 +716,10 @@ export function CodeBrowser({
                       disabled={status === "available" ? devServer.pending : runner.blocked || runner.active}
                       onClick={() => {
                         if (status === "available") devServer.requestStart();
-                        else runner.run({ forceInstall: runner.suggestInstall });
+                        else {
+                          card.current?.focus();
+                          runner.run({ forceInstall: runner.suggestInstall });
+                        }
                       }}
                     >
                       <Play size={13} fill="currentColor" aria-hidden="true" />

@@ -384,7 +384,7 @@ async fn active_server_context_is_scoped_to_running_repository() {
     assert_eq!(ctx.script_name, "dev");
     assert!(manager.active_server_context(second.path()).await.is_none());
 
-    manager.stop_for_repo_change(Some(second.path()), None).await;
+    drop(manager.stop_for_repo_change(Some(second.path()), None).await);
     assert!(manager.active_server_context(first.path()).await.is_none());
 }
 
@@ -502,7 +502,7 @@ async fn releases_only_the_confirmed_vite_listener_in_the_same_project() {
         }
         assert_eq!(manager.active_server_context(&root).await.unwrap().url, url);
         if changing_project {
-            manager.stop_for_repo_change(None, None).await;
+            drop(manager.stop_for_repo_change(None, None).await);
         } else {
             manager.stop_if_running(None).await;
         }

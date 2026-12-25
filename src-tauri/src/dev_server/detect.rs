@@ -17,13 +17,15 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
+const UNREADABLE: &str = "Não foi possível ler o arquivo do projeto em UTF-8.";
 const MAX_WORKSPACE_PACKAGES: usize = 24;
+/// In the order of Vite, which loads only the first one.
 pub(crate) const VITE_CONFIG_FILES: &[&str] = &[
     "vite.config.js",
     "vite.config.mjs",
     "vite.config.ts",
-    "vite.config.mts",
     "vite.config.cjs",
+    "vite.config.mts",
     "vite.config.cts",
 ];
 
@@ -176,14 +178,20 @@ fn safe_dir_exists(root: &Path, relative: &str) -> bool {
 }
 
 pub(crate) fn read_limited(path: &Path) -> Result<String, String> {
-    let mut text = String::new();
+    read_up_to(path, MAX_MANIFEST_BYTES)?
+        .ok_or_else(|| "Arquivo acima de 512 KiB ignorado na detecção do servidor.".into())
+}
+
+/// `None` when the file has more than `limit` bytes.
+pub(crate) fn read_up_to(path: &Path, limit: u64) -> Result<Option<String>, String> {
+    let mut bytes = Vec::new();
     fs::File::open(path)
-        .and_then(|file| file.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text))
-        .map_err(|_| "Não foi possível ler o arquivo do projeto em UTF-8.".to_owned())?;
-    if text.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err("Arquivo acima de 512 KiB ignorado na detecção do servidor.".into());
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|_| UNREADABLE.to_owned())?;
+    if bytes.len() as u64 > limit {
+        return Ok(None);
     }
-    Ok(text)
+    String::from_utf8(bytes).map(Some).map_err(|_| UNREADABLE.to_owned())
 }
 
 fn has_dependency(pkg: &Value, name: &str) -> bool {

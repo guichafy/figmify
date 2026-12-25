@@ -148,11 +148,11 @@ async fn start_project(
     .await
     .map_err(|error| AppError::InvalidInput(error.to_string()))??;
     state.reset_sessions().await;
-    state
+    let _server = state
         .dev_server
         .stop_for_repo_change(workspace.target_repo_path.as_deref(), Some(&app))
         .await;
-    state
+    let _preview = state
         .workbench_preview
         .stop_for_repo_change(workspace.target_repo_path.as_deref(), Some(&app))
         .await;
@@ -911,11 +911,11 @@ async fn set_target_repository(
         .map_err(|error| AppError::InvalidInput(error.to_string()))??;
 
     state.reset_sessions().await;
-    state
+    let _server = state
         .dev_server
         .stop_for_repo_change(Some(&next_repo), Some(&app))
         .await;
-    state
+    let _preview = state
         .workbench_preview
         .stop_for_repo_change(Some(&next_repo), Some(&app))
         .await;

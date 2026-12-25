@@ -125,8 +125,8 @@ impl DevServerManager {
             .await
     }
 
-    /// Opening another project stops everything before the workspace changes, so for a moment a
-    /// request can still name the previous folder. The caller holds `op_lock`.
+    /// A second defense: commands read the open project after they get `op_lock`, which a project
+    /// switch keeps until the workspace changes. The caller holds `op_lock`.
     pub(super) async fn refuse_if_closed(&self, root: &Path) -> AppResult<()> {
         let state = self.inner.lock().await;
         if state.repo_path.as_deref().is_some_and(|open| open != root) {

@@ -806,6 +806,18 @@ fn an_app_with_single_quotes_is_exported_like_any_other() {
 }
 
 #[test]
+fn an_export_keeps_the_brand_of_a_large_theme() {
+    for id in ["acme-ds", "shadcn-ui"] {
+        let ds = builtin(id);
+        let dir = app(&ds);
+        let edited = format!(":root {{\n  --brand: #ff0066;\n}}\n/*{}*/\n", "x".repeat(600 * 1024));
+        std::fs::write(dir.path().join(THEME_FILE), edited).unwrap();
+        let css = exported(dir.path(), &ds, "css");
+        assert_eq!(values(&css, &[":root"])["--brand"], "#ff0066", "{id}");
+    }
+}
+
+#[test]
 fn an_export_keeps_any_valid_brand_and_lists_the_others() {
     for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
         let ds = builtin(id);

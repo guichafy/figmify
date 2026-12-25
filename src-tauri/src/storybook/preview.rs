@@ -12,7 +12,9 @@ use crate::acp::files::scoped_entry;
 use crate::dev_server::runner::{
     resolve_binary_outside_repo, sanitize_log_line, signal_process_group, terminate_child,
 };
-use crate::dev_server::{data_dir, files_digest, lock_ledgers, write_ledger, VITE_CONFIG_FILES};
+use crate::dev_server::{
+    data_dir, files_digest, lock_ledgers, readable_files_digest, write_ledger, VITE_CONFIG_FILES,
+};
 use crate::error::{AppError, AppResult};
 use crate::fs_atomic::write_atomic;
 use crate::storybook::{ComponentPropSpec, ScannedComponent};
@@ -33,7 +35,7 @@ use tauri::{AppHandle, Emitter, State};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{ChildStdin, Command};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex, MutexGuard};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
@@ -73,6 +75,8 @@ pub struct WorkbenchPreviewPlan {
     pub dependencies_installed: bool,
     pub revision: String,
     pub trusted: bool,
+    /// False when the Vite configuration cannot be checked, so every start asks again.
+    pub approval_lasts: bool,
     pub warnings: Vec<String>,
     #[serde(skip_serializing)]
     pub(crate) project_root: PathBuf,
@@ -320,8 +324,14 @@ impl WorkbenchPreviewManager {
         self.stop_locked(emit_to, true).await;
     }
 
-    pub async fn stop_for_repo_change(&self, next_repo: Option<&Path>, emit_to: Option<&AppHandle>) {
-        let _op = self.op_lock.lock().await;
+    /// Keep the guard until the workspace has changed, as in `DevServerManager`.
+    #[must_use]
+    pub async fn stop_for_repo_change(
+        &self,
+        next_repo: Option<&Path>,
+        emit_to: Option<&AppHandle>,
+    ) -> MutexGuard<'_, ()> {
+        let op = self.op_lock.lock().await;
         let next_canonical = next_repo.and_then(|p| p.canonicalize().ok());
         let same_repo = {
             let state = self.inner.lock().await;
@@ -340,6 +350,7 @@ impl WorkbenchPreviewManager {
                 let _ = app.emit(WORKBENCH_PREVIEW_EVENT, snap);
             }
         }
+        op
     }
 
     async fn stop_locked(
@@ -463,7 +474,8 @@ impl WorkbenchPreviewManager {
         Ok(snap)
     }
 
-    async fn start(
+    /// The caller holds `op_lock`.
+    async fn start_locked(
         &self,
         repo: PathBuf,
         components: Vec<ScannedComponent>,
@@ -471,26 +483,16 @@ impl WorkbenchPreviewManager {
         trust: bool,
         app: AppHandle,
     ) -> AppResult<WorkbenchPreviewSnapshot> {
-        let _op = self.op_lock.lock().await;
-
-        let repo_for_inspect = repo.clone();
         let (canonical, mut plan) = tokio::task::spawn_blocking(move || {
-            let canonical = repo_for_inspect
+            let canonical = repo
                 .canonicalize()
                 .map_err(|_| "Não foi possível acessar a pasta do repositório.".to_owned())?;
-            let plan = inspect_workbench_preview(&canonical)?;
+            let plan = inspect_seen(&canonical, &revision)?;
             Ok::<_, String>((canonical, plan))
         })
         .await
         .map_err(|_| AppError::InvalidInput("Falha ao inspecionar a prévia real.".into()))?
         .map_err(AppError::InvalidInput)?;
-
-        if plan.revision != revision {
-            return Err(AppError::InvalidInput(
-                "A configuração do projeto mudou. Revise e confirme novamente antes de iniciar."
-                    .into(),
-            ));
-        }
 
         if !plan.trusted {
             if !trust {
@@ -531,6 +533,13 @@ impl WorkbenchPreviewManager {
 
         let (node_bin, path_env) =
             resolve_binary_outside_repo("node", &canonical).map_err(AppError::InvalidInput)?;
+
+        // Stopping the previous preview may take seconds. Do not run what changed meanwhile.
+        let (root, seen) = (canonical.clone(), plan.revision.clone());
+        tokio::task::spawn_blocking(move || inspect_seen(&root, &seen))
+            .await
+            .map_err(|_| AppError::InvalidInput("Falha ao inspecionar a prévia real.".into()))?
+            .map_err(AppError::InvalidInput)?;
 
         let mut cmd = runner_command(&node_bin, path_env, &runner_path, &manifest_path);
         let mut child = cmd.current_dir(&plan.project_root).spawn().map_err(|err| {
@@ -941,7 +950,7 @@ fn inspect_workbench_preview_with_store(
         let configs: Vec<String> =
             VITE_CONFIG_FILES.iter().map(|cfg| join_rel(&project_rel, cfg)).collect();
         let configs: Vec<&str> = configs.iter().map(String::as_str).collect();
-        let configs = files_digest(repo_root, &configs);
+        let verified = files_digest(repo_root, &configs);
 
         let mut hash = Sha256::new();
         hash.update(b"figmify-workbench-preview-v3:");
@@ -949,10 +958,16 @@ fn inspect_workbench_preview_with_store(
         hash.update(b"\0");
         hash.update(pkg_text.as_bytes());
         hash.update(b"\0");
-        hash.update(configs.as_deref().unwrap_or("unverified").as_bytes());
+        match &verified {
+            Some(digest) => hash.update(digest),
+            None => {
+                hash.update("unverified:");
+                hash.update(readable_files_digest(repo_root, &configs));
+            }
+        }
         let fingerprint = URL_SAFE_NO_PAD.encode(hash.finalize());
         let revision = fingerprint.chars().take(24).collect();
-        let trust_fingerprint = configs.map(|_| fingerprint);
+        let trust_fingerprint = verified.map(|_| fingerprint);
 
         let trusted = trust_store
             .zip(trust_fingerprint.as_ref())
@@ -988,6 +1003,7 @@ fn inspect_workbench_preview_with_store(
             dependencies_installed,
             revision,
             trusted,
+            approval_lasts: trust_fingerprint.is_some(),
             warnings,
             project_root,
             trust_fingerprint,
@@ -1015,6 +1031,17 @@ fn inspect_workbench_preview_with_store(
 pub(crate) fn inspect_workbench_preview(repo_root: &Path) -> Result<WorkbenchPreviewPlan, String> {
     let store = WorkbenchTrustStore::local().ok();
     inspect_workbench_preview_with_store(repo_root, store.as_ref())
+}
+
+/// The current plan, when it is still the one that the person saw.
+fn inspect_seen(repo_root: &Path, revision: &str) -> Result<WorkbenchPreviewPlan, String> {
+    let plan = inspect_workbench_preview(repo_root)?;
+    if plan.revision != revision {
+        return Err(
+            "A configuração do projeto mudou. Revise e confirme novamente antes de iniciar.".into(),
+        );
+    }
+    Ok(plan)
 }
 
 /// Approves the preview of the app at the repository root as it is now. `data_dir` holds the
@@ -1110,6 +1137,7 @@ fn prepare_temp_runtime(manifest: &PreviewManifest) -> AppResult<(TempDir, PathB
 pub async fn workbench_preview_state(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkbenchPreviewSnapshot> {
+    let _op = state.workbench_preview.op_lock.lock().await;
     let (repo, components) = {
         let ws = state.workspace.lock();
         (
@@ -1130,6 +1158,7 @@ pub async fn start_workbench_preview(
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkbenchPreviewSnapshot> {
+    let _op = state.workbench_preview.op_lock.lock().await;
     let (repo, components) = {
         let ws = state.workspace.lock();
         (
@@ -1144,7 +1173,7 @@ pub async fn start_workbench_preview(
     })?;
     state
         .workbench_preview
-        .start(repo, components, revision, trust, app)
+        .start_locked(repo, components, revision, trust, app)
         .await
 }
 
@@ -1294,6 +1323,51 @@ mod tests {
         fs::create_dir(&link).unwrap();
         assert!(approve_root_preview(repo.path(), data.path()).is_err());
         assert!(!inspect().trusted);
+    }
+
+    /// The confirmation is worth only this once, but still only for what the person saw.
+    #[cfg(unix)]
+    #[test]
+    fn a_configuration_changed_beside_one_that_cannot_be_checked_is_noticed() {
+        let repo = tempfile::tempdir().unwrap();
+        let app = write_vite_app(repo.path(), "");
+        fs::write(app.join("vite.config.ts"), "export default {};").unwrap();
+        fs::write(repo.path().join("other.js"), "export default {};").unwrap();
+        std::os::unix::fs::symlink("other.js", app.join("vite.config.js")).unwrap();
+        let inspect = || inspect_workbench_preview_with_store(repo.path(), None).unwrap();
+        let seen = inspect();
+        assert!(!seen.approval_lasts);
+        assert_eq!(inspect().revision, seen.revision);
+        assert!(inspect_seen(repo.path(), &seen.revision).is_ok());
+
+        fs::write(app.join("vite.config.ts"), "export default { base: '/x/' };").unwrap();
+        assert_ne!(inspect().revision, seen.revision);
+        assert!(inspect_seen(repo.path(), &seen.revision).unwrap_err().contains("mudou"));
+    }
+
+    /// Vite loads the first one, and the dialog names it.
+    #[test]
+    fn the_plan_names_the_configuration_that_vite_loads() {
+        let repo = tempfile::tempdir().unwrap();
+        let app = write_vite_app(repo.path(), "");
+        for name in ["vite.config.cts", "vite.config.mts", "vite.config.cjs", "vite.config.ts", "vite.config.mjs", "vite.config.js"] {
+            fs::write(app.join(name), "").unwrap();
+            let plan = inspect_workbench_preview_with_store(repo.path(), None).unwrap();
+            assert_eq!(plan.vite_config_file.as_deref(), Some(name));
+        }
+    }
+
+    /// A start that waited for the switch must read the project that is open after it.
+    #[tokio::test]
+    async fn a_project_switch_keeps_requests_waiting_until_its_guard_is_dropped() {
+        let next = tempfile::tempdir().unwrap();
+        let manager = WorkbenchPreviewManager::default();
+        for _ in 0..2 {
+            let switching = manager.stop_for_repo_change(Some(next.path()), None).await;
+            assert!(manager.op_lock.try_lock().is_err());
+            drop(switching);
+            assert!(manager.op_lock.try_lock().is_ok());
+        }
     }
 
     /// The first approval on a computer may be the one of the preview, and creating a project may
