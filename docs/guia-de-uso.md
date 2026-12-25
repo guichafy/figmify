@@ -6,13 +6,19 @@ Referência detalhada dos fluxos de projetos, templates, Canvas & IR, protótipo
 
 O aplicativo desktop começa em **Projetos**. Use **Abrir projeto** e escolha uma pasta existente ou clique em um projeto recente. O Figmify carrega os arquivos `.fig` da raiz da pasta, identifica bibliotecas pelo sufixo `.ds.fig` e lê os perfis, vínculos e componentes do repositório. Se a pasta estiver vazia, crie um documento no Canvas ou use **Abrir .fig**.
 
+Um repositório web sem arquivos `.fig` abre em **Code → Navegador**; os demais abrem no Canvas. Abrir um projeto não executa nem instala nada. Se a pasta não tiver um servidor que possa ser iniciado, o **Navegador** avisa.
+
 Para **Criar projeto**, escolha uma das três opções, dê um nome ao projeto e indique onde criar a nova pasta.
 
 - **Em branco** cria uma tela vazia para desktop, tablet ou celular.
 - **Usar template** permite selecionar um Design System e conferir a prévia de Login, Painel ou Checkout. Os templates usam a cor da marca e os componentes disponíveis no perfil. O perfil Acme Design System também oferece Acme Checkout. Use **Gerenciar** para configurar um perfil. Para criar um template com um perfil específico de outro projeto, abra esse projeto antes de voltar a **Projetos**.
 - **Importar do Figma** usa uma cópia local `.fig`. O arquivo original permanece intacto.
 
-Clique em **Criar projeto** para abrir o Canvas. A nova pasta contém `Telas.fig`, o perfil escolhido em `.figmify/design-systems.json` e, nos exemplos com biblioteca, `Biblioteca.ds.fig`. Use **Salvar .fig** para gravar as alterações do documento. A lista de recentes guarda somente os caminhos neste computador. Remover um item da lista mantém a pasta no disco.
+Clique em **Criar projeto** para abrir o Canvas. A nova pasta contém `Telas.fig`, o perfil escolhido em `.figmify/design-systems.json` e, nos exemplos com biblioteca, `Biblioteca.ds.fig`. Use **Salvar .fig** para gravar as alterações do documento.
+
+O projeto também é um app React. O botão **Ver detalhes**, abaixo de **Criar projeto**, lista as tecnologias e as pastas principais. As dependências são instaladas em segundo plano, uma única vez, e a instalação usa a internet. Você pode editar o Canvas enquanto isso. Se faltar o Node.js ou a internet, o projeto continua criado, e a barra superior mostra **Tentar novamente**. Reabrir o projeto depois não instala nada.
+
+A lista de recentes guarda somente os caminhos neste computador. Remover um item da lista mantém a pasta no disco.
 
 Na barra superior, **Projetos** permite trocar de projeto ou voltar ao editor. O botão com o ícone de repositório troca apenas a pasta de código e os perfis associados. **Abrir .fig** adiciona um arquivo ao espaço de trabalho atual e edita esse arquivo no próprio local.
 
@@ -122,6 +128,8 @@ O gerenciador (`src-tauri/src/design_systems/`) separa:
 3. **Primitivos Headless:** `proprietary`, `material-ui`, `radix-ui`, `base-ui`, `react-aria`, `native`
 
 Os perfis incluídos são Acme Design System, Material Design 3, Cupertino UI e shadcn/ui. O gerenciador permite criar ou clonar perfis, importar `registry.json` e detectar `components.json`.
+
+Em um projeto criado pelo Figmify, trocar para um perfil com componentes que o app não tem pede confirmação e informa quantos faltam. A troca não converte código nem instala pacotes. **Cancelar** mantém o perfil atual.
 
 ### Conectar uma biblioteca React ao projeto
 

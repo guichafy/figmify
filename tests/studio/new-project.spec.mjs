@@ -42,6 +42,19 @@ async function create(page) {
   await expect(page.getByTitle(`Trocar repositório de código · ${vitrine}`)).toBeVisible();
 }
 
+test("the form says what will be created before it is", async ({ page }) => {
+  await page.getByRole("button", { name: /^Em branco/ }).click();
+  const form = page.locator("form", { hasText: "Nome do projeto" });
+  await expect(form).toContainText("O Figmify cria um app React e instala as dependências. A instalação usa a internet.");
+  const details = form.locator("details");
+  await expect(details.getByText("TypeScript")).toBeHidden();
+  await form.getByText("Ver detalhes").click();
+  for (const text of ["React", "Vite", "TypeScript", "npm", "src/components", "src/styles", "src/mocks", "api"]) {
+    await expect(details.getByText(text, { exact: true })).toBeVisible();
+  }
+  expect(await commands(page)).toEqual([]);
+});
+
 async function open(page, path) {
   await button(page, "Projetos").click();
   await page.evaluate((value) => { window.dialogPath = value; }, path);
@@ -606,6 +619,20 @@ test("switching still works when the project cannot be checked, and says so", as
   await expect(profileButton(page)).toContainText("Material 3");
   await expect(page.getByText("Não foi possível verificar se os componentes existem neste projeto.")).toBeVisible();
   await expect(question(page)).toHaveCount(0);
+});
+
+test("the manager itself says that the project could not be checked", async ({ page }) => {
+  await createWithProfiles(page);
+  await page.evaluate(() => { window.importCheckError = "Falha de leitura"; });
+  const unverified = manager(page).getByText("Não foi possível verificar se os componentes existem neste projeto.");
+  await openManager(page);
+  await button(manager(page), "Usar este DS").click();
+  await expect(unverified).toBeVisible();
+
+  await manager(page).getByRole("listitem").filter({ hasText: "Outro" }).getByRole("button").first().click();
+  await manager(page).getByLabel("Nome do novo componente").fill("Fab");
+  await button(manager(page), "+ Cadastrar").click();
+  await expect(manager(page).getByText(/Componente <Fab \/> adicionado ao catálogo de Outro\. Não foi possível verificar/)).toBeVisible();
 });
 
 test("the last profile chosen wins while an earlier one is still being checked", async ({ page }) => {

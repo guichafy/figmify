@@ -12,7 +12,7 @@ import {
 import type { WorkspaceSnapshot } from "../types";
 import { FigmifyBrand } from "../shell/TopBar";
 import { ThemeSwitch } from "../shell/ThemeSwitch";
-import { choice, DesignSystemSelect, label, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
+import { AppDetails, choice, DesignSystemSelect, label, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
 import { TemplateBuilder } from "./TemplateBuilder";
 import { ProjectArt } from "./ProjectArt";
 import "./ProjectHome.css";
@@ -411,6 +411,8 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                     <button type="submit" className={primary}>Criar projeto</button>
                     <button type="button" className={secondary} onClick={() => navigate(null)}>Cancelar</button>
                   </div>
+                  <AppDetails profile={mode === "template" && activeTemplate.personal ? null
+                    : workspace.designSystems.find(p => p.id === profile.id) ?? null} />
                 </div>
                 <div className={previewPanel}>
                   {mode === "template" && <ProjectPreview profile={profile} template={activeTemplate.value} />}

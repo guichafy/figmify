@@ -65,6 +65,26 @@ export function projectTemplates(profileId: string) {
   return choices;
 }
 
+// Mirrors `stack_for` in src-tauri/src/workspace/web_app/mod.rs, only to say what is coming.
+function stackTools({ id, spec, styling }: Pick<DesignSystemProfile, "id" | "spec" | "styling">): string[] {
+  if (id === "shadcn-ui") return ["Tailwind CSS", "Radix UI"];
+  if (id === "cupertino-ui") return ["Tailwind CSS", "Base UI"];
+  return spec === "material-design" || styling === "mui_sx" ? ["Material UI"] : ["Tailwind CSS"];
+}
+
+// Without a profile, only what every app has.
+export function appDetails(profile: Pick<DesignSystemProfile, "id" | "spec" | "styling"> | null) {
+  return {
+    tools: ["React", "Vite", "TypeScript", ...(profile ? stackTools(profile) : []), "npm"],
+    folders: [
+      { path: "src/components", use: "componentes" },
+      { path: "src/styles", use: "cores e medidas" },
+      { path: "src/mocks", use: "respostas de exemplo" },
+      { path: "api", use: "contrato da API" },
+    ],
+  };
+}
+
 // `missing` are imports. One of them, such as a package, may serve many components, and the same
 // component may be in the catalog and in Code Connect.
 export function switchWarning(

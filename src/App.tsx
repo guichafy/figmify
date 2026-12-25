@@ -8,7 +8,7 @@ import { useRunProject } from "./agent/useRunProject";
 import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
-import { DesignSystemsDialog } from "./design-system/DesignSystemsDialog";
+import { DesignSystemsDialog, type ProfileSwitch } from "./design-system/DesignSystemsDialog";
 import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
 import { TokensView } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
@@ -441,20 +441,19 @@ export default function App() {
   );
 
   const profileSwitch = useProfileSwitch(projectScope);
-  // Whether the profile is the active one afterwards: the person may keep the current one.
-  const handleSelectDesignSystem = async (profileId: string): Promise<boolean> => {
-    if (workspace?.activeDesignSystemId === profileId) return true;
+  const handleSelectDesignSystem = async (profileId: string): Promise<ProfileSwitch> => {
+    if (workspace?.activeDesignSystemId === profileId) return { switched: true, warning: "" };
     const profile = workspace?.designSystems.find((d) => d.id === profileId);
-    if (!profile) return false;
+    if (!profile) return { switched: false, warning: "" };
     const { allowed, warning } = await profileSwitch.allow(profile);
-    if (!allowed) return false;
+    if (!allowed) return { switched: false, warning };
     const snap = await api.setActiveDesignSystem(profileId);
     setWorkspace(snap);
     setDraftCodeConnect(null);
     setSelectedCodeConnectId(null);
     await refreshTokens();
     notify(`Design System ativo: ${profile.name}${warning && `. ${warning}`}`);
-    return true;
+    return { switched: true, warning };
   };
 
   // Actions
@@ -1397,7 +1396,7 @@ export default function App() {
             return res;
           }}
           onManageTokens={async (profileId) => {
-            if (!await handleSelectDesignSystem(profileId)) return false;
+            if (!(await handleSelectDesignSystem(profileId)).switched) return false;
             openTokens();
             return true;
           }}

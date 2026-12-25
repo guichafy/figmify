@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { existsSync, readFileSync } from "node:fs";
 import {
-  pathName, projectTemplates, recentProjects, saveRecents, switchWarning, templateOptions, templateProfiles, unsavedDocuments,
+  appDetails, pathName, projectTemplates, recentProjects, saveRecents, switchWarning, templateOptions, templateProfiles, unsavedDocuments,
 } from "../src/lib/projects.ts";
 
 test("every profile has editable templates and only matching profiles offer their examples", () => {
@@ -82,4 +83,31 @@ test("the switch warning counts components, not imports or repeated entries", ()
   );
   // The profile changed on disk after this window read it.
   assert.match(warning(["@/a", "@/b"]), /\b2 componentes de Material 3 não existem\b/);
+});
+
+test("the form lists only what the app of each profile installs", () => {
+  const templates = new URL("../src-tauri/templates/web/", import.meta.url);
+  const packages = {
+    React: "react", Vite: "vite", TypeScript: "typescript", "Tailwind CSS": "tailwindcss",
+    "Radix UI": "radix-ui", "Base UI": "@base-ui/react", "Material UI": "@mui/material",
+  };
+  const cases = [
+    ["shadcn", { id: "shadcn-ui", spec: "shadcn-registry", styling: "tailwind" }],
+    ["cupertino", { id: "cupertino-ui", spec: "npm-package", styling: "tailwind" }],
+    ["mui", { id: "material-design-3", spec: "material-design", styling: "mui_sx" }],
+    ["mui", { id: "minha-marca", spec: "npm-package", styling: "mui_sx" }],
+    ["tailwind", { id: "acme-ds", spec: "npm-package", styling: "tailwind" }],
+  ];
+  for (const [stack, profile] of cases) {
+    const manifest = JSON.parse(readFileSync(new URL(`stacks/${stack}/package.json`, templates), "utf8"));
+    const installed = { ...manifest.dependencies, ...manifest.devDependencies };
+    const expected = Object.keys(packages).filter((name) => packages[name] in installed);
+    assert.deepEqual(appDetails(profile).tools, [...expected, "npm"], stack);
+    for (const { path } of appDetails(profile).folders) {
+      const places = ["common", "shared/tailwind", "shared/shadcn", `stacks/${stack}`];
+      assert.ok(places.some((place) => existsSync(new URL(`${place}/${path}`, templates))), `${stack}: ${path}`);
+    }
+  }
+  // The profile saved with a personal template is not known here.
+  assert.deepEqual(appDetails(null).tools, ["React", "Vite", "TypeScript", "npm"]);
 });

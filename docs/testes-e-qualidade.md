@@ -30,6 +30,8 @@ Os [testes do servidor local](../tests/studio/dev-server.spec.mjs) cobrem o avis
 
 Os [testes de Rodar projeto](../tests/studio/run-project.spec.mjs) usam IPC simulado para cobrir o botão da barra superior: confirmação com os comandos exibidos, espera pelo agente, cancelamento em cada fase, troca de projeto durante o pedido, falhas, ambiente incompleto, sessão de Code preservada e largura mínima da janela. A abertura no Chrome real continua em `pnpm test:browser`.
 
+Os [testes de projeto novo](../tests/studio/new-project.spec.mjs) cobrem, também com IPC simulado, a instalação em segundo plano e os cliques em **Rodar projeto** em cada momento dela, a área em que cada projeto abre, o envio bloqueado em **Code** e a confirmação ao trocar o Design System. Eles não instalam pacotes.
+
 ### Comandos Rust opcionais
 
 ```bash

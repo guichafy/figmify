@@ -21,14 +21,20 @@ import type {
   UpdateDesignSystemInput,
 } from "../types";
 
+// `switched` is whether the profile is the active one afterwards: the person may keep the current one.
+export interface ProfileSwitch {
+  switched: boolean;
+  warning: string;
+}
+
 interface DesignSystemsDialogProps {
   open: boolean;
   profiles: DesignSystemProfile[];
   activeId: string;
   detectedShadcn: DetectedShadcnConfig | null;
   onClose: () => void;
-  // Both answer whether the profile became the active one: the person may keep the current one.
-  onSelectActive: (id: string) => Promise<boolean>;
+  onSelectActive: (id: string) => Promise<ProfileSwitch>;
+  // Whether Tokens opened.
   onManageTokens?: (profileId: string) => Promise<boolean>;
   onCreate: (input: CreateDesignSystemInput) => Promise<string>;
   onUpdate: (input: UpdateDesignSystemInput) => Promise<void>;
@@ -271,14 +277,15 @@ export function DesignSystemsDialog({
     const src = (registryInput || registryUrl).trim();
     if (!src || !selectedProfile) return;
     // What follows changes the active profile.
-    if (selectedProfile.id !== activeId && !await onSelectActive(selectedProfile.id)) return;
+    const { switched, warning } = await onSelectActive(selectedProfile.id);
+    if (!switched) return;
     const res = await onImportRegistry(src);
     setFeedback(
       `${res.importedCount} componente(s) importado(s) do registry.json${
         res.detectedPrimitives
           ? ` · Primitivos detectados: ${res.detectedPrimitives}`
           : ""
-      }.`
+      }. ${warning}`.trim()
     );
   };
 
@@ -295,7 +302,8 @@ export function DesignSystemsDialog({
       return;
     }
     // What follows changes the active profile.
-    if (selectedProfile.id !== activeId && !await onSelectActive(selectedProfile.id)) return;
+    const { switched, warning } = await onSelectActive(selectedProfile.id);
+    if (!switched) return;
     const variants = newCompVariants
       .split(",")
       .map((s) => s.trim())
@@ -317,7 +325,7 @@ export function DesignSystemsDialog({
     });
     setNewCompName("");
     setNewCompVariants("");
-    setFeedback(`Componente <${clean} /> adicionado ao catálogo de ${selectedProfile.name}.`);
+    setFeedback(`Componente <${clean} /> adicionado ao catálogo de ${selectedProfile.name}. ${warning}`.trim());
   };
 
   return (
@@ -442,7 +450,10 @@ export function DesignSystemsDialog({
                 {selectedProfile.id !== activeId && (
                   <button
                     type="button"
-                    onClick={() => void runAction(async () => { await onSelectActive(selectedProfile.id); })}
+                    onClick={() => void runAction(async () => {
+                      // The notice of the window stays behind this dialog.
+                      setFeedback((await onSelectActive(selectedProfile.id)).warning || null);
+                    })}
                     className="flex min-h-7 items-center gap-1 rounded-lg bg-action px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-action-hover"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
