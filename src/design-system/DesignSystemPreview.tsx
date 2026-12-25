@@ -275,15 +275,18 @@ export function DesignSystemPreview({
         className={`rounded-xl border border-line bg-panel shadow-control ${compact ? "w-52 p-3.5" : "w-68 p-5"}`}
       >
         <p className="text-xs font-medium text-muted">
-          {props.label || props.title || "Monthly Spend"}
+          {props.label || props.title || props.children || "Monthly Spend"}
         </p>
-        <p
-          className={`font-bold tabular-nums text-ink ${
-            compact ? "mt-1 text-lg" : "mt-2 text-2xl"
-          }`}
-        >
-          {props.value || "$2,480"}
-        </p>
+        {/* A card that takes only children, as in Material, has no separate value. */}
+        {(props.value || !props.children) && (
+          <p
+            className={`font-bold tabular-nums text-ink ${
+              compact ? "mt-1 text-lg" : "mt-2 text-2xl"
+            }`}
+          >
+            {props.value || "$2,480"}
+          </p>
+        )}
         {props.delta && (
           <span className="mt-1 inline-block text-xs font-medium text-success">
             {props.delta}

@@ -1,25 +1,31 @@
 //! Static local dev-server detection for Node/JS repositories.
 //! Never executes repository code or external commands; every path goes through `scoped_entry`.
 
+use super::dependencies::DependencyState;
+use super::install::{self, InstallPlan, InstallStore};
+use super::revision::Revision;
 use super::trust::TrustStore;
 use crate::acp::files::scoped_entry;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
+const UNREADABLE: &str = "Não foi possível ler o arquivo do projeto em UTF-8.";
 const MAX_WORKSPACE_PACKAGES: usize = 24;
-const VITE_CONFIG_FILES: &[&str] = &[
+/// In the order of Vite, which loads only the first one.
+pub(crate) const VITE_CONFIG_FILES: &[&str] = &[
     "vite.config.js",
     "vite.config.mjs",
     "vite.config.ts",
-    "vite.config.mts",
     "vite.config.cjs",
+    "vite.config.mts",
     "vite.config.cts",
 ];
 
@@ -128,6 +134,8 @@ pub(crate) struct DevServerTarget {
     pub package_manager: PackageManager,
     pub script_name: String,
     pub script_command: String,
+    /// `pre` and `post` scripts that also run with this one, as `name: command`, in order.
+    pub lifecycle_commands: Vec<String>,
     pub display_command: String,
     pub cwd_relative: String,
     pub default_port: Option<u16>,
@@ -135,6 +143,7 @@ pub(crate) struct DevServerTarget {
     pub trusted: bool,
     pub dependencies_installed: bool,
     pub port_blocked: bool,
+    pub install: InstallPlan,
     #[serde(skip)]
     pub trust_fingerprint: String,
     #[serde(skip)]
@@ -150,7 +159,7 @@ pub(crate) struct DevServerPlan {
     pub warnings: Vec<String>,
 }
 
-fn safe_file(root: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
+pub(crate) fn safe_file(root: &Path, relative: &str) -> Result<Option<PathBuf>, String> {
     let path = scoped_entry(root, relative)
         .map_err(|_| format!("Links ou caminhos especiais impedem inspecionar {relative}."))?;
     if !path.try_exists().unwrap_or(false) {
@@ -168,21 +177,34 @@ fn safe_dir_exists(root: &Path, relative: &str) -> bool {
         .is_some_and(|path| path.try_exists().unwrap_or(false) && path.is_dir())
 }
 
-fn read_limited(path: &Path) -> Result<String, String> {
-    let mut text = String::new();
+pub(crate) fn read_limited(path: &Path) -> Result<String, String> {
+    read_up_to(path, MAX_MANIFEST_BYTES)?
+        .ok_or_else(|| "Arquivo acima de 512 KiB ignorado na detecção do servidor.".into())
+}
+
+/// `None` when the file has more than `limit` bytes.
+pub(crate) fn read_up_to(path: &Path, limit: u64) -> Result<Option<String>, String> {
+    let mut bytes = Vec::new();
     fs::File::open(path)
-        .and_then(|file| file.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut text))
-        .map_err(|_| "Não foi possível ler o arquivo do projeto em UTF-8.".to_owned())?;
-    if text.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err("Arquivo acima de 512 KiB ignorado na detecção do servidor.".into());
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|_| UNREADABLE.to_owned())?;
+    if bytes.len() as u64 > limit {
+        return Ok(None);
     }
-    Ok(text)
+    String::from_utf8(bytes).map(Some).map_err(|_| UNREADABLE.to_owned())
 }
 
 fn has_dependency(pkg: &Value, name: &str) -> bool {
     ["dependencies", "devDependencies", "peerDependencies"]
         .iter()
         .any(|group| pkg[group][name].is_string())
+}
+
+/// Manager of the repository right now, `None` when its manifest cannot be read.
+pub(super) fn package_manager(root: &Path) -> Option<PackageManager> {
+    let manifest = read_limited(&safe_file(root, "package.json").ok()??).ok()?;
+    let manifest = serde_json::from_str(&manifest).ok()?;
+    Some(detect_package_manager(root, &manifest, &mut Vec::new()))
 }
 
 fn detect_package_manager(root: &Path, root_pkg: &Value, warnings: &mut Vec<String>) -> PackageManager {
@@ -687,7 +709,7 @@ fn resolve_workspace_dirs(root: &Path, patterns: &[String]) -> Vec<String> {
     dirs.into_iter().collect()
 }
 
-fn sha256_b64(parts: &[&[u8]]) -> String {
+pub(super) fn sha256_b64(parts: &[&[u8]]) -> String {
     let mut hash = Sha256::new();
     for part in parts {
         hash.update((part.len() as u64).to_le_bytes());
@@ -701,7 +723,9 @@ struct InspectContext<'a> {
     root_pkg: &'a Value,
     manager: PackageManager,
     trust: Option<&'a TrustStore>,
-    root_has_node_modules: bool,
+    installs: Option<&'a InstallStore>,
+    /// The same for every target, and only read when there is one.
+    revision: OnceCell<Revision>,
 }
 
 fn extract_targets_for_manifest(
@@ -720,9 +744,6 @@ fn extract_targets_for_manifest(
     }) else {
         return Vec::new();
     };
-    let deps_installed = ctx.root_has_node_modules
-        || (!cwd_relative.is_empty()
-            && safe_dir_exists(ctx.root, &format!("{cwd_relative}/node_modules")));
     let vite_config_port = detect_vite_config_port(ctx.root, cwd_relative);
 
     let mut candidates: Vec<(u8, u8, String, String, FrameworkKind)> = Vec::new();
@@ -745,6 +766,13 @@ fn extract_targets_for_manifest(
         ));
     }
     candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let revision = ctx
+        .revision
+        .get_or_init(|| Revision::read(ctx.root, ctx.manager));
+    let install = install::plan_revision(ctx.root, cwd_relative, ctx.manager, revision, ctx.installs);
 
     let root_bytes = ctx.root.as_os_str().as_encoded_bytes();
     candidates
@@ -775,13 +803,27 @@ fn extract_targets_for_manifest(
                 })
                 .or_else(|| framework.default_port());
             let port_blocked = default_port == Some(1420);
-            let trust_fingerprint = sha256_b64(&[
+            // npm, Yarn 1, Bun and some pnpm versions run these without naming them.
+            let hooks: Vec<(String, &str)> = ["pre", "post"]
+                .into_iter()
+                .map(|prefix| format!("{prefix}{script_name}"))
+                .filter_map(|name| {
+                    let command = scripts.get(&name)?.as_str()?.trim();
+                    (!command.is_empty()).then_some((name, command))
+                })
+                .collect();
+            let mut approved = vec![
                 root_bytes,
                 cwd_relative.as_bytes(),
                 ctx.manager.binary_name().as_bytes(),
                 script_name.as_bytes(),
                 script_command.as_bytes(),
-            ]);
+            ];
+            // Only added when present, so approvals of projects without hooks stay valid.
+            for (name, command) in &hooks {
+                approved.extend([name.as_bytes(), command.as_bytes()]);
+            }
+            let trust_fingerprint = sha256_b64(&approved);
             let revision = sha256_b64(&[
                 root_bytes,
                 id.as_bytes(),
@@ -793,6 +835,12 @@ fn extract_targets_for_manifest(
                 .is_some_and(|store| store.is_trusted(ctx.root, &id, &trust_fingerprint));
             let display_command = ctx.manager.display_command(&script_name, cwd_relative);
             let sanitized_script = super::runner::redact_secrets(&script_command);
+            let lifecycle_commands = hooks
+                .iter()
+                .map(|(name, command)| {
+                    format!("{name}: {}", super::runner::redact_secrets(command))
+                })
+                .collect();
             DevServerTarget {
                 id,
                 name,
@@ -801,13 +849,15 @@ fn extract_targets_for_manifest(
                 package_manager: ctx.manager,
                 script_name,
                 script_command: sanitized_script,
+                lifecycle_commands,
                 display_command,
                 cwd_relative: cwd_relative.to_owned(),
                 default_port,
                 revision,
                 trusted,
-                dependencies_installed: deps_installed,
+                dependencies_installed: install.state != DependencyState::Missing,
                 port_blocked,
+                install: install.clone(),
                 trust_fingerprint,
                 working_dir: working_dir.clone(),
             }
@@ -815,9 +865,18 @@ fn extract_targets_for_manifest(
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn inspect_with_store(
     root: &Path,
     trust: Option<&TrustStore>,
+) -> Result<Option<DevServerPlan>, String> {
+    inspect_with_stores(root, trust, None)
+}
+
+pub(super) fn inspect_with_stores(
+    root: &Path,
+    trust: Option<&TrustStore>,
+    installs: Option<&InstallStore>,
 ) -> Result<Option<DevServerPlan>, String> {
     let root = root
         .canonicalize()
@@ -830,14 +889,14 @@ pub(crate) fn inspect_with_store(
         .map_err(|_| "Não foi possível analisar o package.json do repositório.".to_owned())?;
     let mut warnings = Vec::new();
     let manager = detect_package_manager(&root, &root_pkg, &mut warnings);
-    let root_has_node_modules = safe_dir_exists(&root, "node_modules");
 
     let ctx = InspectContext {
         root: &root,
         root_pkg: &root_pkg,
         manager,
         trust,
-        root_has_node_modules,
+        installs,
+        revision: OnceCell::new(),
     };
 
     let mut targets = extract_targets_for_manifest(&ctx, "", &raw_manifest, &root_pkg);
@@ -888,9 +947,4 @@ pub(crate) fn inspect_with_store(
         recommended_id,
         warnings,
     }))
-}
-
-pub(crate) fn inspect(root: &Path) -> Result<Option<DevServerPlan>, String> {
-    let store = TrustStore::local().ok();
-    inspect_with_store(root, store.as_ref())
 }

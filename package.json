@@ -2,7 +2,7 @@
   "name": "figmify",
   "private": true,
   "version": "0.1.0",
-  "description": "Offline Figma (.fig / Kiwi) to Design System code converter powered by Local Code Connect, a local component catalog, and Devin CLI via ACP",
+  "description": "Desktop app to create and modify web projects, from local Figma (.fig) designs and with coding agents via ACP",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -26,6 +26,7 @@
     "test:studio": "pnpm run build && playwright test --config tests/studio/playwright.config.mjs",
     "test:browser": "cargo test --locked --manifest-path src-tauri/Cargo.toml --features integration-inputs --lib browser::tests::chrome_ -- --ignored",
     "test:fast-refresh": "cargo test --locked --manifest-path src-tauri/Cargo.toml --features integration-inputs --lib fast_refresh::tests::setup_and_edit_a_live_react_component -- --ignored --nocapture",
+    "test:template": "cargo test --locked --manifest-path src-tauri/Cargo.toml --features integration-inputs --lib web_app::tests::generated_apps_install_build_and_run -- --ignored --nocapture",
     "test:ci": "pnpm run check:harness && pnpm test && pnpm run test:studio && pnpm run test:rust && cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- --ignored"
   },
   "dependencies": {

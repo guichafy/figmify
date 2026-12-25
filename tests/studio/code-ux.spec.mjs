@@ -36,6 +36,7 @@ test("renders ACP Markdown safely with GFM, highlighted code blocks, and externa
       "```figmify-token-proposal\n{\"format\":\"shadcn-css-vars\",\"targetFiles\":[\"src/index.css\"],\"mappings\":[]}\n```\n\n",
       "```ts\nconst unclosedStreamingFence = true;",
     ];
+    window.replyHold = new Promise((resolve) => { window.finishReply = resolve; });
   });
 
   await button(areas(page), "Code").click();
@@ -52,8 +53,11 @@ test("renders ACP Markdown safely with GFM, highlighted code blocks, and externa
   await expect(log.locator("table")).toContainText("radius");
   await expect(log.locator("input[type='checkbox'][checked]")).toHaveCount(1);
 
+  await expect(log).not.toContainText("unclosedStreamingFence");
+  await page.evaluate(() => window.finishReply());
+
   // Highlighted code block renders hljs spans and preserves exact code.
-  const codeBlock = log.locator(".agent-code-block code");
+  const codeBlock = log.locator(".agent-code-block code").first();
   await expect(codeBlock).toHaveAttribute("data-language", "typescript");
   await expect(codeBlock).toHaveAttribute("data-highlighted", "true");
   await expect(codeBlock.locator(".hljs-keyword").first()).toContainText("export");
@@ -63,15 +67,16 @@ test("renders ACP Markdown safely with GFM, highlighted code blocks, and externa
   const safeLink = log.getByRole("link", { name: "documentação" });
   await expect(safeLink).toHaveAttribute("href", "https://example.com/ds");
   await safeLink.click();
-  expect(await page.evaluate(() => window.openedUrls)).toEqual(["https://example.com/ds"]);
+  expect(await page.evaluate(() => window.openedPages)).toEqual(["https://example.com/ds"]);
   await expect(log.getByRole("link", { name: "link inválido" })).toHaveCount(0);
   await expect(log).toContainText("link inválido");
 
-  // External image is not fetched as <img>, raw <script> never runs, internal proposal & unclosed fence stay hidden.
+  // External image is not fetched as <img>, raw <script> never runs, the internal proposal stays hidden.
   await expect(log.locator("img[src*='example.com']")).toHaveCount(0);
   await expect(log).toContainText("[Imagem: Captura remota]");
   await expect(log).not.toContainText("shadcn-css-vars");
-  await expect(log).not.toContainText("unclosedStreamingFence");
+  // A finished answer shows everything, even if the agent never closed its last block.
+  await expect(log).toContainText("unclosedStreamingFence");
   expect(await page.evaluate(() => Boolean(window.xssRan))).toBe(false);
   expect(violations).toEqual([]);
 });
@@ -162,4 +167,70 @@ test("Inspecionar e corrigir enters visual element selection mode, supports pare
   await expect(prompt(page)).toHaveValue(/http:\/\/localhost:5173\/checkout/);
   // Must stay in the input box for human review/edit before sending.
   expect(await page.evaluate(() => window.prompts)).toEqual([]);
+});
+
+test("keeps the text after a code block that shares its line with a list item, and copies code as written", async ({ page }) => {
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text) => { window.copied = text; } } });
+    window.mockAgentReply = "1. ```js\n   const a = 1;\n\n\n   const b = 2;\n   ```\n2. Depois rode o projeto.\n\nTudo pronto.";
+  });
+  await button(areas(page), "Code").click();
+  await prompt(page).fill("Como rodo?");
+  await prompt(page).press("Enter");
+
+  const log = page.getByRole("region", { name: "Chat de Code" }).getByRole("log");
+  await expect(log).toContainText("Depois rode o projeto.");
+  await expect(log).toContainText("Tudo pronto.");
+  await button(log, "Copiar código js").click();
+  expect(await page.evaluate(() => window.copied)).toBe("const a = 1;\n\n\nconst b = 2;");
+});
+
+test("element selection never types in the page nor scrolls it away from the chosen element", async ({ page }) => {
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Navegador").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  await browser.getByLabel("URL do servidor local").fill("http://localhost:5173/checkout");
+  await button(browser, "Abrir").click();
+  const preview = browser.getByRole("img", { name: /Chrome/ });
+  await expect(preview).toBeVisible();
+  const sent = () => page.evaluate(() => window.browserActions.filter((kind) => kind !== "frame"));
+
+  await button(browser, "Inspecionar e corrigir").click();
+  await preview.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("a");
+  await preview.evaluate((img) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", "colado");
+    img.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  expect(await sent()).toEqual([]);
+
+  // The page may scroll while looking for the element, but not once it was chosen.
+  await preview.hover();
+  await page.mouse.wheel(0, 120);
+  await expect.poll(sent).toEqual(["mouse"]);
+  await preview.click();
+  await expect(button(browser, "Enviar para o chat")).toBeVisible();
+  await page.mouse.wheel(0, 120);
+  await button(browser, "Subir ao pai").click();
+  await expect(browser.getByText("CheckoutForm · section.checkout-card", { exact: true })).toBeVisible();
+  expect(await sent()).toEqual(["mouse"]);
+});
+
+test("Inspecionar e corrigir from the chat leaves an open comparison and starts the selection", async ({ page }) => {
+  await button(page, "Criar tela em branco").click();
+  await button(page, "Implementar").click();
+  await button(tools(page), "Navegador").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  await browser.getByLabel("Tamanho da página").selectOption("frame");
+  await browser.getByLabel("URL do servidor local").fill("http://localhost:5173/");
+  await button(browser, "Abrir").click();
+  await button(browser, "Comparar com Figma").click();
+  await expect(browser.getByText("Modo comparação", { exact: true })).toBeVisible();
+
+  await button(tools(page), "Arquivos").click();
+  await button(page.getByRole("region", { name: "Chat de Code" }), "Inspecionar e corrigir").click();
+  await expect(browser.getByText("Modo comparação", { exact: true })).toHaveCount(0);
+  await expect(browser.getByText(/Clique em um componente na página/)).toBeVisible();
 });

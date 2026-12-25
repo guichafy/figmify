@@ -1,5 +1,5 @@
 import type { BrowserAction, BrowserFrame, InspectedElement, OpenBrowser } from "../agent/browser";
-import type { ConflictAction, DevServerSnapshot } from "../agent/devServer";
+import type { ConflictAction, DevServerSnapshot, EnvironmentReport } from "../agent/devServer";
 import type { VisualCapture, VisualReference } from "../agent/visualReview";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -217,6 +217,9 @@ export const api = {
   syncFigmaTokensToDs: () => invoke<WorkspaceSnapshot>("sync_figma_tokens_to_ds"),
   setActiveDesignSystem: (profileId: string) =>
     invoke<WorkspaceSnapshot>("set_active_design_system", { profileId }),
+  /** Imports that a project created by Figmify lacks. Empty for any other project. */
+  unresolvedProfileImports: (profileId: string) =>
+    invoke<string[]>("unresolved_profile_imports", { profileId }),
   createDesignSystem: (input: CreateDesignSystemInput) =>
     invoke<WorkspaceSnapshot>("create_design_system", { input }),
   updateDesignSystem: (input: UpdateDesignSystemInput) =>
@@ -233,8 +236,27 @@ export const api = {
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),
   configureFastRefresh: (revision: string) => invoke<void>("configure_fast_refresh", { revision }),
   devServerState: (targetId: string | null) => invoke<DevServerSnapshot>("dev_server_state", { targetId }),
+  // Only for addresses that come from the backend, never from a repository.
+  openExternalPage: (url: string) => openUrl(url),
+  projectEnvironment: (targetId: string) =>
+    invoke<EnvironmentReport>("project_environment", { targetId }),
   startDevServer: (targetId: string, revision: string, trust: boolean) =>
     invoke<DevServerSnapshot>("start_dev_server", { targetId, revision, trust }),
+  // Installs what is missing and then starts the server. The answer comes right after the install
+  // starts; the rest arrives through `listenDevServerUpdates`.
+  runProject: (
+    targetId: string,
+    revision: string,
+    installRevision: string,
+    approve: boolean,
+    forceInstall: boolean,
+  ) =>
+    invoke<DevServerSnapshot>("run_project", {
+      targetId, revision, installRevision, approve, forceInstall,
+    }),
+  // Only for an install that is already approved. Never starts the server.
+  installDependencies: (targetId: string) =>
+    invoke<DevServerSnapshot>("install_dependencies", { targetId }),
   resolveDevServerConflict: (conflictId: string, action: ConflictAction) =>
     invoke<DevServerSnapshot>("resolve_dev_server_conflict", { conflictId, action }),
   stopDevServer: () => invoke<DevServerSnapshot>("stop_dev_server"),

@@ -99,8 +99,13 @@
     return false;
   };
 
+  // `innerText` also repeats what was typed in the fields inside the element.
+  const containsEditable = Boolean(
+    el.querySelector("textarea, select, [contenteditable]:not([contenteditable='false' i])"),
+  );
+
   let textPreview = null;
-  if (!isSensitiveControl(el)) {
+  if (!isSensitiveControl(el) && !containsEditable) {
     const rawText = typeof el.innerText === "string" ? el.innerText : el.textContent || "";
     const collapsed = rawText.replace(/\s+/g, " ").trim();
     if (collapsed) textPreview = collapsed.slice(0, 120);

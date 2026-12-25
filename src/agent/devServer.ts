@@ -1,7 +1,14 @@
 // Pure types and helpers for the local dev-server manager in Code.
 // Tested directly with `node --experimental-strip-types` (no JSX, no enum).
 
-export type DevServerStatus = "stopped" | "available" | "starting" | "running" | "stopping" | "error";
+export type DevServerStatus =
+  | "stopped"
+  | "available"
+  | "installing"
+  | "starting"
+  | "running"
+  | "stopping"
+  | "error";
 
 export type DevServerPackageManager = "pnpm" | "npm" | "yarn" | "bun";
 
@@ -20,6 +27,18 @@ export type DevServerFramework =
   | "webpack"
   | "node-script";
 
+export interface InstallPlan {
+  state: "ready" | "missing" | "outdated" | "unknown";
+  // Absent or out-of-range packages, only filled for "outdated".
+  packages: string[];
+  displayCommand: string;
+  // Whether installing this exact revision is approved.
+  trusted: boolean;
+  // Figmify created the project in this folder, on this computer.
+  created: boolean;
+  revision: string;
+}
+
 export interface DevServerTarget {
   id: string;
   name: string;
@@ -28,6 +47,8 @@ export interface DevServerTarget {
   packageManager: DevServerPackageManager;
   scriptName: string;
   scriptCommand: string;
+  // `pre` and `post` scripts that also run, as "name: command".
+  lifecycleCommands: string[];
   displayCommand: string;
   cwdRelative: string;
   defaultPort: number | null;
@@ -35,6 +56,7 @@ export interface DevServerTarget {
   trusted: boolean;
   dependenciesInstalled: boolean;
   portBlocked: boolean;
+  install: InstallPlan;
 }
 
 export interface DevServerPlan {
@@ -60,9 +82,65 @@ export interface DevServerSnapshot {
   url: string | null;
   port: number | null;
   error: string | null;
+  // The start failed and installing the dependencies may solve it.
+  suggestInstall: boolean;
+  // In "stopped": an install that nothing followed ended well. False when someone stopped it.
+  installFinished: boolean;
   candidates: { id: string; port: number; pid: number; url: string | null }[];
   plan: DevServerPlan | null;
   logs: DevServerLogLine[];
+}
+
+// What the whole screen follows. The output changes much more often and is kept apart.
+export type DevServerState = Omit<DevServerSnapshot, "logs">;
+
+// Every update brings new objects. Keeping the known ones avoids rendering the Canvas again.
+export function keepUnchanged(known: DevServerState, next: DevServerState): DevServerState {
+  const kept = { ...next };
+  let changed = false;
+  const keep = <K extends keyof DevServerState>(key: K) => {
+    if (JSON.stringify(known[key]) === JSON.stringify(next[key])) kept[key] = known[key];
+    else changed = true;
+  };
+  (Object.keys(next) as (keyof DevServerState)[]).forEach(keep);
+  return changed ? kept : known;
+}
+
+export interface ServerLogs {
+  read: () => DevServerLogLine[];
+  write: (lines: DevServerLogLine[]) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+export function createServerLogs(): ServerLogs {
+  let lines: DevServerLogLine[] = [];
+  const listeners = new Set<() => void>();
+  return {
+    read: () => lines,
+    write: (next) => {
+      if (!lines.length && !next.length) return;
+      lines = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+export interface ToolStatus {
+  name: string;
+  ok: boolean;
+  version: string | null;
+  required: string | null;
+  helpUrl: string;
+}
+
+export interface EnvironmentReport {
+  node: ToolStatus;
+  manager: ToolStatus;
+  chrome: ToolStatus;
 }
 
 export interface VitePreference {
@@ -95,7 +173,7 @@ export function parseVitePreference(raw: string | null): VitePreference | null {
   }
 }
 
-export function connectedVite(snapshot: DevServerSnapshot): VitePreference | null {
+export function connectedVite(snapshot: DevServerState): VitePreference | null {
   const { activeTargetId, port, url } = snapshot;
   if (!snapshot.external || snapshot.status !== "running" || !activeTargetId || !port) return null;
   for (const host of ["127.0.0.1", "[::1]"] as const) {
@@ -105,7 +183,7 @@ export function connectedVite(snapshot: DevServerSnapshot): VitePreference | nul
 }
 
 // A saved endpoint can only select a fresh ticket issued by the backend.
-export function rememberedViteId(snapshot: DevServerSnapshot, saved: VitePreference): string | null {
+export function rememberedViteId(snapshot: DevServerState, saved: VitePreference): string | null {
   if (snapshot.status !== "available" || snapshot.activeTargetId !== saved.targetId
     || !snapshot.plan?.targets.some((t) => t.id === saved.targetId && t.framework === "vite" && t.trusted)) return null;
   return snapshot.candidates.find((item) =>
@@ -139,6 +217,16 @@ export function formatServerActionLabel(target: DevServerTarget): string {
     return target.cwdRelative ? `Iniciar ${target.name}` : `Iniciar ${target.scriptName}`;
   }
   return `Iniciar ${target.frameworkLabel}`;
+}
+
+// Both can be stopped, and starting again would interrupt them.
+export function isPreparing(status: DevServerStatus): boolean {
+  return status === "installing" || status === "starting";
+}
+
+export function formatPreparingLabel(status: DevServerStatus, target: DevServerTarget | null): string {
+  if (status === "installing") return "Instalando dependências…";
+  return `Iniciando ${target?.frameworkLabel ?? "servidor"}…`;
 }
 
 export function formatRunningLabel(

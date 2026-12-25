@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* Files of the apps Figmify creates, with their own styles. */
+@source not "../src-tauri/templates";
 
 /* Figmify chrome only. Figma paints and the exported design tokens belong to the document. */
 @theme static {

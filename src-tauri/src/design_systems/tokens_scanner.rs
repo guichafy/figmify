@@ -4,14 +4,17 @@
 //! Never executes repository code, ignores symlinks/hidden/dependency folders, and caps reads.
 
 use crate::acp::files::scoped_entry;
+use crate::design_systems::mui_modes::MuiModes;
 use crate::design_systems::registry::detect_shadcn_components_json;
 use crate::design_systems::{DesignSystemProfile, TokenMappingEntry};
 use crate::error::AppResult;
-use crate::figma::tokens::{normalize_css_var, DesignToken, ObservedLayerToken};
+use crate::figma::tokens::{normalize_css_var, DesignToken, ObservedLayerToken, EXPORT_HEADER};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 const MAX_SCANNED_FILES: usize = 64;
 const MAX_FILE_BYTES: u64 = 512 * 1024;
@@ -73,6 +76,7 @@ pub fn scan_repository_tokens(
     let mut has_data_theme = false;
     let mut has_media_dark = false;
     let mut has_mui_theme = false;
+    let mut mui_modes = MuiModes::default();
     let mut has_dtcg_json = false;
 
     let shadcn = detect_shadcn_components_json(repo_dir);
@@ -150,14 +154,11 @@ pub fn scan_repository_tokens(
             if parsed.has_tailwind_theme {
                 has_tailwind_theme = true;
             }
-            if parsed.has_dark_class {
-                has_dark_class = true;
-            }
-            if parsed.has_data_theme {
-                has_data_theme = true;
-            }
-            if parsed.has_media_dark {
-                has_media_dark = true;
+            // An export has every mode of the Figma file, whatever the strategy of the project is.
+            if !content.contains(EXPORT_HEADER) {
+                has_dark_class |= parsed.has_dark_class;
+                has_data_theme |= parsed.has_data_theme;
+                has_media_dark |= parsed.has_media_dark;
             }
             if !parsed.tokens.is_empty() && seen_targets.insert(rel.clone()) {
                 target_files.push(rel.clone());
@@ -183,6 +184,7 @@ pub fn scan_repository_tokens(
         } else if lower.ends_with(".ts") || lower.ends_with(".tsx") || lower.ends_with(".js") {
             if content.contains("createTheme") || content.contains("palette:") {
                 has_mui_theme = true;
+                mui_modes.read(&content);
                 let found = parse_theme_object_tokens(&content, &rel);
                 if (!found.is_empty() || content.contains("createTheme"))
                     && seen_targets.insert(rel.clone())
@@ -210,7 +212,7 @@ pub fn scan_repository_tokens(
         "css-vars".to_string()
     };
 
-    let detected_mode_strategy = if has_mui_theme && active_ds.spec == "material-design" {
+    let detected_mode_strategy = if mui_modes.has_two() && active_ds.spec == "material-design" {
         "mui-color-schemes".to_string()
     } else if has_dark_class {
         "class-dark".to_string()
@@ -324,12 +326,12 @@ fn strip_css_comments(input: &str) -> String {
 }
 
 fn parse_css_tokens(content: &str, file_path: &str) -> ParsedCssFile {
+    // `:not(.dark)` is about the other mode.
+    static NEGATED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r":not\([^()]*\)").expect("valid pattern"));
     let clean = strip_css_comments(content);
     let mut tokens = Vec::new();
     let mut has_tailwind_theme = false;
-    let mut has_dark_class = false;
-    let mut has_data_theme = false;
-    let mut has_media_dark = false;
 
     let mut stack: Vec<String> = Vec::new();
     let mut header = String::new();
@@ -338,19 +340,10 @@ fn parse_css_tokens(content: &str, file_path: &str) -> ParsedCssFile {
     for ch in clean.chars() {
         match ch {
             '{' => {
-                let selector = header.trim().to_string();
+                let selector = NEGATED.replace_all(header.trim(), "").into_owned();
                 let lower = selector.to_lowercase();
                 if lower.starts_with("@theme") {
                     has_tailwind_theme = true;
-                }
-                if lower.contains(".dark") {
-                    has_dark_class = true;
-                }
-                if lower.contains("data-theme") {
-                    has_data_theme = true;
-                }
-                if lower.contains("prefers-color-scheme") && lower.contains("dark") {
-                    has_media_dark = true;
                 }
                 stack.push(selector);
                 header.clear();
@@ -380,12 +373,14 @@ fn parse_css_tokens(content: &str, file_path: &str) -> ParsedCssFile {
         }
     }
 
+    let declared_in = |scope: fn(&str) -> bool| tokens.iter().any(|(_, context)| scope(context));
     ParsedCssFile {
-        tokens,
         has_tailwind_theme,
-        has_dark_class,
-        has_data_theme,
-        has_media_dark,
+        // A rule without tokens, such as `.dark { color-scheme: dark }`, is no evidence.
+        has_dark_class: declared_in(|context| context.contains(".dark")),
+        has_data_theme: declared_in(|context| context.contains("data-theme")),
+        has_media_dark: declared_in(|context| context.contains("prefers-color-scheme") && context.contains("dark")),
+        tokens: tokens.into_iter().map(|(token, _)| token).collect(),
     }
 }
 
@@ -393,7 +388,7 @@ fn record_css_decl(
     decl: &str,
     stack: &[String],
     file_path: &str,
-    out: &mut Vec<RepoTokenEntry>,
+    out: &mut Vec<(RepoTokenEntry, String)>,
 ) {
     let Some((raw_key, raw_val)) = decl.split_once(':') else {
         return;
@@ -426,13 +421,14 @@ fn record_css_decl(
     };
 
     let token_type = infer_css_token_type(key, val);
-    out.push(RepoTokenEntry {
+    let entry = RepoTokenEntry {
         name: key.to_string(),
         value: val.to_string(),
         token_type,
         file_path: file_path.to_string(),
         mode,
-    });
+    };
+    out.push((entry, context));
 }
 
 fn infer_css_token_type(name: &str, value: &str) -> String {
@@ -750,5 +746,176 @@ mod tests {
         assert!(scan.repo_tokens.iter().any(|t| t.name == "--primary" && t.mode == "Dark"));
         assert_eq!(scan.suggested_mappings.len(), 1);
         assert_eq!(scan.suggested_mappings[0].code_token, "--color-primary");
+    }
+
+    fn material_modes(saved: &str, files: &[(&str, &str)]) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src/theme")).unwrap();
+        for (name, content) in files {
+            fs::write(dir.path().join("src").join(name), content).unwrap();
+        }
+        let mut store = DesignSystemStore::with_builtin_presets();
+        store.active_id = "material-design-3".into();
+        store.active_mut().token_config.mode_strategy = saved.into();
+        let scan = scan_repository_tokens(dir.path(), store.active(), &[], &[]).unwrap();
+        assert_eq!(scan.detected_format, "mui-theme");
+        scan.detected_mode_strategy
+    }
+
+    #[test]
+    fn mui_themes_with_two_modes_are_recognized() {
+        for theme in [
+            "createTheme({ colorSchemes: { dark: true } })",
+            "(mode: PaletteMode) => createTheme({ palette: { mode } })",
+            "createTheme({ palette: { mode: prefersDark ? 'dark' : 'light' } })",
+            "createTheme({ palette: { mode: settings.mode, primary } })",
+            "[createTheme({ palette: { mode: 'light' } }), createTheme({ palette: { mode: \"dark\" } })]",
+            // Without a mode, the theme is light.
+            "[createTheme({ palette: { primary } }), createTheme({ palette: { mode: 'dark' } })]",
+            "const tokens = (mode) => ({ palette: { mode, ...(mode === 'light' ? a : b) } });\ncreateTheme(tokens(mode))",
+            "const [mode, setMode] = useState('dark');\ncreateTheme({ palette: { mode } })",
+            "const mode = prefersDark ? 'dark' : 'light';\ncreateTheme({ palette: { mode } })",
+            "createTheme({ palette: { mode: mode as PaletteMode } })",
+            "createTheme({ palette: { mode: (settings.mode satisfies PaletteMode) } })",
+            "createTheme({ palette: { mode: (dark ? 'dark' : 'light') as PaletteMode } })",
+            "createTheme({ palette: mode === 'light' ? { primary: a } : { primary: b } })",
+            "createTheme({ palette: 'dark' !== mode ? lightPalette : darkPalette })",
+            "createTheme({\n  palette:\n    (settings.mode as PaletteMode) === 'dark'\n      ? { mode: 'dark' }\n      : { mode: 'light' },\n})",
+            "createTheme({ palette: prefersDark ? darkPalette : lightPalette })",
+            "createTheme({ palette: !isLight ? darkPalette : lightPalette })",
+            "createTheme({ palette: palettes[mode] })",
+            "createTheme({ palette: palettes[settings.mode as PaletteMode] as PaletteOptions })",
+            "createTheme({ palette: tokens.palettes[colorScheme] })",
+            "createTheme({ palette: { ...palettes[mode] } })",
+            "const palette = mode === 'light'\n  ? lightPalette\n  : darkPalette\ncreateTheme({ palette })",
+            "const palette: PaletteOptions =\n  palettes[mode]\ncreateTheme({ palette })",
+            "const palette =\n  // The person chooses.\n  (prefersDark ? darkPalette : lightPalette) as PaletteOptions\nexport default createTheme({ palette })",
+            "const lightPalette: PaletteOptions = { mode: 'light' };\nconst darkPalette = { mode: 'dark' };\ncreateTheme({ palette: lightPalette })",
+            // The choice can be inside a call or a function.
+            "const getPalette = (mode) => ({ mode, ...(mode === \"dark\" ? a : b) })\ncreateTheme({ palette: getPalette(mode) })",
+            "const palette = useMemo(() => (dark ? a : b), [dark])\ncreateTheme({ palette })",
+            "createTheme({ palette: merge(base, mode === 'dark' ? a : b) })",
+            "createTheme({ palette: merge(dense ? c : d, mode === 'dark' ? a : b) })",
+            "createTheme({ palette: makePalette({ primary: { main: mode === 'dark' ? a : b } }) })",
+        ] {
+            assert_eq!(material_modes("none", &[("theme.ts", theme)]), "mui-color-schemes", "{theme}");
+        }
+        let files = [
+            ("theme/light.theme.ts", "createTheme({ palette: { mode: 'light' } })"),
+            ("theme/dark.theme.ts", "createTheme({ palette: { mode: 'dark' } })"),
+        ];
+        assert_eq!(material_modes("none", &files), "mui-color-schemes");
+    }
+
+    #[test]
+    fn mui_themes_without_evidence_of_modes_keep_the_saved_strategy() {
+        for theme in [
+            "createTheme({ palette: { mode: 'dark' } })",
+            "createTheme({ palette: { primary: { light: '#fff', main: '#888', dark: '#000' } } })",
+            "createTheme({ palette: { mode: 'dark' } }) // or a mode for each person\n/* colorSchemes */",
+            // Later arguments complete the first theme.
+            "const theme = createTheme({ palette: { mode: 'dark' } });\nexport default createTheme(theme, ptBR);",
+            "const base = createTheme({ palette: { mode: 'dark' } });\ncreateTheme(base, { palette: { primary: { main: base.palette.primary.main } } });",
+            "const base = createTheme({ palette: { mode: 'dark' } });\ncreateTheme({ ...base, shape: { borderRadius: 4 } });",
+            "const base = createTheme({ palette: { mode: 'dark' } });\ncreateTheme({ palette: { ...base.palette, primary } });",
+            "const mode = 'dark';\ncreateTheme({ palette: { mode } });",
+            "const mode: PaletteMode = \"dark\";\ncreateTheme({ palette: { mode: mode, primary } });",
+            "createTheme({ palette: { mode: 'dark' as const } });",
+            "const mode = 'dark';\ncreateTheme({ palette: { mode: mode as PaletteMode } });",
+            "const mode = 'dark' satisfies PaletteMode;\ncreateTheme({ palette: { mode: mode satisfies PaletteMode } });",
+            "const mode = 'dark' as PaletteMode;\ncreateTheme({ palette: palettes[mode] });",
+            "const mode: PaletteMode = 'dark';\ncreateTheme({ palette: mode === 'light' ? { primary: a } : { primary: b } });",
+            "createTheme({ palette: palettes['dark'] });",
+            "createTheme({ palette: palettes.dark });",
+            "createTheme({ palette: palettes[brand] });",
+            "const isDark = true;\ncreateTheme({ palette: isDark ? darkPalette : lightPalette });",
+            // Without semicolons, the next line is another statement.
+            "const palette = darkPalette\nconst gap = dense ? 4 : 8\ncreateTheme({ palette })",
+            "const palette = darkPalette\nconst gap = isDarkMode ? 4 : 8\ncreateTheme({ palette })",
+            "const palette = base\nconst bg = theme.palette.mode === 'dark' ? a : b\ncreateTheme({ palette })",
+            "createTheme({ palette: makePalette({ mode: 'dark', primary: x ? a : b }) })",
+            "createTheme({ palette: merge({ mode: 'dark' }, dense ? a : b) })",
+            // Neither the optional parameters of TypeScript nor what comes before a condition chooses.
+            "const makePalette = (primary, mode?: PaletteMode) => ({ mode: 'dark', primary })\ncreateTheme({ palette: makePalette(red) })",
+            "const palette = build(() => { const darkGap = dense ? 4 : 8; return base })\ncreateTheme({ palette })",
+            "const palette = build(() => { setMode(); return dense ? a : b })\ncreateTheme({ palette })",
+            "const palette = build(() => {\n  setMode()\n  return dense ? a : b\n})\ncreateTheme({ palette })",
+            "createTheme({ palette: highlight ? strongPalette : palette });",
+            "createTheme({ palette: highContrast ? strongPalette : palette });",
+            "import { mode } from './config';\ncreateTheme({ palette: palettes[mode] });",
+            "const settings = { mode: 'dark' };\ncreateTheme({ palette: { mode: settings.mode } });",
+            "import { mode } from './config';\ncreateTheme({ palette: { mode } });",
+            "createTheme({ palette: { mode: 'dark' }, custom: { label: 'the mode of colorSchemes: {' } });",
+            "// Don't change the mode\ncreateTheme({ palette: { mode: 'dark' }, transitions: { mode: 'light' } });",
+            "createTheme({ palette: { mode: 'dark' } });\nconst scheme = theme.colorSchemes?.light ?? theme.palette.mode;",
+        ] {
+            for saved in ["none", "class-dark", "data-theme", "media", "mui-color-schemes"] {
+                assert_eq!(material_modes(saved, &[("theme.ts", theme)]), saved, "{theme}");
+            }
+        }
+    }
+
+    // A person may never have saved a configuration for a repository that has two modes.
+    #[test]
+    fn material_profiles_do_not_start_as_single_mode() {
+        let store = DesignSystemStore::with_builtin_presets();
+        let material = store.profiles.iter().find(|p| p.id == "material-design-3").unwrap();
+        assert_eq!(material.token_config.mode_strategy, "mui-color-schemes");
+        let custom = crate::design_systems::DesignSystemTokenConfig::default_for_stack("material-design", "mui_sx");
+        assert_eq!(custom.mode_strategy, "mui-color-schemes");
+    }
+
+    fn css_modes(profile: &str, saved: &str, css: &str) -> RepoTokensScan {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src/styles")).unwrap();
+        fs::write(dir.path().join("src/styles/theme.css"), css).unwrap();
+        let mut store = DesignSystemStore::with_builtin_presets();
+        store.active_id = profile.into();
+        store.active_mut().token_config.mode_strategy = saved.into();
+        scan_repository_tokens(dir.path(), store.active(), &[], &[]).unwrap()
+    }
+
+    // The export writes every mode of the file, even when the project has only one.
+    #[test]
+    fn exports_of_figmify_do_not_change_the_saved_strategy() {
+        let mut token = DesignToken::profile_token("bg", "bg", "--bg", "Base", "color", "#FFFFFF", "DS.fig");
+        token.mode_values = BTreeMap::from([("Light".into(), "#FFFFFF".into()), ("Dark".into(), "#111111".into())]);
+        for saved in ["none", "class-dark", "data-theme", "media", "mui-color-schemes"] {
+            for written in ["none", "class-dark", "data-theme", "media"] {
+                let mut config = DesignSystemStore::default().active().token_config.clone();
+                config.mode_strategy = written.into();
+                let bundle = crate::figma::tokens::extract_design_tokens_with_config(&[], &[token.clone()], Some(&config));
+                for css in [&bundle.css_variables, &bundle.tailwind_theme] {
+                    let scan = css_modes("acme-ds", saved, css);
+                    assert_eq!(scan.detected_mode_strategy, saved, "{css}");
+                    assert!(scan.repo_tokens.iter().any(|t| t.mode == "Dark"), "{css}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_rules_with_tokens_are_evidence_of_modes() {
+        for profile in ["shadcn-ui", "material-design-3"] {
+            for saved in ["none", "class-dark", "media"] {
+                for css in [
+                    ".dark { color-scheme: dark; }",
+                    "@media (prefers-color-scheme: dark) { body { margin: 0; } }",
+                    "[data-theme=\"dark\"] { color-scheme: dark; }",
+                    ":root:not(.dark):not([data-theme]) { --bg: #FFFFFF; }",
+                ] {
+                    assert_eq!(css_modes(profile, saved, css).detected_mode_strategy, saved, "{css}");
+                }
+            }
+            for (css, strategy) in [
+                (".dark { --bg: #111111; }", "class-dark"),
+                ("[data-theme=\"dark\"] { --bg: #111111; }", "data-theme"),
+                ("@media (prefers-color-scheme: dark) { :root { --bg: #111111; } }", "media"),
+            ] {
+                assert_eq!(css_modes(profile, "none", css).detected_mode_strategy, strategy, "{css}");
+            }
+        }
+        let scan = css_modes("shadcn-ui", "none", ":root:not(.dark) { --bg: #FFFFFF; }");
+        assert_eq!(scan.repo_tokens[0].mode, "Light");
     }
 }

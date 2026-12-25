@@ -11,6 +11,8 @@ A raiz de `src-tauri/src/` mantém apenas a infraestrutura do crate:
 - [src/error.rs](src/error.rs) — `AppError` e `AppResult<T>` serializados como texto para a interface.
 - [src/fs_atomic.rs](src/fs_atomic.rs) — `write_atomic` e `replace_file` (substituição via arquivo temporário + `persist`).
 
+Fora de `src/`, [templates/web/](templates/web) guarda os arquivos do app que **Criar projeto** grava, embutidos no binário. As regras estão em [src/workspace/AGENTS.md](src/workspace/AGENTS.md).
+
 Todo novo módulo de domínio deve viver em sua própria pasta `src/<dominio>/mod.rs` (ou dentro de um domínio existente), nunca como arquivo solto na raiz.
 
 ## Contratos obrigatórios

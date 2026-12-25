@@ -25,9 +25,18 @@ export async function withReactPreview(page, catalog, run) {
       export default { plugins: [react()], base: "${lazy.length ? "/studio/" : "/"}" };
     `);
     await writeFile(join(dir, "index.html"), `<!doctype html><div id="root"></div><script type="module" src="/main.tsx"></script>`);
+    // `Note` and `Plain` are not in the catalog, but React says that Other.tsx created them.
+    await writeFile(join(dir, "Plain.tsx"), "export default () => null;");
     await writeFile(join(dir, "Other.tsx"), `
       import React from "react";
-      export function Button() { return <button style={{ background: "#ff0000" }}>Other module</button>; }
+      import Plain from "./Plain";
+      const Note = () => null;
+      // As the primitive of a library that a component of the project wraps under the same name.
+      const Primitive = () => null;
+      Primitive.displayName = "Button";
+      export function Button() {
+        return <><button style={{ background: "#ff0000" }}>Other module</button><Note /><Plain /><Primitive /></>;
+      }
     `);
     if (lazy.length) {
       await writeFile(join(dir, "lazy.css"), "button { border-radius: 17px } body { --isolated-only: yes }");
@@ -87,7 +96,7 @@ export async function withReactPreview(page, catalog, run) {
       window.renderButtons(true);
     `);
     child = spawn(process.execPath, [resolve("src-tauri/src/storybook/workbench_runner.mjs"), manifest],
-      { cwd: dir, stdio: ["ignore", "pipe", "ignore"] });
+      { cwd: dir, stdio: ["pipe", "pipe", "ignore"] });
     const lines = createInterface({ input: child.stdout });
     for await (const line of lines) {
       if (!line.startsWith("FIGMIFY_WORKBENCH_READY ")) continue;

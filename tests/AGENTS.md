@@ -4,9 +4,10 @@ Concentra os testes unitários TypeScript/Node, os testes E2E da interface (Play
 
 ## Mapa do diretório
 
-- `tests/*.test.mjs` — testes unitários executados por `pnpm test` via `node --experimental-strip-types --test`, importando módulos `.ts` diretamente de `src/lib/` e `src/agent/`.
+- `tests/*.test.mjs` — testes unitários executados por `pnpm test` via `node --experimental-strip-types --test`, importando módulos `.ts` diretamente de `src/lib/`, `src/agent/` e dos modelos em `src-tauri/templates/web/`.
 - `tests/studio/` — suíte Playwright (`pnpm test:studio`) contra `dist/` nos viewports `1100 × 700` e `1440 × 900`, servida com a CSP de `src-tauri/tauri.conf.json` via [studio/app.mjs](studio/app.mjs) (validada por [studio/csp.spec.mjs](studio/csp.spec.mjs)) e com o mock de IPC em [studio/tauri.mjs](studio/tauri.mjs).
 - [studio/component-catalog.spec.mjs](studio/component-catalog.spec.mjs) — componentes, templates, inspetor Vite e vínculos de cor.
+- [studio/run-project.spec.mjs](studio/run-project.spec.mjs) e [studio/new-project.spec.mjs](studio/new-project.spec.mjs) — **Rodar projeto** e criação de projetos, com IPC simulado. Quem instala e abre os apps gerados é [scripts/test-web-app.mjs](../scripts/test-web-app.mjs), chamado por `pnpm test:template`.
 - `tests/semgrep/` — casos positivos (`// ruleid:`) e negativos (`// ok:`) para `.semgrep/project.yml` (`pnpm test:semgrep`).
 
 ## Regras obrigatórias

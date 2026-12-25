@@ -83,6 +83,7 @@ const samplePreviewPlan = () => ({
   dependenciesInstalled: true,
   revision: "rev-wb-2",
   trusted: false,
+  approvalLasts: true,
   warnings: [],
 });
 
@@ -300,6 +301,32 @@ test("opens repository component code and node_modules dependency code directly 
 
 const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Code" });
 
+test("previews a card that takes only children without inventing a value", async ({ page }) => {
+  await page.evaluate((catalog) => {
+    window.projectDocuments = { componentCatalog: catalog };
+  }, {
+    localComponents: [
+      {
+        id: "profile-mui-card",
+        name: "Card",
+        filePath: "",
+        importPath: "@mui/material/Card",
+        exportType: "default",
+        description: null,
+        props: [
+          { name: "children", propType: "ReactNode", required: true, options: [], defaultValue: "Pedidos no mês" },
+        ],
+        sourcePreview: "",
+      },
+    ],
+  });
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Componentes").click();
+  await page.getByRole("list", { name: /Design System/ }).getByRole("button", { name: /Card/ }).click();
+  await expect(page.getByRole("article")).toHaveText("Pedidos no mês");
+});
+
 test("saves a composition with edited props and restores its imports from the catalog", async ({ page }) => {
   await page.evaluate((catalog) => {
     window.projectDocuments = { componentCatalog: catalog };
@@ -395,6 +422,81 @@ test("creates a local reference for a raw fill only after confirming its matchin
   await expect.poll(() => page.evaluate(() => window.tokenConfigRequests[0]?.input)).toMatchObject({
     referenceTokens: [{ value: "#CC0000", sourceKind: "profile", name: "Observed/cc0000" }],
     tokenConfig: { mappings: [{ codeToken: "--action", figmaTokenName: "Observed/cc0000" }] },
+  });
+});
+
+test("promises to remember the approval only when the configuration can be checked", async ({ page }) => {
+  for (const approvalLasts of [true, false]) {
+    await page.reload();
+    await page.evaluate(({ catalog, plan }) => {
+      window.projectDocuments = { componentCatalog: catalog };
+      window.workbenchPreviewPlan = plan;
+    }, { catalog: sampleCatalog(), plan: { ...samplePreviewPlan(), approvalLasts } });
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Componentes").click();
+    await page.getByRole("list", { name: /Componentes do projeto/ }).getByRole("button", { name: /ChristmasScene/ }).click();
+    await page.getByRole("button", { name: "Iniciar prévia real" }).first().click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("o servidor da prévia é encerrado automaticamente");
+    await expect(dialog.getByText("O Figmify lembra esta aprovação")).toHaveCount(approvalLasts ? 1 : 0);
+  }
+});
+
+test("a refused start shows the current plan, which can then be confirmed", async ({ page }) => {
+  await page.evaluate(({ catalog, plan }) => {
+    window.projectDocuments = { componentCatalog: catalog };
+    window.workbenchPreviewPlan = plan;
+  }, { catalog: sampleCatalog(), plan: samplePreviewPlan() });
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Componentes").click();
+  await page.getByRole("list", { name: /Componentes do projeto/ }).getByRole("button", { name: /ChristmasScene/ }).click();
+  const start = page.getByRole("button", { name: "Iniciar prévia real" }).first();
+  const dialog = page.getByRole("dialog");
+  const change = (patch) => page.evaluate((value) => {
+    window.workbenchPreviewPlan = { ...window.workbenchPreviewPlan, ...value };
+  }, patch);
+
+  await start.click();
+  await change({ revision: "rev-wb-3", viteConfigFile: "vite.config.js" });
+  await button(dialog, "Confiar e iniciar").click();
+  await expect(dialog.getByRole("alert")).toContainText("A configuração do projeto mudou.");
+  await expect(dialog).toContainText("vite.config.js");
+  await button(dialog, "Cancelar").click();
+
+  // An approval that the change ended asks again instead of failing with the previous plan.
+  await change({ trusted: true });
+  await button(tools(page), "Tokens").click();
+  await button(tools(page), "Componentes").click();
+  await page.getByRole("list", { name: /Componentes do projeto/ }).getByRole("button", { name: /ChristmasScene/ }).click();
+  await change({ revision: "rev-wb-4", trusted: false });
+  await start.click();
+  await expect(dialog.getByRole("alert")).toContainText("A configuração do projeto mudou.");
+  await button(dialog, "Confiar e iniciar").click();
+  await expect(page.getByText("Prévia real (App + Inspetor React)")).toBeVisible();
+  expect((await page.evaluate(() => window.workbenchPreviewRequests)).map(({ revision, trust }) => [revision, trust]))
+    .toEqual([["rev-wb-2", true], ["rev-wb-3", false], ["rev-wb-4", true]]);
+});
+
+test("counts only the instances of each component, whatever file created them", async ({ page }) => {
+  const catalog = sampleCatalog();
+  const listed = catalog.localComponents.find((item) => item.name === "Button");
+  catalog.localComponents.push({ ...listed, id: "repo-other", filePath: "Other.tsx", importPath: "@/Other" });
+  await page.evaluate(({ catalog, plan }) => {
+    window.projectDocuments = { componentCatalog: catalog };
+    window.workbenchPreviewPlan = plan;
+  }, { catalog, plan: samplePreviewPlan() });
+  await withReactPreview(page, catalog, async () => {
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Componentes").click();
+    await page.getByRole("list", { name: /Componentes do projeto/ }).getByRole("button", { name: /ChristmasScene/ }).click();
+    await page.getByRole("button", { name: "Iniciar prévia real" }).first().click();
+    await button(page.getByRole("dialog"), "Confiar e iniciar").click();
+    const item = (path) => page.getByRole("listitem").filter({ hasText: path });
+    await expect(item("@/components/ui/Button")).toContainText("×2", { timeout: 12000 });
+    await expect(item("@/Other")).toContainText("×1");
   });
 });
 

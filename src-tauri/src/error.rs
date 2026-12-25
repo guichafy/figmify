@@ -24,6 +24,8 @@ pub enum AppError {
     #[error("ACP protocol error: {0}")]
     Acp(String),
 
+    #[error("Aguarde a instalação das dependências para enviar o pedido.")]
+    InstallRunning,
 
     #[error("Not found: {0}")]
     NotFound(String),

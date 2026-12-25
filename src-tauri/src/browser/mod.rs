@@ -172,7 +172,7 @@ pub async fn render_reference(html: &str, width: u32, height: u32) -> AppResult<
     .map_err(|_| invalid("O Chrome demorou a renderizar a seleção do Canvas."))?
 }
 
-fn chrome_executable() -> AppResult<PathBuf> {
+pub(crate) fn chrome_executable() -> AppResult<PathBuf> {
     let candidates = [
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Chromium.app/Contents/MacOS/Chromium",

@@ -86,6 +86,9 @@ pub struct ManagedAppState {
     visual_gate: visual_review::Gate,
     canvas_write: Arc<AtomicBool>,
     turn: tokio::sync::Mutex<()>,
+    /// Held by whoever may change `node_modules`: an install, the Fast Refresh setup or a Code
+    /// request to the agent.
+    node_modules: Arc<tokio::sync::Mutex<()>>,
     mcp_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
     code_bridge: Arc<Mutex<Option<LiveBridgeEndpoint>>>,
 }
@@ -133,15 +136,23 @@ async fn start_project(
         AppError::InvalidInput("Aguarde o agente antes de trocar de projeto.".into())
     })?;
     let profiles = state.workspace.lock().design_systems.clone();
-    let mut workspace = tokio::task::spawn_blocking(move || request.load(&profiles))
-        .await
-        .map_err(|error| AppError::InvalidInput(error.to_string()))??;
+    let creating = matches!(request, project::ProjectRequest::Create { .. });
+    let mut workspace = tokio::task::spawn_blocking(move || {
+        let workspace = request.load(&profiles)?;
+        if let Some(root) = workspace.target_repo_path.as_deref().filter(|_| creating) {
+            // On failure the project still works: running it asks for confirmation.
+            let _ = dev_server::trust_created_project(root);
+        }
+        AppResult::Ok(workspace)
+    })
+    .await
+    .map_err(|error| AppError::InvalidInput(error.to_string()))??;
     state.reset_sessions().await;
-    state
+    let _server = state
         .dev_server
         .stop_for_repo_change(workspace.target_repo_path.as_deref(), Some(&app))
         .await;
-    state
+    let _preview = state
         .workbench_preview
         .stop_for_repo_change(workspace.target_repo_path.as_deref(), Some(&app))
         .await;
@@ -604,13 +615,7 @@ fn get_frame_ir(
 
 #[tauri::command]
 fn get_design_tokens(state: State<'_, ManagedAppState>) -> AppResult<TokenExportBundle> {
-    let ws = state.workspace.lock();
-    let active_ds = ws.active_ds();
-    Ok(extract_design_tokens_with_config(
-        &ws.documents,
-        &active_ds.reference_tokens,
-        Some(&active_ds.token_config),
-    ))
+    Ok(state.workspace.lock().design_tokens())
 }
 
 #[tauri::command]
@@ -723,6 +728,24 @@ async fn set_active_design_system(
     let active = ws.active_ds().clone();
     refresh_active_modes_for_design_system(&mut ws.documents, &active);
     Ok(ws.to_snapshot())
+}
+
+/// Imports of a profile that the open project lacks, to warn before switching to it.
+#[tauri::command]
+async fn unresolved_profile_imports(
+    profile_id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<Vec<String>> {
+    let (repo, profile) = {
+        let ws = state.workspace.lock();
+        (ws.target_repo_path.clone(), project::profile(&ws.design_systems, &profile_id)?)
+    };
+    let Some(root) = repo else {
+        return Ok(Vec::new());
+    };
+    tokio::task::spawn_blocking(move || dev_server::created_project_lacks(&profile, &root))
+        .await
+        .map_err(|error| AppError::Io(std::io::Error::other(error.to_string())))?
 }
 
 // Publish the profile changes in memory only after the repository accepts them.
@@ -888,11 +911,11 @@ async fn set_target_repository(
         .map_err(|error| AppError::InvalidInput(error.to_string()))??;
 
     state.reset_sessions().await;
-    state
+    let _server = state
         .dev_server
         .stop_for_repo_change(Some(&next_repo), Some(&app))
         .await;
-    state
+    let _preview = state
         .workbench_preview
         .stop_for_repo_change(Some(&next_repo), Some(&app))
         .await;
@@ -1276,6 +1299,14 @@ async fn send_prompt(
         .turn
         .try_lock()
         .map_err(|_| AppError::Acp("Já existe uma execução em andamento.".into()))?;
+    // Held until the turn ends. The Canvas chat never touches the project's files.
+    let _node_modules = match mode {
+        Mode::Design => None,
+        Mode::Code => {
+            let lock = state.node_modules.clone().try_lock_owned();
+            Some(lock.map_err(|_| AppError::InstallRunning)?)
+        }
+    };
     let cancel = state.client(mode).cancellation();
     let session = state.client(mode).status().await;
     let design = mode == agent_turn::Mode::Design;
@@ -1541,6 +1572,7 @@ fn write_generated_file(
         .target_repo_path
         .as_ref()
         .ok_or_else(|| AppError::InvalidInput("Select a target repository first".into()))?;
+    let content = ws.complete_export(content);
     let path = acp::client::write_scoped_file(repo, &relative_path, &content)
         .map_err(AppError::InvalidInput)?;
     Ok(path.to_string_lossy().into_owned())
@@ -1585,6 +1617,7 @@ pub fn run() {
     let managed = ManagedAppState {
         canvas_write: canvas_write.clone(),
         turn: tokio::sync::Mutex::new(()),
+        node_modules: Default::default(),
         workspace: workspace.clone(),
         design: AcpClientManager::default(),
         code: AcpClientManager::default(),
@@ -1677,6 +1710,7 @@ pub fn run() {
             update_ds_token_config,
             sync_figma_tokens_to_ds,
             set_active_design_system,
+            unresolved_profile_imports,
             create_design_system,
             update_design_system,
             delete_design_system,
@@ -1687,7 +1721,10 @@ pub fn run() {
             fast_refresh::inspect_fast_refresh,
             fast_refresh::configure_fast_refresh,
             dev_server::dev_server_state,
+            dev_server::project_environment,
             dev_server::start_dev_server,
+            dev_server::run_project,
+            dev_server::install_dependencies,
             dev_server::resolve_dev_server_conflict,
             dev_server::stop_dev_server,
             dev_server::restart_dev_server,
@@ -1769,6 +1806,7 @@ mod acp_config_tests {
             visual_gate: visual_review::Gate::default(),
             canvas_write: Arc::new(AtomicBool::new(false)),
             turn: tokio::sync::Mutex::new(()),
+            node_modules: Default::default(),
             mcp_bridge: Default::default(),
             code_bridge: Default::default(),
         });

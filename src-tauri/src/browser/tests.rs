@@ -927,6 +927,10 @@ async fn chrome_inspects_element_and_walks_parents_without_mutating_page() {
             <button id="cta" aria-label="Finalizar compra" onclick="window.__clicked = true">Finalizar</button>
         </section>
         <input id="secret" type="password" value="super-secret-token" />
+        <div id="form" style="position: absolute; left: 340px; top: 40px; width: 200px">
+            <div id="note" contenteditable style="height: 40px">typed-note</div>
+            <textarea>typed-draft</textarea>
+        </div>
     </body></html>"#;
 
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -984,4 +988,13 @@ async fn chrome_inspects_element_and_walks_parents_without_mutating_page() {
     assert_eq!(password.text_preview, None);
     let serialized = serde_json::to_string(&password).unwrap();
     assert!(!serialized.contains("super-secret-token"));
+
+    // Neither may a parent repeat what was typed in the fields inside it.
+    let form = chrome
+        .inspect_element(360.0, 60.0, 1, None)
+        .await
+        .unwrap()
+        .expect("parent of the editable text should be found");
+    assert_eq!(form.id.as_deref(), Some("form"));
+    assert_eq!(form.text_preview, None);
 }

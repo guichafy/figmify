@@ -6,11 +6,16 @@ import {
   formatElementLabel,
   pagePoint,
   queueAction,
+  sameOrigin,
 } from "../src/agent/browser.ts";
 import {
   connectedVite,
+  createServerLogs,
+  formatPreparingLabel,
   formatRunningLabel,
   formatServerActionLabel,
+  isPreparing,
+  keepUnchanged,
   parseVitePreference,
   rememberedViteId,
   resolveSelectedTarget,
@@ -43,7 +48,6 @@ import {
   buildHistoryContext,
   deriveChatTitle,
   localPreviewUrl,
-  messageParts,
   outputsFor,
   responseText,
 } from "../src/agent/turn.ts";
@@ -323,24 +327,13 @@ test("dev server helpers resolve active, preferred, and recommended targets and 
   assert.equal(shouldAutoFillAddress("", true, null), false);
 });
 
-test("messageParts keeps visible code blocks inline while hiding token proposals and unclosed fences", () => {
-  const streamed = [
-    "Atualizei os tokens principais.",
-    "```css",
-    ":root { --primary: #4F46E5; }",
-    "```",
-    "```figmify-token-proposal",
-    '{"format":"shadcn-css-vars","targetFiles":["src/index.css"],"mappings":[]}',
-    "```",
-    "Resumo final",
-    "```ts",
-    "const pending = true;",
-  ].join("\n");
-  assert.deepEqual(messageParts(streamed), [
-    { kind: "text", text: "Atualizei os tokens principais." },
-    { kind: "code", language: "css", code: ":root { --primary: #4F46E5; }" },
-    { kind: "text", text: "Resumo final" },
-  ]);
+test("an install counts as preparing and has its own label", () => {
+  const vite = { frameworkLabel: "Vite" };
+  assert.equal(formatPreparingLabel("installing", vite), "Instalando dependências…");
+  assert.equal(formatPreparingLabel("starting", vite), "Iniciando Vite…");
+  assert.equal(formatPreparingLabel("starting", null), "Iniciando servidor…");
+  const all = ["stopped", "available", "installing", "starting", "running", "stopping", "error"];
+  assert.deepEqual(all.filter(isPreparing), ["installing", "starting"]);
 });
 
 test("deriveChatTitle and buildHistoryContext normalize, strip fences, and keep most recent turns", () => {
@@ -660,4 +653,47 @@ test("elementOverlayBox clamps and maps viewport element rects to percentage coo
   );
   assert.equal(elementOverlayBox({ x: 1200, y: 0, width: 50, height: 50 }, frame), null);
   assert.equal(elementOverlayBox({ x: 0, y: 0, width: 0, height: 20 }, frame), null);
+});
+
+test("keeps the known server state when an update only repeats it", () => {
+  const state = (patch = {}) => ({
+    repoPath: "/p", status: "running", external: false, activeTargetId: "root:dev", url: "http://localhost:5173/",
+    port: 5173, error: null, suggestInstall: false, candidates: [],
+    plan: { repoPath: "/p", recommendedId: "root:dev", warnings: [], targets: [{ id: "root:dev", trusted: true }] },
+    ...patch,
+  });
+  const known = state();
+  assert.equal(keepUnchanged(known, state()), known);
+
+  const stopped = keepUnchanged(known, state({ status: "stopped", url: null }));
+  assert.equal(stopped.status, "stopped");
+  assert.equal(stopped.url, null);
+  assert.equal(stopped.plan, known.plan);
+
+  const plan = { ...known.plan, targets: [{ id: "root:dev", trusted: false }] };
+  assert.equal(keepUnchanged(known, state({ plan })).plan, plan);
+  assert.equal(keepUnchanged(known, state({ plan: null })).plan, null);
+});
+
+test("announces server output only while someone listens", () => {
+  const logs = createServerLogs();
+  const seen = [];
+  const stop = logs.subscribe(() => seen.push(logs.read().length));
+  const empty = logs.read();
+  logs.write([]);
+  assert.equal(logs.read(), empty);
+  logs.write([{ id: 1, stream: "stdout", text: "a" }]);
+  stop();
+  logs.write([]);
+  assert.deepEqual(seen, [1]);
+  assert.deepEqual(logs.read(), []);
+});
+
+test("only a page of the same server counts as the app being open", () => {
+  const app = "http://localhost:5173/";
+  assert.equal(sameOrigin("http://localhost:5173/produtos?x=1#y", app), true);
+  assert.equal(sameOrigin("http://localhost:5174/", app), false);
+  assert.equal(sameOrigin("http://127.0.0.1:5173/", app), false);
+  assert.equal(sameOrigin("chrome-error://chromewebdata/", app), false);
+  assert.equal(sameOrigin("", app), false);
 });

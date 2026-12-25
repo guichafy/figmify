@@ -1,10 +1,12 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import Markdown from "react-markdown";
+import Markdown, { type Options } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy, ExternalLink } from "lucide-react";
-import { prepareMarkdownForRender, safeMarkdownHref } from "../lib/agentMarkdown";
+import { agentFences, safeMarkdownHref } from "../lib/agentMarkdown";
 import { openExternalUrl } from "../lib/tauri";
 import { HighlightedCode } from "./HighlightedCode";
+
+type PluggableList = NonNullable<Options["remarkPlugins"]>;
 
 interface HastLikeNode {
   type?: string;
@@ -76,14 +78,15 @@ function InlineCodeBlock({
 
 interface Props {
   content: string;
+  // The answer is still arriving.
+  streaming: boolean;
   notify: (message: string) => void;
 }
 
-const REMARK_PLUGINS = [remarkGfm];
+const FINISHED: PluggableList = [remarkGfm, agentFences];
+const STREAMING: PluggableList = [remarkGfm, [agentFences, { streaming: true }]];
 
-export const AgentMarkdown = memo(function AgentMarkdown({ content, notify }: Props) {
-  const source = useMemo(() => prepareMarkdownForRender(content), [content]);
-
+export const AgentMarkdown = memo(function AgentMarkdown({ content, streaming, notify }: Props) {
   const components = useMemo(
     () => ({
       h1: ({ children }: { children?: React.ReactNode }) => (
@@ -172,12 +175,10 @@ export const AgentMarkdown = memo(function AgentMarkdown({ content, notify }: Pr
     [notify],
   );
 
-  if (!source) return null;
-
   return (
     <div className="agent-md">
-      <Markdown remarkPlugins={REMARK_PLUGINS} components={components}>
-        {source}
+      <Markdown remarkPlugins={streaming ? STREAMING : FINISHED} components={components}>
+        {content}
       </Markdown>
     </div>
   );

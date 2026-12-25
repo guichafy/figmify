@@ -72,6 +72,8 @@ interface Props {
   onBrowse?: () => void;
   onAttach?: (value: boolean) => void;
   busyElsewhere: boolean;
+  // Why nothing can be sent now, for a reason that is not an agent. The rest of the panel works.
+  blocked?: string;
   browserOpen?: boolean;
   visible: boolean;
   notify: (message: string) => void;
@@ -107,6 +109,7 @@ const designSuggestions = [
 
 function TurnMessage({
   turn,
+  streaming,
   name,
   edit,
   notify,
@@ -114,6 +117,7 @@ function TurnMessage({
   onOpenTokens,
 }: {
   turn: Turn;
+  streaming: boolean;
   name: string;
   edit: (text: string) => void;
   notify: (message: string) => void;
@@ -171,7 +175,7 @@ function TurnMessage({
           {file}
         </div>
       ))}
-      {turn.response && <AgentMarkdown content={turn.response} notify={notify} />}
+      {turn.response && <AgentMarkdown content={turn.response} streaming={streaming} notify={notify} />}
       {proposal && (
         <div className="agent-proposal-card">
           <div className="flex items-center justify-between gap-2">
@@ -316,6 +320,7 @@ export function AgentPanel({
   onBrowse,
   onAttach,
   busyElsewhere,
+  blocked = "",
   browserOpen,
   visible,
   notify,
@@ -472,7 +477,7 @@ export function AgentPanel({
   }
 
   function send() {
-    if (!draft.trim() || locked || needsMcp) return;
+    if (!draft.trim() || locked || blocked || needsMcp) return;
     let reference;
     if (!design && pendingTaskKind === "general" && browserOpen && attach && docId && node && selectionSize(node)) {
       try {
@@ -780,11 +785,12 @@ export function AgentPanel({
             }}
           >
             {turns.length ? (
-              turns.map((turn) => (
+              turns.map((turn, index) => (
                 <TurnMessage
                   key={turn.id}
                   name={agentName}
                   turn={turn}
+                  streaming={busy && index === turns.length - 1 && !turn.result && !turn.error}
                   notify={notify}
                   onOpenPreview={setPreviewModal}
                   onOpenTokens={onOpenTokens}
@@ -1049,6 +1055,7 @@ export function AgentPanel({
                 Aguarde a execução em {design ? "Code" : "Canvas & IR"} para enviar.
               </p>
             )}
+            {blocked && !busyElsewhere && <p className="mb-2 text-xs text-muted" role="status">{blocked}</p>}
             {needsMcp && (
               <button onClick={onOpenSettings}>Ative o MCP e reconecte para editar o Canvas</button>
             )}
@@ -1114,9 +1121,9 @@ export function AgentPanel({
                   <button
                     className="primary ml-auto"
                     onClick={send}
-                    disabled={!draft.trim() || needsMcp || locked}
+                    disabled={!draft.trim() || needsMcp || locked || !!blocked}
                     aria-label="Enviar pedido"
-                    title="Enviar · Enter"
+                    title={blocked || "Enviar · Enter"}
                   >
                     <ArrowUp />
                   </button>
