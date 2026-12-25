@@ -17,12 +17,12 @@ import { api } from "../lib/tauri";
 import type { AcpHarnessConfig, AcpSessionInfo, FigNode, VisualIssue } from "../types";
 import {
   formatPreparingLabel,
-  formatServerActionLabel,
   isPreparing,
   shouldAutoFillAddress,
 } from "./devServer";
 import type { DevServerController } from "./useDevServer";
-import type { OpenRequest } from "./useRunProject";
+import { phaseLabel } from "./runProject";
+import type { RunController } from "./useRunProject";
 import { localPreviewUrl } from "./turn";
 import { canShareCodeBrowser } from "./providers";
 import { BrowserComparison, makeReference, selectionSize, type VisualCapture } from "./visualReview";
@@ -39,9 +39,8 @@ interface Props {
   images?: Record<string, string>;
   busy: boolean;
   canvasBusy?: boolean;
-  devServer?: DevServerController;
-  openRequest?: OpenRequest | null;
-  onOpened?: (id: number) => void;
+  devServer: DevServerController;
+  runner: RunController;
   onShared: (shared: boolean) => void;
   onInspect: () => void;
   onIssue: (issue: VisualIssue) => void;
@@ -57,8 +56,7 @@ export function CodeBrowser({
   busy,
   canvasBusy = false,
   devServer,
-  openRequest,
-  onOpened,
+  runner,
   onShared,
   onInspect,
   onIssue,
@@ -90,9 +88,14 @@ export function CodeBrowser({
   // Opening replaces the Chrome that this session uses, so it ends even without sharing.
   const attachedElsewhere = !browser && session.devtoolsAttached;
   const closeBlocked = Boolean(browser?.devtools && busy);
+  const { openRequest } = runner;
+  const { status, url: serverUrl } = devServer.snapshot;
   // Only once the project was read, and not when reading it failed.
-  const withoutApp = devServer?.discovered && devServer.snapshot.status === "stopped"
+  const withoutApp = devServer.discovered && status === "stopped"
     && !devServer.snapshot.plan && !devServer.snapshot.error;
+  const runLabel = phaseLabel(runner.phase, runner.suggestInstall);
+  // A request that has not reached the server yet. While it asks, its dialog covers this.
+  const requested = runner.checking || runner.phase === "waiting-agent";
   const compareBlocked = Boolean(browser?.devtools ? busy : canvasBusy);
   const resizeBlocked = Boolean(browser?.devtools && busy);
   const selection = selectionSize(node);
@@ -163,14 +166,14 @@ export function CodeBrowser({
   }, [frame?.url]);
 
   useEffect(() => {
-    const nextUrl = devServer?.snapshot.status === "running" ? devServer.snapshot.url : null;
+    const nextUrl = status === "running" ? serverUrl : null;
     if (!nextUrl) return;
     setAddress((prev) => {
       if (!shouldAutoFillAddress(prev, Boolean(browser), lastAutoUrl.current)) return prev;
       lastAutoUrl.current = nextUrl;
       return nextUrl;
     });
-  }, [devServer?.snapshot.status, devServer?.snapshot.url, browser]);
+  }, [status, serverUrl, browser]);
 
   useEffect(() => {
     setComparisonWarning("");
@@ -199,7 +202,7 @@ export function CodeBrowser({
   useEffect(() => {
     if (!openRequest || pending || takenRequest.current === openRequest.id) return;
     takenRequest.current = openRequest.id;
-    onOpened?.(openRequest.id);
+    runner.opened(openRequest.id);
     const { url, isolated, started } = openRequest;
     if (attachedElsewhere) {
       setError("");
@@ -290,6 +293,25 @@ export function CodeBrowser({
     } finally {
       setPending(false);
     }
+  }
+
+  function nextStep() {
+    if (withoutApp) {
+      return "Esta pasta não tem um app web que o Figmify consiga iniciar. Crie um projeto novo ou abra a pasta de um app web.";
+    }
+    if (!devServer.selectedTarget) {
+      return "Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa um perfil temporário.";
+    }
+    if (status === "running") {
+      return serverUrl
+        ? "O app está rodando. Abra-o abaixo ou cole outro endereço local na barra acima."
+        : "O servidor está em execução, mas o endereço dele não pode ser aberto aqui. Veja o motivo na saída.";
+    }
+    if (requested || isPreparing(status)) return "Quando o app estiver rodando, você pode abri-lo aqui.";
+    if (status === "available") {
+      return "O Vite deste projeto já está em execução. Escolha como usá-lo para abrir o app.";
+    }
+    return <>Clique em <strong>{runLabel}</strong> para {runner.phase !== "failed" && "instalar o que falta e "}abrir o app aqui.</>;
   }
 
   function pointer(
@@ -592,24 +614,20 @@ export function CodeBrowser({
           </>
         )
       ) : (
-        <div className="figmify-canvas-grid flex flex-1 items-center justify-center">
-          <div className="max-w-[390px] px-6 text-body">
+        <div className="figmify-canvas-grid figmify-scroll flex min-h-0 flex-1 overflow-y-auto">
+          <div className="m-auto max-w-[390px] px-6 py-4 text-body">
             <Globe className="mb-4 text-accent" size={34} strokeWidth={1.5} />
             <h2 className="text-ink">{withoutApp ? "Nenhum app para abrir" : "Abra o site do projeto"}</h2>
-            <p className="mt-2">
-              {withoutApp
-                ? "Esta pasta não tem um app web que o Figmify consiga iniciar. Crie um projeto novo ou abra a pasta de um app web."
-                : "Inicie o servidor de desenvolvimento e cole o endereço local na barra acima. O Chrome usa um perfil temporário."}
-            </p>
-            {devServer?.selectedTarget && (
+            <p className="mt-2">{nextStep()}</p>
+            {devServer.selectedTarget && (
               <div className="mt-4 rounded-xl border border-line bg-panel p-3.5 text-xs">
-                {devServer.snapshot.status === "running" && devServer.snapshot.url ? (
+                {status === "running" && serverUrl ? (
                   <div className="space-y-2.5">
                     <div className="flex items-center gap-2 font-medium text-ink">
                       <span className="size-2 shrink-0 rounded-full bg-success" aria-hidden="true" />
                       <span className="truncate">
                         {devServer.selectedTarget.frameworkLabel} {devServer.snapshot.external ? "externo conectado em" : "pronto em"}{" "}
-                        <code className="font-mono">{devServer.snapshot.url}</code>
+                        <code className="font-mono">{serverUrl}</code>
                       </span>
                     </div>
                     {attachedElsewhere && (
@@ -623,7 +641,7 @@ export function CodeBrowser({
                         className="primary"
                         disabled={pending || openBlocked}
                         aria-describedby={attachedElsewhere ? "attached-elsewhere" : undefined}
-                        onClick={() => void open(devServer.snapshot.url!)}
+                        onClick={() => void open(serverUrl)}
                       >
                         <Globe size={14} aria-hidden="true" />
                         {forceIsolated ? "Abrir em modo isolado" : "Abrir no Navegador"}
@@ -637,11 +655,16 @@ export function CodeBrowser({
                       </button>
                     </div>
                   </div>
-                ) : isPreparing(devServer.snapshot.status) ? (
+                ) : status === "running" ? (
+                  <button type="button" className="primary" onClick={() => devServer.setLogsOpen(true)}>
+                    <Terminal size={14} aria-hidden="true" />
+                    Ver saída
+                  </button>
+                ) : isPreparing(status) ? (
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="flex items-center gap-2 font-medium text-ink">
                       <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden="true" />
-                      {formatPreparingLabel(devServer.snapshot.status, devServer.selectedTarget)}
+                      {formatPreparingLabel(status, devServer.selectedTarget)}
                     </span>
                     <button
                       type="button"
@@ -657,23 +680,34 @@ export function CodeBrowser({
                       onClick={() => void devServer.stop()}
                     >
                       <Square size={12} fill="currentColor" aria-hidden="true" />
-                      {devServer.snapshot.status === "installing" ? "Cancelar instalação" : "Parar"}
+                      {status === "installing" ? "Cancelar instalação" : "Parar"}
+                    </button>
+                  </div>
+                ) : requested ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="flex items-center gap-2 font-medium text-ink">
+                      <LoaderCircle size={14} className="animate-spin text-accent" aria-hidden="true" />
+                      {runner.phase === "waiting-agent" ? runLabel : "Verificando o projeto…"}
+                    </span>
+                    <button type="button" className="ml-auto" onClick={runner.cancel}>
+                      Cancelar
                     </button>
                   </div>
                 ) : (
                   <div className="flex flex-wrap items-center gap-2">
+                    {runner.error && <p className="w-full wrap-anywhere text-danger">{runner.error}</p>}
                     <button
                       type="button"
                       className="primary"
-                      disabled={devServer.pending}
-                      onClick={() => devServer.requestStart()}
+                      disabled={status === "available" ? devServer.pending : runner.blocked || runner.active}
+                      onClick={() => {
+                        if (status === "available") devServer.requestStart();
+                        else runner.run({ forceInstall: runner.suggestInstall });
+                      }}
                     >
                       <Play size={13} fill="currentColor" aria-hidden="true" />
-                      {devServer.snapshot.status === "available" ? "Escolher como usar o Vite" : formatServerActionLabel(devServer.selectedTarget)}
+                      {status === "available" ? "Escolher como usar o Vite" : runLabel}
                     </button>
-                    <span className="truncate font-mono text-[11px] text-muted">
-                      {devServer.selectedTarget.displayCommand}
-                    </span>
                     {devServer.snapshot.error && (
                       <button
                         type="button"

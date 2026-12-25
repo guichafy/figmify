@@ -27,7 +27,7 @@ const menuItem = "flex w-full items-center rounded-lg px-2.5 py-2 text-left text
 
 /** "Rodar projeto" in the top bar: one button for every phase, its menu and its questions. */
 export function RunProject({ controller, devServer, notify }: Props) {
-  const { phase, error, active, checking, failures, question } = controller;
+  const { phase, error, active, checking, blocked, failures, question } = controller;
   const [open, setOpen] = useState(false);
   const main = useRef<HTMLButtonElement>(null);
   const more = useRef<HTMLButtonElement>(null);
@@ -36,9 +36,6 @@ export function RunProject({ controller, devServer, notify }: Props) {
   const failed = phase === "failed" && !active;
   const preparing = phase === "waiting-agent" || phase === "installing" || phase === "starting";
   const busy = preparing || checking;
-  // Another action on the server has no answer yet. A request can wait for the install of a new
-  // project, which nobody asked for.
-  const blocked = !active && ((devServer.pending && !devServer.pendingInstall()) || status === "stopping");
 
   // A failure explains itself where the person is, without taking the focus from the Canvas.
   const seenFailures = useRef(failures);
@@ -53,7 +50,7 @@ export function RunProject({ controller, devServer, notify }: Props) {
   if (phase === "hidden") return null;
 
   const retry = () => controller.run({ forceInstall: controller.suggestInstall });
-  const label = failed && controller.suggestInstall ? "Instalar e tentar novamente" : phaseLabel(phase);
+  const label = phaseLabel(phase, failed && controller.suggestInstall);
   // `server` actions would be dropped while another one has no answer.
   const actions: { name: string; act: () => void; server?: boolean }[] = failed
     ? [{ name: "Ver detalhes", act: controller.showDetails }]

@@ -525,7 +525,7 @@ const plan = (path, state = "ready") => ({
   }],
 });
 
-async function openFrom(page, path, { app = true, design = false } = {}) {
+async function openFrom(page, path, { app = true, design = false, state = "ready" } = {}) {
   await page.evaluate(([folder, value, fig]) => {
     window.dialogPath = folder;
     window.devServerPlans = { [folder]: value };
@@ -533,7 +533,7 @@ async function openFrom(page, path, { app = true, design = false } = {}) {
       id: "login", name: "Login.fig", filePath: `${folder}/Login.fig`, role: "screen", images: {}, components: [],
       variableCollections: [], variables: [], nodeCount: 0, pages: [],
     }] : [] };
-  }, [path, app ? plan(path) : null, design]);
+  }, [path, app ? plan(path, state) : null, design]);
   await button(page, "Abrir projeto").click();
   await expect(page.getByTitle(`Trocar repositório de código · ${path}`)).toBeVisible();
 }
@@ -565,7 +565,11 @@ test("a web repository without a design opens in Navegador and runs nothing", as
   await openFrom(page, blog);
   await expect(codeArea(page)).toHaveAttribute("aria-current", "page");
   await expect(codeTool(page, "Navegador")).toHaveAttribute("aria-current", "page");
-  await expect(button(browser(page), "Iniciar Vite")).toBeVisible();
+  await expect(button(browser(page), "Rodar projeto")).toBeVisible();
+  await expect(browser(page)).toContainText("Clique em Rodar projeto para instalar o que falta e abrir o app aqui.");
+  // Starting without installing stays in the tools of Code.
+  await expect(button(browser(page), "Iniciar Vite")).toHaveCount(0);
+  await expect(button(tools(page), "Iniciar Vite")).toBeVisible();
   await expect(page.getByText(noApp)).toHaveCount(0);
   await expectNothingRan(page);
 
@@ -594,6 +598,24 @@ for (const left of ["Navegador", "Componentes"]) {
 
 test("a repository with a design opens on Canvas", async ({ page }) => {
   await openFrom(page, blog, { design: true });
+test("a clone without its dependencies opens its app after one confirmation in Navegador", async ({ page }) => {
+  await openFrom(page, blog, { state: "missing" });
+  await button(browser(page), "Rodar projeto").click();
+  const dialog = page.getByRole("dialog", { name: "Rodar este projeto?" });
+  await expect(dialog.getByRole("listitem")).toHaveText(["npm install --no-audit --no-fund", "dev: vite"]);
+  expect(await commands(page)).toEqual([]);
+  await button(dialog, "Confiar e rodar").click();
+  await expect(browser(page)).toContainText("Instalando dependências…");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await finishInstall(page);
+  await expectAppOpenOnce(page);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const [request, ...others] = await read(page, "devServerRequests");
+  expect(request).toMatchObject({ command: "run_project", approve: true, forceInstall: false });
+  expect(others).toEqual([]);
+});
+
   await expect(run(page)).toBeVisible();
   await expectNothingRan(page);
   await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");

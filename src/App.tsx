@@ -1211,8 +1211,7 @@ export default function App() {
           workspace={workspace}
           agent={code}
           devServer={devServer}
-          openRequest={runner.openRequest}
-          onOpened={runner.opened}
+          runner={runner}
           docId={selectedDocId}
           selection={selectedNode}
           busyElsewhere={canvas.busy}

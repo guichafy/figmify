@@ -1077,6 +1077,96 @@ test("an external Vite leads to the current choice", async ({ page }) => {
   await expect(button(menu(page), "Desconectar do Vite")).toBeVisible();
 });
 
+// Opens Navegador without a tab, where the card says what can be done now.
+async function openCard(page) {
+  await codeArea(page).click();
+  await tools(page).getByRole("button", { name: /^Navegador/ }).click();
+  await expect(browser(page).getByRole("heading", { name: "Abra o site do projeto" })).toBeVisible();
+}
+const soon = "Quando o app estiver rodando, você pode abri-lo aqui.";
+
+test("the card of Navegador follows a run from the click to the app", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }), ["wait"]);
+  await openCard(page);
+  const check = await holdAnswer(page, "project_environment");
+  await button(browser(page), "Rodar projeto").click();
+  await expect(browser(page)).toContainText("Verificando o projeto…");
+  await expect(browser(page)).toContainText(soon);
+  await expect(browser(page)).not.toContainText("Clique em");
+  await expect(button(browser(page), "Rodar projeto")).toHaveCount(0);
+  // The same request as in the top bar, which can also be cancelled here.
+  await button(browser(page), "Cancelar").click();
+  await check.release();
+  await expect(button(browser(page), "Rodar projeto")).toBeEnabled();
+  expect(await requests(page)).toEqual([]);
+
+  await button(browser(page), "Rodar projeto").click();
+  await expect(button(browser(page), "Cancelar instalação")).toBeVisible();
+  await expect(browser(page)).toContainText(soon);
+  await expect(button(browser(page), "Rodar projeto")).toHaveCount(0);
+  await page.evaluate(() => { window.devServerStayStarting = true; });
+  await finishInstall(page);
+  await expect(browser(page)).toContainText("Iniciando Vite…");
+  await expect(browser(page)).toContainText(soon);
+  await update(page, { status: "running", url: appUrl, port: 5173 });
+  await expectAppOpen(page);
+  expect(await runs(page)).toHaveLength(1);
+  expect(await opened(page)).toHaveLength(1);
+});
+
+test("the card of Navegador waits for the agent and can give up", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }));
+  await keepAgentBusy(page);
+  await openCard(page);
+  await button(browser(page), "Rodar projeto").click();
+  await expect(browser(page)).toContainText("Aguardando o agente…");
+  await expect(browser(page)).toContainText(soon);
+  await button(browser(page), "Cancelar").click();
+  await expect(button(browser(page), "Rodar projeto")).toBeEnabled();
+  expect(await requests(page)).toEqual([]);
+});
+
+test("the card of Navegador updates and installs again under the names of the top bar", async ({ page }) => {
+  await open(page, plan(shop, { install: install({ state: "outdated", packages: ["zod"] }) }));
+  await openCard(page);
+  await expect(browser(page)).toContainText("Clique em Atualizar e rodar para instalar o que falta e abrir o app aqui.");
+  await page.evaluate(() => { window.devServerStayStarting = true; });
+  await button(browser(page), "Atualizar e rodar").click();
+  await expect(browser(page)).toContainText("Iniciando Vite…");
+  await update(page, { status: "error", error: "O Vite não foi encontrado.", suggestInstall: true });
+  await expect(browser(page)).toContainText("O Vite não foi encontrado.");
+  await expect(browser(page)).toContainText("Clique em Instalar e tentar novamente para abrir o app aqui.");
+  await expect(button(browser(page), "Ver saída")).toBeVisible();
+  await page.evaluate(() => { window.devServerStayStarting = false; });
+  await button(browser(page), "Instalar e tentar novamente").click();
+  await expectAppOpen(page);
+  expect((await runs(page)).map(({ forceInstall }) => forceInstall)).toEqual([false, true]);
+});
+
+test("the card of Navegador says when the app runs, can be chosen or has no address", async ({ page }) => {
+  await open(page, plan(shop));
+  await openCard(page);
+  await page.evaluate(() => {
+    window.viteInstances = [{ id: "vite", port: 5174, pid: 10001, url: "http://127.0.0.1:5174/" }];
+  });
+  await button(tools(page), "Iniciar Vite").click();
+  await expect(browser(page)).toContainText("O Vite deste projeto já está em execução. Escolha como usá-lo para abrir o app.");
+  await expect(browser(page)).not.toContainText("Clique em");
+  await button(output(page), "Fechar saída do servidor").click();
+  await button(browser(page), "Escolher como usar o Vite").click();
+  await button(output(page), "Conectar ao servidor").click();
+  await expect(browser(page)).toContainText("O app está rodando. Abra-o abaixo ou cole outro endereço local na barra acima.");
+  await expect(button(browser(page), "Abrir no Navegador")).toBeEnabled();
+  await expect(button(browser(page), "Rodar projeto")).toHaveCount(0);
+
+  await update(page, { status: "running", external: false, url: null, port: null, error: "A porta 1420 é reservada ao Figmify." });
+  await expect(browser(page)).toContainText("O servidor está em execução, mas o endereço dele não pode ser aberto aqui.");
+  await expect(browser(page).getByRole("button", { name: /Rodar|Iniciar|Ver app/ })).toHaveCount(0);
+  await expect(button(browser(page), "Ver saída")).toBeVisible();
+  expect(await opened(page)).toEqual([]);
+  expect(await runs(page)).toEqual([]);
+});
+
 test("starting in Code never opens the app", async ({ page }) => {
   await open(page, plan(shop));
   await codeArea(page).click();

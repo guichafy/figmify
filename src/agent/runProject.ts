@@ -114,7 +114,7 @@ export function plainError(error: unknown): string {
   return String(error).replace(/^(Error: )?((Invalid input|I\/O error|Not found):\s*)?/, "");
 }
 
-export function phaseLabel(phase: RunPhase): string {
+export function phaseLabel(phase: RunPhase, installs = false): string {
   switch (phase) {
     case "hidden":
     case "ready":
@@ -124,7 +124,7 @@ export function phaseLabel(phase: RunPhase): string {
     case "installing": return "Instalando dependências…";
     case "starting": return "Iniciando o app…";
     case "running": return "Ver app";
-    case "failed": return "Tentar novamente";
+    case "failed": return installs ? "Instalar e tentar novamente" : "Tentar novamente";
   }
 }
 

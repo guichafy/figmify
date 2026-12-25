@@ -42,6 +42,8 @@ export interface RunController {
   // Whether a request of the person is being served, and whether it is still preparing its answer.
   active: boolean;
   checking: boolean;
+  // Another action on the server has no answer yet, so a click would do nothing.
+  blocked: boolean;
   // Counts the requests that failed, so that the same failure twice is still news.
   failures: number;
   suggestInstall: boolean;
@@ -472,6 +474,8 @@ export function useRunProject(
     showDetails,
     active: stage !== "idle",
     checking: stage === "checking" || stage === "sending",
+    // A request can wait for the install of a new project, which nobody asked for.
+    blocked: stage === "idle" && ((devServer.pending && !devServer.pendingInstall()) || snapshot.status === "stopping"),
     failures,
     suggestInstall: phase === "failed" && snapshot.suggestInstall,
     onlyInstalled,
