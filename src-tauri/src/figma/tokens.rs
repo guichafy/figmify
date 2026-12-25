@@ -649,24 +649,56 @@ fn append_mode_blocks(
             lines.push("@media (prefers-color-scheme: dark) {".to_string());
             lines.push("  :root {".to_string());
             for (k, v) in entries {
-                lines.push(format!("    {k}: {v};"));
+                lines.push(format!("    {k}: {};", css_value(v)));
             }
             lines.push("  }".to_string());
             lines.push("}".to_string());
         } else if mode_strategy == "class-dark" && slug == "dark" {
             lines.push(".dark {".to_string());
             for (k, v) in entries {
-                lines.push(format!("  {k}: {v};"));
+                lines.push(format!("  {k}: {};", css_value(v)));
             }
             lines.push("}".to_string());
         } else {
             lines.push(format!("[data-theme=\"{slug}\"] {{"));
             for (k, v) in entries {
-                lines.push(format!("  {k}: {v};"));
+                lines.push(format!("  {k}: {};", css_value(v)));
             }
             lines.push("}".to_string());
         }
     }
+}
+
+/// The value of a custom property. A text that would end the declaration or leave it open is written as
+/// a CSS string.
+fn css_value(value: &str) -> String {
+    let (mut open, mut quote, mut previous) = (0i32, None, ' ');
+    let mut broken = false;
+    for c in value.chars() {
+        broken |= matches!(c, ';' | '{' | '}' | '\\') || c.is_control();
+        broken |= matches!((previous, c), ('/', '*') | ('*', '/'));
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(start), _) if start == c => quote = None,
+            (None, '(' | '[') => open += 1,
+            (None, ')' | ']') => open -= 1,
+            _ => {}
+        }
+        broken |= open < 0;
+        previous = c;
+    }
+    if !broken && open == 0 && quote.is_none() {
+        return value.to_string();
+    }
+    let mut text = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' | '\\' => text.extend(['\\', c]),
+            c if c.is_control() => text += &format!("\\{:x} ", c as u32),
+            c => text.push(c),
+        }
+    }
+    text + "\""
 }
 
 /// How every stylesheet written by an export starts.
@@ -682,7 +714,7 @@ fn build_css_variables(
     ];
     let (root_vars, per_mode) = mode_entries(tokens, config);
     for (k, v) in &root_vars {
-        lines.push(format!("  {k}: {v};"));
+        lines.push(format!("  {k}: {};", css_value(v)));
     }
     lines.push("}".to_string());
     let strategy = config
@@ -721,7 +753,7 @@ fn build_tailwind_v4_theme(
         grouped.insert(tw_name, root_val);
     }
     for (k, v) in grouped {
-        lines.push(format!("  {k}: {v};"));
+        lines.push(format!("  {k}: {};", css_value(&v)));
     }
     lines.push("}".to_string());
 
@@ -1019,6 +1051,34 @@ mod tests {
         assert!(bundle.css_variables.contains(".dark {\n  --primary: #818CF8;"));
         assert!(bundle.observed_tokens.iter().any(|o| o.kind == "color"));
         assert!(bundle.observed_tokens.iter().any(|o| o.kind == "radius" && o.value == "8px"));
+    }
+
+    // One text variable could otherwise break the build of the whole app.
+    #[test]
+    fn exported_texts_cannot_break_the_stylesheet() {
+        for (value, expected) in [
+            ("Comprar agora", "Comprar agora"),
+            ("700 24px/32px \"Inter\"", "700 24px/32px \"Inter\""),
+            ("'Inter', sans-serif", "'Inter', sans-serif"),
+            ("cubic-bezier(0.4, 0, 0.2, 1)", "cubic-bezier(0.4, 0, 0.2, 1)"),
+            ("Marca d'água", "\"Marca d'água\""),
+            ("a; } body { x: \"y\"", "\"a; } body { x: \\\"y\\\"\""),
+            ("fim */ (", "\"fim */ (\""),
+            ("duas\nlinhas \\", "\"duas\\a linhas \\\\\""),
+            ("a ) b (", "\"a ) b (\""),
+        ] {
+            let mut token = DesignToken::profile_token("t", "t", "--t", "Base", "string", value, "DS.fig");
+            token.mode_values = BTreeMap::from([("Light".into(), "x".into()), ("Dark".into(), value.into())]);
+            let plain = DesignToken { mode_values: BTreeMap::new(), css_var: "--p".into(), ..token.clone() };
+            for css in [
+                build_css_variables(&[token.clone(), plain.clone()], None),
+                build_tailwind_v4_theme(&[token.clone(), plain.clone()], None),
+            ] {
+                for name in ["--t", "--p"] {
+                    assert!(css.contains(&format!("\n  {name}: {expected};\n")), "{css}");
+                }
+            }
+        }
     }
 
     #[test]
