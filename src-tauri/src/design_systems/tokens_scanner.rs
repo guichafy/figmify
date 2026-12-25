@@ -791,6 +791,12 @@ mod tests {
             "const palette: PaletteOptions =\n  palettes[mode]\ncreateTheme({ palette })",
             "const palette =\n  // The person chooses.\n  (prefersDark ? darkPalette : lightPalette) as PaletteOptions\nexport default createTheme({ palette })",
             "const lightPalette: PaletteOptions = { mode: 'light' };\nconst darkPalette = { mode: 'dark' };\ncreateTheme({ palette: lightPalette })",
+            // The choice can be inside a call or a function.
+            "const getPalette = (mode) => ({ mode, ...(mode === \"dark\" ? a : b) })\ncreateTheme({ palette: getPalette(mode) })",
+            "const palette = useMemo(() => (dark ? a : b), [dark])\ncreateTheme({ palette })",
+            "createTheme({ palette: merge(base, mode === 'dark' ? a : b) })",
+            "createTheme({ palette: merge(dense ? c : d, mode === 'dark' ? a : b) })",
+            "createTheme({ palette: makePalette({ primary: { main: mode === 'dark' ? a : b } }) })",
         ] {
             assert_eq!(material_modes("none", &[("theme.ts", theme)]), "mui-color-schemes", "{theme}");
         }
@@ -828,6 +834,12 @@ mod tests {
             "const palette = darkPalette\nconst gap = isDarkMode ? 4 : 8\ncreateTheme({ palette })",
             "const palette = base\nconst bg = theme.palette.mode === 'dark' ? a : b\ncreateTheme({ palette })",
             "createTheme({ palette: makePalette({ mode: 'dark', primary: x ? a : b }) })",
+            "createTheme({ palette: merge({ mode: 'dark' }, dense ? a : b) })",
+            // Neither the optional parameters of TypeScript nor what comes before a condition chooses.
+            "const makePalette = (primary, mode?: PaletteMode) => ({ mode: 'dark', primary })\ncreateTheme({ palette: makePalette(red) })",
+            "const palette = build(() => { const darkGap = dense ? 4 : 8; return base })\ncreateTheme({ palette })",
+            "const palette = build(() => { setMode(); return dense ? a : b })\ncreateTheme({ palette })",
+            "const palette = build(() => {\n  setMode()\n  return dense ? a : b\n})\ncreateTheme({ palette })",
             "createTheme({ palette: highlight ? strongPalette : palette });",
             "createTheme({ palette: highContrast ? strongPalette : palette });",
             "import { mode } from './config';\ncreateTheme({ palette: palettes[mode] });",

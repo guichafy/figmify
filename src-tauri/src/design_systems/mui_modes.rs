@@ -195,22 +195,44 @@ fn untyped(value: &str) -> &str {
     }
 }
 
-/// What comes before the `?` of a conditional value. Neither `?.`, `??` nor one inside brackets.
-fn condition(value: &str) -> Option<&str> {
-    let mut depth = 0;
-    let mut chars = value.char_indices().peekable();
+/// What decides each conditional value in the code: what comes right before its `?`, also inside a call
+/// or a function. Neither `?.`, `??` nor an optional of TypeScript, such as `mode?: PaletteMode`.
+fn conditions(code: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    // Where the current expression starts, and those around the open brackets.
+    let (mut start, mut outside) = (0, Vec::new());
+    let mut last = ' ';
+    let mut chars = code.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map_or(' ', |(_, next)| *next);
         match c {
-            '{' | '[' | '(' => depth += 1,
-            '}' | ']' | ')' => depth -= 1,
-            '?' if chars
-                .next_if(|(_, next)| matches!(next, '.' | '?'))
-                .is_some() => {}
-            '?' if depth == 0 => return Some(&value[..at]),
+            '{' | '[' | '(' => {
+                outside.push(start);
+                start = at + 1;
+            }
+            '}' | ']' | ')' => start = outside.pop().unwrap_or(at + 1),
+            ',' | ':' | ';' => start = at + 1,
+            // An assignment or an arrow, and not a comparison.
+            '=' if !matches!(last, '=' | '!' | '<' | '>') && next != '=' => {
+                start = at + if next == '>' { 2 } else { 1 };
+            }
+            '?' if matches!(next, '.' | '?') => {
+                chars.next();
+            }
+            '?' => {
+                let optional = code[at + 1..].trim_start().starts_with([':', ',', ')']);
+                if !optional {
+                    let choice = &code[start..at];
+                    // Statements before it may not end with a semicolon.
+                    found.push(choice.rsplit_once("return ").map_or(choice, |(_, choice)| choice));
+                }
+                start = at + 1;
+            }
             _ => {}
         }
+        last = c;
     }
-    None
+    found
 }
 
 /// Whether a palette is one of several, chosen by a mode that switches: `dark ? a : b` or
@@ -222,21 +244,17 @@ fn is_chosen_by_mode(palette: &str, code: &str) -> bool {
     static INDEX: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?s)^[\w$.]+\[(.+)\]$"));
     static COMPARISON: LazyLock<Regex> = LazyLock::new(|| pattern(r"[!=]==?"));
 
-    let palette = palette.trim();
-    let index = |palette| Some(INDEX.captures(palette)?.get(1)?.as_str());
-    let choice = condition(palette).or_else(|| {
-        let palette = untyped(palette);
-        condition(palette).or_else(|| index(palette))
-    });
-    let Some(choice) = choice else {
-        return false;
-    };
-    let mut sides = COMPARISON.split(choice).map(untyped);
-    // Compared with a literal, what decides is the other side.
-    let subject = sides.find(|side| literal(side).is_none());
-    subject.is_some_and(|subject| {
-        let subject = subject.trim_start_matches('!');
-        MODE.is_match(subject) && matches!(mode_of(subject, code), Mode::Switches)
+    let index = INDEX.captures(untyped(palette)).and_then(|found| found.get(1));
+    let mut choices = conditions(palette);
+    choices.extend(index.map(|index| index.as_str()));
+    choices.into_iter().any(|choice| {
+        let mut sides = COMPARISON.split(choice).map(untyped);
+        // Compared with a literal, what decides is the other side.
+        let subject = sides.find(|side| literal(side).is_none());
+        subject.is_some_and(|subject| {
+            let subject = subject.trim_start_matches('!');
+            MODE.is_match(subject) && matches!(mode_of(subject, code), Mode::Switches)
+        })
     })
 }
 
