@@ -14,7 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::storybook::preview::approve_root_preview;
 use crate::ManagedAppState;
 use detect::{DevServerPlan, DevServerTarget};
-pub(crate) use detect::{read_limited, safe_file};
+pub(crate) use detect::{read_limited, safe_file, PackageManager};
 use install::InstallStore;
 use runner::{
     detect_server_signal, sanitize_log_line, signal_process_group, spawn_dev_server,

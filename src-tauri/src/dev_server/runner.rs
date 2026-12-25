@@ -121,7 +121,7 @@ fn normalize_detected(scheme: &str, raw_host: &str, port: u16, path: &str) -> Op
     Some(ServerSignal::Ready { url, port })
 }
 
-pub(super) fn candidate_bin_dirs() -> Vec<PathBuf> {
+pub(crate) fn candidate_bin_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |dir: PathBuf| {
@@ -297,7 +297,7 @@ pub(crate) fn resolve_manager(
     resolve_manager_in(&candidate_bin_dirs(), manager, repo_root)
 }
 
-fn resolve_manager_in(
+pub(crate) fn resolve_manager_in(
     dirs: &[PathBuf],
     manager: PackageManager,
     repo_root: &Path,
