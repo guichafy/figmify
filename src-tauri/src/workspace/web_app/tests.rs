@@ -1,7 +1,8 @@
 use super::theme::{package_name, readable_on, theme_css};
 use super::*;
+use crate::design_systems::tokens_scanner::scan_repository_tokens;
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore};
-use crate::figma::tokens::{normalize_css_var, DesignToken};
+use crate::figma::tokens::{extract_design_tokens_with_config, normalize_css_var, DesignToken};
 use crate::storybook::{scan_repository_components, ComponentCatalog, ScannedComponent};
 use serde_json::Value;
 use std::path::Path;
@@ -97,6 +98,21 @@ fn write_all(root: &Path, files: &[WebFile]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, &file.bytes).unwrap();
     }
+}
+
+/// What **Exportar** writes in the theme file of an app.
+fn export(root: &Path, ds: &DesignSystemProfile, format: &str) {
+    let bundle =
+        extract_design_tokens_with_config(&[], &ds.reference_tokens, Some(&ds.token_config));
+    let content = match format {
+        "tailwind" => bundle.tailwind_theme,
+        _ => bundle.css_variables,
+    };
+    // As **Tokens** shows it, and again when it is written.
+    let content = complete_export(root, &content, &bundle.tokens);
+    let written = complete_export(root, &content, &bundle.tokens);
+    assert_eq!(written, content);
+    std::fs::write(root.join(THEME_FILE), written).unwrap();
 }
 
 #[test]
@@ -205,10 +221,20 @@ fn theme_keeps_only_values_that_css_can_use() {
     for (name, _, value) in accepted {
         expected += &format!("  {name}: {value};\n");
     }
-    assert_eq!(
-        theme_css(&ds, &scheme::theme(&ds, stack_for(&ds))),
-        expected + "}\n"
-    );
+    let css = theme_css(&ds, &scheme::theme(&ds, stack_for(&ds)));
+    let (rule, comment) = css.split_at(css.find("\n/*").unwrap());
+    assert_eq!(rule, expected + "}\n");
+    let mut listed = comment.lines().filter(|line| line.starts_with(" * --"));
+    for line in [
+        "--hex-5: #12345 (ignored)",
+        "--named: red (ignored)",
+        "--var: var(--ok) (ignored)",
+        "--comment: (invalid value) (ignored)",
+        "--newline: (invalid value) (ignored)",
+    ] {
+        assert_eq!(listed.next(), Some(format!(" * {line}").as_str()));
+    }
+    assert_eq!(listed.next(), None);
 }
 
 #[test]
@@ -563,6 +589,157 @@ fn synced_light_profiles_render_light_apps() {
     );
     assert!(theme.contains("mode: \"light\"") && !theme.contains("mode: \"dark\""));
     assert!(theme.contains("MuiOutlinedInput"));
+}
+
+/// The value of each variable on a page whose `<html>` matches only the given selectors.
+fn values(css: &str, matching: &[&str]) -> std::collections::BTreeMap<String, String> {
+    let comments = regex::Regex::new(r"(?s)/\*.*?\*/").unwrap();
+    let rule = regex::Regex::new(r"([^{}]+)\{([^{}]*)\}").unwrap();
+    let css = comments.replace_all(css, "");
+    let mut found = std::collections::BTreeMap::new();
+    // From the lowest to the highest specificity, in which the order of the rules decides.
+    for selector in matching {
+        for rule in rule.captures_iter(&css) {
+            if selector
+                .split(", ")
+                .any(|selector| rule[1].trim() == selector)
+            {
+                for declaration in rule[2].split(';') {
+                    if let Some((name, value)) = declaration.split_once(':') {
+                        found.insert(name.trim().to_owned(), value.trim().to_owned());
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A light Figma file, with a dark mode for some of the tokens, on top of a built-in profile.
+fn with_modes(id: &str, strategy: &str) -> DesignSystemProfile {
+    let mut ds = synced_light(id);
+    ds.token_config.mode_strategy = strategy.into();
+    for token in &mut ds.reference_tokens {
+        if token.source_doc == "DS.fig" && token.name.ends_with("background") {
+            token.mode_values = [("Light", "#FFFFFF"), ("Dark", "#101014")]
+                .map(|(k, v)| (k.into(), v.into()))
+                .into();
+        }
+    }
+    ds
+}
+
+const LIGHT_PAGE: [&str; 2] = [
+    ":root",
+    ":root:not(.dark):not([data-theme]), :root:not([data-theme])",
+];
+const DARK_PAGE: [&str; 2] = [
+    ":root, .dark",
+    ":root.dark:not([data-theme]), :root:not([data-theme])",
+];
+
+#[test]
+fn exports_keep_what_the_app_needs() {
+    for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
+        for (ds, page) in [(builtin(id), DARK_PAGE), (synced_light(id), LIGHT_PAGE)] {
+            for format in ["css", "tailwind"] {
+                let dir = tempfile::tempdir().unwrap();
+                let files = render("Loja", &ds).unwrap();
+                write_all(dir.path(), &files);
+                export(dir.path(), &ds, format);
+                let css = std::fs::read_to_string(dir.path().join(THEME_FILE)).unwrap();
+                let mut single = ds.clone();
+                single.token_config.mode_strategy = "none".into();
+                let scan = scan_repository_tokens(dir.path(), &single, &[], &[]).unwrap();
+                assert_eq!(scan.detected_mode_strategy, "none", "{id} {format}");
+                let created = values(&text(&files, THEME_FILE), &[":root"]);
+                let exported = values(&css, &page);
+                let theme = scheme::theme(&ds, stack_for(&ds));
+                let sizes = ds
+                    .reference_tokens
+                    .iter()
+                    .filter(|t| t.token_type == "dimension");
+                let read = (theme.colors.keys().copied())
+                    .chain(sizes.map(|token| token.css_var.as_str()))
+                    .chain(["--brand", "--brand-foreground"]);
+                for name in read {
+                    let expected = created.get(name).or(theme.colors.get(name));
+                    assert_eq!(exported.get(name), expected, "{id} {format} {name}: {css}");
+                }
+            }
+        }
+    }
+}
+
+// `index.html` and `theme.ts` may have been edited, so the export cannot make the page light.
+#[test]
+fn an_export_follows_the_page_that_the_app_already_has() {
+    for (id, name) in [
+        ("shadcn-ui", "--background"),
+        ("cupertino-ui", "--cupertino-window"),
+        ("material-design-3", "--md-sys-color-surface"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write_all(dir.path(), &render("Loja", &builtin(id)).unwrap());
+        export(dir.path(), &synced_light(id), "css");
+        let css = std::fs::read_to_string(dir.path().join(THEME_FILE)).unwrap();
+        let value = &values(&css, &DARK_PAGE)[name];
+        assert!(
+            !color::Color::parse(value).unwrap().is_light(),
+            "{id}: {css}"
+        );
+        assert!(css.contains(&format!("\n * {name}: ")), "{id}: {css}");
+    }
+}
+
+#[test]
+fn an_export_keeps_the_modes_of_the_file() {
+    let ds = with_modes("shadcn-ui", "class-dark");
+    for (page, matching, value) in [
+        (synced_light("shadcn-ui"), LIGHT_PAGE, "#FFFFFF"),
+        (builtin("shadcn-ui"), DARK_PAGE, "#101014"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        write_all(dir.path(), &render("Loja", &page).unwrap());
+        export(dir.path(), &ds, "css");
+        let css = std::fs::read_to_string(dir.path().join(THEME_FILE)).unwrap();
+        assert_eq!(values(&css, &matching)["--background"], value, "{css}");
+        // Another mode of the page still finds the values of the file.
+        assert_eq!(values(&css, &[".dark"])["--color-background"], "#101014");
+    }
+}
+
+#[test]
+fn an_export_keeps_a_brand_changed_in_the_styles() {
+    let dir = tempfile::tempdir().unwrap();
+    let ds = builtin("acme-ds");
+    write_all(dir.path(), &render("Loja", &ds).unwrap());
+    let theme = dir.path().join(THEME_FILE);
+    let changed = ":root {\n  --brand: oklch(0.7 0.1 150);\n  --brand-foreground: #111;\n}\n";
+    std::fs::write(&theme, changed).unwrap();
+    export(dir.path(), &ds, "css");
+    let css = values(&std::fs::read_to_string(theme).unwrap(), &[":root"]);
+    assert_eq!(css["--brand"], "oklch(0.7 0.1 150)");
+    assert_eq!(css["--brand-foreground"], "#111");
+}
+
+#[test]
+fn other_repositories_and_files_are_exported_as_they_are() {
+    let ds = builtin("shadcn-ui");
+    let bundle = extract_design_tokens_with_config(&[], &ds.reference_tokens, None);
+    let dir = tempfile::tempdir().unwrap();
+    let export = |content: &str| complete_export(dir.path(), content, &bundle.tokens);
+    assert_eq!(export(&bundle.css_variables), bundle.css_variables);
+    std::fs::create_dir_all(dir.path().join("src/styles")).unwrap();
+    std::fs::write(
+        dir.path().join("src/styles/index.css"),
+        "@import \"./theme.css\";\nbody { background: var(--background, #fff); }",
+    )
+    .unwrap();
+    assert_eq!(export(&bundle.css_variables), bundle.css_variables);
+    write_all(dir.path(), &render("Loja", &ds).unwrap());
+    assert_eq!(export(&bundle.dtcg_json), bundle.dtcg_json);
+    assert_ne!(export(&bundle.css_variables), bundle.css_variables);
 }
 
 // The page of these apps has fixed colors, so a profile cannot make it illegible.
@@ -977,15 +1154,46 @@ fn generated_apps_install_build_and_run() {
     ];
     let light = ["shadcn-ui", "cupertino-ui", "material-design-3"];
     let light = light.map(|id| (format!("Portal claro {id}"), synced_light(id)));
+    // After **Exportar** in Tokens, whose default target is the theme file of the app.
+    let mut branded = builtin("acme-ds");
+    branded.brand_color = "#0F766E".into();
+    let mut texts = synced_light("shadcn-ui");
+    texts.reference_tokens.extend([
+        token("--slogan", "string", "Marca d'água }"),
+        token("--title", "typography", "700 24px/32px \"Inter\""),
+    ]);
+    let exported = [
+        ("Acme", branded, "css"),
+        ("shadcn", texts, "css"),
+        (
+            "shadcn com modos",
+            with_modes("shadcn-ui", "class-dark"),
+            "css",
+        ),
+        ("shadcn Tailwind", synced_light("shadcn-ui"), "tailwind"),
+        ("Cupertino", synced_light("cupertino-ui"), "css"),
+        ("Material", synced_light("material-design-3"), "css"),
+        (
+            "Material Tailwind",
+            synced_light("material-design-3"),
+            "tailwind",
+        ),
+    ];
+    let exported = exported.map(|(name, ds, format)| (format!("Exportado {name}"), ds, format));
     let named = |ds: DesignSystemProfile| (format!("Portal da Ação {}", ds.id), ds);
     let pending: Vec<_> = [builtins(), vec![plain]]
         .concat()
         .into_iter()
         .map(named)
         .chain(light)
-        .map(|(name, ds)| {
+        .map(|(name, ds)| (name, ds, ""))
+        .chain(exported)
+        .map(|(name, ds, format)| {
             let root = temp.path().join(&name);
             write_all(&root, &render(&name, &ds).unwrap());
+            if !format.is_empty() {
+                export(&root, &ds, format);
+            }
             let usage = match ds.id.as_str() {
                 "acme-ds" => ACME_USAGE,
                 "shadcn-ui" => SHADCN_USAGE,

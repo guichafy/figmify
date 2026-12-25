@@ -51,6 +51,7 @@ use crate::figma::roundtrip::{
 use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle};
 use crate::mcp_server::{start_guarded_mcp_bridge, LiveBridgeEndpoint};
 use crate::storybook::ScannedComponent;
+use crate::workspace::web_app::complete_export;
 use crate::workspace::{project, Repository, WorkspaceSnapshot, WorkspaceState};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -617,11 +618,17 @@ fn get_frame_ir(
 fn get_design_tokens(state: State<'_, ManagedAppState>) -> AppResult<TokenExportBundle> {
     let ws = state.workspace.lock();
     let active_ds = ws.active_ds();
-    Ok(extract_design_tokens_with_config(
+    let mut bundle = extract_design_tokens_with_config(
         &ws.documents,
         &active_ds.reference_tokens,
         Some(&active_ds.token_config),
-    ))
+    );
+    if let Some(repo) = &ws.target_repo_path {
+        for css in [&mut bundle.css_variables, &mut bundle.tailwind_theme] {
+            *css = complete_export(repo, css, &bundle.tokens);
+        }
+    }
+    Ok(bundle)
 }
 
 #[tauri::command]
@@ -1560,6 +1567,10 @@ fn write_generated_file(
         .target_repo_path
         .as_ref()
         .ok_or_else(|| AppError::InvalidInput("Select a target repository first".into()))?;
+    // The brand may have changed in the files since the interface received the tokens.
+    let ds = ws.active_ds();
+    let bundle = extract_design_tokens_with_config(&ws.documents, &ds.reference_tokens, Some(&ds.token_config));
+    let content = complete_export(repo, &content, &bundle.tokens);
     let path = acp::client::write_scoped_file(repo, &relative_path, &content)
         .map_err(AppError::InvalidInput)?;
     Ok(path.to_string_lossy().into_owned())

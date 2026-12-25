@@ -354,6 +354,11 @@ try {
       { "px-6": "24px", "font-bold": "700" },
     );
   }
+  const brand = await page.evaluate(async () => ({
+    styles: getComputedStyle(document.documentElement).getPropertyValue("--brand").trim(),
+    project: (await import("/src/project.ts")).project.brand,
+  }));
+  assert.equal(brand.styles, brand.project, "Os estilos perderam a cor da marca.");
   await checkMocks(page);
   await checkContrast(page);
   await page.close();

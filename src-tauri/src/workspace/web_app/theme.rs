@@ -2,8 +2,10 @@
 use super::color::Color;
 use super::scheme::Theme;
 use crate::design_systems::DesignSystemProfile;
+use crate::figma::tokens::DesignToken;
 use regex::Regex;
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
 pub(crate) const THEME_FILE: &str = "src/styles/theme.css";
 
@@ -34,9 +36,25 @@ pub(crate) fn readable_on(hex: &str) -> &'static str {
     }
 }
 
+/// Whether a name can be written as a CSS variable.
+pub(super) fn is_variable(name: &str) -> bool {
+    static NAME: LazyLock<Regex> = LazyLock::new(|| whole("--[A-Za-z0-9][A-Za-z0-9-]{0,63}"));
+    NAME.is_match(name)
+}
+
+/// Whether a stylesheet of the app can have the token.
+pub(super) fn is_written(token: &DesignToken) -> bool {
+    static DIMENSION: LazyLock<Regex> =
+        LazyLock::new(|| whole(r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:px|rem|em|%)"));
+    is_variable(&token.css_var)
+        && match token.token_type.as_str() {
+            "color" => Color::parse(&token.value).is_some(),
+            "dimension" => DIMENSION.is_match(&token.value),
+            _ => false,
+        }
+}
+
 pub(super) fn theme_css(ds: &DesignSystemProfile, theme: &Theme) -> String {
-    let name = whole("--[A-Za-z0-9][A-Za-z0-9-]{0,63}");
-    let dimension = whole(r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:px|rem|em|%)");
     let brand = brand(ds);
     let mut css = format!(
         ":root {{\n  --brand: {brand};\n  --brand-foreground: {};\n",
@@ -44,24 +62,21 @@ pub(super) fn theme_css(ds: &DesignSystemProfile, theme: &Theme) -> String {
     );
     let mut seen = HashSet::from(["--brand", "--brand-foreground"]);
     for token in &theme.tokens {
-        let valid = match token.token_type.as_str() {
-            "color" => Color::parse(&token.value).is_some(),
-            "dimension" => dimension.is_match(&token.value),
-            _ => false,
-        };
-        if valid && name.is_match(&token.css_var) && seen.insert(&token.css_var) {
+        if is_written(token) && seen.insert(&token.css_var) {
             css += &format!("  {}: {};\n", token.css_var, token.value);
         }
     }
-    css += "}\n";
-    if !theme.replaced.is_empty() {
-        css += "\n/*\n * Colors of the Design System that this app replaces, because they would be hard to see on its background:\n";
-        for value in &theme.replaced {
-            css += &format!(" * {value}\n");
-        }
-        css += " */\n";
+    css + "}\n" + &replaced_comment(theme)
+}
+
+pub(super) fn replaced_comment(theme: &Theme) -> String {
+    if theme.replaced.is_empty() {
+        return String::new();
     }
-    css
+    format!(
+        "\n/*\n * Colors of the Design System that this app changes, because they would be hard to see on its\n * background, or ignores, because it cannot read their format:\n * {}\n */\n",
+        theme.replaced.join("\n * ")
+    )
 }
 
 /// A valid npm name for a folder name, which may have accents, spaces or emoji.

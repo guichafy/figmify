@@ -5,7 +5,7 @@ const text = "var(--md-sys-color-on-surface, #E3E3E3)";
 const error = "var(--md-sys-color-error, #F2B8B5)";
 const surface = "var(--md-sys-color-surface, #131314)";
 // Only a hint of the brand color, because links and controls in a dark brand would vanish on the surface.
-const brandTone = `color-mix(in oklab, ${project.brand} 30%, ${text})`;
+const brandTone = `color-mix(in oklab, ${project.brand} var(--brand-tone-share, 30%), ${text})`;
 
 const brandFill = { color: project.brandForeground, backgroundColor: project.brand };
 // Hover and focus keep the fill: the defaults use the palette, where the text of the brand may be illegible.

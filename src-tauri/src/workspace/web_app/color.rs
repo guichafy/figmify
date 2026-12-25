@@ -1,4 +1,6 @@
 //! Reads the CSS colors that a profile may have and compares them like WCAG does.
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// Linear light sRGB, from 0 to 1, and opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -11,15 +13,25 @@ impl Color {
     /// Hexadecimal with 3, 4, 6 or 8 digits, `rgb()`, `hsl()` and `oklch()`. An accepted value is safe
     /// to write in a stylesheet: it cannot end a declaration or a comment.
     pub(super) fn parse(value: &str) -> Option<Self> {
-        let safe = |c: char| c.is_ascii_alphanumeric() || "#(),./%- ".contains(c);
-        if !value.chars().all(safe) {
+        if !is_plain(value) {
             return None;
         }
         if let Some(digits) = value.strip_prefix('#') {
             return Self::from_hex(digits);
         }
         let (function, rest) = value.split_once('(')?;
-        let [a, b, c, alpha] = arguments(rest.strip_suffix(')')?)?;
+        let arguments = rest.strip_suffix(')')?;
+        let [a, b, c, alpha] = numbers(arguments)?;
+        // The syntax with commas is older and accepts less.
+        let valid = !arguments.contains(',')
+            || match function {
+                "rgb" | "rgba" => a.percent == b.percent && b.percent == c.percent,
+                "hsl" | "hsla" => b.percent && c.percent,
+                _ => false,
+            };
+        if !valid {
+            return None;
+        }
         let rgb = match function {
             "rgb" | "rgba" => [a, b, c].map(|n| linear((n.of(255.0) / 255.0).clamp(0.0, 1.0))),
             "hsl" | "hsla" if !a.percent => {
@@ -37,7 +49,10 @@ impl Color {
             _ => return None,
         };
         let alpha = alpha.of(1.0).clamp(0.0, 1.0);
-        Some(Self { rgb, alpha })
+        // Huge numbers overflow.
+        rgb.iter()
+            .all(|channel| channel.is_finite())
+            .then_some(Self { rgb, alpha })
     }
 
     fn from_hex(digits: &str) -> Option<Self> {
@@ -100,6 +115,12 @@ impl Color {
     }
 }
 
+/// Whether the value cannot end a declaration, a rule or a comment.
+pub(super) fn is_plain(value: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "#(),./%- ".contains(c);
+    value.chars().all(plain)
+}
+
 pub(super) const BLACK: Color = Color {
     rgb: [0.0; 3],
     alpha: 1.0,
@@ -127,7 +148,7 @@ impl Number {
 }
 
 /// Three components and the opacity: `1, 2, 3, 0.5` or `1 2 3 / 0.5`.
-fn arguments(source: &str) -> Option<[Number; 4]> {
+fn numbers(source: &str) -> Option<[Number; 4]> {
     let parts: Vec<&str> = if source.contains(',') {
         source.split(',').map(str::trim).collect()
     } else {
@@ -158,6 +179,13 @@ fn arguments(source: &str) -> Option<[Number; 4]> {
 }
 
 fn number(source: &str) -> Option<Number> {
+    // Rust also reads `1.` and `inf`.
+    static SYNTAX: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^-?(?:[0-9]*\.)?[0-9]+(?:[eE]-?[0-9]+)?%?$").expect("valid pattern")
+    });
+    if !SYNTAX.is_match(source) {
+        return None;
+    }
     let digits = source.strip_suffix('%');
     let value: f64 = digits.unwrap_or(source).parse().ok()?;
     value.is_finite().then_some(Number {
@@ -267,6 +295,8 @@ mod tests {
             "#00000080",
             "rgb(0, 0, 0, 0.502)",
             "rgba(0, 0, 0, 0.502)",
+            "rgba(0%, 0%, 0%, 50.2%)",
+            "rgb(-0 .0 0e2 / .502)",
             "hsla(0, 0%, 0%, 0.502)",
             "rgb(0 0 0 / 50.2%)",
             "hsl(0 0% 0% / 0.502)",
@@ -294,6 +324,15 @@ mod tests {
             "rgb(1, 2 3)",
             "rgb(1 2 3 / )",
             "rgb(1..2 2 3)",
+            "rgb(1. 2 3)",
+            "rgb(1, 2%, 3)",
+            "rgb(inf 0 0)",
+            "hsl(0,50,50)",
+            "hsl(0, 50%, 50)",
+            "oklch(0.5, 0.1, 20)",
+            "oklch(0.5 1e200 0)",
+            "oklch(1e200 1e200 1e200)",
+            "rgb(1e999 0 0)",
             "rgb(nan 0 0)",
             "rgb(1 2 3",
             "rgbaa(1, 2, 3, 1)",

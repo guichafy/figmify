@@ -6,6 +6,7 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 
 - [mod.rs](mod.rs) — `WorkspaceState`, `WorkspaceSnapshot`, troca de repositório, snapshot MCP somente leitura e estado de histórico/modos.
 - [project.rs](project.rs) — abertura e criação de projetos (pasta de repositório com `.fig` na raiz e `.ds.fig` como biblioteca). A criação também grava o app de [web_app/](web_app/mod.rs).
+- [web_app/export.rs](web_app/export.rs) — completa o CSS exportado em Tokens com o que o app criado precisa (marca e cores legíveis), porque a exportação substitui `src/styles/theme.css` por inteiro. Só acrescenta conteúdo ao que já seria gravado e nunca altera outros arquivos.
 - [library.rs](library.rs) — biblioteca local de templates pessoais e isolamento de cópias.
 - [template_studio.rs](template_studio.rs) — comandos Tauri do construtor de templates (`list_templates`, `prepare_template`, `save_template`, etc.) com sessão ACP e workspace separados.
 - [repository_files.rs](repository_files.rs) — leitor preguiçoso da árvore do repositório (`list_repository_directory`, `read_repository_file`) e `implementation_digest` usado pelo salvamento automático de prévia em Code.

@@ -1,7 +1,7 @@
 //! Chooses the colors of the shadcn, Cupertino and Material apps. The page is light or dark like the
 //! background of the profile, and the other colors must be legible on it.
-use super::color::{Color, BLACK, WHITE};
-use super::theme::brand;
+use super::color::{is_plain, Color, BLACK, WHITE};
+use super::theme::{brand, is_variable};
 use super::Stack;
 use crate::design_systems::DesignSystemProfile;
 use crate::figma::tokens::DesignToken;
@@ -10,8 +10,10 @@ use std::collections::BTreeMap;
 const TEXT: f64 = 4.5;
 const CONTROL: f64 = 3.0;
 
-/// How much of the brand goes into `brandTone`, in `theme.ts`.
-const BRAND_SHARE: f64 = 0.3;
+/// How much of the brand `brandTone` has, in `theme.ts`. Written only when the usual share would
+/// make a text hard to read.
+const BRAND_SHARE: &str = "--brand-tone-share";
+const BRAND_SHARES: [(&str, f64); 4] = [("30%", 0.3), ("20%", 0.2), ("10%", 0.1), ("0%", 0.0)];
 
 /// The variables that the styles of a stack read.
 struct Variables {
@@ -192,18 +194,32 @@ const ON_SURFACE: &str = "--md-sys-color-on-surface";
 pub(super) struct Theme {
     pub light: bool,
     pub tokens: Vec<DesignToken>,
-    /// Colors of the profile that the app replaces, because they would be hard to see.
+    /// The final value of each color that the styles read.
+    pub colors: BTreeMap<&'static str, String>,
+    /// Colors of the profile that the app changes or ignores, with the reason to list them.
     pub replaced: Vec<String>,
 }
 
 pub(super) fn theme(ds: &DesignSystemProfile, stack: Stack) -> Theme {
+    resolve(&ds.reference_tokens, brand(ds), stack, None)
+}
+
+/// The theme of a page that is light, dark or, with `None`, like the background of the tokens.
+pub(super) fn resolve(
+    tokens: &[DesignToken],
+    brand: &str,
+    stack: Stack,
+    light: Option<bool>,
+) -> Theme {
+    let mut tokens = tokens.to_vec();
     let variables = match stack {
         // Its styles have fixed colors and only read the brand.
         Stack::Tailwind => {
             return Theme {
                 light: true,
-                tokens: ds.reference_tokens.clone(),
-                replaced: vec![],
+                replaced: ignored(&tokens, &[]),
+                tokens,
+                colors: BTreeMap::new(),
             }
         }
         Stack::Shadcn => &SHADCN,
@@ -211,39 +227,77 @@ pub(super) fn theme(ds: &DesignSystemProfile, stack: Stack) -> Theme {
         Stack::Mui => &MATERIAL,
     };
     let page = variables
-        .find(&ds.reference_tokens, variables.page)
+        .find(&tokens, variables.page)
         .and_then(|token| Color::parse(&token.value));
-    let light = page.is_some_and(|page| page.over(WHITE).is_light());
-
-    let mut tokens = ds.reference_tokens.clone();
+    let light = light.unwrap_or(page.is_some_and(|page| page.over(WHITE).is_light()));
     if light {
         // The presets are dark, and a file rarely has all of their tokens.
         tokens.retain(|token| {
             token.token_type != "color" || !token.source_doc.starts_with("Preset: ")
         });
     }
-    let tone_of = (stack == Stack::Mui)
-        .then(|| Color::parse(brand(ds)))
-        .flatten();
-    let (chosen, replaced) = choose(variables, &tokens, light, tone_of);
 
-    let value_of = |name: &str| chosen.get(name).map(String::as_str);
+    let colors = choose(variables, &tokens, light);
+    let mut replaced = Vec::new();
+    for (name, value) in &colors {
+        if let Some(own) = variables.find(&tokens, name) {
+            if own.value != *value {
+                replaced.push(format!("{name}: {} -> {value}", shown(&own.value)));
+            }
+        }
+    }
+    let read: Vec<_> = colors
+        .keys()
+        .filter_map(|name| Some(variables.find(&tokens, name)?.css_var.clone()))
+        .collect();
+    replaced.extend(ignored(&tokens, &read));
+
+    let value_of = |name: &str| colors.get(name).map(String::as_str);
     tokens.retain(|token| value_of(&token.css_var).is_none_or(|value| value == token.value));
     for (name, _, dark) in variables.defaults {
-        let Some(value) = chosen.get(name) else {
+        let Some(value) = colors.get(name) else {
             continue;
         };
         // The styles already have the values for dark pages.
         if (light || value != dark) && !tokens.iter().any(|token| token.css_var == *name) {
-            tokens.push(DesignToken::profile_token(
-                *name, *name, *name, "", "color", value, "",
-            ));
+            tokens.push(variable(name, "color", value));
+        }
+    }
+    if stack == Stack::Mui {
+        tokens.retain(|token| token.css_var != BRAND_SHARE);
+        let share = brand_share(brand, &colors, light);
+        if share != BRAND_SHARES[0].0 {
+            tokens.push(variable(BRAND_SHARE, "dimension", share));
         }
     }
     Theme {
         light,
         tokens,
+        colors,
         replaced,
+    }
+}
+
+fn variable(name: &str, token_type: &str, value: &str) -> DesignToken {
+    DesignToken::profile_token(name, name, name, "", token_type, value, "")
+}
+
+/// Colors in a format that the app does not read, except for the variables in `listed`.
+fn ignored(tokens: &[DesignToken], listed: &[String]) -> Vec<String> {
+    tokens
+        .iter()
+        .filter(|token| token.token_type == "color" && Color::parse(&token.value).is_none())
+        .filter(|token| is_variable(&token.css_var) && !listed.contains(&token.css_var))
+        .map(|token| format!("{}: {} (ignored)", token.css_var, shown(&token.value)))
+        .collect()
+}
+
+/// The value for a comment, which it must not be able to end.
+fn shown(value: &str) -> &str {
+    if value.len() <= 64 && is_plain(value) {
+        value
+    } else {
+        "(invalid value)"
     }
 }
 
@@ -252,8 +306,7 @@ fn choose(
     variables: &Variables,
     tokens: &[DesignToken],
     light: bool,
-    tone_of: Option<Color>,
-) -> (BTreeMap<&'static str, String>, Vec<String>) {
+) -> BTreeMap<&'static str, String> {
     let default = |name: &str| {
         let mut found = variables
             .defaults
@@ -266,7 +319,6 @@ fn choose(
             *on_dark
         }
     };
-    let mut replaced = Vec::new();
     let mut chosen: BTreeMap<&'static str, String> = BTreeMap::new();
     for (name, ..) in variables.defaults {
         if default(name).is_empty() {
@@ -281,11 +333,13 @@ fn choose(
         );
     }
 
-    let color = |value: &str| Color::parse(value).expect("valid color");
-    let page = color(&chosen[variables.page]).over(if light { WHITE } else { BLACK });
+    let below = if light { WHITE } else { BLACK };
+    if color(&chosen[variables.page]).over(below).is_light() != light {
+        chosen.insert(variables.page, default(variables.page).to_owned());
+    }
+    let page = color(&chosen[variables.page]).over(below);
     for name in variables.surfaces {
         if color(&chosen[name]).over(page).is_light() != light {
-            replaced.push(format!("{name}: {}", chosen[name]));
             chosen.insert(name, default(name).to_owned());
         }
     }
@@ -298,18 +352,12 @@ fn choose(
             .map(|name| color(&chosen[name]).over(page))
             .collect();
         let legible = |value: &str| {
-            let color = color(value);
-            let tone = tone_of.filter(|_| *name == ON_SURFACE);
-            behind.iter().all(|behind| {
-                let visible = |color: Color| color.over(*behind).contrast(*behind) >= *minimum;
-                visible(color) && tone.is_none_or(|brand| visible(brand.mixed(BRAND_SHARE, color)))
-            })
+            behind
+                .iter()
+                .all(|behind| color(value).over(*behind).contrast(*behind) >= *minimum)
         };
         if legible(&chosen[name]) {
             continue;
-        }
-        if chosen[name] != default(name) {
-            replaced.push(format!("{name}: {}", chosen[name]));
         }
         let value = if legible(default(name)) {
             default(name)
@@ -320,7 +368,28 @@ fn choose(
         };
         chosen.insert(name, value.to_owned());
     }
-    (chosen, replaced)
+    chosen
+}
+
+/// The largest share of the brand that keeps the texts in its tone legible.
+fn brand_share(brand: &str, colors: &BTreeMap<&str, String>, light: bool) -> &'static str {
+    let page = color(&colors[MATERIAL.page]).over(if light { WHITE } else { BLACK });
+    let container = color(&colors["--md-sys-color-surface-container"]).over(page);
+    let (brand, text) = (color(brand), color(&colors[ON_SURFACE]));
+    let legible = |share: f64| {
+        let tone = brand.mixed(share, text);
+        [page, container]
+            .iter()
+            .all(|behind| tone.contrast(*behind) >= TEXT)
+    };
+    let mut shares = BRAND_SHARES.iter();
+    let found = shares.find(|(_, share)| legible(*share));
+    // Without the brand, the tone is the text, which was already checked.
+    found.unwrap_or(&BRAND_SHARES[3]).0
+}
+
+fn color(value: &str) -> Color {
+    Color::parse(value).expect("valid color")
 }
 
 impl Variables {
@@ -470,6 +539,18 @@ mod tests {
                             if !theme.light && default(name).is_empty() {
                                 continue;
                             }
+                            // `brandTone`, in `theme.ts`.
+                            if *name == ON_SURFACE {
+                                let share = value(&theme, BRAND_SHARE).unwrap_or("30%");
+                                let mut shares = BRAND_SHARES.iter();
+                                let share = shares.find(|(name, _)| *name == share).unwrap().1;
+                                let tone =
+                                    Color::parse(brand).unwrap().mixed(share, color(ON_SURFACE));
+                                for behind in *behind {
+                                    let below = color(behind).over(page_color);
+                                    assert!(tone.contrast(below) >= TEXT, "{brand} on {page}");
+                                }
+                            }
                             for behind in *behind {
                                 let below = color(behind).over(page_color);
                                 let contrast = color(name).over(below).contrast(below);
@@ -502,7 +583,45 @@ mod tests {
         assert_eq!(value(&theme, "--card"), Some("#FFF7ED"));
         assert_eq!(value(&theme, "--input"), Some("#71717a"));
         assert_eq!(value(&theme, "--color-input"), Some("#FDE68A"));
-        assert_eq!(theme.replaced, ["--input: #FDE68A"]);
+        assert_eq!(theme.replaced, ["--input: #FDE68A -> #71717a"]);
+    }
+
+    #[test]
+    fn changed_and_ignored_colors_are_listed() {
+        let mut ds = builtin("shadcn-ui");
+        ds.reference_tokens = vec![
+            token("--background", "#FFFBEB"),
+            token("--card", "white"),
+            token("--popover", "red */ body { color: red }"),
+            token("--custom", "color-mix(in oklab, red 10%, blue)"),
+        ];
+        let css = super::super::theme::theme_css(&ds, &theme(&ds, Stack::Shadcn));
+        let (_, comment) = css.split_once("/*").unwrap();
+        for line in [
+            "\n * --card: white -> #ffffff\n",
+            "\n * --popover: (invalid value) -> #ffffff\n",
+            "\n * --custom: color-mix(in oklab, red 10%, blue) (ignored)\n",
+        ] {
+            assert!(comment.contains(line), "{css}");
+        }
+        assert!(!comment.contains("--background"), "{css}");
+        assert_eq!(css.matches("*/").count(), 1, "{css}");
+    }
+
+    // The brand is only a hint, so it gives way before the text of the profile does.
+    #[test]
+    fn a_dark_brand_does_not_change_a_legible_text() {
+        let mut ds = builtin("material-design-3");
+        ds.brand_color = "#000000".into();
+        ds.reference_tokens = vec![
+            token("--md-sys-color-surface", "#1A1C1E"),
+            token("--md-sys-color-surface-container", "#2B2D30"),
+            token(ON_SURFACE, "#C8C8C8"),
+        ];
+        let theme = theme(&ds, Stack::Mui);
+        assert_eq!(value(&theme, ON_SURFACE), Some("#C8C8C8"));
+        assert!(theme.replaced.is_empty(), "{:?}", theme.replaced);
+        assert_eq!(value(&theme, BRAND_SHARE), Some("20%"));
     }
 
     // The values for dark pages are also in the styles, which work without this module.

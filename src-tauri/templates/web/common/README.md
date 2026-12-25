@@ -25,7 +25,7 @@ Para usar uma API de verdade, copie `.env.example` para `.env.local` e troque o 
 | --- | --- |
 | `src/App.tsx` | Página inicial, feita para ser substituída |
 | `src/components/` | Componentes do app. Os do Design System ficam em `ui/`, quando não vêm de um pacote |
-| `src/styles/theme.css` | Cores e medidas do Design System |
+| `src/styles/theme.css` | Cores e medidas do Design System. As cores que precisaram de ajuste para ficarem legíveis, ou que foram ignoradas, estão listadas no fim do arquivo |
 | `api/openapi.yaml` | Contrato da API |
 | `src/mocks/` | Respostas de exemplo usadas durante o desenvolvimento |
 | `Telas.fig` | Telas do projeto |
