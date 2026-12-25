@@ -1,8 +1,10 @@
 // Pure states and texts of "Rodar projeto".
 // Tested directly with `node --experimental-strip-types` (no JSX, no enum).
 
-import type { DevServerPlan, DevServerSnapshot, DevServerTarget, InstallPlan } from "./devServer";
+import type { DevServerPlan, DevServerState, DevServerTarget, InstallPlan } from "./devServer";
 
+// `MAX_LISTED_PACKAGES` in src-tauri/src/dev_server/dependencies.rs cuts the list here.
+const BACKEND_LIMIT = 20;
 const LISTED_PACKAGES = 5;
 const PACKAGE_NAME_LENGTH = 40;
 
@@ -19,7 +21,7 @@ export type RunPhase =
 
 // `queued` is a request held until the Code agent finishes.
 export function runPhase(
-  snapshot: DevServerSnapshot,
+  snapshot: DevServerState,
   target: DevServerTarget | null,
   queued: boolean,
 ): RunPhase {
@@ -59,9 +61,10 @@ export function installSummary(install: InstallPlan): string {
   const total = install.packages.length;
   if (!total) return "A configuração do projeto mudou.";
   const names = install.packages.slice(0, LISTED_PACKAGES).map(shorten);
-  const last = total > names.length ? `mais ${total - names.length}` : names.pop();
+  const atLimit = total >= BACKEND_LIMIT;
+  const last = atLimit ? "outras" : total > names.length ? `mais ${total - names.length}` : names.pop();
   const list = names.length ? `${names.join(", ")} e ${last}` : last;
-  return `O projeto passou a usar ${total} ${total === 1 ? "biblioteca" : "bibliotecas"}: ${list}.`;
+  return `O projeto passou a usar ${total}${atLimit ? " ou mais" : ""} ${total === 1 ? "biblioteca" : "bibliotecas"}: ${list}.`;
 }
 
 function shorten(name: string): string {

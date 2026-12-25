@@ -87,6 +87,14 @@ test("summarizes the libraries the project now uses", () => {
   assert.equal(summary(..."abcdefgh"), "O projeto passou a usar 8 bibliotecas: a, b, c, d, e e mais 3.");
 });
 
+test("does not count libraries past the limit of the backend", () => {
+  const summary = (total) => installSummary(
+    target("outdated", { packages: Array.from({ length: total }, (_, i) => `p${i + 1}`) }).install,
+  );
+  assert.equal(summary(19), "O projeto passou a usar 19 bibliotecas: p1, p2, p3, p4, p5 e mais 14.");
+  assert.equal(summary(20), "O projeto passou a usar 20 ou mais bibliotecas: p1, p2, p3, p4, p5 e outras.");
+});
+
 test("shortens long library names and keeps them as plain text", () => {
   const long = `@${"x".repeat(200)}/y`;
   const text = installSummary(target("outdated", { packages: [long, "<b>zod</b>"] }).install);
