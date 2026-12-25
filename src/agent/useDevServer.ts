@@ -166,9 +166,10 @@ export function useDevServer(
     const subscription = api.listenDevServerUpdates((next) => {
       if (disposed || !next.repoPath || next.repoPath !== currentVisit.current.repoPath) return;
       // Opening a project announces it before reading its plan, and that can arrive after
-      // the first discovery.
-      if (next.plan) refreshSeq.current++;
-      setSnapshot((known) => (next.plan || !known.plan ? next : known));
+      // the first discovery. A live server may also lose its plan, but it has other news.
+      const opening = !next.plan && next.status === "stopped" && !next.error && !next.logs.length;
+      if (!opening) refreshSeq.current++;
+      setSnapshot((known) => (opening && known.plan ? known : next));
     });
     return () => {
       disposed = true;

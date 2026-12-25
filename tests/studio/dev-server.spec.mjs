@@ -889,3 +889,15 @@ test("an announcement of the opened project never erases what was found in it", 
   await discovery.release();
   await expect(hiddenTools(page)).toContainText("Iniciar Vite");
 });
+
+test("keeps following a live server whose project became unreadable", async ({ page }) => {
+  await usePlans(page);
+  await button(areas(page), "Code").click();
+  await startFirst(page);
+  await page.evaluate(() => {
+    window.devServerPlan = null;
+    window.emitDevServerUpdate({ status: "error", url: null, port: null, error: "O processo parou." });
+  });
+  await expect(serverOutput(page).getByRole("alert")).toContainText("O processo parou.");
+  await expect(button(tools(page), "Vite · :5173")).toHaveCount(0);
+});
