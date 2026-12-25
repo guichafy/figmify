@@ -226,7 +226,12 @@ Divisão interna dos módulos, nomes de comandos e tipos, limites de tempo da in
 
 ## Pendências
 
-- **Conferência no app:** o resultado do passo 4 da tarefa 12 do plano ainda não foi registrado aqui.
+- **Conferência com processos reais (25/12/2026):** feita chamando o código do backend, sem a janela do app, em macOS com Node.js 24.12, npm 11.6 e pnpm 12.15, antes das últimas correções da revisão.
+  - Os quatro perfis criam o projeto, instalam, iniciam e respondem na página, sem deixar processos ao parar.
+  - Cancelar em vários momentos da instalação não inicia nada, e reabrir depois de fechar no meio conclui a instalação.
+  - Um projeto clonado, com npm ou pnpm, só roda depois da aprovação.
+  - Sem rede, a instalação falha com aviso e funciona na tentativa seguinte, com rede.
+- **Falta conferir na janela do app:** o fluxo completo pelos botões, o Chrome aberto pelo app, a sessão de Code preservada ao rodar, a prévia de Componentes com mocks e os mocks fora da janela do próprio Figmify.
 - **Plataformas:** só o macOS foi exercitado. Windows, Linux, Node.js 22.12 e Yarn 4 não foram testados.
 - **Tema nas montagens isoladas:** em um app com Material UI, a verificação de estilos monta os componentes sem o `ThemeProvider` de `src/main.tsx`, então eles aparecem com as cores padrão da biblioteca. Hoje a pessoa precisa criar um provider e escolhê-lo em **Contexto**, como explica o [guia](../../guia-de-uso.md#design-systems-code-connect-e-componentes). Falta decidir se o projeto criado já deve trazer esse provider escolhido.
 - **Limites aceitos:** o que a aprovação e a verificação do ambiente não cobrem está em [Rodar projeto](../../code-e-agente.md#rodar-projeto). O que muda na exportação está em [Exportar tokens em CSS e Tailwind](../../guia-de-uso.md#exportar-tokens-em-css-e-tailwind). O que a aprovação da prévia não cobre está em [Componentes e templates](../../guia-de-uso.md#componentes-e-templates).
