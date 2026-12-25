@@ -3,6 +3,7 @@
 export function installTauri() {
   if (window.top !== window) return;
   const path = "/projects/Loja";
+  let repoPath = path;
   const codeConnect = { version: "1.0", framework: "react", styling: "tailwind", entries: [] };
   const defaultTokenConfig = {
     format: "shadcn-css-vars",
@@ -333,6 +334,9 @@ export function installTauri() {
   window.savedConfigs = [];
   window.configOptionRequests = [];
   window.designSystemRequests = [];
+  // Imports of each profile that the open project lacks.
+  window.missingImports = {};
+  window.importChecks = [];
   window.browserRequests = [];
   window.environmentRequests = [];
   window.openedPages = [];
@@ -399,13 +403,22 @@ export function installTauri() {
         case "remove_fig_document":
           window.removedDocuments.push(args.docId);
           workspace.documents = workspace.documents.filter((doc) => doc.id !== args.docId);
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
         case "open_fig_file":
           window.openedFiles.push(args.path);
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
         case "set_active_design_system":
           workspace.activeDesignSystemId = args.profileId;
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
+        case "unresolved_profile_imports":
+          window.importChecks.push(args.profileId);
+          if (window.importCheckError) throw new Error(window.importCheckError);
+          if (!workspace.designSystems.some((ds) => ds.id === args.profileId)) {
+            throw new Error("Invalid input: Escolha um Design System disponível.");
+          }
+          // As in the backend, only projects that Figmify created are checked.
+          return window.devServerPlan?.targets.some(({ install }) => install?.created)
+            ? structuredClone(window.missingImports[args.profileId] ?? []) : [];
         case "create_design_system": {
           window.designSystemRequests.push({ command, input: args.input });
           const profile = {
@@ -416,7 +429,7 @@ export function installTauri() {
           workspace.designSystems = [...workspace.designSystems, profile];
           workspace.activeDesignSystemId = profile.id;
           workspace.codeConnect = profile.codeConnect;
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
         }
         case "add_ds_component": {
           const id = workspace.activeDesignSystemId;
@@ -427,7 +440,7 @@ export function installTauri() {
             ds.id === id ? { ...ds, catalogComponents } : ds
           );
           workspace.componentCatalog = { ...workspace.componentCatalog, localComponents: catalogComponents };
-          return { ...workspace, targetRepoPath: path };
+          return { ...workspace, targetRepoPath: repoPath };
         }
         case "dispatch_editor_ops": {
           const doc = window.prototypeDocument;
@@ -575,7 +588,7 @@ export function installTauri() {
                 }
               : ds
           );
-          return structuredClone({ ...workspace, targetRepoPath: path });
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
         }
         case "sync_figma_tokens_to_ds": {
           window.tokenConfigRequests.push({ command });
@@ -588,7 +601,7 @@ export function installTauri() {
               ? { ...ds, referenceTokens: figmaTokens.map((t) => ({ ...t, sourceKind: "profile" })) }
               : ds
           );
-          return structuredClone({ ...workspace, targetRepoPath: path });
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
         }
         case "write_generated_file":
           window.writtenGeneratedFiles.push({ relativePath: args.relativePath, content: args.content });

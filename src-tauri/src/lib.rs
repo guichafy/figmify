@@ -731,6 +731,24 @@ async fn set_active_design_system(
     Ok(ws.to_snapshot())
 }
 
+/// Imports of a profile that the open project lacks, to warn before switching to it.
+#[tauri::command]
+async fn unresolved_profile_imports(
+    profile_id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<Vec<String>> {
+    let (repo, profile) = {
+        let ws = state.workspace.lock();
+        (ws.target_repo_path.clone(), project::profile(&ws.design_systems, &profile_id)?)
+    };
+    let Some(root) = repo else {
+        return Ok(Vec::new());
+    };
+    tokio::task::spawn_blocking(move || dev_server::created_project_lacks(&profile, &root))
+        .await
+        .map_err(|error| AppError::Io(std::io::Error::other(error.to_string())))?
+}
+
 // Publish the profile changes in memory only after the repository accepts them.
 fn commit_design_systems(ws: &mut WorkspaceState, next: DesignSystemStore) -> AppResult<()> {
     if let Some(repo) = &ws.target_repo_path {
@@ -1696,6 +1714,7 @@ pub fn run() {
             update_ds_token_config,
             sync_figma_tokens_to_ds,
             set_active_design_system,
+            unresolved_profile_imports,
             create_design_system,
             update_design_system,
             delete_design_system,

@@ -11,8 +11,10 @@ mod run;
 pub(crate) mod runner;
 mod trust;
 
+use crate::design_systems::DesignSystemProfile;
 use crate::error::{AppError, AppResult};
 use crate::storybook::preview::approve_root_preview;
+use crate::workspace::web_app::unresolved_imports;
 use crate::ManagedAppState;
 use dependencies::DependencyState;
 use detect::{DevServerPlan, DevServerTarget};
@@ -60,6 +62,26 @@ fn trust_created_project_in(root: &Path, data_dir: &Path) -> AppResult<()> {
     InstallStore::at(data_dir.join(install::LEDGER_FILE))
         .approve_created(&root, &target.install.revision)?;
     approve_root_preview(&root, data_dir)
+}
+
+/// Imports of `profile` that a project created by Figmify lacks. Empty for any other project,
+/// whose components are not known.
+pub(crate) fn created_project_lacks(
+    profile: &DesignSystemProfile,
+    root: &Path,
+) -> AppResult<Vec<String>> {
+    created_project_lacks_in(profile, root, &trust::data_dir()?)
+}
+
+fn created_project_lacks_in(
+    profile: &DesignSystemProfile,
+    root: &Path,
+    data_dir: &Path,
+) -> AppResult<Vec<String>> {
+    if !InstallStore::at(data_dir.join(install::LEDGER_FILE)).is_created(root)? {
+        return Ok(Vec::new());
+    }
+    Ok(unresolved_imports(profile, root))
 }
 
 const MAX_LOG_LINES: usize = 300;
@@ -320,6 +342,9 @@ struct Host {
     /// Runs when the step after an install begins.
     #[cfg(test)]
     on_next_step: Option<fn()>,
+    /// Runs when the sequence ends, between reading the plan and changing the state.
+    #[cfg(test)]
+    on_settle: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for Host {
@@ -330,6 +355,8 @@ impl Default for Host {
             install_limit: INSTALL_LIMIT,
             #[cfg(test)]
             on_next_step: None,
+            #[cfg(test)]
+            on_settle: None,
         }
     }
 }

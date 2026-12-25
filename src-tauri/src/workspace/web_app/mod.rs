@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use theme::{brand, package_name, readable_on, theme_css};
 
-#[allow(unused_imports)] // Like the function itself, waits for its consumer.
 pub(crate) use imports::unresolved_imports;
 pub(crate) use export::complete_export;
 pub(crate) use theme::THEME_FILE;

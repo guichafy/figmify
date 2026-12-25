@@ -989,6 +989,23 @@ async fn cancel_as_an_install_ends_does_not_say_that_it_finished() {
     assert!(!project.stop().await.install_finished);
 }
 
+/// Reading the plan again takes a while, and the stop may be asked for during it.
+#[tokio::test]
+async fn stop_while_the_end_of_an_install_is_written_does_not_say_that_it_finished() {
+    let mut project = Project::new();
+    let requests = project.manager.stop_requests.clone();
+    project.manager.host.on_settle = Some(Arc::new(move || {
+        requests.fetch_add(1, Ordering::AcqRel);
+    }));
+    project.approve_install();
+    project.install_only().await.unwrap();
+    project.go();
+    let done = project.status(DevServerStatus::Stopped).await;
+    assert!(!done.install_finished);
+    project.assert_over().await;
+    assert_eq!(project.said_finished(), []);
+}
+
 #[tokio::test]
 async fn failed_install_does_not_say_that_it_finished() {
     let project = Project::new();

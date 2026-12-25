@@ -139,6 +139,13 @@ impl InstallStore {
         self.load().ok()?.entries.remove(&Self::key(root).ok()?)
     }
 
+    /// Whether Figmify created the project in this folder, even if it has changed since. Unlike in
+    /// a plan, not being able to read the ledger is an error.
+    pub(super) fn is_created(&self, root: &Path) -> AppResult<bool> {
+        let key = Self::key(root)?;
+        Ok(self.load()?.entries.get(&key).is_some_and(|entry| entry.created.is_some()))
+    }
+
     /// Records the person's approval of `revision`, which the caller has just read from disk.
     pub(crate) fn approve(&self, root: &Path, revision: &str) -> AppResult<()> {
         let key = Self::key(root)?;
@@ -412,7 +419,7 @@ fn finished_after(root: &Path, started: DateTime<Utc>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::super::detect::inspect_with_stores;
-    use super::super::trust_created_project_in;
+    use super::super::{created_project_lacks_in, trust_created_project_in};
     use super::*;
     use crate::design_systems::DesignSystemStore;
     use crate::storybook::preview::root_preview_trusted;
@@ -565,6 +572,34 @@ mod tests {
         fs::rename(&project.root, &moved).unwrap();
         let moved = project.target_at(&moved);
         assert!(!moved.trusted && !moved.install.trusted && !moved.install.created);
+    }
+
+    #[test]
+    fn only_created_projects_report_what_a_profile_lacks() {
+        let project = Created::new();
+        let data = project.data.path();
+        let store = DesignSystemStore::default();
+        let profile = |id: &str| store.profiles.iter().find(|ds| ds.id == id).unwrap();
+        let lacks = |id: &str, root: &Path| created_project_lacks_in(profile(id), root, data);
+        let material = "@mui/material/Button".to_owned();
+        assert!(lacks("material-design-3", &project.root).unwrap().contains(&material));
+        assert_eq!(lacks("acme-ds", &project.root).unwrap(), Vec::<String>::new());
+
+        // Still the project that Figmify created after the person changes and approves it.
+        project.add_dependency();
+        let install = project.target().install;
+        project.store().approve(&project.root, &install.revision).unwrap();
+        assert!(lacks("material-design-3", &project.root).unwrap().contains(&material));
+
+        let copy = project.parent.path().join("Cópia");
+        copy_dir(&project.root, &copy);
+        assert_eq!(lacks("material-design-3", &copy).unwrap(), Vec::<String>::new());
+
+        // Unknown is not the same as nothing missing.
+        fs::remove_file(data.join(LEDGER_FILE)).unwrap();
+        assert_eq!(lacks("material-design-3", &project.root).unwrap(), Vec::<String>::new());
+        fs::create_dir(data.join(LEDGER_FILE)).unwrap();
+        assert!(lacks("material-design-3", &project.root).is_err());
     }
 
     #[test]

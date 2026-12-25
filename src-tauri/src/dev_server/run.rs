@@ -332,7 +332,8 @@ impl DevServerManager {
             return self
                 .settle(&next, |state| {
                     state.reset_runtime(false);
-                    state.install_finished = true;
+                    // The plan was read again just before this, which takes a while.
+                    state.install_finished = !self.stopped_since(next.stops);
                     state.push_log("system", "Dependências instaladas.".into());
                 })
                 .await;
@@ -370,6 +371,10 @@ impl DevServerManager {
     async fn settle(&self, next: &NextStep, change: impl FnOnce(&mut InnerState)) {
         let (host, project) = (self.host.clone(), next.root.clone());
         let plan = blocking(move || host.inspect(&project).map_err(AppError::InvalidInput)).await;
+        #[cfg(test)]
+        if let Some(hook) = &self.host.on_settle {
+            hook();
+        }
         let mut state = self.inner.lock().await;
         if let Ok(plan) = plan {
             state.plan = plan;

@@ -209,6 +209,9 @@ export const api = {
   syncFigmaTokensToDs: () => invoke<WorkspaceSnapshot>("sync_figma_tokens_to_ds"),
   setActiveDesignSystem: (profileId: string) =>
     invoke<WorkspaceSnapshot>("set_active_design_system", { profileId }),
+  /** Imports that a project created by Figmify lacks. Empty for any other project. */
+  unresolvedProfileImports: (profileId: string) =>
+    invoke<string[]>("unresolved_profile_imports", { profileId }),
   createDesignSystem: (input: CreateDesignSystemInput) =>
     invoke<WorkspaceSnapshot>("create_design_system", { input }),
   updateDesignSystem: (input: UpdateDesignSystemInput) =>
