@@ -150,18 +150,22 @@ export function installTauri() {
         trusted: true, created: false, revision: "install-1",
       };
     }
-    return structuredClone({ suggestInstall: false, ...devServer, plan: window.devServerPlan ?? null });
+    return structuredClone({ suggestInstall: false, ...devServer, plan: planBeforeInstall ?? window.devServerPlan ?? null });
   };
   // One step for each install: "success" (also when there is none), "wait" (until
   // `finishInstall`) or { error }.
   window.installSteps = [];
   window.runRefusals = [];
   let pendingInstall = null;
+  // As in the backend, the plan read before an install is the one shown until something reads the
+  // files again: the end of the install, a new start or `dev_server_state`. Stopping does not.
+  let planBeforeInstall = null;
   let codeTurn = false;
   const finishInstall = (step = "success") => {
     const install = pendingInstall;
     if (!install || step === "wait") return;
     pendingInstall = null;
+    planBeforeInstall = null;
     const log = (stream, text) => ({ id: devServer.logs.length + 1, stream, text });
     if (step.error) {
       devServer = { ...devServer, status: "error", error: step.error, logs: [...devServer.logs, log("system", step.error)] };
@@ -180,6 +184,7 @@ export function installTauri() {
   };
   window.finishInstall = finishInstall;
   const startInstalled = (target, keepLogs = true) => {
+    planBeforeInstall = null;
     const starting = !!window.devServerStayStarting;
     const port = target.defaultPort ?? 5173;
     const url = window.devServerUrl ?? `http://localhost:${port}/`;
@@ -195,6 +200,7 @@ export function installTauri() {
     return emitDevServer();
   };
   const startInstall = (target, thenStart) => {
+    planBeforeInstall = structuredClone(window.devServerPlan);
     // As in the backend, an install that began and did not finish leaves nothing usable.
     target.install = { ...target.install, state: "missing", packages: [] };
     devServer = {
@@ -219,6 +225,7 @@ export function installTauri() {
   const openRepository = (repoPath) => {
     if (!repoPath || repoPath === devServer.repoPath) return;
     pendingInstall = null;
+    planBeforeInstall = null;
     devServer = {
       repoPath, status: "stopped", external: false, activeTargetId: null, url: null, port: null, error: null, candidates: [], logs: [],
     };
@@ -235,6 +242,7 @@ export function installTauri() {
     return snap;
   };
   window.emitDevServerUpdate = (patch) => {
+    if (patch.status) planBeforeInstall = null;
     devServer = { ...devServer, ...patch };
     return emitDevServer();
   };
@@ -733,6 +741,7 @@ export function installTauri() {
           window.fastRefreshPlan = null;
           return;
         case "dev_server_state": {
+          planBeforeInstall = null;
           const plan = window.devServerPlan;
           if (devServer.status === "stopped" || devServer.status === "available") {
             const id = args.targetId ?? devServer.activeTargetId ?? plan?.recommendedId;
@@ -760,6 +769,7 @@ export function installTauri() {
           if (!target.trusted && !args.trust) throw new Error("Confirme o comando antes de iniciar.");
           if (args.trust) target.trusted = true;
           if (window.devServerStartError) throw new Error(window.devServerStartError);
+          planBeforeInstall = null;
           if (offerVite(target)) return emitDevServer();
           const url = window.devServerUrl ?? `http://localhost:${target.defaultPort ?? 5173}/`;
           const port = target.defaultPort ?? 5173;

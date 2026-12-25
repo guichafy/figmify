@@ -197,12 +197,16 @@ export function CodeBrowser({
     if (!openRequest || pending || takenRequest.current === openRequest.id) return;
     takenRequest.current = openRequest.id;
     onOpened?.(openRequest.id);
-    const { url, isolated } = openRequest;
+    const { url, isolated, started } = openRequest;
     if (attachedElsewhere) {
       setError("");
       setAddress(url);
     } else if (!frame || !sameOrigin(frame.url, url)) {
       void open(url, isolated || session.connected);
+    } else if (started) {
+      // The page was left without its server, and may be an error page that never tries again.
+      exitComparison();
+      void send({ kind: "reload" });
     }
   }, [openRequest, pending]);
 

@@ -8,6 +8,7 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
+import { CommandList } from "../agent/CommandList";
 import type { ToolStatus } from "../agent/devServer";
 import {
   installSummary, missingTools, nodeNote, phaseAnnouncement, phaseLabel, runCommands,
@@ -22,7 +23,7 @@ interface Props {
   notify: (message: string) => void;
 }
 
-const menuItem = "flex w-full items-center rounded-lg px-2.5 py-2 text-left text-xs font-medium text-body hover:bg-hover hover:text-ink";
+const menuItem = "flex w-full items-center rounded-lg px-2.5 py-2 text-left text-xs font-medium text-body hover:bg-hover hover:text-ink aria-disabled:cursor-default aria-disabled:opacity-60";
 
 /** "Rodar projeto" in the top bar: one button for every phase, its menu and its questions. */
 export function RunProject({ controller, devServer, notify }: Props) {
@@ -52,17 +53,18 @@ export function RunProject({ controller, devServer, notify }: Props) {
 
   const retry = () => controller.run({ forceInstall: controller.suggestInstall });
   const label = failed && controller.suggestInstall ? "Instalar e tentar novamente" : phaseLabel(phase);
-  const actions: { name: string; act: () => void }[] = failed
+  // `server` actions would be dropped while another one has no answer.
+  const actions: { name: string; act: () => void; server?: boolean }[] = failed
     ? [{ name: "Ver detalhes", act: controller.showDetails }]
     : phase === "running" && !active
       ? [
-          ...(external ? [] : [{ name: "Reiniciar", act: controller.restart }]),
-          { name: external ? "Desconectar do Vite" : "Parar", act: controller.stop },
+          ...(external ? [] : [{ name: "Reiniciar", act: controller.restart, server: true }]),
+          { name: external ? "Desconectar do Vite" : "Parar", act: controller.stop, server: true },
           { name: "Ver detalhes", act: controller.showDetails },
         ]
       : active || preparing
         ? [
-            { name: "Cancelar", act: controller.cancel },
+            { name: "Cancelar", act: controller.cancel, server: true },
             ...(phase === "installing" || phase === "starting"
               ? [{ name: "Ver detalhes", act: controller.showDetails }] : []),
           ]
@@ -196,9 +198,15 @@ export function RunProject({ controller, devServer, notify }: Props) {
             aria-label="Opções do projeto"
             className="absolute top-10 right-0 z-50 w-48 rounded-xl border border-line bg-panel p-1.5 shadow-popover"
           >
-            {actions.map(({ name, act }) => (
-              <button key={name} type="button" className={menuItem} onClick={() => choose(act)}>{name}</button>
-            ))}
+            {actions.map(({ name, act, server }) => {
+              const waits = blocked && server;
+              return (
+                <button key={name} type="button" className={menuItem} aria-disabled={waits || undefined}
+                  onClick={() => { if (!waits) choose(act); }}>
+                  {name}
+                </button>
+              );
+            })}
           </div>
         </>
       )}
@@ -343,16 +351,7 @@ function approval(
         </p>
         {!(update && target.install.created) && (
           <div className="space-y-2 rounded-lg bg-surface p-4">
-            <p className="text-xs font-medium text-muted">Comandos que serão executados, em ordem</p>
-            <ol
-              tabIndex={0}
-              aria-label="Comandos que serão executados"
-              className="figmify-scroll max-h-52 space-y-1.5 overflow-y-auto rounded-md border border-line bg-panel p-3 font-mono text-xs"
-            >
-              {runCommands(target, force).map((command, index) => (
-                <li key={index} className="wrap-anywhere whitespace-pre-wrap">{command}</li>
-              ))}
-            </ol>
+            <CommandList commands={runCommands(target, force)} />
             <p className="font-mono text-[11px] wrap-anywhere text-muted">
               {repoPath}{target.cwdRelative && `/${target.cwdRelative}`}
             </p>

@@ -69,7 +69,8 @@ export function queueAction(queue: BrowserAction[], action: BrowserAction) {
   queue.push(action);
 }
 
-// The page of the tab may not have an address yet, or may be an error page of Chrome.
+// Compares addresses only. A page that failed to load keeps the address that was asked for, so
+// the same origin does not mean that the app is on screen.
 export function sameOrigin(page: string, url: string): boolean {
   try {
     return new URL(page).origin === new URL(url).origin;

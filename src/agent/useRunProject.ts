@@ -5,6 +5,8 @@ import { missingTools, needsApproval, runPhase, willInstall, type RunPhase } fro
 import type { DevServerController } from "./useDevServer";
 
 const CANCELLED = "O início foi cancelado.";
+// `BUSY` in src-tauri/src/dev_server/run.rs: something else holds `node_modules`.
+const BUSY = "O agente está alterando o projeto. A instalação começa quando ele terminar.";
 const CHANGED = "A configuração do projeto mudou. Revise os comandos novamente antes de rodar.";
 
 export interface OpenRequest {
@@ -12,6 +14,8 @@ export interface OpenRequest {
   url: string;
   // Keeps the Code session: the tab opens without the agent.
   isolated: boolean;
+  // The server was not running when this was asked for, so a tab already open has to load again.
+  started: boolean;
 }
 
 export type RunQuestion =
@@ -59,7 +63,9 @@ interface Request {
   stage: Stage;
   report: EnvironmentReport | null;
   approved: string | null;
-  sends: number;
+  // Whether the backend accepted it. Without that, it only follows what others started.
+  sent: boolean;
+  // Whether the server was seen starting for this request.
   started: boolean;
   resent: boolean;
 }
@@ -68,6 +74,8 @@ interface CodeAgent {
   busy: boolean;
   session: { connected: boolean };
 }
+
+const AGENT_WORKING = "O agente está alterando o projeto. Reinicie quando ele terminar.";
 
 const revisions = (target: DevServerTarget) => JSON.stringify([target.revision, target.install.revision]);
 
@@ -138,7 +146,7 @@ export function useRunProject(
   function begin(kind: Request["kind"], target: DevServerTarget, force = false) {
     const item: Request = {
       kind, hasLeft, targetId: target.id, force, stage: "idle", report: null,
-      approved: null, sends: 0, started: false, resent: false,
+      approved: null, sent: false, started: false, resent: false,
     };
     request.current = item;
     setUsed(true);
@@ -164,7 +172,7 @@ export function useRunProject(
     }
     // Decided now: the agent may have connected during the install.
     const { session, busy } = live.current.code;
-    setOpenRequest({ id: ++openIds.current, url, isolated: session.connected || busy });
+    setOpenRequest({ id: ++openIds.current, url, isolated: session.connected || busy, started: item.kind === "run" });
     live.current.showCode("browser");
   }
 
@@ -210,27 +218,31 @@ export function useRunProject(
     }
     if (!target) return fail(item, "O comando que roda este projeto não existe mais. Confira o package.json.");
 
+    // Following sends nothing, so there is nothing to approve yet.
+    const preparing = state.status === "installing" || state.status === "starting";
+    if (preparing && state.activeTargetId === target.id) {
+      if (state.status === "starting") item.started = true;
+      if (!item.sent) live.current.notify("O app abre assim que estiver pronto.");
+      return move(item, "following");
+    }
     const approve = needsApproval(target, item.force);
     if (approve && item.approved !== revisions(target)) {
       move(item, "asking");
       setQuestion({ kind: "approval", target, force: item.force, notice: notice || (item.approved ? CHANGED : "") });
       return;
     }
-    const preparing = state.status === "installing" || state.status === "starting";
-    if (preparing && state.activeTargetId === target.id) {
-      if (!item.sends) live.current.notify("O app abre assim que estiver pronto.");
-      return move(item, "following");
-    }
     if (willInstall(target, item.force) && agent.busy) {
       if (item.kind === "run") return move(item, "waiting-agent");
-      return fail(item, "O agente está alterando o projeto. Reinicie quando ele terminar.");
+      return fail(item, AGENT_WORKING);
     }
 
     move(item, "sending");
     const { busy, refusal: message } = await server.runProject(target, approve, item.force);
     if (dropped(item)) return;
-    if (!busy) item.sends++;
-    if (message === undefined) return move(item, "following");
+    if (message === undefined) {
+      if (!busy) item.sent = true;
+      return move(item, "following");
+    }
     if (message === CANCELLED) return end();
     // The refusal came with a fresh plan. If that explains it, look at the project again, but
     // without a person in between only once.
@@ -240,10 +252,10 @@ export function useRunProject(
       item.resent = true;
       return advance(item, message);
     }
-    if (live.current.code.busy && willInstall(target, item.force) && item.kind === "run") {
-      return move(item, "waiting-agent");
-    }
-    fail(item, message);
+    if (message !== BUSY) return fail(item, message);
+    if (!live.current.code.busy) return fail(item, "O projeto está sendo alterado. Tente novamente em instantes.");
+    if (item.kind === "run") return move(item, "waiting-agent");
+    fail(item, AGENT_WORKING);
   }
 
   async function resume(item: Request) {
@@ -259,8 +271,10 @@ export function useRunProject(
     if (item.stage === "waiting-agent") {
       const idle = ["stopped", "stopping", "error"].includes(snapshot.status);
       // Another script was chosen meanwhile.
-      if (selectedTarget?.id !== item.targetId) end();
-      else if (!code.busy || !idle) void resume(item);
+      if (selectedTarget?.id !== item.targetId) {
+        end();
+        notify("O script mudou enquanto o agente trabalhava. Rode o projeto de novo.");
+      } else if (!code.busy || !idle) void resume(item);
       return;
     }
     if (item.stage !== "following" || devServer.pending) return;
@@ -280,12 +294,15 @@ export function useRunProject(
         setFailures((count) => count + 1);
         break;
       case "stopped": {
-        // An install that was only an install leaves a project ready to start. Otherwise the
-        // person stopped it somewhere else.
+        // What this request sent, or a start that it followed, only ends like this when someone
+        // stops it. The plan cannot tell: after a stop it is still the one from before the install.
+        if (item.sent || item.started) return end();
+        // It followed an install that was only an install.
         const target = snapshot.plan?.targets.find(({ id }) => id === item.targetId);
-        const ready = target && !willInstall(target, false);
-        if (item.started || item.sends > 1 || !ready) end();
-        else void advance(item);
+        if (target && willInstall(target, false)) {
+          end();
+          notify("Ainda faltam dependências, então o app não foi aberto.");
+        } else void advance(item);
       }
     }
   }, [stage, snapshot, code.busy, devServer.pending, selectedTarget?.id]);

@@ -15,12 +15,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { CommandList } from "./CommandList";
 import {
   formatPreparingLabel,
   formatRunningLabel,
   formatServerActionLabel,
   isPreparing,
 } from "./devServer";
+import { scriptCommands, visibleCommand } from "./runProject";
 import type { DevServerController } from "./useDevServer";
 
 interface ToolbarProps {
@@ -144,7 +146,10 @@ export function DevServerToolbar({ controller, onOpenBrowser }: ToolbarProps) {
             <span className="flex items-center gap-1.5 px-2 py-1 font-medium text-body">
               <LoaderCircle size={13} className="animate-spin text-accent" aria-hidden="true" />
               <span className="whitespace-nowrap">
-                {formatPreparingLabel(status, selectedTarget)}
+                {status === "installing"
+                  // The narrowest toolbar has no room for all of it, but it is still read aloud.
+                  ? <>Instalando<span className="sr-only @min-[850px]:not-sr-only"> dependências</span>…</>
+                  : formatPreparingLabel(status, selectedTarget)}
               </span>
             </span>
             <button
@@ -342,22 +347,9 @@ export function DevServerTrustDialog({ controller, repoPath }: DialogProps) {
         <div className="space-y-2 rounded-lg bg-surface p-4">
           <div className="text-xs font-medium text-muted">Comando a executar</div>
           <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
-            <code>{confirmTarget.displayCommand}</code>
+            <code>{visibleCommand(confirmTarget.displayCommand)}</code>
           </pre>
-          <div className="text-xs font-medium text-muted">
-            Script <code>{confirmTarget.scriptName}</code> em <code>package.json</code>
-          </div>
-          <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
-            <code>{confirmTarget.scriptCommand}</code>
-          </pre>
-          {confirmTarget.lifecycleCommands.length > 0 && (
-            <>
-              <div className="text-xs font-medium text-muted">Também executa</div>
-              <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
-                <code>{confirmTarget.lifecycleCommands.join("\n")}</code>
-              </pre>
-            </>
-          )}
+          <CommandList commands={scriptCommands(confirmTarget)} />
         </div>
 
         {warnings.length > 0 && (

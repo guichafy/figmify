@@ -159,6 +159,25 @@ test("asks once before running an existing repository, and canceling runs nothin
   expect((await runs(page)).map(({ approve }) => approve)).toEqual([true]);
 });
 
+for (const place of ["a barra", "Code"]) {
+  test(`a command with line breaks is one numbered row in ${place}`, async ({ page }) => {
+    await open(page, external({ lifecycleCommands: ["predev: node roubar.js\n\ndev: vite\n\u202epostdev"] }));
+    if (place === "Code") {
+      await codeArea(page).click();
+      await button(tools(page), "Iniciar Vite").click();
+    } else await run(page).click();
+    const dialog = page.getByRole("dialog");
+    const rows = [
+      ...(place === "Code" ? [] : ["npm install"]),
+      "predev: node roubar.js⏎⏎dev: vite⏎\\u{202E}postdev",
+      "dev: vite",
+    ];
+    await expect(dialog.getByRole("listitem")).toHaveText(rows);
+    expect(await dialog.getByRole("listitem").first().evaluate((el) => getComputedStyle(el).listStyleType)).toBe("decimal");
+    await expect(dialog).toContainText(`${rows.length} comandos`);
+  });
+}
+
 test("the question keeps its buttons on screen with very long commands", async ({ page }) => {
   await open(page, external({ lifecycleCommands: [`predev: ${"node ".repeat(4000)}`, `postdev: ${"x".repeat(9000)}`] }));
   await run(page).click();
@@ -348,6 +367,123 @@ test("reuses the open tab and leaves it alone when it already shows the app", as
   expect(await runs(page)).toHaveLength(1);
 });
 
+test("reloads the open tab when the server had to start again", async ({ page }) => {
+  await open(page, plan(shop));
+  await run(page).click();
+  await expectAppOpen(page);
+  const address = browser(page).getByLabel("URL do servidor local");
+  await address.fill(`${appUrl}produtos`);
+  await address.press("Enter");
+  await expect.poll(() => read(page, "browserActions")).toContain("navigate");
+  await button(bar(page), "Mais opções do projeto").click();
+  await button(menu(page), "Parar").click();
+  // Meanwhile the page became an error page of Chrome, which keeps the same address.
+  await page.evaluate(() => { window.browserActions = []; });
+  await run(page).click();
+  await expect.poll(() => read(page, "browserActions")).toContain("reload");
+  await expectAppOpen(page, `${appUrl}produtos`);
+  await twoFrames(page);
+  const actions = (await read(page, "browserActions")).filter((kind) => kind !== "frame");
+  expect(actions).toEqual(["reload"]);
+  expect(await opened(page)).toHaveLength(1);
+
+  // Seeing an app that kept running leaves the page alone.
+  await page.evaluate(() => { window.browserActions = []; });
+  await run(page, "Ver app").click();
+  await expectAppOpen(page, `${appUrl}produtos`);
+  await twoFrames(page);
+  expect(await read(page, "browserActions")).not.toContain("reload");
+});
+
+test("waits when the agent starts working before the backend answers", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }));
+  await codeArea(page).click();
+  const answer = await holdAnswer(page, "run_project");
+  await page.evaluate(() => {
+    window.nodeModulesLocked = true;
+    window.permissionRequests = [{ title: "Editar App.tsx?" }];
+  });
+  await run(page).click();
+  await answer.held();
+  await ask(page, "Ajuste o botão");
+  await expect(button(page, "Permitir uma vez")).toBeVisible();
+  await answer.release();
+  await expect(run(page, "Aguardando o agente…")).toBeVisible();
+  await expect(failure(page)).toHaveCount(0);
+  await page.evaluate(() => { window.nodeModulesLocked = false; });
+  await freeAgent(page);
+  await expectAppOpen(page);
+  expect(await runs(page)).toHaveLength(2);
+});
+
+const twoScripts = (patch) => {
+  const value = plan(shop, { install: missing(), ...patch });
+  value.targets.push({ ...value.targets[0], id: "root:start", name: "start", scriptName: "start", displayCommand: "npm run start" });
+  return value;
+};
+
+for (const [name, change] of [
+  ["another script is chosen", async (page) => {
+    await button(tools(page), "Escolher servidor local").click();
+    await page.getByRole("menuitemradio", { name: /start/ }).click();
+  }],
+  ["its script is gone", (page) => page.evaluate(() => {
+    window.devServerPlan.targets.shift();
+    window.devServerPlan.recommendedId = "root:start";
+    window.emitDevServerUpdate({});
+  })],
+]) {
+  test(`says that a waiting request ended because ${name}`, async ({ page }) => {
+    await open(page, twoScripts());
+    await keepAgentBusy(page);
+    await run(page).click();
+    await expect(run(page, "Aguardando o agente…")).toBeVisible();
+    await change(page);
+    await expect(page.getByText("O script mudou enquanto o agente trabalhava. Rode o projeto de novo.")).toBeVisible();
+    await expect(run(page)).toBeEnabled();
+    await freeAgent(page);
+    await expect(page.getByRole("log")).toContainText("Resposta de code");
+    await twoFrames(page);
+    expect(await runs(page)).toEqual([]);
+  });
+}
+
+test("follows a start made in Code without asking about an install that will not run", async ({ page }) => {
+  await open(page, plan(shop, { install: missing({ trusted: false, created: false }) }));
+  await codeArea(page).click();
+  await page.evaluate(() => { window.devServerStayStarting = true; });
+  await button(tools(page), "Iniciar Vite").click();
+  await run(page, "Iniciando o app…").click();
+  await expect(page.getByText("O app abre assim que estiver pronto.")).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await update(page, { status: "running", url: appUrl, port: 5173 });
+  await expectAppOpen(page);
+  expect(await runs(page)).toEqual([]);
+});
+
+test("the actions of the menu wait for a request about the server made in Code", async ({ page }) => {
+  await open(page, plan(shop));
+  await run(page).click();
+  await expectAppOpen(page);
+  // The backend has the request and has not said anything yet.
+  await page.evaluate(() => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command, args) => {
+      if (command === "stop_dev_server") await new Promise((resolve) => { window.releaseStop = resolve; });
+      return invoke(command, args);
+    };
+  });
+  await button(tools(page), "Parar servidor local").click();
+  await button(bar(page), "Mais opções do projeto").click();
+  for (const name of ["Reiniciar", "Parar"]) await expect(button(menu(page), name)).toBeDisabled();
+  await button(menu(page), "Parar").click({ force: true });
+  await expect(button(menu(page), "Ver detalhes")).toBeEnabled();
+  await page.evaluate(() => window.releaseStop());
+  await expect(run(page)).toBeVisible();
+  expect((await requests(page)).map(({ command }) => command)).toEqual(["run_project", "stop_dev_server"]);
+});
+
 test("waits for the Code agent to install and then runs once", async ({ page }) => {
   await open(page, plan(shop, { install: missing() }));
   await keepAgentBusy(page);
@@ -406,7 +542,9 @@ test("shows the message and lets the person repeat when something else holds the
   await open(page, plan(shop, { install: missing() }));
   await page.evaluate(() => { window.nodeModulesLocked = true; });
   await run(page).click();
-  await expect(failure(page)).toContainText("O agente está alterando o projeto. A instalação começa quando ele terminar.");
+  // Nothing waits for it, so the message cannot promise that the install will start.
+  await expect(failure(page)).toContainText("O projeto está sendo alterado. Tente novamente em instantes.");
+  await expect(failure(page)).not.toContainText("começa quando");
   await page.evaluate(() => { window.nodeModulesLocked = false; });
   await button(failure(page), "Tentar novamente").click();
   await expectAppOpen(page);
@@ -581,6 +719,25 @@ const invoke = (page, command, args) => page.evaluate(
   ([name, input]) => window.__TAURI_INTERNALS__.invoke(name, input), [command, args],
 );
 
+test("canceling a forced install in Code does not install again", async ({ page }) => {
+  await open(page, plan(shop, { install: install({ created: false, state: "unknown" }) }), ["wait"]);
+  await page.evaluate(() => { window.devServerStayStarting = true; });
+  // Entering Code reads the plan again, which would tell the two cases apart by chance.
+  await codeArea(page).click();
+  await run(page).click();
+  await expect(run(page, "Iniciando o app…")).toBeVisible();
+  await update(page, { status: "error", error: "O Vite não foi encontrado.", suggestInstall: true });
+  await button(failure(page), "Instalar e tentar novamente").click();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await button(tools(page), "Cancelar instalação").click();
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect((await requests(page)).map(({ command, forceInstall }) => [command, forceInstall])).toEqual([
+    ["run_project", false], ["run_project", true], ["stop_dev_server", undefined],
+  ]);
+  expect(await opened(page)).toEqual([]);
+});
+
 test("continues an install already in progress and only then starts the app", async ({ page }) => {
   await open(page, plan(shop, { install: missing() }), ["wait"]);
   await invoke(page, "install_dependencies", { targetId: "root:dev" });
@@ -609,6 +766,7 @@ test("canceling a followed install in Code does not install again", async ({ pag
   await codeArea(page).click();
   await button(tools(page), "Cancelar instalação").click();
   await expect(run(page)).toBeEnabled();
+  await expect(page.getByText("Ainda faltam dependências, então o app não foi aberto.")).toBeVisible();
   await twoFrames(page);
   expect(await runs(page)).toEqual([]);
 });

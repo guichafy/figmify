@@ -452,6 +452,10 @@ test("shows a running install, never offers to start over it, and cancels it", a
   expect((await invoke(page, "run_project", runArgs)).status).toBe("installing");
   await expect(tools(page)).toContainText("Instalando dependências…");
   await expect(button(tools(page), "Iniciar Vite")).toHaveCount(0);
+  // The whole control fits, with a shorter label in the narrowest window.
+  await expect(button(tools(page), "Cancelar instalação")).toBeInViewport({ ratio: 1 });
+  await expect(button(tools(page), "Saída do servidor local")).toBeInViewport({ ratio: 1 });
+  expect(await tools(page).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
   await button(tools(page), "Navegador").click();
   const browser = page.getByRole("region", { name: "Navegador local" });

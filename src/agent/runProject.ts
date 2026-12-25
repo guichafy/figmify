@@ -60,16 +60,31 @@ export function willInstall({ install }: DevServerTarget, forceInstall: boolean)
   return forceInstall || install.state === "missing" || install.state === "outdated";
 }
 
+// Line breaks, and everything else that draws nothing, moves the text around it or looks like a
+// common space. A command from the repository could use them to look like other commands.
+const LINE_BREAK = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/g;
+const INVISIBLE = /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+export function visibleCommand(command: string): string {
+  return command
+    .replace(LINE_BREAK, "⏎")
+    .replace(INVISIBLE, (found) => `\\u{${found.codePointAt(0)!.toString(16).toUpperCase()}}`);
+}
+
 // What a person approves, in the order it runs. Shown as plain text.
 export function runCommands(target: DevServerTarget, forceInstall: boolean): string[] {
+  const install = willInstall(target, forceInstall) ? [visibleCommand(target.install.displayCommand)] : [];
+  return [...install, ...scriptCommands(target)];
+}
+
+export function scriptCommands(target: DevServerTarget): string[] {
   const hooks = target.lifecycleCommands;
   const before = (command: string) => command.startsWith(`pre${target.scriptName}:`);
   return [
-    ...(willInstall(target, forceInstall) ? [target.install.displayCommand] : []),
     ...hooks.filter(before),
     `${target.scriptName}: ${target.scriptCommand}`,
     ...hooks.filter((command) => !before(command)),
-  ];
+  ].map(visibleCommand);
 }
 
 // The names come from the repository: show the result as plain text.

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   installSummary, landsInCode, missingTools, needsApproval, nodeNote, phaseAnnouncement, phaseLabel, runCommands,
-  runPhase, willInstall,
+  runPhase, scriptCommands, visibleCommand, willInstall,
 } from "../src/agent/runProject.ts";
 
 const target = (state = "ready", { trusted = true, installTrusted = true, packages = [] } = {}) => ({
@@ -131,6 +131,25 @@ test("lists the commands in the order they run", () => {
   // A script may itself be called "postinstall"; only its own hooks go around it.
   assert.deepEqual(runCommands({ ...app, scriptName: "post", lifecycleCommands: ["prepost: a", "postpost: b"] }, false),
     ["npm install", "prepost: a", "post: vite", "postpost: b"]);
+});
+
+test("a command cannot pretend to be other commands", () => {
+  const hostile = "predev: node a.js\n\ndev: vite\r\npostdev: echo\u2028x\rfim";
+  const app = {
+    ...target("missing"), scriptName: "dev", scriptCommand: "vite && node \u202egpj.exe\u202c", lifecycleCommands: [hostile],
+  };
+  const script = [
+    "predev: node a.js⏎⏎dev: vite⏎postdev: echo⏎x⏎fim",
+    "dev: vite && node \\u{202E}gpj.exe\\u{202C}",
+  ];
+  assert.deepEqual(scriptCommands(app), script);
+  assert.deepEqual(runCommands(app, false), ["npm install", ...script]);
+  // Everything that draws nothing, moves the text or looks like a common space.
+  for (const character of ["\0", "\t", "\x1b", "\u0085", "\u00a0", "\u00ad", "\u200b", "\u200f", "\u2066", "\u2800", "\u3164", "\ufeff", "\u{e0041}"]) {
+    const shown = visibleCommand(`a${character}b`);
+    assert.match(shown, /^a(⏎|\\u\{[0-9A-F]+\})b$/u, JSON.stringify(character));
+  }
+  assert.equal(visibleCommand("node ./ação.js --x='1 2' && 日本 🚀"), "node ./ação.js --x='1 2' && 日本 🚀");
 });
 
 test("names every phase and announces only what changed for the person", () => {
