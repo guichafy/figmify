@@ -150,10 +150,11 @@ export function installTauri() {
         trusted: true, created: false, revision: "install-1",
       };
     }
-    return structuredClone({ suggestInstall: false, ...devServer, plan: planBeforeInstall ?? window.devServerPlan ?? null });
+    return structuredClone({ suggestInstall: false, installFinished: false, ...devServer, plan: planBeforeInstall ?? window.devServerPlan ?? null });
   };
   // One step for each install: "success" (also when there is none), "wait" (until
-  // `finishInstall`) or { error }.
+  // `finishInstall`), { error } or { incomplete: true }, which ends well with libraries still
+  // missing.
   window.installSteps = [];
   window.runRefusals = [];
   let pendingInstall = null;
@@ -173,16 +174,22 @@ export function installTauri() {
       return;
     }
     const target = window.devServerPlan.targets.find(t => t.id === install.targetId);
-    target.install = { ...target.install, state: "ready", packages: [] };
+    if (!step.incomplete) target.install = { ...target.install, state: "ready", packages: [] };
     devServer = { ...devServer, logs: [...devServer.logs, log("stdout", "added 1 package")] };
     if (install.thenStart) return startInstalled(target);
     devServer = {
-      ...devServer, status: "stopped", activeTargetId: null,
+      ...devServer, status: "stopped", activeTargetId: null, installFinished: true,
       logs: [...devServer.logs, log("system", "Dependências instaladas.")],
     };
     emitDevServer();
   };
   window.finishInstall = finishInstall;
+  // As with npm, pnpm and Yarn 1, the files already read as ready while a script of the project
+  // still runs. A cancellation from here on leaves them so.
+  window.finishPackages = () => {
+    const target = window.devServerPlan.targets.find(t => t.id === pendingInstall.targetId);
+    target.install = { ...target.install, state: "ready", packages: [] };
+  };
   const startInstalled = (target, keepLogs = true) => {
     planBeforeInstall = null;
     const starting = !!window.devServerStayStarting;
@@ -220,17 +227,35 @@ export function installTauri() {
     listeners.get("dev-server:updated")?.({ payload: snap });
     return snap;
   };
-  // Another repository ends the server and is announced before its plan is read. Specs that
-  // switch projects list one plan for each path in `devServerPlans`.
+  const stopServer = () => {
+    pendingInstall = null;
+    devServer = {
+      ...devServer,
+      status: "stopped",
+      external: false,
+      activeTargetId: null,
+      url: null,
+      port: null,
+      error: null,
+      suggestInstall: false,
+      installFinished: false,
+      candidates: [],
+      logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: devServer.external ? "Desconectado." : "Servidor local encerrado." }],
+    };
+    return emitDevServer();
+  };
+  // Another repository ends the server, which is announced for the previous one, and is itself
+  // announced before its plan is read. Specs that switch projects list one plan for each path in
+  // `devServerPlans`.
   const openRepository = (repoPath) => {
     if (!repoPath || repoPath === devServer.repoPath) return;
-    pendingInstall = null;
+    stopServer();
     planBeforeInstall = null;
     devServer = {
       repoPath, status: "stopped", external: false, activeTargetId: null, url: null, port: null, error: null, candidates: [], logs: [],
     };
     window.devServerPlan = window.devServerPlans?.[repoPath] ?? null;
-    listeners.get("dev-server:updated")?.({ payload: structuredClone({ suggestInstall: false, ...devServer, plan: null }) });
+    listeners.get("dev-server:updated")?.({ payload: structuredClone({ suggestInstall: false, installFinished: false, ...devServer, plan: null }) });
   };
   const emitWorkbenchPreview = () => {
     const snap = structuredClone({
@@ -243,7 +268,7 @@ export function installTauri() {
   };
   window.emitDevServerUpdate = (patch) => {
     if (patch.status) planBeforeInstall = null;
-    devServer = { ...devServer, ...patch };
+    devServer = { ...devServer, ...(patch.status && { installFinished: false }), ...patch };
     return emitDevServer();
   };
   window.emitWorkbenchPreviewUpdate = (patch) => {
@@ -828,19 +853,7 @@ export function installTauri() {
         case "stop_dev_server":
           window.devServerRequests.push({ command });
           if (window.devServerStopError) throw new Error(window.devServerStopError);
-          pendingInstall = null;
-          devServer = {
-            ...devServer,
-            status: "stopped",
-            external: false,
-            activeTargetId: null,
-            url: null,
-            port: null,
-            error: null,
-            candidates: [],
-            logs: [...devServer.logs, { id: devServer.logs.length + 1, stream: "system", text: devServer.external ? "Desconectado." : "Servidor local encerrado." }],
-          };
-          return emitDevServer();
+          return stopServer();
         case "resolve_dev_server_conflict":
         case "restart_dev_server": {
           window.devServerRequests.push({ command, ...args });

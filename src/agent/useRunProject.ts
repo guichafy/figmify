@@ -65,10 +65,6 @@ interface Request {
   approved: string | null;
   // Whether the backend accepted it. Without that, it only follows what others started.
   sent: boolean;
-  // Whether libraries were missing when it was sent, apart from a forced install.
-  lacked: boolean;
-  // Whether the server was seen starting for this request.
-  started: boolean;
   resent: boolean;
 }
 
@@ -148,7 +144,7 @@ export function useRunProject(
   function begin(kind: Request["kind"], target: DevServerTarget, force = false) {
     const item: Request = {
       kind, hasLeft, targetId: target.id, force, stage: "idle", report: null,
-      approved: null, sent: false, lacked: false, started: false, resent: false,
+      approved: null, sent: false, resent: false,
     };
     request.current = item;
     setUsed(true);
@@ -223,7 +219,6 @@ export function useRunProject(
     // Following sends nothing, so there is nothing to approve yet.
     const preparing = state.status === "installing" || state.status === "starting";
     if (preparing && state.activeTargetId === target.id) {
-      if (state.status === "starting") item.started = true;
       if (!item.sent) live.current.notify("O app abre assim que estiver pronto.");
       return move(item, "following");
     }
@@ -242,7 +237,7 @@ export function useRunProject(
     const { busy, refusal: message } = await server.runProject(target, approve, item.force);
     if (dropped(item)) return;
     if (message === undefined) {
-      if (!busy) Object.assign(item, { sent: true, lacked: willInstall(target, false) });
+      if (!busy) item.sent = true;
       return move(item, "following");
     }
     if (message === CANCELLED) return end();
@@ -281,9 +276,6 @@ export function useRunProject(
     }
     if (item.stage !== "following" || devServer.pending) return;
     switch (snapshot.status) {
-      case "starting":
-        item.started = true;
-        break;
       case "running":
         finish(item);
         break;
@@ -296,18 +288,19 @@ export function useRunProject(
         setFailures((count) => count + 1);
         break;
       case "stopped": {
-        // Someone stopped the server.
-        if (item.started) return end();
-        // The end of an install that was only an install, or a cancelled one. An accepted request
-        // can also get the first kind, when `install_dependencies` was served just before it. Only
-        // a finished install reads the plan again, so libraries that were missing no longer are.
+        // Someone stopped it. The plan does not tell: a cancelled install can also read as ready.
+        if (!snapshot.installFinished) return end();
+        // Only an install, which starts nothing after it. Even an accepted request can end up
+        // here, when `install_dependencies` was served just before it.
         const target = snapshot.plan?.targets.find(({ id }) => id === item.targetId);
-        const missing = !!target && willInstall(target, false);
-        if (item.sent && (missing || !item.lacked)) return end();
-        if (missing) {
+        if (target && willInstall(target, false)) {
           end();
           notify("Ainda faltam dependências, então o app não foi aberto.");
-        } else void advance(item);
+          return;
+        }
+        // That install also counts for a request that wanted to install again.
+        item.force = false;
+        void advance(item);
       }
     }
   }, [stage, snapshot, code.busy, devServer.pending, selectedTarget?.id]);

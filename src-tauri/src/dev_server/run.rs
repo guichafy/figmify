@@ -332,6 +332,7 @@ impl DevServerManager {
             return self
                 .settle(&next, |state| {
                     state.reset_runtime(false);
+                    state.install_finished = true;
                     state.push_log("system", "Dependências instaladas.".into());
                 })
                 .await;

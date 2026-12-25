@@ -107,6 +107,9 @@ pub struct DevServerSnapshot {
     pub error: Option<String>,
     /// The start failed in a way that installing the dependencies may solve.
     pub suggest_install: bool,
+    /// In `Stopped`: an install that nothing followed ended well. False when someone stopped the
+    /// server or cancelled an install, which the plan cannot tell apart from a finished one.
+    pub install_finished: bool,
     candidates: Vec<conflict::Conflict>,
     pub plan: Option<DevServerPlan>,
     pub logs: Vec<DevServerLogLine>,
@@ -159,6 +162,7 @@ struct InnerState {
     plan: Option<DevServerPlan>,
     logs: VecDeque<DevServerLogLine>,
     suggest_install: bool,
+    install_finished: bool,
     process: Option<RunningProcess>,
     /// Lock on `node_modules`, between the end of an install process and the next step. While the
     /// process runs, the task that waits for it holds the lock.
@@ -185,6 +189,7 @@ impl Default for InnerState {
             plan: None,
             logs: VecDeque::new(),
             suggest_install: false,
+            install_finished: false,
             process: None,
             node_modules: None,
         }
@@ -228,6 +233,7 @@ impl InnerState {
             port: self.port,
             error: self.error.clone(),
             suggest_install: self.suggest_install,
+            install_finished: self.install_finished,
             candidates: self.candidates.clone(),
             plan: self.plan.clone(),
             logs: self.logs.iter().cloned().collect(),
@@ -260,6 +266,7 @@ impl InnerState {
         }
         self.status = DevServerStatus::Available;
         self.error = None;
+        self.install_finished = false;
         self.candidates = tickets;
     }
 
@@ -295,6 +302,7 @@ impl InnerState {
         self.candidates.clear();
         self.hint = None;
         self.suggest_install = false;
+        self.install_finished = false;
         self.node_modules = None;
         if clear_logs {
             self.logs.clear();

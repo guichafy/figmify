@@ -20,6 +20,13 @@ echo '{"name":"zod","version":"4.0.0"}' > node_modules/zod/package.json
 echo "docs at http://localhost:9999/"
 echo "added 1 package"
 "#;
+/// The package manager is done, but a script of the project still runs.
+const MARKS_THEN_WAITS: &str = r#"
+/bin/mkdir -p node_modules/zod
+echo '{"name":"zod","version":"4.0.0"}' > node_modules/zod/package.json
+echo '{}' > node_modules/.package-lock.json
+while [ ! -e "$base/go" ]; do /bin/sleep 0.02; done
+"#;
 const SERVES: &str = "echo 'Local: http://localhost:4567/'\nexec /bin/sleep 600\n";
 /// Ignores the first signal, as some install scripts do.
 const STUBBORN_CHILD: &str = r#"
@@ -177,6 +184,22 @@ impl Project {
         self.manager
             .resolve_conflict_locked(root, &id, ConflictAction::Restart, stops, emit)
             .await
+    }
+
+    /// What entering Code or the end of an agent turn does.
+    async fn refresh(&self) -> DevServerSnapshot {
+        let _op = self.manager.op_lock.lock().await;
+        self.manager.refresh_plan(Some(self.root.clone()), None).await.unwrap()
+    }
+
+    fn install_state(&self) -> DependencyState {
+        self.target("root:dev").install.state
+    }
+
+    /// The statuses that said that an install had finished.
+    fn said_finished(&self) -> Vec<DevServerStatus> {
+        let seen = self.seen.lock();
+        seen.iter().filter(|snap| snap.install_finished).map(|snap| snap.status).collect()
     }
 
     fn install_was_marked(&self) -> bool {
@@ -595,6 +618,7 @@ async fn project_switch_during_install_drops_the_pending_start() {
         assert_eq!(now.status, DevServerStatus::Stopped);
         assert_eq!(now.repo_path, other.path().canonicalize().unwrap().to_str().map(str::to_owned));
         assert!(now.logs.is_empty());
+        assert!(!now.install_finished);
 
         // A request that was still about the previous project.
         let late = project.send(project.request("root:dev", true)).await;
@@ -878,6 +902,110 @@ async fn install_only_ends_stopped() {
     // Nothing to do any more.
     assert_eq!(project.install_only().await.unwrap().status, DevServerStatus::Stopped);
     assert_eq!(project.calls(), [INSTALL]);
+}
+
+#[tokio::test]
+async fn only_a_finished_install_says_so_and_only_until_the_next_start() {
+    let project = Project::new();
+    project.approve_install();
+    project.approve_server();
+    project.install_only().await.unwrap();
+    project.go();
+    let done = project.until("finished", |state| state.install_finished).await;
+    assert_eq!(done.status, DevServerStatus::Stopped);
+    project.assert_over().await;
+    assert_eq!(project.said_finished(), [DevServerStatus::Stopped]);
+    // It is still the same stop.
+    assert!(project.refresh().await.install_finished);
+
+    project.seen.lock().clear();
+    assert!(!project.run(false).await.install_finished);
+    project.status(DevServerStatus::Running).await;
+    assert!(!project.stop().await.install_finished);
+    project.assert_over().await;
+    assert_eq!(project.said_finished(), []);
+}
+
+#[tokio::test]
+async fn install_followed_by_the_server_never_says_that_it_finished() {
+    let project = Project::new();
+    project.go();
+    project.run(true).await;
+    project.status(DevServerStatus::Running).await;
+    project.stop().await;
+    project.assert_over().await;
+    assert_eq!(project.said_finished(), []);
+}
+
+/// A package manager writes its marker before the scripts of the project run, so from then on the
+/// dependencies read as ready. The plan cannot tell a cancelled install from a finished one.
+#[tokio::test]
+async fn cancelled_install_does_not_say_that_it_finished() {
+    for (then_start, marked) in [(false, false), (false, true), (true, false), (true, true)] {
+        let project = Project::new();
+        if marked {
+            project.write("install.sh", MARKS_THEN_WAITS);
+        }
+        project.approve_install();
+        if then_start {
+            project.run(true).await;
+        } else {
+            project.install_only().await.unwrap();
+        }
+        project.recorded(1).await;
+        let expected = if marked { DependencyState::Ready } else { DependencyState::Missing };
+        project.until("prepared", |_| project.install_state() == expected).await;
+        assert_eq!(project.refresh().await.status, DevServerStatus::Installing);
+
+        let stopped = project.stop().await;
+        let case = format!("then start: {then_start}, marked: {marked}");
+        assert_eq!(stopped.status, DevServerStatus::Stopped, "{case}");
+        assert_eq!(stopped.plan.unwrap().targets[0].install.state, expected, "{case}");
+        project.go();
+        project.assert_over().await;
+        assert!(!project.refresh().await.install_finished, "{case}");
+        assert_eq!(project.said_finished(), [], "{case}");
+        assert_eq!(project.calls(), [INSTALL], "{case}");
+    }
+}
+
+#[tokio::test]
+async fn cancel_as_an_install_ends_does_not_say_that_it_finished() {
+    let project = Project::new();
+    project.approve_install();
+    project.install_only().await.unwrap();
+    let op = project.manager.op_lock.lock().await;
+    let mut stopping = Box::pin(project.stop());
+    project.go();
+    project.next_step_is_waiting().await;
+    queue(&mut stopping).await;
+    drop(op);
+    assert!(!stopping.await.install_finished);
+    project.assert_over().await;
+    assert_eq!(project.said_finished(), []);
+
+    // Stopping after the end leaves nothing to follow either.
+    project.manager.inner.lock().await.install_finished = true;
+    assert!(!project.stop().await.install_finished);
+}
+
+#[tokio::test]
+async fn failed_install_does_not_say_that_it_finished() {
+    let project = Project::new();
+    project.write("install.sh", "exit 1\n");
+    project.approve_install();
+    project.install_only().await.unwrap();
+    project.status(DevServerStatus::Error).await;
+    project.assert_over().await;
+    assert_eq!(project.said_finished(), []);
+}
+
+/// A Vite found later replaces the stop, and with it what the stop said.
+#[test]
+fn vite_found_after_an_install_does_not_say_that_it_finished() {
+    let mut state = InnerState { install_finished: true, ..InnerState::default() };
+    state.offer_vite(Vec::new());
+    assert!(!state.snapshot().install_finished);
 }
 
 #[tokio::test]

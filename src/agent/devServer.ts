@@ -84,6 +84,8 @@ export interface DevServerSnapshot {
   error: string | null;
   // The start failed and installing the dependencies may solve it.
   suggestInstall: boolean;
+  // In "stopped": an install that nothing followed ended well. False when someone stopped it.
+  installFinished: boolean;
   candidates: { id: string; port: number; pid: number; url: string | null }[];
   plan: DevServerPlan | null;
   logs: DevServerLogLine[];

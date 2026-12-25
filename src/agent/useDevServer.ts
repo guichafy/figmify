@@ -25,6 +25,7 @@ const EMPTY_STATE: DevServerState = {
   port: null,
   error: null,
   suggestInstall: false,
+  installFinished: false,
   candidates: [],
   plan: null,
 };

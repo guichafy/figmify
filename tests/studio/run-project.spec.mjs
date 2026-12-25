@@ -61,7 +61,9 @@ const requests = (page) => read(page, "devServerRequests");
 const runs = async (page) => (await requests(page)).filter(({ command }) => command === "run_project");
 const opened = (page) => read(page, "browserRequests");
 const update = (page, patch) => page.evaluate((value) => window.emitDevServerUpdate(value), patch);
-const finishInstall = (page) => page.evaluate(() => window.finishInstall());
+const finishInstall = (page, step) => page.evaluate((value) => window.finishInstall(value), step);
+const finishPackages = (page) => page.evaluate(() => window.finishPackages());
+const incomplete = (page) => page.getByText("Ainda faltam dependências, então o app não foi aberto.");
 const setEnvironment = (page, patch) => page.evaluate((changes) => {
   const tool = (name, version, helpUrl) => ({ name, ok: true, version, required: null, helpUrl });
   const report = {
@@ -769,7 +771,6 @@ test("canceling in Code an install that overlapped the click ends the request", 
 test("canceling a forced install in Code does not install again", async ({ page }) => {
   await open(page, plan(shop, { install: install({ created: false, state: "unknown" }) }), ["wait"]);
   await page.evaluate(() => { window.devServerStayStarting = true; });
-  // Entering Code reads the plan again, which would tell the two cases apart by chance.
   await codeArea(page).click();
   await run(page).click();
   await expect(run(page, "Iniciando o app…")).toBeVisible();
@@ -783,6 +784,106 @@ test("canceling a forced install in Code does not install again", async ({ page 
     ["run_project", false], ["run_project", true], ["stop_dev_server", undefined],
   ]);
   expect(await opened(page)).toEqual([]);
+});
+
+test("says when an install that overlapped the click leaves libraries missing", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }), ["wait"]);
+  await overlapInstall(page);
+  await run(page).click();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await finishInstall(page, { incomplete: true });
+  await expect(incomplete(page)).toBeVisible();
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect((await requests(page)).map(({ command }) => command)).toEqual(["install_dependencies", "run_project"]);
+  expect(await opened(page)).toEqual([]);
+});
+
+// The package manager is done, but a script of the project still runs. Entering Code reads the
+// plan again, so what remains after the cancellation looks like a finished install.
+for (const [kind, sent] of [
+  ["own", ["run_project"]],
+  ["overlapped", ["install_dependencies", "run_project"]],
+  ["followed", ["install_dependencies"]],
+]) {
+  test(`canceling an install whose libraries are already there opens nothing (${kind})`, async ({ page }) => {
+    await open(page, plan(shop, { install: missing() }), ["wait"]);
+    if (kind === "overlapped") await overlapInstall(page);
+    if (kind === "followed") {
+      await invoke(page, "install_dependencies", { targetId: "root:dev" });
+      await run(page, "Instalando dependências…").click();
+      await expect(page.getByText("O app abre assim que estiver pronto.")).toBeVisible();
+    } else {
+      await run(page).click();
+      await expect(run(page, "Instalando dependências…")).toBeVisible();
+    }
+    await finishPackages(page);
+    await codeArea(page).click();
+    await button(tools(page), "Cancelar instalação").click();
+    await expect(run(page)).toBeEnabled();
+    await twoFrames(page);
+    expect((await requests(page)).map(({ command }) => command)).toEqual([...sent, "stop_dev_server"]);
+    expect(await incomplete(page).count()).toBe(0);
+    expect(await opened(page)).toEqual([]);
+  });
+}
+
+test("changing the project during an install that overlapped the click opens nothing", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }), ["wait"]);
+  await overlapInstall(page);
+  await run(page).click();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await finishPackages(page);
+  await codeArea(page).click();
+  await openProject(page, blog);
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect((await requests(page)).map(({ command }) => command)).toEqual(["install_dependencies", "run_project"]);
+  expect(await incomplete(page).count()).toBe(0);
+  await expect(failure(page)).toHaveCount(0);
+  expect(await opened(page)).toEqual([]);
+});
+
+test("canceling in Code as the server starts does not start it again", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }), ["wait"]);
+  await codeArea(page).click();
+  await run(page).click();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  // The install ends after the click and before the backend serves the cancellation.
+  await page.evaluate(() => {
+    window.devServerStayStarting = true;
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    tauri.invoke = async (command, args) => {
+      if (command === "stop_dev_server") {
+        window.finishInstall();
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
+      return invoke(command, args);
+    };
+  });
+  await button(tools(page), "Cancelar instalação").click();
+  await expect(run(page)).toBeEnabled();
+  await twoFrames(page);
+  expect((await requests(page)).map(({ command }) => command)).toEqual(["run_project", "stop_dev_server"]);
+  expect(await opened(page)).toEqual([]);
+});
+
+test("a retry that overlaps another install does not install twice", async ({ page }) => {
+  await open(page, plan(shop, { install: missing() }), [{ incomplete: true }, "wait"]);
+  await page.evaluate(() => { window.devServerStayStarting = true; });
+  await run(page).click();
+  await expect(run(page, "Iniciando o app…")).toBeVisible();
+  await update(page, { status: "error", error: "O Vite não foi encontrado.", suggestInstall: true });
+  await page.evaluate(() => { window.devServerStayStarting = false; });
+  await overlapInstall(page);
+  await button(failure(page), "Instalar e tentar novamente").click();
+  await expect(run(page, "Instalando dependências…")).toBeVisible();
+  await finishInstall(page);
+  await expectAppOpen(page);
+  expect((await requests(page)).map(({ command, forceInstall }) => [command, forceInstall])).toEqual([
+    ["run_project", false], ["install_dependencies", undefined], ["run_project", true], ["run_project", false],
+  ]);
 });
 
 test("continues an install already in progress and only then starts the app", async ({ page }) => {
@@ -813,8 +914,9 @@ test("canceling a followed install in Code does not install again", async ({ pag
   await codeArea(page).click();
   await button(tools(page), "Cancelar instalação").click();
   await expect(run(page)).toBeEnabled();
-  await expect(page.getByText("Ainda faltam dependências, então o app não foi aberto.")).toBeVisible();
   await twoFrames(page);
+  // The person has just cancelled it and needs no explanation.
+  expect(await incomplete(page).count()).toBe(0);
   expect(await runs(page)).toEqual([]);
 });
 
