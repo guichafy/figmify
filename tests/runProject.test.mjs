@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { installSummary, landsInCode, needsApproval, runPhase } from "../src/agent/runProject.ts";
+import {
+  installSummary, landsInCode, missingTools, needsApproval, nodeNote, phaseAnnouncement, phaseLabel, runCommands,
+  runPhase, willInstall,
+} from "../src/agent/runProject.ts";
 
 const target = (state = "ready", { trusted = true, installTrusted = true, packages = [] } = {}) => ({
   id: "root:dev", trusted,
@@ -107,4 +110,73 @@ test("lands in Code only without designs and with something to run", () => {
   assert.equal(landsInCode(1, plan), false);
   assert.equal(landsInCode(0, { ...plan, targets: [] }), false);
   assert.equal(landsInCode(0, null), false);
+});
+
+test("installs only what is missing, out of date or asked for", () => {
+  for (const [state, force, expected] of [
+    ["ready", false, false], ["unknown", false, false], ["missing", false, true], ["outdated", false, true],
+    ["ready", true, true], ["unknown", true, true],
+  ]) assert.equal(willInstall(target(state), force), expected, `${state}, ${force}`);
+});
+
+test("lists the commands in the order they run", () => {
+  const app = {
+    ...target("missing"), scriptName: "dev", scriptCommand: "vite",
+    lifecycleCommands: ["predev: node check.js", "postdev: node clean.js"],
+  };
+  const script = ["predev: node check.js", "dev: vite", "postdev: node clean.js"];
+  assert.deepEqual(runCommands(app, false), ["npm install", ...script]);
+  assert.deepEqual(runCommands({ ...app, install: target("ready").install }, false), script);
+  assert.deepEqual(runCommands({ ...app, install: target("ready").install }, true), ["npm install", ...script]);
+  // A script may itself be called "postinstall"; only its own hooks go around it.
+  assert.deepEqual(runCommands({ ...app, scriptName: "post", lifecycleCommands: ["prepost: a", "postpost: b"] }, false),
+    ["npm install", "prepost: a", "post: vite", "postpost: b"]);
+});
+
+test("names every phase and announces only what changed for the person", () => {
+  const phases = {
+    ready: ["Rodar projeto", ""],
+    choose: ["Rodar projeto", ""],
+    update: ["Atualizar e rodar", ""],
+    "waiting-agent": ["Aguardando o agente…", "Aguardando o agente terminar para instalar as dependências."],
+    installing: ["Instalando dependências…", "Instalando dependências…"],
+    starting: ["Iniciando o app…", "Iniciando o app…"],
+    running: ["Ver app", "O app está rodando."],
+    failed: ["Tentar novamente", "Não foi possível rodar o projeto. Sem internet."],
+  };
+  for (const [phase, [label, announcement]] of Object.entries(phases)) {
+    assert.equal(phaseLabel(phase), label);
+    assert.equal(phaseAnnouncement(phase, "Sem internet."), announcement);
+  }
+});
+
+const tool = (name, patch = {}) => ({ name, ok: true, version: "1.0.0", required: null, helpUrl: `https://${name}`, ...patch });
+const environment = (patch) => ({ node: tool("Node.js"), manager: tool("npm"), chrome: tool("Google Chrome"), ...patch });
+
+test("says which program is missing and leaves npm to Node.js", () => {
+  const node = tool("Node.js", { ok: false, version: null });
+  const nodeText = "Para rodar projetos, instale o Node.js 22.12 ou mais recente.";
+  const messages = (patch) => missingTools(environment(patch)).map(({ message }) => message);
+  assert.deepEqual(messages({}), []);
+  assert.deepEqual(messages({ node }), [nodeText]);
+  assert.deepEqual(messages({ node, manager: tool("npm", { ok: false }) }), [nodeText]);
+  assert.deepEqual(messages({ node: { ...node, version: "20.11.0" } }), [`${nodeText} Versão em uso: 20.11.0.`]);
+  const pnpm = tool("pnpm", { ok: false });
+  assert.deepEqual(messages({ manager: pnpm }), ["Para rodar este projeto, instale o pnpm."]);
+  assert.deepEqual(messages({ node, manager: pnpm }), [nodeText, "Para rodar este projeto, instale o pnpm."]);
+  assert.deepEqual(messages({ manager: tool("npm", { ok: false }) }), ["Para rodar este projeto, instale o npm."]);
+  // The app runs without it.
+  assert.deepEqual(messages({ chrome: tool("Google Chrome", { ok: false }) }), []);
+});
+
+test("shows the Node.js that an existing repository asks for", () => {
+  const app = target();
+  const report = (patch) => environment({ node: tool("Node.js", { required: ">=24", version: "22.12.0", ...patch }) });
+  assert.equal(nodeNote(app, report()), "O projeto pede Node.js >=24. Versão em uso: 22.12.0.");
+  assert.equal(nodeNote(app, report({ version: null })), "O projeto pede Node.js >=24. Versão em uso: desconhecida.");
+  assert.equal(nodeNote(app, report({ required: null })), "");
+  assert.equal(nodeNote(app, null), "");
+  assert.equal(nodeNote(null, report()), "");
+  // Checked before running, so it is never why an app of Figmify failed.
+  assert.equal(nodeNote({ ...app, install: { ...app.install, created: true } }, report()), "");
 });

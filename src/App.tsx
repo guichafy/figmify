@@ -4,6 +4,7 @@ import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
 import { useDevServer } from "./agent/useDevServer";
+import { useRunProject } from "./agent/useRunProject";
 import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
 import { CodeConnectView } from "./design-system/CodeConnectView";
@@ -22,6 +23,7 @@ import { ProjectHome } from "./projects/ProjectHome";
 import { PrototypePanel } from "./prototype/PrototypePanel";
 import { PrototypePlayer } from "./prototype/PrototypePlayer";
 import { ClipboardDialog } from "./shell/ClipboardDialog";
+import { RunProject } from "./shell/RunProject";
 import { SettingsDialog } from "./shell/SettingsDialog";
 import { ThemeSwitch } from "./shell/ThemeSwitch";
 import { FigmifyBrand, TopBar } from "./shell/TopBar";
@@ -169,6 +171,10 @@ export default function App() {
   const activeAgent = activeTab === "code" ? code : canvas;
   const lastCodeTurn = code.turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
   const devServer = useDevServer(projectPath, workspace?.targetRepoPath ?? null, activeTab === "code", lastCodeTurn, notify);
+  const runner = useRunProject(devServer, code, notify, (page) => {
+    openArea("code");
+    if (page) setCodePage(page);
+  });
 
   const inTokens = activeTab === "code" && codePage === "tokens";
   const showCodeChat = activeTab === "code" && (codePage === "files" || codePage === "browser" || (inTokens && tokensChatOpen));
@@ -1035,6 +1041,7 @@ export default function App() {
           targetRepoPath={workspace?.targetRepoPath ?? null}
           canvas={canvas}
           code={code}
+          runProject={<RunProject controller={runner} devServer={devServer} notify={notify} />}
           onOpenScreenFig={() => handleOpenFig("screen")}
           onOpenDsFig={() => handleOpenFig("design_system")}
           onOpenClipboardModal={() => setClipboardOpen(true)}
@@ -1181,6 +1188,8 @@ export default function App() {
           workspace={workspace}
           agent={code}
           devServer={devServer}
+          openRequest={runner.openRequest}
+          onOpened={runner.opened}
           docId={selectedDocId}
           selection={selectedNode}
           busyElsewhere={canvas.busy}

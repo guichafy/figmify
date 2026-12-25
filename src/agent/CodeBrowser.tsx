@@ -22,10 +22,11 @@ import {
   shouldAutoFillAddress,
 } from "./devServer";
 import type { DevServerController } from "./useDevServer";
+import type { OpenRequest } from "./useRunProject";
 import { localPreviewUrl } from "./turn";
 import { canShareCodeBrowser } from "./providers";
 import { BrowserComparison, makeReference, selectionSize, type VisualCapture } from "./visualReview";
-import { pagePoint, queueAction, type BrowserAction, type OpenBrowser } from "./browser";
+import { pagePoint, queueAction, sameOrigin, type BrowserAction, type OpenBrowser } from "./browser";
 
 const FRAME_RETRY_DELAYS = [500, 1000, 2000];
 
@@ -39,6 +40,8 @@ interface Props {
   busy: boolean;
   canvasBusy?: boolean;
   devServer?: DevServerController;
+  openRequest?: OpenRequest | null;
+  onOpened?: (id: number) => void;
   onShared: (shared: boolean) => void;
   onInspect: () => void;
   onIssue: (issue: VisualIssue) => void;
@@ -54,6 +57,8 @@ export function CodeBrowser({
   busy,
   canvasBusy = false,
   devServer,
+  openRequest,
+  onOpened,
   onShared,
   onInspect,
   onIssue,
@@ -73,6 +78,7 @@ export function CodeBrowser({
   const current = useRef("");
   const field = useRef<HTMLInputElement>(null);
   const lastAutoUrl = useRef<string | null>(null);
+  const takenRequest = useRef<number | null>(null);
   const frame = browser?.frame;
   const comparing = Boolean(browser && frame && node && comparisonCapture);
   const frameDelay = frameFailure ? FRAME_RETRY_DELAYS.at(frameFailure.count - 1) : 220;
@@ -81,6 +87,8 @@ export function CodeBrowser({
   const openBlocked = !browser && busy && session.devtoolsAttached;
   const forceIsolated = !browser && busy && share && localAgent && !session.devtoolsAttached;
   const effectiveShare = share && localAgent && !busy;
+  // Opening replaces the Chrome that this session uses, so it ends even without sharing.
+  const attachedElsewhere = !browser && session.devtoolsAttached;
   const closeBlocked = Boolean(browser?.devtools && busy);
   const compareBlocked = Boolean(browser?.devtools ? busy : canvasBusy);
   const resizeBlocked = Boolean(browser?.devtools && busy);
@@ -183,7 +191,22 @@ export function CodeBrowser({
     setComparisonWarning("");
   }
 
-  async function open(explicitUrl?: string) {
+  // "Rodar projeto" asks once. This component mounts again with another profile or agent, so the
+  // request is given back before anything else.
+  useEffect(() => {
+    if (!openRequest || pending || takenRequest.current === openRequest.id) return;
+    takenRequest.current = openRequest.id;
+    onOpened?.(openRequest.id);
+    const { url, isolated } = openRequest;
+    if (attachedElsewhere) {
+      setError("");
+      setAddress(url);
+    } else if (!frame || !sameOrigin(frame.url, url)) {
+      void open(url, isolated || session.connected);
+    }
+  }, [openRequest, pending]);
+
+  async function open(explicitUrl?: string, isolated = false) {
     const raw = explicitUrl ?? address;
     const url = localPreviewUrl(raw, location.origin);
     if (!url) {
@@ -200,7 +223,7 @@ export function CodeBrowser({
     setPending(true);
     try {
       const [width, height] = (sizes.find((s) => s.id === viewport) ?? sizes[0]).pixels;
-      const opened = await api.openCodeBrowser(url, width, height, effectiveShare);
+      const opened = await api.openCodeBrowser(url, width, height, effectiveShare && !isolated);
       current.current = opened.id;
       setBrowser(opened);
       onShared(opened.devtools);
@@ -581,11 +604,17 @@ export function CodeBrowser({
                         <code className="font-mono">{devServer.snapshot.url}</code>
                       </span>
                     </div>
+                    {attachedElsewhere && (
+                      <p id="attached-elsewhere" className="text-warning">
+                        O agente está conectado a outra aba. Abrir aqui encerra essa sessão.
+                      </p>
+                    )}
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
                         className="primary"
                         disabled={pending || openBlocked}
+                        aria-describedby={attachedElsewhere ? "attached-elsewhere" : undefined}
                         onClick={() => void open(devServer.snapshot.url!)}
                       >
                         <Globe size={14} aria-hidden="true" />

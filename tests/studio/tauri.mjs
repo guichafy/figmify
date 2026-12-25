@@ -155,7 +155,9 @@ export function installTauri() {
   // One step for each install: "success" (also when there is none), "wait" (until
   // `finishInstall`) or { error }.
   window.installSteps = [];
+  window.runRefusals = [];
   let pendingInstall = null;
+  let codeTurn = false;
   const finishInstall = (step = "success") => {
     const install = pendingInstall;
     if (!install || step === "wait") return;
@@ -193,6 +195,8 @@ export function installTauri() {
     return emitDevServer();
   };
   const startInstall = (target, thenStart) => {
+    // As in the backend, an install that began and did not finish leaves nothing usable.
+    target.install = { ...target.install, state: "missing", packages: [] };
     devServer = {
       repoPath: devServer.repoPath, status: "installing", external: false, activeTargetId: target.id,
       url: null, port: null, error: null, candidates: [],
@@ -297,6 +301,9 @@ export function installTauri() {
   window.configOptionRequests = [];
   window.designSystemRequests = [];
   window.browserRequests = [];
+  window.environmentRequests = [];
+  window.openedPages = [];
+  window.disconnections = [];
   window.browserActions = [];
   window.reportedVisualIssues = [];
   window.fastRefreshRequests = [];
@@ -332,6 +339,9 @@ export function installTauri() {
           return listeners.size;
         case "plugin:app|set_app_theme":
         case "plugin:event|unlisten": return;
+        case "plugin:opener|open_url":
+          window.openedPages.push(args.url);
+          return;
         case "plugin:dialog|open": return window.dialogPath ?? path;
         case "plugin:dialog|save": return `${path}/saida`;
         case "export_asset_file":
@@ -359,6 +369,9 @@ export function installTauri() {
           return { ...workspace, targetRepoPath: path };
         case "open_fig_file":
           window.openedFiles.push(args.path);
+          return { ...workspace, targetRepoPath: path };
+        case "set_active_design_system":
+          workspace.activeDesignSystemId = args.profileId;
           return { ...workspace, targetRepoPath: path };
         case "create_design_system": {
           window.designSystemRequests.push({ command, input: args.input });
@@ -678,6 +691,7 @@ export function installTauri() {
           window.prompts.push(args);
           const current = sessions.get(mode);
           if (!current) throw new Error("Sessão desconectada");
+          if (mode === "code") codeTurn = true;
           await Promise.all(window.permissionRequests.map((request, index) =>
             new Promise((resolve) => {
               const id = `permit-${index + 1}`;
@@ -688,6 +702,7 @@ export function installTauri() {
               } });
             })
           ));
+          if (mode === "code") codeTurn = false;
           const tokenReply =
             (args.taskKind === "tokens_suggest" || args.taskKind === "tokens_configure") &&
             window.mockTokenProposal
@@ -729,6 +744,7 @@ export function installTauri() {
           return devServerSnapshot();
         }
         case "project_environment": {
+          window.environmentRequests.push(args.targetId);
           const tool = (name, version, helpUrl) => ({ name, ok: true, version, required: null, helpUrl });
           return structuredClone(window.projectEnvironment ?? {
             node: tool("Node.js", "24.1.0", "https://nodejs.org/pt-br/download"),
@@ -789,6 +805,12 @@ export function installTauri() {
             target.install.trusted = true;
           } else if (!target.trusted || (installs && !target.install.trusted)) {
             throw new Error("Invalid input: Confirme a execução do projeto antes de continuar.");
+          }
+          // Refusals that depend on the machine, one for each request.
+          const refusal = window.runRefusals.shift();
+          if (refusal) throw new Error(refusal);
+          if (installs && (codeTurn || window.nodeModulesLocked)) {
+            throw new Error("Invalid input: O agente está alterando o projeto. A instalação começa quando ele terminar.");
           }
           if (installs) return startInstall(target, true);
           return offerVite(target) ? emitDevServer() : startInstalled(target, false);
@@ -960,7 +982,9 @@ export function installTauri() {
         }
         case "open_code_browser":
           window.browserRequests.push(args);
-          if (args.share && sessions.delete("code")) {
+          // The Chrome of an attached session is replaced, so that session ends even without sharing.
+          if ((args.share || sessions.get("code")?.devtoolsAttached) && sessions.delete("code")) {
+            window.disconnections.push("sharing");
             listeners.get("acp:code")({ payload: { eventType: "disconnected", reason: "sharing" } });
           }
           browser = args;

@@ -11,6 +11,7 @@ import {
 import { FastRefresh } from "./FastRefresh";
 import { RepositoryFiles, type RequestedRepositoryFile } from "./RepositoryFiles";
 import type { DevServerController } from "./useDevServer";
+import type { OpenRequest } from "./useRunProject";
 
 const pages = [
   ["files", "Arquivos", Files],
@@ -25,6 +26,8 @@ interface Props {
   workspace: WorkspaceSnapshot;
   agent: AgentController;
   devServer: DevServerController;
+  openRequest: OpenRequest | null;
+  onOpened: (id: number) => void;
   docId: string | null;
   selection: FigNode | null;
   visible: boolean;
@@ -46,6 +49,8 @@ export function CodeWorkspace({
   workspace,
   agent,
   devServer,
+  openRequest,
+  onOpened,
   docId,
   selection,
   visible,
@@ -160,6 +165,8 @@ export function CodeWorkspace({
             busy={locked}
             canvasBusy={busyElsewhere}
             devServer={devServer}
+            openRequest={openRequest}
+            onOpened={onOpened}
             node={selection}
             docId={docId}
             images={images}

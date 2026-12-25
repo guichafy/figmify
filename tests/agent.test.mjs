@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pagePoint, queueAction } from "../src/agent/browser.ts";
+import { pagePoint, queueAction, sameOrigin } from "../src/agent/browser.ts";
 import {
   connectedVite,
   createServerLogs,
@@ -629,4 +629,13 @@ test("announces server output only while someone listens", () => {
   logs.write([]);
   assert.deepEqual(seen, [1]);
   assert.deepEqual(logs.read(), []);
+});
+
+test("only a page of the same server counts as the app being open", () => {
+  const app = "http://localhost:5173/";
+  assert.equal(sameOrigin("http://localhost:5173/produtos?x=1#y", app), true);
+  assert.equal(sameOrigin("http://localhost:5174/", app), false);
+  assert.equal(sameOrigin("http://127.0.0.1:5173/", app), false);
+  assert.equal(sameOrigin("chrome-error://chromewebdata/", app), false);
+  assert.equal(sameOrigin("", app), false);
 });

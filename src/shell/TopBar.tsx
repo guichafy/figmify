@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import logo from "../assets/figmify.svg";
 import {
   CodeXml,
@@ -27,6 +27,7 @@ interface TopBarProps {
   targetRepoPath: string | null;
   canvas: AgentController;
   code: AgentController;
+  runProject: ReactNode;
   onProjects: () => void;
   onOpenScreenFig: () => void;
   onOpenDsFig: () => void;
@@ -61,6 +62,7 @@ export function TopBar({
   targetRepoPath,
   canvas,
   code,
+  runProject,
   onProjects,
   onOpenScreenFig,
   onOpenDsFig,
@@ -220,6 +222,7 @@ export function TopBar({
       </nav>
 
       <div className="flex shrink-0 items-center gap-1.5">
+        {runProject}
         <div className="flex items-center">
           <button type="button" onClick={onOpenScreenFig} className={toolButton} aria-label="Abrir .fig" title="Abrir arquivo .fig de tela">
             <FolderOpen size={16} aria-hidden="true" />

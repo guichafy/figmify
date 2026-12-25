@@ -43,3 +43,34 @@ export const test = base.extend({
 });
 
 export { expect };
+
+// Computes the next answer of `command` right away, but only delivers it when the returned
+// `release` is called. `held` waits until the interface has asked for it.
+export async function holdAnswer(page, command) {
+  const gate = await page.evaluateHandle((held) => {
+    const tauri = window.__TAURI_INTERNALS__;
+    const invoke = tauri.invoke;
+    const gate = { asked: false };
+    const released = new Promise((resolve) => { gate.release = resolve; });
+    tauri.invoke = async (name, ...args) => {
+      const answer = invoke(name, ...args);
+      if (name !== held || gate.asked) return answer;
+      gate.asked = true;
+      await answer.catch(() => {});
+      await released;
+      return answer;
+    };
+    return gate;
+  }, command);
+  return {
+    held: () => expect.poll(() => gate.evaluate(({ asked }) => asked)).toBe(true),
+    // Two frames let every follow-up of the answer reach the screen.
+    release: async () => {
+      await gate.evaluate(({ release }) => release());
+      await twoFrames(page);
+    },
+  };
+}
+export const twoFrames = (page) => page.evaluate(async () => {
+  for (let i = 0; i < 2; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+});

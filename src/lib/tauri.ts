@@ -5,6 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PersonalTemplate, ProfileOption, ProjectRequest, ProjectTemplate, TemplateDraft, TemplateInput, TemplatePreview } from "./projects";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
   AcpConfigOptionUpdate,
@@ -224,6 +225,8 @@ export const api = {
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),
   configureFastRefresh: (revision: string) => invoke<void>("configure_fast_refresh", { revision }),
   devServerState: (targetId: string | null) => invoke<DevServerSnapshot>("dev_server_state", { targetId }),
+  // Only for addresses that come from the backend, never from a repository.
+  openExternalPage: (url: string) => openUrl(url),
   projectEnvironment: (targetId: string) =>
     invoke<EnvironmentReport>("project_environment", { targetId }),
   startDevServer: (targetId: string, revision: string, trust: boolean) =>

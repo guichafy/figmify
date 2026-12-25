@@ -350,6 +350,14 @@ export function DevServerTrustDialog({ controller, repoPath }: DialogProps) {
           <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
             <code>{confirmTarget.scriptCommand}</code>
           </pre>
+          {confirmTarget.lifecycleCommands.length > 0 && (
+            <>
+              <div className="text-xs font-medium text-muted">Também executa</div>
+              <pre className="rounded-md border border-line bg-panel p-3 text-xs wrap-anywhere whitespace-pre-wrap">
+                <code>{confirmTarget.lifecycleCommands.join("\n")}</code>
+              </pre>
+            </>
+          )}
         </div>
 
         {warnings.length > 0 && (
@@ -444,7 +452,9 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
         <Terminal size={14} className="shrink-0 text-muted" aria-hidden="true" />
-        <span className="font-semibold text-ink">{available ? "Instâncias do Vite" : "Saída do servidor"}</span>
+        <span className="font-semibold text-ink">{
+          available ? "Instâncias do Vite" : snapshot.status === "installing" ? "Saída do projeto" : "Saída do servidor"
+        }</span>
         {selectedTarget && (
           <span className="truncate font-mono text-[11px] text-muted">
             {selectedTarget.frameworkLabel} · {snapshot.external ? "servidor externo" : selectedTarget.displayCommand}

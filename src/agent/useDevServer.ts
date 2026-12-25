@@ -51,6 +51,18 @@ export interface DevServerController {
   restart: () => Promise<void>;
   clearLogs: () => Promise<void>;
   refresh: () => Promise<DevServerSnapshot | null>;
+  // One function for each visit: it also tells a request which visit it belongs to.
+  hasLeft: () => boolean;
+  // What is known now, before React renders it.
+  current: () => DevServerState;
+  runProject: (target: DevServerTarget, approve: boolean, forceInstall: boolean) => Promise<RunAnswer>;
+}
+
+// Nothing means that the backend accepted. `busy` means that nothing was sent, because another
+// request about the server has no answer yet.
+export interface RunAnswer {
+  busy?: boolean;
+  refusal?: string;
 }
 
 // One stay in a project. Coming back to it later is another visit.
@@ -93,7 +105,7 @@ export function useDevServer(
   notify: (message: string) => void,
 ): DevServerController {
   const [snapshot, setSnapshot] = useState(EMPTY_STATE);
-  const [pending, setPending] = useState(false);
+  const [pending, showPending] = useState(false);
   const [logsOpen, openLogs] = useState(false);
   const [confirmTarget, setConfirmTarget] = useState<DevServerTarget | null>(null);
   const [confirmError, setConfirmError] = useState("");
@@ -106,6 +118,14 @@ export function useDevServer(
   const refreshSeq = useRef(0);
   const connecting = useRef(false);
   const attempted = useRef<DevServerState | null>(null);
+  // `pending` as of now, for requests that continue after an answer instead of after a render.
+  const locked = useRef(false);
+  const setPending = useCallback((value: boolean) => {
+    locked.current = value;
+    showPending(value);
+  }, []);
+  // The `run_project` without an answer. Stopping is what interrupts it.
+  const running = useRef<object | null>(null);
 
   // Start over during render, not in an effect: React discards this pass, so no frame
   // shows the new project with the state of the previous one.
@@ -116,7 +136,7 @@ export function useDevServer(
     setPreference(saved);
     setPreferredTargetId(saved?.targetId ?? null);
     setSnapshot(EMPTY_STATE);
-    setPending(false);
+    showPending(false);
     openLogs(false);
     setConfirmTarget(null);
     setConfirmError("");
@@ -130,6 +150,8 @@ export function useDevServer(
     shownOffer.current = false;
     connecting.current = false;
     attempted.current = null;
+    locked.current = false;
+    running.current = null;
   }, [visit]);
   const hasLeft = useCallback(() => currentVisit.current !== visit, [visit]);
   const setLogsOpen = useCallback((open: boolean) => {
@@ -144,6 +166,8 @@ export function useDevServer(
     owner.known = again ? { ...state } : state;
     setSnapshot(owner.known);
   }, []);
+
+  const current = useCallback(() => visit.known, [visit]);
 
   const savePreference = useCallback((value: VitePreference | null) => {
     if (hasLeft()) return;
@@ -295,6 +319,35 @@ export function useDevServer(
     [pending, hasLeft, show, refresh, notify, setReconnect],
   );
 
+  const runProject = useCallback(async (
+    target: DevServerTarget, approve: boolean, forceInstall: boolean,
+  ): Promise<RunAnswer> => {
+    if (hasLeft() || locked.current) return { busy: true };
+    const call = {};
+    running.current = call;
+    const seq = ++refreshSeq.current;
+    setPending(true);
+    try {
+      const { revision, install } = target;
+      const next = await api.runProject(target.id, revision, install.revision, approve, forceInstall);
+      if (hasLeft()) return {};
+      if (next.status !== "available") setReconnect(false);
+      // An update or a stop that came meanwhile is newer than this answer.
+      if (running.current === call && seq === refreshSeq.current) show(visit, next);
+      return {};
+    } catch (err) {
+      const refusal = String(err).replace(/^(Error: )?(Invalid input:\s*)?/i, "");
+      await refresh();
+      return { refusal };
+    } finally {
+      // Otherwise the stop that interrupted it is still waiting for its own answer.
+      if (running.current === call) {
+        running.current = null;
+        setPending(false);
+      }
+    }
+  }, [visit, hasLeft, show, refresh, setPending, setReconnect]);
+
   const requestStart = useCallback(
     (target?: DevServerTarget) => {
       const chosen = target ?? selectedTarget;
@@ -357,7 +410,8 @@ export function useDevServer(
   }, [snapshot, reconnectId, pending, codeVisible, confirmTarget, resolveConflict]);
 
   const stop = useCallback(async () => {
-    if (hasLeft() || pending) return;
+    if (hasLeft() || (pending && !running.current)) return;
+    running.current = null;
     setPending(true);
     try {
       const next = await api.stopDevServer();
@@ -426,5 +480,8 @@ export function useDevServer(
     restart,
     clearLogs,
     refresh,
+    hasLeft,
+    current,
+    runProject,
   };
 }

@@ -27,6 +27,18 @@ Ao abrir um projeto, em qualquer área, e ao entrar em **Code**, o Figmify lê e
 - **Integração com o Navegador e com o agente:** quando o servidor informa a URL local (normalizando `0.0.0.0` e `[::]` para `localhost`), o campo do **Navegador** é preenchido automaticamente com atalho **Abrir no Navegador**, preservando a escolha de compartilhamento e a sessão ACP de Code. Parar ou reiniciar o servidor mantém o Chrome aberto e funciona mesmo durante uma execução do agente. Enquanto o servidor estiver ativo, o pedido de Code informa a URL ao agente para evitar servidores duplicados no terminal.
 - **Saída e ciclo de vida:** o botão de terminal abre o painel recolhível **Saída do servidor** (limitado às últimas 300 linhas, sem códigos ANSI e com redação de credenciais). Falhas de inicialização abrem o painel automaticamente. Se você estiver no Canvas, ele aparece ao entrar em **Code**. Trocar Design System ou configurações do ACP mantém o servidor rodando; trocar de projeto, trocar de repositório ou fechar o Figmify encerra somente o grupo de processos iniciado pelo próprio aplicativo.
 
+#### Rodar projeto
+
+**Rodar projeto**, na barra superior, aparece em **Canvas & IR** e em **Code** quando o repositório tem um servidor que pode ser iniciado. Um clique confere o ambiente, instala as dependências se for preciso, inicia o servidor e abre o app em **Code → Navegador**.
+
+- **Confirmação:** projetos criados pelo Figmify rodam sem perguntas. Em outros repositórios, o diálogo mostra os comandos que serão executados, em ordem, incluindo os scripts `pre` e `post`. Se eles mudarem antes do clique, o diálogo mostra a versão nova e pergunta outra vez. Quando só as bibliotecas mudaram, o botão mostra **Atualizar e rodar**.
+- **Ambiente:** se faltar o Node.js ou o gerenciador de pacotes, o diálogo leva à página oficial e permite verificar novamente. Sem o Google Chrome, o app roda e você pode copiar o endereço.
+- **Durante a execução:** o menu ao lado do botão permite cancelar e ver a saída. Depois, **Ver app** volta ao **Navegador** sem reiniciar o servidor, e o menu oferece **Reiniciar** e **Parar**.
+- **Com o agente trabalhando:** se for preciso instalar, o pedido espera o agente de Code terminar. A sessão conectada continua: o app abre em uma aba isolada. Se o agente já usa outra aba, o **Navegador** só preenche o endereço, e abrir a página depende de você.
+- **Falhas:** o aviso mostra o motivo, a versão do Node.js que o projeto pede, a versão em uso e a opção de tentar novamente. Se o motivo puder ser uma instalação incompleta, a opção também instala.
+
+Trocar de projeto descarta o pedido. Iniciar o servidor pela barra de **Code** ou reconectar ao Vite nunca abre o app.
+
 #### Quando o Vite já está em execução ou a porta está ocupada
 
 Para scripts já aprovados, o Figmify procura instâncias do Vite ao abrir o projeto, ao entrar em **Code**, ao voltar à janela com **Code** visível e antes de iniciar o script. Na primeira execução, clique em **Iniciar Vite** e aprove o comando. A busca considera os processos Node.js do usuário na pasta exata do script, inclusive em workspaces, mesmo que estejam em portas diferentes da configurada. Se o Vite indicar outra porta no erro `vite:command-lock`, o Figmify também verifica essa instância.

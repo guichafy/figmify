@@ -68,3 +68,12 @@ export function queueAction(queue: BrowserAction[], action: BrowserAction) {
   if (last?.kind === "frame") queue.pop();
   queue.push(action);
 }
+
+// The page of the tab may not have an address yet, or may be an error page of Chrome.
+export function sameOrigin(page: string, url: string): boolean {
+  try {
+    return new URL(page).origin === new URL(url).origin;
+  } catch {
+    return false;
+  }
+}

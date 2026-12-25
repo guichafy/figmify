@@ -28,6 +28,8 @@ A suíte roda sem Figma Desktop, arquivos privados ou credenciais do Devin. Os t
 
 Os [testes do servidor local](../tests/studio/dev-server.spec.mjs) cobrem o aviso de porta ocupada em Code Connect, a conexão ao Vite externo, a desconexão, o cancelamento, a confirmação da substituição e a rejeição de uma tentativa desatualizada com IPC simulado. No macOS, a etapa de testes Rust com `--ignored` inicia instâncias reais do Vite em duas pastas temporárias e portas aleatórias. Verifica o isolamento por pasta, a ordenação por porta, a seleção por identificador, a resposta do Vite, PID, revisão e o bloqueio do projeto. O Playwright cobre a atualização ao voltar à janela, a seleção de uma porta alternativa, a lista vazia sem executar o script, a reconexão após reabrir o projeto ou trocar de PID, a recuperação de uma tentativa desatualizada e a pausa após desconexão manual. Também cobre a troca de projeto: o estado recomeça, e respostas atrasadas do projeto anterior são descartadas. Os [testes do agente](../tests/agent.test.mjs) verificam o isolamento da preferência por projeto e repositório e a recusa de outros endereços e scripts sem aprovação. Confere que desconectar e trocar de projeto preservam o processo e que o monitor detecta quando ele sai e outro processo ocupa a porta.
 
+Os [testes de Rodar projeto](../tests/studio/run-project.spec.mjs) usam IPC simulado para cobrir o botão da barra superior: confirmação com os comandos exibidos, espera pelo agente, cancelamento em cada fase, troca de projeto durante o pedido, falhas, ambiente incompleto, sessão de Code preservada e largura mínima da janela. A abertura no Chrome real continua em `pnpm test:browser`.
+
 ### Comandos Rust opcionais
 
 ```bash
