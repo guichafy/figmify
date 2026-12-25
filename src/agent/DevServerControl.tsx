@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
@@ -401,9 +401,11 @@ export function DevServerTrustDialog({ controller, repoPath }: DialogProps) {
 interface OutputProps {
   controller: DevServerController;
   onOpenBrowser?: () => void;
+  // Shown between the header and the output.
+  children?: ReactNode;
 }
 
-export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps) {
+export function DevServerOutputPanel({ controller, onOpenBrowser, children }: OutputProps) {
   const { snapshot, selectedTarget, logsOpen, setLogsOpen, clearLogs } = controller;
   const logs = useSyncExternalStore(controller.logs.subscribe, controller.logs.read);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -658,6 +660,7 @@ export function DevServerOutputPanel({ controller, onOpenBrowser }: OutputProps)
         </dialog>
       )}
 
+      {children}
       <div
         ref={scrollRef}
         tabIndex={0}

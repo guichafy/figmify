@@ -51,7 +51,7 @@ async function openProject(page, path) {
 async function open(page, shopPlan, steps = []) {
   await page.evaluate(([plans, installSteps]) => {
     window.projectDocuments = { ...window.projectDocuments, documents: [{
-      id: "telas", name: "Telas.fig", filePath: "/projects/Loja/Telas.fig", role: "screen", images: {}, components: {},
+      id: "telas", name: "Telas.fig", filePath: "/projects/Loja/Telas.fig", role: "screen", images: {}, components: [],
       variableCollections: [], variables: [], nodeCount: 0, pages: [],
     }] };
     window.devServerPlans = plans;

@@ -9,6 +9,7 @@ import {
   DevServerTrustDialog,
 } from "./DevServerControl";
 import { FastRefresh } from "./FastRefresh";
+import { MissingImports } from "./MissingImports";
 import { RepositoryFiles, type RequestedRepositoryFile } from "./RepositoryFiles";
 import type { DevServerController } from "./useDevServer";
 import type { OpenRequest } from "./useRunProject";
@@ -179,7 +180,11 @@ export function CodeWorkspace({
       <DevServerOutputPanel
         controller={devServer}
         onOpenBrowser={page === "browser" ? undefined : () => onPage("browser")}
-      />
+      >
+        {profile && workspace.targetRepoPath && (
+          <MissingImports profile={profile} revision={`${lastTurn}/${devServer.snapshot.status}`} />
+        )}
+      </DevServerOutputPanel>
     </section>
   );
 }

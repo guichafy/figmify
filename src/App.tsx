@@ -25,6 +25,7 @@ import { PrototypePlayer } from "./prototype/PrototypePlayer";
 import { ClipboardDialog } from "./shell/ClipboardDialog";
 import { RunProject } from "./shell/RunProject";
 import { SettingsDialog } from "./shell/SettingsDialog";
+import { useProfileSwitch } from "./shell/SwitchProfile";
 import { ThemeSwitch } from "./shell/ThemeSwitch";
 import { FigmifyBrand, TopBar } from "./shell/TopBar";
 import { useLanding, type ProjectEntry } from "./shell/useLanding";
@@ -439,15 +440,21 @@ export default function App() {
     [workspace]
   );
 
-  const handleSelectDesignSystem = async (profileId: string) => {
-    if (workspace?.activeDesignSystemId === profileId) return;
+  const profileSwitch = useProfileSwitch(projectScope);
+  // Whether the profile is the active one afterwards: the person may keep the current one.
+  const handleSelectDesignSystem = async (profileId: string): Promise<boolean> => {
+    if (workspace?.activeDesignSystemId === profileId) return true;
+    const profile = workspace?.designSystems.find((d) => d.id === profileId);
+    if (!profile) return false;
+    const { allowed, warning } = await profileSwitch.allow(profile);
+    if (!allowed) return false;
     const snap = await api.setActiveDesignSystem(profileId);
     setWorkspace(snap);
     setDraftCodeConnect(null);
     setSelectedCodeConnectId(null);
     await refreshTokens();
-    const chosen = snap.designSystems.find((d) => d.id === profileId);
-    notify(`Design System ativo: ${chosen?.name ?? profileId}`);
+    notify(`Design System ativo: ${profile.name}${warning && `. ${warning}`}`);
+    return true;
   };
 
   // Actions
@@ -1390,13 +1397,13 @@ export default function App() {
             return res;
           }}
           onManageTokens={async (profileId) => {
-            if (workspace.activeDesignSystemId !== profileId) {
-              await handleSelectDesignSystem(profileId);
-            }
+            if (!await handleSelectDesignSystem(profileId)) return false;
             openTokens();
+            return true;
           }}
         />
       )}
+      {profileSwitch.dialog}
 
       {workspace && (
         <SettingsDialog

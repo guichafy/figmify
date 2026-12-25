@@ -27,13 +27,14 @@ interface DesignSystemsDialogProps {
   activeId: string;
   detectedShadcn: DetectedShadcnConfig | null;
   onClose: () => void;
-  onSelectActive: (id: string) => Promise<void>;
+  // Both answer whether the profile became the active one: the person may keep the current one.
+  onSelectActive: (id: string) => Promise<boolean>;
+  onManageTokens?: (profileId: string) => Promise<boolean>;
   onCreate: (input: CreateDesignSystemInput) => Promise<string>;
   onUpdate: (input: UpdateDesignSystemInput) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onAddComponent: (comp: ScannedComponent) => Promise<void>;
   onImportRegistry: (source: string) => Promise<ImportRegistryResponse>;
-  onManageTokens?: (profileId: string) => Promise<void>;
 }
 
 const PRIMITIVE_HINT: Record<string, string> = {
@@ -269,9 +270,8 @@ export function DesignSystemsDialog({
   const handleImportRegistry = async () => {
     const src = (registryInput || registryUrl).trim();
     if (!src || !selectedProfile) return;
-    if (selectedProfile.id !== activeId) {
-      await onSelectActive(selectedProfile.id);
-    }
+    // What follows changes the active profile.
+    if (selectedProfile.id !== activeId && !await onSelectActive(selectedProfile.id)) return;
     const res = await onImportRegistry(src);
     setFeedback(
       `${res.importedCount} componente(s) importado(s) do registry.json${
@@ -294,9 +294,8 @@ export function DesignSystemsDialog({
       setErrorMsg("Use um nome de componente válido, como Button ou UserCard.");
       return;
     }
-    if (selectedProfile.id !== activeId) {
-      await onSelectActive(selectedProfile.id);
-    }
+    // What follows changes the active profile.
+    if (selectedProfile.id !== activeId && !await onSelectActive(selectedProfile.id)) return;
     const variants = newCompVariants
       .split(",")
       .map((s) => s.trim())
@@ -443,7 +442,7 @@ export function DesignSystemsDialog({
                 {selectedProfile.id !== activeId && (
                   <button
                     type="button"
-                    onClick={() => void runAction(() => onSelectActive(selectedProfile.id))}
+                    onClick={() => void runAction(async () => { await onSelectActive(selectedProfile.id); })}
                     className="flex min-h-7 items-center gap-1 rounded-lg bg-action px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-action-hover"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -741,8 +740,7 @@ export function DesignSystemsDialog({
                   type="button"
                   onClick={() =>
                     void runAction(async () => {
-                      await onManageTokens(selectedProfile.id);
-                      dialogRef.current?.close();
+                      if (await onManageTokens(selectedProfile.id)) dialogRef.current?.close();
                     })
                   }
                   className="flex shrink-0 items-center gap-1.5 rounded-lg bg-selected px-3 py-1.5 text-[11px] font-semibold text-accent hover:bg-accent/20"

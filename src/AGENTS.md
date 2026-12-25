@@ -11,7 +11,7 @@ Regras transversais da interface do Figmify. Leia também o `AGENTS.md` específ
 - `src/prototype/` — editor e reprodutor de protótipos navegáveis ([prototype/AGENTS.md](prototype/AGENTS.md)).
 - `src/design-system/` — Code Connect, perfis DS, componentes e tokens ([design-system/AGENTS.md](design-system/AGENTS.md)).
 - `src/projects/` — tela inicial de projetos e construtor de templates ([projects/AGENTS.md](projects/AGENTS.md)).
-- `src/shell/` — casca da janela e diálogos globais (`TopBar`, `RunProject`, `ThemeSwitch`, `SettingsDialog`, `ClipboardDialog`).
+- `src/shell/` — casca da janela e diálogos globais (`TopBar`, `RunProject`, `SwitchProfile`, `ThemeSwitch`, `SettingsDialog`, `ClipboardDialog`). `useProfileSwitch` pergunta antes de trocar para um Design System com componentes que o app criado não tem: toda troca passa por `handleSelectDesignSystem`, que responde se ela aconteceu, e quem a chama não pode continuar depois de uma recusa. `useLanding` leva um repositório web sem `.fig` a **Code → Navegador**, uma vez por abertura e só se a pessoa ainda não saiu do lugar.
 - `src/lib/` — camada IPC (`tauri.ts`) e funções puras testadas diretamente no Node (`componentSnippet.ts`, `figmaClipboard.ts`, `figmaGeometry.ts`, `interactive.ts`, `projects.ts`, `prototype.ts`).
 - `src/types/index.ts` — espelho dos tipos serializados pelo Rust (alguns tipos locais de área ficam em `src/agent/browser.ts`, `src/agent/visualReview.tsx`, etc.).
 

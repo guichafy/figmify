@@ -506,7 +506,7 @@ async function openProject(page, path) {
   await page.evaluate((value) => {
     window.dialogPath = value;
     window.projectDocuments = { ...window.projectDocuments, documents: [{
-      id: "telas", name: "Telas.fig", filePath: `${value}/Telas.fig`, role: "screen", images: {}, components: {},
+      id: "telas", name: "Telas.fig", filePath: `${value}/Telas.fig`, role: "screen", images: {}, components: [],
       variableCollections: [], variables: [], nodeCount: 0, pages: [],
     }] };
   }, path);

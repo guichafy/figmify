@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { pathName, projectTemplates, recentProjects, saveRecents, templateOptions, templateProfiles, unsavedDocuments } from "../src/lib/projects.ts";
+import {
+  pathName, projectTemplates, recentProjects, saveRecents, switchWarning, templateOptions, templateProfiles, unsavedDocuments,
+} from "../src/lib/projects.ts";
 
 test("every profile has editable templates and only matching profiles offer their examples", () => {
   assert.deepEqual(projectTemplates("my-brand").map(t => t.id), ["login", "dashboard", "checkout"]);
@@ -57,4 +59,27 @@ test("personal choices are scoped to the chosen system and missing systems remai
     [{ custom: "2" }, { custom: "3" }]);
   assert.deepEqual(templateProfiles(configured, []), configured);
   assert.deepEqual(templateOptions("b", configured, []), []);
+});
+
+test("the switch warning counts components, not imports or repeated entries", () => {
+  const component = (name, importPath) => ({ name, importPath });
+  const entry = (componentName, importPath) => ({ componentName, importPath });
+  const profile = {
+    name: "Material 3",
+    catalogComponents: [
+      component("Button", "@mui/material"), component("Chip", "@mui/material"), component("Card", "@/components/Card"),
+    ],
+    codeConnect: { entries: [entry("Button", "@mui/material"), entry("Button", "@mui/material"), entry("Tela", "@/Tela")] },
+  };
+  const warning = (missing) => switchWarning(profile, missing);
+  assert.equal(
+    warning(["@mui/material", "@/Tela"]),
+    "O app foi criado com outra base. 3 componentes de Material 3 não existem neste projeto, e nada será convertido.",
+  );
+  assert.equal(
+    warning(["@/components/Card"]),
+    "O app foi criado com outra base. 1 componente de Material 3 não existe neste projeto, e nada será convertido.",
+  );
+  // The profile changed on disk after this window read it.
+  assert.match(warning(["@/a", "@/b"]), /\b2 componentes de Material 3 não existem\b/);
 });

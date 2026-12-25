@@ -65,6 +65,22 @@ export function projectTemplates(profileId: string) {
   return choices;
 }
 
+// `missing` are imports. One of them, such as a package, may serve many components, and the same
+// component may be in the catalog and in Code Connect.
+export function switchWarning(
+  { name, catalogComponents, codeConnect }: Pick<DesignSystemProfile, "name" | "catalogComponents" | "codeConnect">,
+  missing: string[],
+): string {
+  const used = [
+    ...catalogComponents.map(c => [c.name, c.importPath]),
+    ...codeConnect.entries.map(e => [e.componentName, e.importPath]),
+  ].filter(([, path]) => missing.includes(path));
+  // None is known when the profile changed after it was read here.
+  const count = new Set(used.map(pair => JSON.stringify(pair))).size || missing.length;
+  const absent = count === 1 ? `1 componente de ${name} não existe` : `${count} componentes de ${name} não existem`;
+  return `O app foi criado com outra base. ${absent} neste projeto, e nada será convertido.`;
+}
+
 export function pathName(path: string) {
   return path.split(/[/\\]/).filter(Boolean).at(-1) || path;
 }

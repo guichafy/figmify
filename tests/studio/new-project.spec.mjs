@@ -390,7 +390,7 @@ async function openFrom(page, path, { app = true, design = false } = {}) {
     window.dialogPath = folder;
     window.devServerPlans = { [folder]: value };
     window.projectDocuments = { documents: fig ? [{
-      id: "login", name: "Login.fig", filePath: `${folder}/Login.fig`, role: "screen", images: {}, components: {},
+      id: "login", name: "Login.fig", filePath: `${folder}/Login.fig`, role: "screen", images: {}, components: [],
       variableCollections: [], variables: [], nodeCount: 0, pages: [],
     }] : [] };
   }, [path, app ? plan(path) : null, design]);
@@ -529,4 +529,151 @@ test("only Code waits for the install before sending, and keeps the text", async
   await expect(input).toHaveValue("Ajuste o botão");
   await submit.click();
   await expect(page.getByRole("log")).toContainText("Resposta de code");
+});
+
+const manager = (page) => page.getByRole("dialog", { name: "Design Systems" });
+const question = (page) => page.getByRole("dialog", { name: "Trocar o Design System?" });
+const profileButton = (page) => bar(page).getByTitle("Trocar Design System do projeto");
+const missingText = "O app foi criado com outra base. 2 componentes de Material 3 não existem neste projeto, e nada será convertido.";
+
+// Material 3 needs a library that the created project does not have.
+async function createWithProfiles(page, missing = ["@mui/material"]) {
+  await page.evaluate(async (imports) => {
+    window.installSteps = [];
+    const { designSystems } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
+    const component = (name) => ({
+      id: name, name, filePath: "", importPath: "@mui/material", exportType: "named", description: null, props: [], sourcePreview: "",
+    });
+    designSystems.push({
+      ...structuredClone(designSystems[0]), id: "material", name: "Material 3", brandColor: "#6750a4",
+      catalogComponents: [component("Button"), component("Chip")],
+    });
+    designSystems.push({ ...structuredClone(designSystems[0]), id: "outro", name: "Outro" });
+    window.missingImports = { material: imports };
+  }, missing);
+  await create(page);
+  await expect(run(page)).toBeEnabled();
+}
+const active = (page) => page.evaluate(async () =>
+  (await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {})).activeDesignSystemId);
+async function pick(page, name = "Material 3") {
+  await profileButton(page).click();
+  await bar(page).getByRole("button", { name: new RegExp(`^${name}`) }).click();
+}
+async function openManager(page) {
+  await profileButton(page).click();
+  await button(bar(page), "Criar / Gerenciar Design Systems...").click();
+  await manager(page).getByRole("listitem").filter({ hasText: "Material 3" }).getByRole("button").first().click();
+}
+
+test("switching to a profile that the app does not have asks first", async ({ page }) => {
+  await createWithProfiles(page);
+  await pick(page);
+  await expect(question(page)).toContainText(missingText);
+  await expect(button(question(page), "Cancelar")).toBeFocused();
+  await button(question(page), "Cancelar").click();
+  await expect(question(page)).toHaveCount(0);
+  await expect(profileButton(page)).toContainText("shadcn/ui");
+  await expect(page.getByText(/Design System ativo/)).toHaveCount(0);
+  expect(await active(page)).toBe("shadcn");
+
+  await pick(page);
+  await page.keyboard.press("Escape");
+  await expect(question(page)).toHaveCount(0);
+  expect(await active(page)).toBe("shadcn");
+
+  await pick(page);
+  await button(question(page), "Trocar mesmo assim").click();
+  await expect(profileButton(page)).toContainText("Material 3");
+  await expect(page.getByText("Design System ativo: Material 3")).toBeVisible();
+  expect(await active(page)).toBe("material");
+  // Nothing is installed or converted.
+  expect(await commands(page)).toEqual(["install_dependencies"]);
+});
+
+test("switching asks nothing when no component is missing", async ({ page }) => {
+  await createWithProfiles(page, []);
+  await pick(page);
+  await expect(profileButton(page)).toContainText("Material 3");
+  await expect(question(page)).toHaveCount(0);
+  expect(await read(page, "importChecks")).toEqual(["material"]);
+});
+
+test("switching still works when the project cannot be checked, and says so", async ({ page }) => {
+  await createWithProfiles(page);
+  await page.evaluate(() => { window.importCheckError = "Falha de leitura"; });
+  await pick(page);
+  await expect(profileButton(page)).toContainText("Material 3");
+  await expect(page.getByText("Não foi possível verificar se os componentes existem neste projeto.")).toBeVisible();
+  await expect(question(page)).toHaveCount(0);
+});
+
+test("the last profile chosen wins while an earlier one is still being checked", async ({ page }) => {
+  await createWithProfiles(page);
+  const check = await holdAnswer(page, "unresolved_profile_imports");
+  await pick(page);
+  await check.held();
+  await pick(page, "Outro");
+  await expect(profileButton(page)).toContainText("Outro");
+  await check.release();
+  await expect(question(page)).toHaveCount(0);
+  await expect(profileButton(page)).toContainText("Outro");
+});
+
+test("a project opened during the check is not switched", async ({ page }) => {
+  await createWithProfiles(page);
+  const check = await holdAnswer(page, "unresolved_profile_imports");
+  await pick(page);
+  await check.held();
+  await open(page, blog);
+  await check.release();
+  await expect(question(page)).toHaveCount(0);
+  await expect(profileButton(page)).toContainText("shadcn/ui");
+});
+
+test("the manager stays as it was when the switch is cancelled", async ({ page }) => {
+  await createWithProfiles(page);
+  await openManager(page);
+  const use = button(manager(page), "Usar este DS");
+  await use.click();
+  await expect(question(page)).toContainText(missingText);
+  await button(question(page), "Cancelar").click();
+  await expect(use).toBeEnabled();
+
+  // These would otherwise change the profile that is still active.
+  await manager(page).getByLabel("Nome do novo componente").fill("Fab");
+  await button(manager(page), "+ Cadastrar").click();
+  await button(question(page), "Cancelar").click();
+  await expect(manager(page).getByLabel("Nome do novo componente")).toHaveValue("Fab");
+  await expect(manager(page).getByText(/adicionado ao catálogo/)).toHaveCount(0);
+
+  // The manager closes and Tokens opens only for the profile that was chosen.
+  const tokens = button(manager(page), "Gerenciar tokens com Devin");
+  await tokens.click();
+  await button(question(page), "Cancelar").click();
+  await expect(tokens).toBeVisible();
+  await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
+  expect(await active(page)).toBe("shadcn");
+  expect(await read(page, "designSystemRequests")).toEqual([]);
+
+  await tokens.click();
+  await button(question(page), "Trocar mesmo assim").click();
+  await expect(manager(page)).toHaveCount(0);
+  await expect(codeTool(page, "Tokens")).toHaveAttribute("aria-current", "page");
+  await expect(profileButton(page)).toContainText("Material 3");
+});
+
+test("the output of the project lists what the active profile lacks", async ({ page }) => {
+  await createWithProfiles(page, ["@/components/Card", "@mui/material\n"]);
+  await pick(page);
+  await button(question(page), "Trocar mesmo assim").click();
+  await run(page).click();
+  await expectAppOpenOnce(page);
+  await button(bar(page), "Mais opções do projeto").click();
+  await button(menu(page), "Ver detalhes").click();
+  const output = page.getByRole("region", { name: "Saída do servidor local" });
+  await expect(output).toContainText("Importações de Material 3 que não existem neste projeto");
+  await expect(output.getByRole("listitem")).toHaveText(["@/components/Card", "@mui/material⏎"]);
+  await pick(page, "shadcn/ui");
+  await expect(output.getByRole("listitem")).toHaveCount(0);
 });

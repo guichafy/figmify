@@ -149,7 +149,7 @@ export function installTauri() {
       fills: [], strokes: [], effects: [], children, boundVariables: {}, variantProperties: {},
     });
     return {
-      id: "telas", name: "Telas.fig", filePath: `${folder}/Telas.fig`, role: "screen", images: {}, components: {},
+      id: "telas", name: "Telas.fig", filePath: `${folder}/Telas.fig`, role: "screen", images: {}, components: [],
       variableCollections: [], variables: [], nodeCount: 2,
       pages: [node("1:0", "CANVAS", "Telas", [node("1:1", "FRAME", "Tela", [])])],
     };
