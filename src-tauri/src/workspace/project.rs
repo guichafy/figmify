@@ -581,6 +581,24 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_of_a_created_app_keeps_a_single_mode() {
+        let parent = tempfile::tempdir().unwrap();
+        for profile in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
+            let request: ProjectRequest = serde_json::from_value(json!({
+                "kind":"create", "parent":parent.path(), "name":profile, "profileId":profile,
+                "source":{"mode":"blank", "preset":"desktop"}
+            }))
+            .unwrap();
+            let ws = request.load(&DesignSystemStore::default()).unwrap();
+            let root = ws.target_repo_path.as_deref().unwrap();
+            let mut ds = ws.active_ds().clone();
+            ds.token_config.mode_strategy = "none".into();
+            let scan = crate::design_systems::tokens_scanner::scan_repository_tokens(root, &ds, &[], &[]).unwrap();
+            assert_eq!(scan.detected_mode_strategy, "none", "{profile}");
+        }
+    }
+
+    #[test]
     fn failed_creation_removes_only_its_own_files() {
         let parent = tempfile::tempdir().unwrap();
         let target = parent.path().join("Projeto");

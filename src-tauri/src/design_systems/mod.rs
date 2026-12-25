@@ -7,6 +7,7 @@
 //! 3. **Headless Primitives Engine (`primitives`):** behavioral/a11y composition API
 //!    (`radix-ui` -> `asChild`, `base-ui` -> `render` prop, `react-aria` -> `onPress`, `native` -> HTML5).
 
+mod mui_modes;
 pub mod registry;
 pub mod token_agent;
 pub mod tokens_scanner;
