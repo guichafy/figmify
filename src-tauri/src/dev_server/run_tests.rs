@@ -1256,9 +1256,10 @@ async fn vite_already_running_is_offered_after_the_install() {
 fn install_failures_are_explained() {
     let network = "Não foi possível baixar as dependências. Confira a internet e tente novamente.";
     let space = "Não há espaço em disco para instalar as dependências.";
-    let access = "O Figmify não tem permissão para gravar na pasta do projeto.";
+    let access = "Sem permissão para gravar na pasta do projeto ou no cache do gerenciador de pacotes.";
+    let silent = "A instalação parou sem explicar o motivo. Confira a internet e tente novamente.";
     let other = "Não foi possível instalar as dependências. Veja os detalhes.";
-    let cases: [(&[&str], &str); 9] = [
+    let cases: [(&[&str], &str); 13] = [
         (&["npm error code ENOTFOUND"], network),
         (&["getaddrinfo EAI_AGAIN registry"], network),
         (&["ETIMEDOUT"], network),
@@ -1269,6 +1270,12 @@ fn install_failures_are_explained() {
         // A retry that worked is not what ended the install.
         (&["npm warn ETIMEDOUT, retrying", "EPERM: operation not permitted"], access),
         (&["npm error code 1"], other),
+        // npm 11 without a network, after trying for more than two minutes.
+        (&["npm error Exit handler never called!", "npm error This is an error with npm itself."], silent),
+        // The same bug can hide behind a cause that was printed.
+        (&["npm error ENOSPC: no space left", "npm error Exit handler never called!"], space),
+        (&["npm error code EACCES", "npm error Exit handler never called!"], access),
+        (&["npm error Exit handler never called!", "npm error code ENOTFOUND"], network),
     ];
     for (logs, expected) in cases {
         assert_eq!(super::install::diagnose(logs.iter().copied()), expected, "{logs:?}");

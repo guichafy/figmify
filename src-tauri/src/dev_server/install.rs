@@ -309,20 +309,25 @@ pub(super) fn diagnose<'a>(logs: impl DoubleEndedIterator<Item = &'a str>) -> St
         ),
         (
             &["EACCES", "EPERM"],
-            "O Figmify não tem permissão para gravar na pasta do projeto.",
+            "Sem permissão para gravar na pasta do projeto ou no cache do gerenciador de pacotes.",
         ),
     ];
-    logs.rev()
-        .find_map(|line| {
-            CAUSES
-                .iter()
-                .find(|(codes, _)| codes.iter().any(|code| line.contains(code)))
-        })
-        .map_or(
-            "Não foi possível instalar as dependências. Veja os detalhes.",
-            |(_, message)| message,
-        )
-        .to_owned()
+    // All that npm 11 prints when it gives up without a network. It is no cause, only the lack of one.
+    let mut silent = false;
+    let cause = logs.rev().find_map(|line| {
+        silent |= line.contains("Exit handler never called");
+        CAUSES
+            .iter()
+            .find(|(codes, _)| codes.iter().any(|code| line.contains(code)))
+    });
+    let message = match cause {
+        Some((_, message)) => message,
+        None if silent => {
+            "A instalação parou sem explicar o motivo. Confira a internet e tente novamente."
+        }
+        None => "Não foi possível instalar as dependências. Veja os detalhes.",
+    };
+    message.to_owned()
 }
 
 /// Reads the current plan. `cwd` is the folder of the script, relative to the root.
