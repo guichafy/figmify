@@ -300,6 +300,23 @@ mod tests {
             .success()
     }
 
+    /// Probes a program that never answers and then expects the two processes it recorded to be
+    /// gone. A freshly written script can take seconds to start on a loaded machine, so the
+    /// deadline grows until it got that far.
+    async fn assert_timeout_leaves_nothing(node: &Path, path: &OsStr, pids: &Path) {
+        for seconds in [2, 8, 30] {
+            assert_eq!(
+                probe_version(node, path, Duration::from_secs(seconds)).await,
+                None
+            );
+            let recorded = fs::read_to_string(pids).unwrap_or_default();
+            if recorded.split_whitespace().count() == 2 {
+                return assert_all_gone(pids).await;
+            }
+        }
+        panic!("the program never started");
+    }
+
     async fn assert_all_gone(pids: &Path) {
         let pids = fs::read_to_string(pids).unwrap();
         for pid in pids.split_whitespace() {
@@ -454,10 +471,7 @@ mod tests {
         );
         let path = std::env::join_paths([&fixture.bin]).unwrap();
 
-        let version = probe_version(&fixture.bin.join("node"), &path, Duration::from_secs(2)).await;
-
-        assert_eq!(version, None);
-        assert_all_gone(&pids).await;
+        assert_timeout_leaves_nothing(&fixture.bin.join("node"), &path, &pids).await;
     }
 
     #[tokio::test]
@@ -474,10 +488,7 @@ mod tests {
         );
         let path = std::env::join_paths([&fixture.bin]).unwrap();
 
-        let version = probe_version(&fixture.bin.join("node"), &path, Duration::from_secs(2)).await;
-
-        assert_eq!(version, None);
-        assert_all_gone(&pids).await;
+        assert_timeout_leaves_nothing(&fixture.bin.join("node"), &path, &pids).await;
     }
 
     #[tokio::test]
