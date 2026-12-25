@@ -592,6 +592,16 @@ mod tests {
             "pnpm-workspace.yaml",
             ".corepack.env",
             ".env.yarn",
+            ".tool-versions",
+            "mise.toml",
+            ".mise.toml",
+            "mise.local.toml",
+            ".mise.local.toml",
+            "mise/config.toml",
+            ".mise/config.local.toml",
+            ".config/mise.toml",
+            ".config/mise/config.toml",
+            ".config/mise/mise.local.toml",
         ] {
             let fixture = Fixture::external();
             fixture.approve();
@@ -615,6 +625,41 @@ mod tests {
                 put(fixture.root(), file, "BUN_CONFIG_REGISTRY=https://x.test");
                 assert_eq!(plan().trusted, trusted, "{manager:?} {file}");
             }
+        }
+    }
+
+    #[test]
+    fn environment_files_of_packages_do_not_count_for_bun() {
+        let fixture = Fixture::external();
+        put(fixture.root(), "package.json", json!({ "workspaces": ["apps/*"] }).to_string());
+        put(fixture.root(), "apps/web/package.json", "{}");
+        put(fixture.root(), ".env", "API=x");
+        let store = fixture.store();
+        let plan = || plan(fixture.root(), "", PackageManager::Bun, Some(&store));
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("../../.env", fixture.root().join("apps/web/.env")).unwrap();
+        store.approve(fixture.root(), &plan().revision).unwrap();
+        assert!(plan().trusted, "a link in a package is not read by the install");
+        put(fixture.root(), "apps/web/.env.local", "API=y");
+        assert!(plan().trusted);
+        put(fixture.root(), ".env", "API=z");
+        assert!(!plan().trusted, "the root file still counts");
+    }
+
+    /// These choose further files by a name or pattern, which the revision cannot follow.
+    #[test]
+    fn open_ended_mise_configuration_is_never_trusted() {
+        for file in [
+            ".miserc.toml",
+            ".miserc.local.toml",
+            ".config/miserc.toml",
+            "mise/conf.d/node.toml",
+            ".mise/conf.d/node.toml",
+            ".config/mise/conf.d/node.toml",
+        ] {
+            let fixture = Fixture::external();
+            put(fixture.root(), file, "");
+            assert!(!fixture.approve().trusted, "{file}");
         }
     }
 

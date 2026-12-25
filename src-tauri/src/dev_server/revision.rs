@@ -24,8 +24,8 @@ const PNPM_WORKSPACE: &str = "pnpm-workspace.yaml";
 const MANIFESTS: &[&str] = &["package.json", "package.yaml", "package.json5"];
 /// These change what an install executes without touching a manifest: registries, script shell and
 /// `ignore-scripts`, Yarn's own executable, plugins and script variables, Corepack's source of
-/// package managers, overrides, hooks, and the implicit native build that npm runs when
-/// `binding.gyp` exists.
+/// package managers, overrides, hooks, the implicit native build that npm runs when `binding.gyp`
+/// exists, and the version files that can point an asdf or mise shim at a folder of the repository.
 const CONFIGS: &[&str] = &[
     ".npmrc",
     ".yarnrc",
@@ -38,9 +38,34 @@ const CONFIGS: &[&str] = &[
     PNPM_WORKSPACE,
     "bunfig.toml",
     "binding.gyp",
+    ".tool-versions",
+    "mise.toml",
+    ".mise.toml",
+    "mise.local.toml",
+    ".mise.local.toml",
+    "mise/config.toml",
+    "mise/config.local.toml",
+    ".mise/config.toml",
+    ".mise/config.local.toml",
+    ".config/mise.toml",
+    ".config/mise.local.toml",
+    ".config/mise/config.toml",
+    ".config/mise/config.local.toml",
+    ".config/mise/mise.toml",
+    ".config/mise/mise.local.toml",
 ];
-/// Bun loads these before installing and accepts its registry from them. They only count for Bun,
-/// because in other projects they hold app settings that change often.
+/// With these, mise reads further files chosen by a name or pattern in them, which this module
+/// does not follow.
+const OPEN_ENDED_CONFIGS: &[&str] = &[
+    ".miserc.toml",
+    ".miserc.local.toml",
+    ".config/miserc.toml",
+    "mise/conf.d",
+    ".mise/conf.d",
+    ".config/mise/conf.d",
+];
+/// Bun loads these from the folder it installs in and accepts its registry from them. They only
+/// count for Bun, because in other projects they hold app settings that change often.
 const BUN_ENV: &[&str] = &[
     ".env",
     ".env.local",
@@ -201,14 +226,18 @@ impl Inputs<'_> {
         // in case, and APFS even some that differ in Unicode letters.
         let present = |name: &&str| {
             let found = fs::symlink_metadata(path.join(name));
-            !matches!(found, Err(error) if error.kind() == ErrorKind::NotFound)
+            // A parent of the name can also be a plain file.
+            !matches!(found, Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory))
         };
         // A folder without a manifest is not a package. The root always counts.
         if !dir.is_empty() && !MANIFESTS.iter().any(|name| present(&name)) {
             return Vec::new();
         }
 
-        let bun_env = if self.manager == PackageManager::Bun { BUN_ENV } else { &[] };
+        self.complete &= !OPEN_ENDED_CONFIGS.iter().any(|name| present(&name));
+
+        let reads_env = self.manager == PackageManager::Bun && dir.is_empty();
+        let bun_env = if reads_env { BUN_ENV } else { &[] };
         let known = [MANIFESTS, CONFIGS, LOCKS, bun_env].into_iter().flatten().copied();
         let mut patterns = Vec::new();
         for name in known.filter(present) {
