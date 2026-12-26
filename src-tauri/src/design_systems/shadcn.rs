@@ -11,6 +11,25 @@ use tauri::State;
 
 const DIRECTORY: &str = "https://ui.shadcn.com/r/registries.json";
 
+/// Curated React component registries shown first when present and available in the public
+/// directory. The directory's `ranking.score` tracks availability and item count rather than
+/// quality or framework fit, so icon packs and non-React libraries otherwise dominate the top.
+const FEATURED: &[&str] = &[
+    "@cupertinoui",
+    "@coss",
+    "@basecn",
+    "@diceui",
+    "@kibo-ui",
+    "@magicui",
+    "@aceternity",
+    "@animate-ui",
+    "@cult-ui",
+    "@kokonutui",
+    "@motion-primitives",
+    "@assistant-ui",
+    "@plate",
+];
+
 #[derive(Serialize)]
 pub struct RegistryListing {
     name: String,
@@ -19,6 +38,7 @@ pub struct RegistryListing {
     /// How many items the directory counted, when it did.
     items: Option<u64>,
     unavailable: bool,
+    featured: bool,
 }
 
 fn directory_entries(raw: &str) -> AppResult<Vec<Value>> {
@@ -36,19 +56,35 @@ fn listed(item: &Value) -> Option<&str> {
     visible.then_some(name)
 }
 
-/// The best ranked registries come first.
+fn is_unavailable(item: &Value) -> bool {
+    item["health"]["status"] == "unavailable"
+}
+
+fn featured_rank(name: &str, unavailable: bool) -> Option<usize> {
+    if unavailable {
+        return None;
+    }
+    FEATURED
+        .iter()
+        .position(|featured| featured.eq_ignore_ascii_case(name))
+}
+
+/// Curated available registries come first in `FEATURED` order, followed by the rest
+/// alphabetically.
 fn directory(raw: &str) -> AppResult<Vec<RegistryListing>> {
     let mut entries = directory_entries(raw)?;
     entries.retain(|item| listed(item).is_some());
-    let score = |item: &Value| item["ranking"]["score"].as_f64().unwrap_or(-1.0);
-    entries.sort_by(|a, b| {
-        score(b).total_cmp(&score(a)).then_with(|| listed(a).cmp(&listed(b)))
+    entries.sort_by_cached_key(|item| {
+        let name = listed(item).unwrap_or_default();
+        let rank = featured_rank(name, is_unavailable(item));
+        (rank.is_none(), rank.unwrap_or(usize::MAX), name.to_ascii_lowercase())
     });
     let mut seen = std::collections::HashSet::new();
     let listings: Vec<_> = entries
         .iter()
         .filter_map(|item| {
             let name = listed(item).filter(|name| seen.insert(name.to_ascii_lowercase()))?;
+            let unavailable = is_unavailable(item);
             let text = |field: &str| item[field].as_str().unwrap_or_default();
             Some(RegistryListing {
                 name: name.to_owned(),
@@ -58,7 +94,8 @@ fn directory(raw: &str) -> AppResult<Vec<RegistryListing>> {
                     .filter(|url| url.scheme() == "https" && url.username().is_empty())
                     .map(String::from),
                 items: item["ranking"]["itemCount"].as_u64(),
-                unavailable: item["health"]["status"] == "unavailable",
+                unavailable,
+                featured: featured_rank(name, unavailable).is_some(),
             })
         })
         .collect();
@@ -342,13 +379,17 @@ mod tests {
     }
 
     #[test]
-    fn the_directory_puts_the_best_ranked_first_and_hides_addresses() {
+    fn the_directory_puts_featured_first_then_alphabetical_and_hides_addresses() {
         let entries = directory(
             r#"[
           {"name":"@z","url":"https://z.dev/{name}.json","description":"Forms"},
           {"name":"@hidden","health":{"hidden":true}},
-          {"name":"@best","homepage":"https://best.dev","ranking":{"score":92.1,"itemCount":71},"health":{"status":"healthy"}},
-          {"name":"@z"},{"name":"@a","homepage":"javascript:alert(1)","health":{"status":"unavailable"}},
+          {"name":"@keyline","ranking":{"score":99.056,"itemCount":21848},"health":{"status":"healthy"}},
+          {"name":"@hugeicons-animated-vue","ranking":{"score":99.054,"itemCount":6122},"health":{"status":"healthy"}},
+          {"name":"@coss","homepage":"https://coss.com","ranking":{"score":96.89,"itemCount":608},"health":{"status":"healthy"}},
+          {"name":"@cupertinoui","homepage":"https://cupertinoui.dev","ranking":{"score":92.092,"itemCount":71},"health":{"status":"healthy"}},
+          {"name":"@magicui","ranking":{"score":97.335,"itemCount":298},"health":{"status":"unavailable"}},
+          {"name":"@z"},{"name":"@B","description":"Upper"},{"name":"@a","homepage":"javascript:alert(1)","health":{"status":"unavailable"}},
           {"name":"@shadcn"},{"name":"@invalid/path"}
         ]"#,
         )
@@ -356,9 +397,14 @@ mod tests {
         assert_eq!(
             json!(entries),
             json!([
-                {"name":"@best","description":"","homepage":"https://best.dev/","items":71,"unavailable":false},
-                {"name":"@a","description":"","homepage":null,"items":null,"unavailable":true},
-                {"name":"@z","description":"Forms","homepage":null,"items":null,"unavailable":false},
+                {"name":"@cupertinoui","description":"","homepage":"https://cupertinoui.dev/","items":71,"unavailable":false,"featured":true},
+                {"name":"@coss","description":"","homepage":"https://coss.com/","items":608,"unavailable":false,"featured":true},
+                {"name":"@a","description":"","homepage":null,"items":null,"unavailable":true,"featured":false},
+                {"name":"@B","description":"Upper","homepage":null,"items":null,"unavailable":false,"featured":false},
+                {"name":"@hugeicons-animated-vue","description":"","homepage":null,"items":6122,"unavailable":false,"featured":false},
+                {"name":"@keyline","description":"","homepage":null,"items":21848,"unavailable":false,"featured":false},
+                {"name":"@magicui","description":"","homepage":null,"items":298,"unavailable":true,"featured":false},
+                {"name":"@z","description":"Forms","homepage":null,"items":null,"unavailable":false,"featured":false},
             ])
         );
         assert!(directory("{}").is_err() && directory("[]").is_err());

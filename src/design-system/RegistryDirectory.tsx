@@ -38,7 +38,7 @@ export function RegistryDirectory({ project, listings, disabled, action, onList,
           <RefreshCw className="size-3.5" />{pending === "directory" ? "Consultando…" : "Atualizar diretório"}
         </button>
       </div>
-      <p>O diretório vem de ui.shadcn.com, com os mais bem classificados primeiro. Os registries são mantidos por terceiros.
+      <p>O diretório vem de ui.shadcn.com, com uma seleção inicial do Figmify no topo e os demais em ordem alfabética. Os registries são mantidos por terceiros.
         {" "}<strong>Usar no projeto</strong> grava a origem em <code>components.json</code>, sem instalar nada.</p>
       <details>
         <summary className="cursor-pointer font-medium text-accent">Cadastrar outro endereço</summary>
@@ -72,6 +72,7 @@ export function RegistryDirectory({ project, listings, disabled, action, onList,
                 <li key={entry.name} aria-label={entry.name} className="flex flex-wrap items-start justify-between gap-3 px-3 py-2.5 [contain-intrinsic-size:auto_4rem] [content-visibility:auto]">
                   <div className="min-w-0 flex-1 basis-60">
                     <span className="break-all font-mono text-ink">{entry.name}</span>
+                    {entry.featured && <span className="ml-2 text-[11px] font-medium text-accent">Seleção inicial</span>}
                     {entry.items !== null && <span className="ml-2 text-[11px] text-muted">{entry.items} itens</span>}
                     {entry.unavailable && <span className="ml-2 text-[11px] text-warning">Indisponível na última checagem</span>}
                     {entry.description && <span className="block break-words text-muted">{entry.description}</span>}

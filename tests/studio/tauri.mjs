@@ -1007,8 +1007,8 @@ export function installTauri() {
           window.shadcnRequests.push(command);
           if (window.directoryOffline) throw new Error("Diretório indisponível");
           return [
-            { name: "@community", description: "Community forms", homepage: "https://example.org/", items: 12, unavailable: false },
-            { name: "@offline", description: "", homepage: null, items: null, unavailable: true },
+            { name: "@community", description: "Community forms", homepage: "https://example.org/", items: 12, unavailable: false, featured: true },
+            { name: "@offline", description: "", homepage: null, items: null, unavailable: true, featured: false },
           ];
         case "add_shadcn_registry": {
           window.shadcnRequests.push(command);

@@ -1383,6 +1383,8 @@ test("shadcn recovers from an offline directory and lets a registry be seen befo
   await page.evaluate(() => { window.directoryOffline = false; });
   await button(page, "Atualizar diretório").click();
   const community = page.getByRole("listitem", { name: "@community" });
+  await expect(page.getByText(/seleção inicial do Figmify no topo e os demais em ordem alfabética/)).toBeVisible();
+  await expect(community).toContainText("Seleção inicial");
   await expect(community).toContainText("12 itens");
   await expect(page.getByRole("listitem", { name: "@offline" })).toContainText("Indisponível na última checagem");
   await page.getByLabel("Filtrar registries").fill("forms");
