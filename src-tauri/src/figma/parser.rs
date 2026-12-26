@@ -351,6 +351,10 @@ pub struct FigNode {
     pub clips_content: bool,
     #[serde(default = "default_layout_positioning")]
     pub layout_positioning: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<Box<crate::figma::grid::Grid>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_control: Option<bool>,
     pub opacity: f64,
     #[serde(default)]
     pub rotation: f64,
@@ -1427,6 +1431,8 @@ fn build_document_from_message(
             visible: true,
             locked: false,
             clips_content: false,
+            grid: None,
+            live_control: None,
             layout_positioning: "AUTO".into(),
             opacity: 1.0,
             rotation: 0.0,
@@ -1979,6 +1985,7 @@ fn read_layer(
         .get("stackMode")
         .and_then(|v| v.as_str())
         .unwrap_or("NONE");
+    let stack_mode = if get_figmify_plugin_data(nc, "gridContainer") == Some("true") { "GRID" } else { stack_mode };
     let auto_layout = if stack_mode != "NONE" {
         let pad_h = nc.get("stackHorizontalPadding").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let pad_v = nc.get("stackVerticalPadding").and_then(|v| v.as_f64()).unwrap_or(0.0);
@@ -2319,6 +2326,8 @@ fn read_layer(
         locked,
         clips_content,
         layout_positioning,
+        grid: crate::figma::grid::read(nc),
+        live_control: get_figmify_plugin_data(nc, "liveControl").and_then(|v| v.parse().ok()),
         opacity,
         rotation,
         blend_mode,

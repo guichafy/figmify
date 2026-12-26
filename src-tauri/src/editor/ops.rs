@@ -53,6 +53,8 @@ pub struct CreateNodeSpec {
     pub clips_content: Option<bool>,
     #[serde(default)]
     pub layout_positioning: Option<String>,
+    pub grid: Option<Box<crate::figma::grid::Grid>>,
+    pub live_control: Option<bool>,
     #[serde(default)]
     pub component_key: Option<String>,
     #[serde(default)]
@@ -82,6 +84,8 @@ pub struct NodePatch {
     pub locked: Option<bool>,
     pub clips_content: Option<bool>,
     pub layout_positioning: Option<String>,
+    pub grid: Option<Box<crate::figma::grid::Grid>>,
+    pub live_control: Option<bool>,
     pub opacity: Option<f64>,
     pub rotation: Option<f64>,
     pub blend_mode: Option<String>,
@@ -287,8 +291,10 @@ pub struct ApplyOpsOutcome {
 pub fn allocate_next_guid(doc: &ParsedFigDocument) -> String {
     let mut max_local: u64 = 100;
     fn walk(n: &FigNode, max_local: &mut u64) {
-        // Links draw their IDs from the same sequence as layers.
-        for id in std::iter::once(&n.id).chain(n.interactions.iter().map(|link| &link.id)) {
+        // Local tracks, links and layers share the same GUID sequence.
+        let tracks = n.grid.iter().flat_map(|g| g.rows.iter().chain(&g.columns))
+            .map(|t| &t.id).filter(|id| id.starts_with("1:"));
+        for id in std::iter::once(&n.id).chain(n.interactions.iter().map(|link| &link.id)).chain(tracks) {
             if let Some((_, local_s)) = id.split_once(':') {
                 if let Ok(local) = local_s.parse::<u64>() {
                     if local > *max_local {
@@ -418,6 +424,7 @@ pub fn apply_ops_to_document(
                 index,
                 spec,
             } => {
+                if let Some(grid) = &spec.grid { grid.validate()?; }
                 let new_id = allocate_next_guid(doc);
                 let node = build_node_from_spec(new_id.clone(), doc.id.clone(), spec);
                 insert_child_node(doc, parent_id, *index, node)?;
@@ -427,6 +434,7 @@ pub fn apply_ops_to_document(
             }
 
             EditorOp::UpdateNode { node_id, patch } => {
+                if let Some(grid) = &patch.grid { grid.validate()?; }
                 if patch.interactions.is_some() || patch.flow_start.is_some() {
                     prototype::update(doc, node_id, patch.interactions.as_deref(), patch.flow_start.as_ref())?;
                 }
@@ -606,6 +614,8 @@ pub fn apply_ops_to_document(
                     visible: true,
                     locked: false,
                     clips_content: false,
+                    grid: None,
+                    live_control: None,
                     layout_positioning: "AUTO".into(),
                     opacity: 1.0,
                     rotation: 0.0,
@@ -826,6 +836,8 @@ pub fn apply_ops_to_document(
                     visible: true,
                     locked: false,
                     clips_content: false,
+                    grid: None,
+                    live_control: None,
                     layout_positioning: "AUTO".into(),
                     opacity: 1.0,
                     rotation: 0.0,
@@ -1106,6 +1118,8 @@ fn build_ds_component_instance(
         visible: true,
         locked: false,
         clips_content: false,
+        grid: None,
+        live_control: None,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
         rotation: 0.0,
@@ -1191,6 +1205,8 @@ fn build_ds_component_instance(
         visible: true,
         locked: false,
         clips_content: true,
+        grid: None,
+        live_control: None,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
         rotation: 0.0,
@@ -1404,6 +1420,8 @@ pub(crate) fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNode
         visible: true,
         locked: false,
         clips_content: spec.clips_content.unwrap_or(ntype == "FRAME"),
+        grid: spec.grid.clone(),
+        live_control: spec.live_control,
         layout_positioning: spec
             .layout_positioning
             .clone()
@@ -1472,6 +1490,8 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
     if let Some(clips) = patch.clips_content {
         node.clips_content = clips;
     }
+    if let Some(grid) = &patch.grid { node.grid = Some(grid.clone()); }
+    if let Some(live) = patch.live_control { node.live_control = Some(live); }
     if let Some(ref lp) = patch.layout_positioning {
         node.layout_positioning = lp.clone();
     }
@@ -1754,8 +1774,10 @@ pub fn reassign_guids_recursive_pub(node: &mut FigNode, next_local: &mut u64) {
 fn next_local_counter(doc: &ParsedFigDocument) -> u64 {
     let mut max_local = 100u64;
     fn walk(n: &FigNode, max_local: &mut u64) {
-        // Links draw their IDs from the same sequence as layers.
-        for id in std::iter::once(&n.id).chain(n.interactions.iter().map(|link| &link.id)) {
+        // Local tracks, links and layers share the same GUID sequence.
+        let tracks = n.grid.iter().flat_map(|g| g.rows.iter().chain(&g.columns))
+            .map(|t| &t.id).filter(|id| id.starts_with("1:"));
+        for id in std::iter::once(&n.id).chain(n.interactions.iter().map(|link| &link.id)).chain(tracks) {
             if let Some((_, local_s)) = id.split_once(':') {
                 if let Ok(local) = local_s.parse::<u64>() {
                     if local > *max_local {
@@ -1784,6 +1806,19 @@ fn renumber(node: &mut FigNode, next_local: &mut u64, ids: &mut HashMap<String, 
     let id = format!("1:{}", *next_local);
     ids.insert(std::mem::replace(&mut node.id, id.clone()), id);
     *next_local += 1;
+    if let Some(grid) = node.grid.as_mut() {
+        let mut tracks = HashMap::new();
+        for track in grid.columns.iter_mut().chain(&mut grid.rows) {
+            let id = format!("1:{}", *next_local);
+            *next_local += 1;
+            tracks.insert(std::mem::replace(&mut track.id, id.clone()), id);
+        }
+        for cell in node.children.iter_mut().filter_map(|child| child.grid.as_mut()) {
+            for anchor in cell.column_anchor.iter_mut().chain(&mut cell.row_anchor) {
+                if let Some(id) = tracks.get(anchor) { anchor.clone_from(id); }
+            }
+        }
+    }
     for child in &mut node.children {
         renumber(child, next_local, ids);
     }

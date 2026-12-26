@@ -1895,7 +1895,7 @@ export default function App() {
       )}
 
       {playFrom && selectedDoc && (
-        <PrototypePlayer doc={selectedDoc} startId={playFrom} selectedId={selectedNodeId} onClose={() => setPlayFrom(null)} />
+        <PrototypePlayer doc={selectedDoc} documents={workspace?.documents} startId={playFrom} selectedId={selectedNodeId} onClose={() => setPlayFrom(null)} />
       )}
 
       <ClipboardDialog

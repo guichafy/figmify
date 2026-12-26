@@ -501,6 +501,8 @@ pub(crate) fn build_tokens_page(doc_id: &str, id_gen: &mut IdGen) -> FigNode {
         visible: true,
         locked: false,
         clips_content: false,
+        grid: None,
+        live_control: None,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
         rotation: 0.0,

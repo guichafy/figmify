@@ -3,10 +3,12 @@ import { ArrowLeft, RotateCcw, X } from "lucide-react";
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
 import { afterSwap, back, canPlay, flowsOf, hotspotsOf, linkedLayers, screenOf, screensOf, shownScreen, start, transitionFrames, type Hotspot, type Playback } from "../lib/prototype";
 import type { FigNode, ParsedFigDocument } from "../types";
+import { addControls, type ControlValue, type PlayableLayer } from "./LiveControls";
 import { usePrototypeInput } from "./usePrototypeInput";
 
 interface PrototypePlayerProps {
   doc: ParsedFigDocument;
+  documents?: ParsedFigDocument[];
   startId: string;
   selectedId: string | null;
   onClose: () => void;
@@ -24,7 +26,12 @@ function fit(screen: FigNode, stage: { width: number; height: number }): number 
   return isDevice ? Math.min(width, stage.height / Math.max(screen.height, 1)) : width;
 }
 
-export function PrototypePlayer({ doc, startId, selectedId, onClose }: PrototypePlayerProps) {
+export function PrototypePlayer({ doc: currentDoc, documents, startId, selectedId, onClose }: PrototypePlayerProps) {
+  const doc = useMemo(() => {
+    const sources = [...(documents ?? []).filter((item) => item.role === "design_system" && item !== currentDoc), currentDoc];
+    return { ...currentDoc, variables: sources.flatMap((item) => item.variables ?? []),
+      variableCollections: sources.flatMap((item) => item.variableCollections ?? []) };
+  }, [currentDoc, documents]);
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const entering = useRef<HTMLDivElement>(null);
@@ -47,12 +54,18 @@ export function PrototypePlayer({ doc, startId, selectedId, onClose }: Prototype
   const [reveal, setReveal] = useState(false);
 
   const screens = useMemo(() => screensOf(doc), [doc]);
-  const current = useMemo(() => shownScreen(doc, state), [doc, state.current, state.variants]);
+  const current = useMemo(() => shownScreen(doc, state), [doc, state.current, state.variants, state.local]);
   const from = settledStep === state.step ? undefined : state.motion?.from;
   const previous = useMemo(() => (from ? shownScreen(doc, { ...state, current: from }) : null), [doc, from]);
   const faded = settledSwap === state.swaps ? null : state.fade;
   const replaced = useMemo(() => (faded ? shownScreen(doc, { ...state, variants: faded.variants }) : null), [doc, faded]);
-  const hotspots = useMemo(() => (current ? hotspotsOf(current, screens, doc) : NO_HOTSPOTS), [current, screens, doc]);
+  const [values, setValues] = useState<Record<string, ControlValue>>({});
+  const hotspots = useMemo(() => {
+    if (!current) return NO_HOTSPOTS;
+    const layers = new Map<string, PlayableLayer>(hotspotsOf(current, screens, doc));
+    addControls(layers, current, values, (id, value) => setValues((old) => ({ ...old, [id]: value })));
+    return layers;
+  }, [current, screens, doc, values]);
 
   const onlyFigmaActions = useMemo(
     () => !!current && !canPlay(current, doc) && linkedLayers(current).length > 0, [current, doc]);
@@ -67,6 +80,7 @@ export function PrototypePlayer({ doc, startId, selectedId, onClose }: Prototype
 
   const restart = (screenId: string) => {
     setOrigin(screenId);
+    setValues({});
     apply((old) => ({ ...start(screenId), step: old.step + 1, swaps: old.swaps + 1 }));
   };
 
@@ -198,7 +212,7 @@ function Screen({ screen, images, scale, hotspots }: {
   screen: FigNode;
   images: Record<string, string>;
   scale: number;
-  hotspots: Map<string, Hotspot>;
+  hotspots: Map<string, PlayableLayer>;
 }) {
   return <DomSvgRenderer rootFrame={screen} images={images} pan={{ x: 0, y: 0 }} zoom={scale}
     optimisticRect={null} editingTextNodeId={null} hotspots={hotspots} />;

@@ -6,6 +6,10 @@ import type { ParsedFigDocument } from "../types";
 const DRAG_DISTANCE = 8;
 
 /** Layer IDs from the screen to the one under the pointer. */
+function liveControl(target: EventTarget | null) {
+  return target instanceof Element && !!target.closest("[data-live-control]");
+}
+
 function pathOf(target: EventTarget | null): string[] {
   const ids: string[] = [];
   let layer = target instanceof Element ? target.closest("[data-fig-layer]") : null;
@@ -116,16 +120,18 @@ export function usePrototypeInput(doc: ParsedFigDocument, state: Playback, apply
       hover([]);
     },
     onPointerDown(event: PointerEvent) {
-      if (event.button !== 0) return;
+      if (event.button !== 0 || liveControl(event.target)) return;
       const path = pathOf(event.target);
       const acted = apply((old) => fire(fire(old, doc, path, "MOUSE_DOWN"), doc, path, "ON_PRESS"));
       press.current = { path, x: event.clientX, y: event.clientY, dragged: false, acted };
     },
     onClick(event: MouseEvent) {
-      // Only assistive technology sends a click without a pointer.
-      if (event.detail === 0) apply((old) => fire(old, doc, pathOf(event.target), "ON_CLICK"));
+      // Native controls own the pointer and keyboard. Labels also dispatch a forwarded input click.
+      if (liveControl(event.target) && event.target instanceof Element && !event.target.closest("button, input, textarea, select")) return;
+      if (event.detail === 0 || liveControl(event.target)) apply((old) => fire(old, doc, pathOf(event.target), "ON_CLICK"));
     },
     onKeyDown(event: KeyboardEvent) {
+      if (liveControl(event.target)) return;
       if (event.key !== "Enter" && event.key !== " ") return;
       if (apply((old) => fire(old, doc, pathOf(event.target), "ON_CLICK"))) event.preventDefault();
     },

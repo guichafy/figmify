@@ -37,7 +37,7 @@ pub fn recompute_node_layout(node: &mut FigNode) {
     let root_tid = build_taffy_subtree(&mut tree, node, None, &mut vec![], &mut node_map);
 
     let avail_w = match node.auto_layout.as_ref().map(|a| a.mode.as_str()) {
-        Some("HORIZONTAL") => {
+        Some("HORIZONTAL" | "GRID") => {
             if node
                 .auto_layout
                 .as_ref()
@@ -77,7 +77,7 @@ pub fn recompute_node_layout(node: &mut FigNode) {
                 AvailableSpace::MaxContent
             }
         }
-        Some("HORIZONTAL") => {
+        Some("HORIZONTAL" | "GRID") => {
             if node
                 .auto_layout
                 .as_ref()
@@ -126,11 +126,12 @@ fn recompute_skipped_descendants(node: &mut FigNode) {
 fn build_taffy_subtree(
     tree: &mut TaffyTree<()>,
     node: &FigNode,
-    parent_al: Option<&AutoLayout>,
+    parent: Option<&FigNode>,
     path: &mut Vec<usize>,
     node_map: &mut Vec<(NodeId, Vec<usize>)>,
 ) -> NodeId {
-    let style = fig_node_to_taffy_style(node, parent_al);
+    let mut style = fig_node_to_taffy_style(node, parent.and_then(|p| p.auto_layout.as_ref()));
+    apply_grid_style(&mut style, node, parent);
 
     let child_ids: Vec<NodeId> = if node.auto_layout.is_some() {
         node.children
@@ -139,7 +140,7 @@ fn build_taffy_subtree(
             .filter(|(_, c)| c.visible && c.layout_positioning != "ABSOLUTE")
             .map(|(idx, child)| {
                 path.push(idx);
-                let cid = build_taffy_subtree(tree, child, node.auto_layout.as_ref(), path, node_map);
+                let cid = build_taffy_subtree(tree, child, Some(node), path, node_map);
                 path.pop();
                 cid
             })
@@ -166,7 +167,7 @@ fn fig_node_to_taffy_style(node: &FigNode, parent_al: Option<&AutoLayout>) -> St
     let (intrinsic_w, intrinsic_h) = estimate_node_size(node);
 
     if let Some(al) = &node.auto_layout {
-        let is_row = al.mode == "HORIZONTAL";
+        let is_row = matches!(al.mode.as_str(), "HORIZONTAL" | "GRID");
         style.display = Display::Flex;
         style.flex_direction = if is_row {
             FlexDirection::Row
@@ -231,7 +232,7 @@ fn fig_node_to_taffy_style(node: &FigNode, parent_al: Option<&AutoLayout>) -> St
             _ => Dimension::Length(intrinsic_h as f32),
         };
 
-        if let Some(pal) = parent_al {
+        if let Some(pal) = parent_al.filter(|a| a.mode != "GRID") {
             let parent_is_row = pal.mode == "HORIZONTAL";
             if parent_is_row && w_sizing == "FILL" {
                 style.flex_grow = 1.0;
@@ -307,4 +308,74 @@ fn get_node_by_path_mut<'a>(root: &'a mut FigNode, path: &[usize]) -> Option<&'a
         cur = cur.children.get_mut(idx)?;
     }
     Some(cur)
+}
+
+fn apply_grid_style(style: &mut Style, node: &FigNode, parent: Option<&FigNode>) {
+    use crate::figma::grid::{Kind, Track, LIMIT};
+    fn template(tracks: &[Track]) -> Vec<TrackSizingFunction> {
+        tracks
+            .iter()
+            .take(LIMIT)
+            .map(|t| match t.kind {
+                Kind::Flex => flex(t.value.max(0.001) as f32),
+                Kind::Fixed => length(t.value.max(0.) as f32),
+                Kind::Hug => max_content(),
+            })
+            .collect()
+    }
+    fn placement(
+        tracks: &[Track],
+        anchor: Option<&String>,
+        count: u16,
+        size: &mut Dimension,
+    ) -> Line<GridPlacement> {
+        let tracks = &tracks[..tracks.len().min(LIMIT)];
+        let index = anchor.and_then(|id| tracks.iter().position(|t| &t.id == id));
+        let count = count.clamp(1, LIMIT as u16);
+        // Hug tracks need the child's authored size for the intrinsic pass.
+        let area = if let Some(i) = index {
+            &tracks[i..(i + count as usize).min(tracks.len())]
+        } else {
+            tracks
+        };
+        if !area.is_empty() && area.iter().all(|t| t.kind != Kind::Hug) {
+            *size = auto();
+        }
+        Line {
+            start: index.map_or_else(auto, |i| line((i + 1) as i16)),
+            end: span(count),
+        }
+    }
+    let is_grid = |n: &FigNode| n.auto_layout.as_ref().is_some_and(|a| a.mode == "GRID");
+    if is_grid(node) {
+        style.display = Display::Grid;
+        style.align_items = Some(AlignItems::Stretch);
+        style.justify_items = Some(JustifyItems::Stretch);
+        if let Some(g) = node.grid.as_deref() {
+            style.grid_template_columns = template(&g.columns);
+            style.grid_template_rows = template(&g.rows);
+            style.gap = Size {
+                width: length(g.column_gap.max(0.) as f32),
+                height: length(g.row_gap.max(0.) as f32),
+            };
+        }
+    }
+    if let Some(g) = parent
+        .filter(|n| is_grid(n))
+        .and_then(|n| n.grid.as_deref())
+    {
+        let cell = node.grid.as_deref();
+        style.grid_column = placement(
+            &g.columns,
+            cell.and_then(|c| c.column_anchor.as_ref()),
+            cell.map_or(1, |c| c.column_span),
+            &mut style.size.width,
+        );
+        style.grid_row = placement(
+            &g.rows,
+            cell.and_then(|c| c.row_anchor.as_ref()),
+            cell.map_or(1, |c| c.row_span),
+            &mut style.size.height,
+        );
+    }
 }

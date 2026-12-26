@@ -75,6 +75,7 @@ pub(crate) struct Layer {
     pub(crate) spacing: Option<f64>,
     pub(crate) padding: Option<f64>,
     pub(crate) auto_layout: Option<AutoLayoutInput>,
+    pub(crate) grid: Option<Box<crate::figma::grid::Grid>>,
     #[serde(default)]
     pub(crate) modes: Option<HashMap<String, String>>,
     #[serde(default)]
@@ -381,6 +382,8 @@ impl Layer {
                 auto_layout,
                 text,
                 clips_content: is_frame.then_some(true),
+                grid: self.grid,
+                live_control: None,
                 layout_positioning: None,
                 component_key: None,
                 instance_ref: None,
@@ -399,7 +402,7 @@ fn build_auto_layout(layer: &Layer) -> Result<Option<AutoLayout>, String> {
             .or(layer.auto_layout_direction.as_deref())
             .unwrap_or("VERTICAL")
             .to_ascii_uppercase();
-        if !matches!(mode.as_str(), "HORIZONTAL" | "VERTICAL") {
+        if !matches!(mode.as_str(), "HORIZONTAL" | "VERTICAL" | "GRID") {
             return Err(format!("Unsupported autoLayout direction '{mode}'"));
         }
         let base = al.padding.or(layer.padding).unwrap_or(16.);
@@ -446,7 +449,7 @@ fn build_auto_layout(layer: &Layer) -> Result<Option<AutoLayout>, String> {
     }
     if let Some(dir) = &layer.auto_layout_direction {
         let mode = dir.to_ascii_uppercase();
-        if !matches!(mode.as_str(), "HORIZONTAL" | "VERTICAL") {
+        if !matches!(mode.as_str(), "HORIZONTAL" | "VERTICAL" | "GRID") {
             return Err(format!("Unsupported autoLayoutDirection '{mode}'"));
         }
         let pad = layer.padding.unwrap_or(16.).max(0.);

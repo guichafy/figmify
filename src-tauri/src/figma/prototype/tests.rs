@@ -690,3 +690,61 @@ fn editing_a_field_saved_as_an_override_updates_the_override() {
     // Back to the radius of the component, so no corner may keep the old one.
     assert!(edit.get("cornerRadius").is_none() && edit.get("rectangleTopLeftCornerRadius").is_none());
 }
+
+#[test]
+fn live_controls_survive_inserting_real_library_instances_and_reopening() {
+    let library = crate::figma::shadcn_kit::generate_shadcn_design_system_fig().unwrap();
+    let (ds, _) = parse_fig_bytes_with_archive(&library, None, "Biblioteca.ds.fig".into(), DocumentRole::DesignSystem).unwrap();
+    let mut doc = create_blank_document("Controles".into(), DocumentRole::Screen, None);
+    let frame = doc.pages[0].children[0].id.clone();
+    let mut controls = Vec::new();
+    for name in ["switch", "checkbox", "tabs", "input", "select", "textarea"] {
+        let key = format!("shadcn:{name}");
+        let symbol = ds.pages[2].children.iter().find(|n| n.component_key.as_ref() == Some(&key)).unwrap();
+        let id = instantiate_symbol_in_doc(&mut doc, &frame, symbol, &ds.id, 20., 0.).unwrap();
+        apply(&mut doc, vec![EditorOp::UpdateNode {
+            node_id: id.clone(), patch: NodePatch { live_control: Some(true), ..Default::default() },
+        }]).unwrap();
+        controls.push((id, key));
+    }
+    let (reopened, _) = open(&save(&doc, None, &[]));
+    for (id, key) in controls {
+        let node = find_node(&reopened, &id).unwrap();
+        assert_eq!(node.live_control, Some(true));
+        let link = node.instance_ref.as_ref().unwrap();
+        assert!(link.component_key.as_ref().unwrap().starts_with(&key));
+    }
+}
+
+#[test]
+fn conditional_mode_and_expression_sources_survive_native_kiwi_and_unrelated_edits() {
+    let alias = json!({"dataType":"ALIAS","value":{"alias":{"guid":guid("7:100")}}});
+    let number = json!({"dataType":"FLOAT","value":{"floatValue":1.0}});
+    let expression = |name: &str| json!({"dataType":"EXPRESSION","value":{"expressionValue":{
+        "expressionFunction":name, "expressionArguments":[alias,number]
+    }}});
+    let mut fields = raw_link(json!({
+        "connectionType":"SET_VARIABLE", "targetVariable":{"id":{"guid":guid("7:100")}},
+        "targetVariableData":expression("ADDITION")
+    }));
+    fields["prototypeInteractions"][0]["actions"].as_array_mut().unwrap().push(json!({
+        "connectionType":"CONDITIONAL","conditionalActions":[
+            {"condition":expression("EQUALS"),"actions":[{
+                "connectionType":"SET_VARIABLE_MODE","targetVariableSetID":{"guid":guid("7:90")},"targetVariableModeID":guid("7:91")
+            }]},
+            {"actions":[{"connectionType":"INTERNAL_NODE","navigationType":"NAVIGATE","transitionNodeID":guid(PIX)}]}
+        ]
+    }));
+    let mut doc = create_blank_document("Estado".into(), DocumentRole::Screen, None);
+    let frame = &mut doc.pages[0].children[0];
+    frame.interactions = read_links(&fields);
+    let (mut reopened, archive) = open(&save(&doc, None, &[]));
+    let id = reopened.pages[0].children[0].id.clone();
+    let edited = apply(&mut reopened, vec![EditorOp::UpdateNode {
+        node_id: id.clone(), patch: NodePatch { name: Some("Início".into()), ..Default::default() },
+    }]).unwrap();
+    let (after, _) = open(&save(&reopened, Some(&archive), &edited));
+    let link = &find_node(&after, &id).unwrap().interactions[0];
+    assert_eq!(link.action, "MULTIPLE");
+    assert_eq!(link.source, fields["prototypeInteractions"][0]);
+}

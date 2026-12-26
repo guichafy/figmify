@@ -354,6 +354,8 @@ pub(crate) fn generate_shadcn_template_screen(
         visible: true,
         locked: false,
         clips_content: false,
+        grid: None,
+        live_control: None,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
         rotation: 0.0,
