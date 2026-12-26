@@ -260,9 +260,12 @@ pub(crate) fn render_with_images(
                     } else {
                         fill_hex.as_str()
                     };
-                    body.push_str(&format!(
-                        "<text x=\"0\" y=\"{:.1}\" fill=\"{}\" font-family=\"{}, sans-serif\" font-size=\"{:.1}\" font-weight=\"{}\">{}</text>",
-                        ts.font_size, col, esc(&ts.font_family), ts.font_size, ts.font_weight, esc(&ts.characters)
+                    body.push_str(&super::text_layout::svg_text(
+                        &mut defs.fonts,
+                        ts,
+                        w,
+                        col,
+                        esc,
                     ));
                 }
             } else if let Some(arc) = &node.arc {
@@ -338,6 +341,30 @@ pub(crate) fn render_with_images(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_svg_wraps_and_truncates_text_using_the_canvas_layout() {
+        let mut node = crate::figma::shadcn_kit::make_text(
+            "t".into(),
+            "d",
+            "Title",
+            "A & B\nNext\nHidden",
+            14.,
+            400,
+            "#112233",
+            None,
+            200.,
+            40.,
+        );
+        let text = node.text.as_mut().unwrap();
+        text.line_height = Some(20.);
+        text.max_lines = Some(2);
+        text.text_align = "RIGHT".into();
+        let svg = render_node_to_svg_rust(&node);
+        assert!(svg.contains("A &amp; B") && svg.contains("Next") && svg.contains('…'));
+        assert!(svg.contains(r#"y="15.040""#) && svg.contains(r#"y="35.040""#));
+        assert!(!svg.contains("Hidden") && !svg.contains(r#"x="0.000""#));
+    }
 
     #[test]
     fn test_pdf_generation_structure() {
