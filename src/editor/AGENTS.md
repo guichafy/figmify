@@ -14,7 +14,7 @@ Interface interativa da área **Canvas & IR**: manipulação direta no Canvas in
 - [MissingImagesNotice.tsx](MissingImagesNotice.tsx) — aviso de imagens ausentes. Em uma colagem, conta o documento inteiro e pede o `.fig` de origem. Em um arquivo aberto, considera só as camadas visíveis da página atual, leva a elas e pode ser dispensado.
 - [CodeConnectCard.tsx](CodeConnectCard.tsx) — cartão **Code Connect** da aba **Design**: componente vinculado à camada ou atalho para criar o vínculo.
 - [LayerTree.tsx](LayerTree.tsx) — sidebar esquerda unificada de **Canvas & IR** com alternância **Chat** | **Layers** | **Assets** (largura ajustável), criação de `.fig`, busca/filtro, aba **Assets** com `ComponentSet`s reais da biblioteca `.ds.fig` por categoria (arraste e `+`) e atalho para anexar `Biblioteca.ds.fig` shadcn/ui.
-- [LayersPanel.tsx](LayersPanel.tsx) — aba **Layers**: lista de páginas por arquivo (remoção segura de documentos), árvore da página ativa, revelação da seleção e cópia de página inteira para o Figma. A lógica pura fica em [../lib/layerTree.ts](../lib/layerTree.ts).
+- [LayersPanel.tsx](LayersPanel.tsx) — aba **Layers**: lista de páginas por arquivo (vazias recolhidas, remoção segura de documentos), árvore da página ativa, revelação da seleção e cópia de página inteira para o Figma. A lógica pura fica em [../lib/layerTree.ts](../lib/layerTree.ts).
 - [SidebarDivider.tsx](SidebarDivider.tsx) — divisor de largura da sidebar (ponteiro e teclado).
 - [ImagePicker.tsx](ImagePicker.tsx) — leitura e validação de arquivos de imagem importados para preenchimentos.
 - [FigmaMiniPreview.tsx](FigmaMiniPreview.tsx) — busca e prévia reduzida de camadas Figma (compartilhada com `CodeConnectView`).
