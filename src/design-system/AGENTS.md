@@ -4,6 +4,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 
 ## Mapa do módulo
 
+- [GroundingReport.tsx](GroundingReport.tsx) — resultado da análise de componentes, tokens e ícones do projeto.
 - [CodeConnectView.tsx](CodeConnectView.tsx) e [useConnectPreview.tsx](useConnectPreview.tsx) — comparação visual lado a lado e sobreposição (onion-skin) entre camada Figma e instância React via Vite, edição de props/slots/notas e exportação de `figmify.connect.json`.
 - [DesignSystemsDialog.tsx](DesignSystemsDialog.tsx) — gerenciamento de perfis multi-DS (criar do zero, clonar, editar, importar `registry.json` shadcn, cadastrar componentes npm/locais e atalho para configurar tokens do perfil com o agente ACP).
 - [DesignSystemPreview.tsx](DesignSystemPreview.tsx) — renderização de prévia simulada ou indisponível de componente no catálogo.

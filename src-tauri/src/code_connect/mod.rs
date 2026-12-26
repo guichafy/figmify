@@ -3,6 +3,7 @@
 //! Maps Figma `componentKey`s and canonical names to React/TypeScript Design System components,
 //! props and slots, with automatic repository component discovery.
 
+pub(crate) mod grounding;
 mod metrics;
 pub mod shadcn_match;
 pub(crate) mod styles;
@@ -456,22 +457,9 @@ impl CodeConnectRegistry {
                 continue;
             }
 
-            let fig_segments: Vec<String> = fc
-                .name
-                .split(&['/', '-', '_', ' '][..])
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_lowercase())
-                .collect();
-            let fig_joined = fig_segments.join("");
-            let fig_base = fig_segments.first().cloned().unwrap_or_default();
-
-            let matched_repo = repo_components.iter().find(|rc| {
-                let rname = rc.name.to_lowercase();
-                rname == fig_joined
-                    || rname == fig_base
-                    || fig_joined.contains(&rname)
-                    || rname.contains(&fig_base) && fig_base.len() >= 4
-            });
+            let fig_segments = grounding::parts(&fc.name);
+            let ranked = grounding::rank(&fc.name, &fc.variant_properties, repo_components);
+            let matched_repo = ranked.first().map(|(_, component)| *component);
 
             if let Some(rc) = matched_repo {
                 let mut prop_mappings = Vec::new();
@@ -484,7 +472,7 @@ impl CodeConnectRegistry {
                             figma_prop: variant_prop.name.clone(),
                             code_prop: variant_prop.name.clone(),
                             prop_type: "enum".into(),
-                            fixed_value: Some(fig_segments[1].clone()),
+                            fixed_value: Some(fig_segments[1].to_lowercase()),
                             default_value: variant_prop.default_value.clone(),
                         });
                     }

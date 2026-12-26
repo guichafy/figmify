@@ -1,3 +1,6 @@
+import { api } from "../lib/tauri";
+import { GroundingReport } from "./GroundingReport";
+import type { DesignGrounding } from "../types";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
@@ -147,6 +150,7 @@ export function CodeConnectView({
   const [searchText, setSearchText] = useState("");
   const [compareMode, setCompareMode] = useState<"split" | "overlay">("split");
   const [overlayOpacity, setOverlayOpacity] = useState(60);
+  const [grounding, setGrounding] = useState<DesignGrounding | null>(null);
   const [suggestions, setSuggestions] = useState<CodeConnectEntry[]>([]);
   const [pending, setPending] = useState(false);
   const [copiedJsx, setCopiedJsx] = useState(false);
@@ -492,11 +496,13 @@ export function CodeConnectView({
 
   const handleAutoDiscover = async () => {
     const found = await onAutoDiscover();
+    setGrounding(null);
     setSuggestions(found);
     if (found.length) {
       setFilterMode("unmapped");
       setSearchText("");
     }
+    setGrounding(await api.designGrounding());
     notify(found.length ? `Sugestões encontradas · ${found.length}` : "Nenhum novo vínculo sugerido.");
   };
 
@@ -801,6 +807,7 @@ export function CodeConnectView({
           </div>
         </div>
 
+        {grounding && <GroundingReport report={grounding} />}
         {(bindingHealth === "mapped_missing_in_repo" || bindingHealth === "draft_missing_in_repo") && (
           <div role="status" className="flex items-center gap-2 border-b border-warning/35 bg-warning/8 px-5 py-2 text-xs text-warning">
             <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />

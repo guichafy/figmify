@@ -1,3 +1,4 @@
+import { TokenMatches } from "./GroundingReport";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -1168,6 +1169,7 @@ export function TokensView({
                   Detecção local: {scanResult.repoTokens.length} token(s) no repositório ·{" "}
                   {scanResult.suggestedMappings.length} vínculo(s) automático(s)
                 </div>
+                {scanResult.matches?.length ? <TokenMatches items={scanResult.matches} /> : null}
                 <div className="mt-0.5 text-[11px] text-muted">
                   Formato: <code className="font-mono text-body">{scanResult.detectedFormat}</code> · Modos:{" "}
                   <code className="font-mono text-body">{scanResult.detectedModeStrategy}</code>

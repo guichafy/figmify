@@ -56,6 +56,8 @@ pub struct RepoTokensScan {
     pub target_files: Vec<String>,
     pub css_prefix: Option<String>,
     pub repo_tokens: Vec<RepoTokenEntry>,
+    #[serde(default)]
+    pub matches: Vec<super::token_join::TokenMatch>,
     pub suggested_mappings: Vec<TokenMappingEntry>,
     pub warnings: Vec<String>,
 }
@@ -208,6 +210,7 @@ pub fn scan_repository_tokens(
 
     Ok(RepoTokensScan {
         repo_path: repo_dir.to_string_lossy().into_owned(),
+        matches: figma_tokens.iter().map(|t| super::token_join::join(t, &repo_tokens, &detected_format)).collect(),
         detected_format,
         detected_mode_strategy,
         target_files,
@@ -506,14 +509,6 @@ fn detect_common_css_prefix(tokens: &[RepoTokenEntry]) -> Option<String> {
         .map(|(p, _)| p.to_string())
 }
 
-fn canonical_segments(name: &str) -> Vec<String> {
-    name.to_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty() && !matches!(*s, "color" | "colors" | "var"))
-        .map(str::to_owned)
-        .collect()
-}
-
 fn build_deterministic_suggestions(
     figma_tokens: &[DesignToken],
     observed_tokens: &[ObservedLayerToken],
@@ -534,29 +529,9 @@ fn build_deterministic_suggestions(
         if !used_figma.insert(fig.name.to_lowercase()) {
             continue;
         }
-        let fig_segs = canonical_segments(&fig.name);
-        let fig_hex = fig.value.trim().to_lowercase();
-
-        let matched = repo_tokens
-            .iter()
-            .find(|r| {
-                r.name.eq_ignore_ascii_case(&fig.css_var)
-                    || normalize_css_var(&r.name) == fig.css_var
-            })
-            .or_else(|| {
-                repo_tokens.iter().find(|r| {
-                    !fig_segs.is_empty() && canonical_segments(&r.name) == fig_segs
-                })
-            })
-            .or_else(|| {
-                fig_hex.starts_with('#').then(|| {
-                    repo_tokens
-                        .iter()
-                        .find(|r| r.token_type == "color" && r.value.trim().eq_ignore_ascii_case(&fig_hex))
-                })?
-            });
-
-        if let Some(repo_tok) = matched {
+        let hit = super::token_join::join(fig, repo_tokens, format);
+        if hit.status != "matched" { continue; }
+        if let Some(repo_tok) = repo_tokens.iter().find(|r| Some(&r.name) == hit.target.as_ref()) {
             let usage_hint = derive_usage_hint(&repo_tok.name, &fig.token_type, format);
             let mut mode_values = fig.mode_values.clone();
             if mode_values.is_empty() {

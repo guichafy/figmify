@@ -4,6 +4,7 @@ Gerencia perfis de Design System (embutidos e locais), persistência em `.figmif
 
 ## Mapa do módulo
 
+- [token_join.rs](token_join.rs) — correspondência de escalas, classes nativas e ambiguidades.
 - [mod.rs](mod.rs) — modelagem em 3 camadas, `DesignSystemTokenConfig` / `TokenMappingEntry`, perfis incluídos (`shadcn-ui`, em Radix, e `shadcn-base-ui`, derivado dele), persistência, migração e contexto ACP.
 - [registry.rs](registry.rs) — detecção de `components.json` (incluindo `tailwind.css` e `cssVariables`) e importação de `registry.json` (incluindo registries privados).
 - [shadcn.rs](shadcn.rs) — diretório sob demanda, escolha, cadastro e remoção de registries em `components.json`, atualização do catálogo e contexto ACP/MCP sem endereços das origens.

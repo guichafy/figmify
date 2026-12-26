@@ -369,6 +369,7 @@ export const api = {
   deleteCodeConnect: (entryId: string) =>
     invokeWorkspace("delete_code_connect", { entryId }),
   saveCodeConnectToRepo: () => invoke<string>("save_code_connect_to_repo"),
+  designGrounding: () => invoke<import("../types").DesignGrounding>("design_grounding"),
   autoDiscoverCodeConnect: () => invoke<CodeConnectEntry[]>("auto_discover_code_connect"),
   workbenchPreviewState: () => invoke<WorkbenchPreviewSnapshot>("workbench_preview_state"),
   startWorkbenchPreview: (revision: string, trust: boolean) =>

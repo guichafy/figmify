@@ -586,6 +586,7 @@ export interface RepoTokenEntry {
 }
 
 export interface RepoTokensScan {
+  matches?: TokenMatch[];
   repoPath: string;
   detectedFormat: string;
   detectedModeStrategy: string;
@@ -1300,4 +1301,36 @@ export interface AgentResult {
   screenshot: string | null;
   screenshotPath?: string | null;
   activity: { completedTools: number; failedTools: number; filesWritten: string[] };
+}
+
+export interface TokenMatch {
+  name: string;
+  target: string | null;
+  status: "matched" | "missing" | "framework-builtin";
+  ambiguousWith: string[];
+  ambiguousFrom: string[];
+}
+
+interface GroundingCandidate {
+  component: string;
+  importPath: string;
+  file: string;
+  exportType: string;
+}
+
+export interface DesignGrounding {
+  components: {
+    name: string;
+    match: GroundingCandidate | null;
+    matchedProps: string[];
+    unmatchedProps: string[];
+    ambiguousWith: GroundingCandidate[];
+    staleOverride: boolean;
+  }[];
+  tokens: TokenMatch[];
+  icons: {
+    name: string;
+    nodeIds: string[];
+    matches: { source: string; export?: string; import: "url" | "component"; color: "currentColor" | "fixed" | "mixed" }[];
+  }[];
 }

@@ -15,6 +15,7 @@ pub mod shadcn_cli;
 pub mod shadcn_theme;
 pub mod token_agent;
 pub mod toolkit;
+mod token_join;
 pub mod tokens_scanner;
 
 use crate::code_connect::{CodeConnectEntry, CodeConnectRegistry, PropMapping};
