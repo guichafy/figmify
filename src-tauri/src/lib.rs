@@ -1615,6 +1615,9 @@ async fn send_prompt(
         };
         (repo_path, enriched, plan, preview, reference)
     };
+    if let Some(guide) = design_systems::guide::load(repo_path.clone()).await {
+        guide.append_to(&mut enriched_prompt);
+    }
     if !design {
         if let Some(server) = state.dev_server.active_server_context(&repo_path).await {
             enriched_prompt.push_str(&format!(
@@ -1905,6 +1908,8 @@ pub fn run() {
         .manage(workspace::template_studio::Studio::default())
         .invoke_handler(tauri::generate_handler![
             get_workspace_state,
+            figma::lint::lint_frame,
+            design_systems::guide::design_guide,
             start_project,
             preview_template,
             workspace::fig_preview::preview_fig_file,

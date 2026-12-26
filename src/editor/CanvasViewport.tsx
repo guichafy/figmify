@@ -80,6 +80,7 @@ interface CanvasViewportProps {
   docName: string | null;
   docImages?: Record<string, string>;
   rootFrame: FigNode | null;
+  reveal?: { id: string } | null;
   selectedNodeId: string | null;
   hoveredNodeId: string | null;
   codeConnect: CodeConnectRegistry;
@@ -153,6 +154,7 @@ export function CanvasViewport({
   docImages,
   rootFrame,
   selectedNodeId,
+  reveal,
   hoveredNodeId,
   codeConnect,
   activeDesignSystem,
@@ -344,6 +346,21 @@ export function CanvasViewport({
   useLayoutEffect(() => {
     if (autoFit.current) fitToScreen();
   }, [fitToScreen]);
+
+  const lastReveal = useRef(reveal);
+  useLayoutEffect(() => {
+    if (!reveal || lastReveal.current === reveal || !selectedBounds || selectedBounds.id !== reveal.id
+      || !stageSize.width || !stageSize.height) return;
+    lastReveal.current = reveal;
+    autoFit.current = false;
+    const scale = Math.max(MIN_ZOOM, Math.min(1, (stageSize.width - 80) / Math.max(1, selectedBounds.width),
+      (stageSize.height - 100) / Math.max(1, selectedBounds.height)));
+    setZoom(scale);
+    setPan({
+      x: stageSize.width / 2 - (selectedBounds.x + selectedBounds.width / 2) * scale,
+      y: stageSize.height / 2 - (selectedBounds.y + selectedBounds.height / 2) * scale,
+    });
+  }, [reveal, stageSize, selectedBounds]);
 
   // Clear inline text edit when selection switches
   useEffect(() => {

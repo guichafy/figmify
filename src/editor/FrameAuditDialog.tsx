@@ -2,15 +2,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight, Check, Component, Copy, Frame, Pipette, ShieldCheck, X } from "lucide-react";
 import type { DesignIRDocument, DesignSystemAudit } from "../types";
 
+import { FrameChecks, type CheckActions } from "./FrameChecks";
+
 interface FrameAuditProps {
+  checks: CheckActions;
   frameIr: DesignIRDocument;
   onInspectNode: (id: string) => void;
   onClose: () => void;
 }
 
-const views = ["Auditoria", "Markdown", "JSON"] as const;
+const views = ["Auditoria", "Qualidade", "Markdown", "JSON"] as const;
 
-export function FrameAuditDialog({ frameIr, onInspectNode, onClose }: FrameAuditProps) {
+export function FrameAuditDialog({ frameIr, checks, onInspectNode, onClose }: FrameAuditProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [view, setView] = useState<typeof views[number]>("Auditoria");
   const { audit } = frameIr;
@@ -55,10 +58,12 @@ export function FrameAuditDialog({ frameIr, onInspectNode, onClose }: FrameAudit
             {item}
           </button>
         ))}
-        {view !== "Auditoria" && <CopyIr key={view} text={text} />}
+        {(view === "Markdown" || view === "JSON") && <CopyIr key={view} text={text} />}
       </div>
       {view === "Auditoria" ? (
         <AuditReport audit={audit} inspect={inspect} />
+      ) : view === "Qualidade" ? (
+        <FrameChecks frameIr={frameIr} {...checks} inspect={inspect} />
       ) : (
         <pre key={view} tabIndex={0} aria-label={`Design IR em ${view}`}
           className="figmify-scroll h-[480px] overflow-auto bg-workspace p-5 font-mono leading-relaxed text-body">{text}</pre>

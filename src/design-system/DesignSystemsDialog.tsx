@@ -11,7 +11,9 @@ import {
 } from "lucide-react";
 import { designSystemOptions, detectedLibraries, libraryNames, shadcnLibrary } from "../lib/designSystems";
 import { componentImport } from "../lib/componentSnippet";
+import { api } from "../lib/tauri";
 import type {
+  DesignGuide,
   ComponentLibraries,
   CreateDesignSystemInput,
   DesignSystemProfile,
@@ -73,6 +75,13 @@ export function DesignSystemsDialog({
 }: DesignSystemsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const [guide, setGuide] = useState<DesignGuide | null>(null);
+  useEffect(() => {
+    let current = true;
+    setGuide(null);
+    if (open) void api.designGuide().then((value) => { if (current) setGuide(value); }, () => {});
+    return () => { current = false; };
+  }, [open]);
   const [mode, setMode] = useState<"edit" | "create">("edit");
   const [selectedId, setSelectedId] = useState<string>(activeId);
 
@@ -418,6 +427,17 @@ export function DesignSystemsDialog({
             <span>Novo Design System</span>
           </button>
 
+          {guide && (
+            <section aria-label="Guia do projeto" className="mb-3 rounded-lg border border-line bg-panel p-3 text-xs">
+              <div className="font-mono text-[10px] text-muted">DESIGN.md</div>
+              <h2 className="mt-1 truncate font-medium">{guide.name}</h2>
+              <div className="mt-2 flex gap-1">
+                {guide.swatches.map((hex) => <span key={hex} title={hex} aria-label={hex} role="img"
+                  className="h-5 flex-1 rounded border border-edge" style={{ backgroundColor: hex }} />)}
+              </div>
+              <p className="mt-2 text-muted">Referência para os agentes de Canvas e Code.</p>
+            </section>
+          )}
           <ul aria-label="Design Systems disponíveis" className="figmify-scroll flex-1 space-y-1.5 overflow-y-auto">
             {options.map((p) => {
               const isSelected = mode === "edit" && selectedId === p.id;

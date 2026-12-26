@@ -6,6 +6,7 @@ pub mod ir;
 pub mod ir_outline;
 pub mod image_recovery;
 pub mod kiwi;
+pub mod lint;
 pub mod parser;
 pub mod prototype;
 pub mod roundtrip;

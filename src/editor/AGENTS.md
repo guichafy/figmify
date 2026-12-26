@@ -11,6 +11,7 @@ Interface interativa da área **Canvas & IR**: manipulação direta no Canvas in
 - [CanvasToolbar.tsx](CanvasToolbar.tsx) — navegação entre **Canvas**, **Protótipo** e **Tokens**, controle do inspetor e indicador de cobertura do DS.
 - [CollectionModesMenu.tsx](CollectionModesMenu.tsx) — modos das coleções de variáveis na barra do Canvas. Com mais de uma coleção, ficam em um só menu para que **Exportar** e **Salvar .fig** continuem visíveis em 1100×700.
 - [InspectorPanel.tsx](InspectorPanel.tsx) — inspetor direito recolhível com identidade da camada e propriedades de **Design** ou interações de **Protótipo**.
+- [FrameChecks.tsx](FrameChecks.tsx) — aba Qualidade da auditoria com seleção de camada e alinhamento aos pixels via EditorOp.
 - [FrameAuditDialog.tsx](FrameAuditDialog.tsx) — modal **IR & Audit** do frame, seleção de camadas com pendências e cópia de Markdown ou JSON.
 - [MissingFontsDialog.tsx](MissingFontsDialog.tsx) — botão e lista das fontes do arquivo que faltam no computador. A detecção fica em [../lib/fonts.ts](../lib/fonts.ts), e `set_missing_fonts` leva a lista à IR.
 - [MissingImagesNotice.tsx](MissingImagesNotice.tsx) — aviso de imagens ausentes. Em uma colagem, conta o documento inteiro e pede o `.fig` de origem. Em um arquivo aberto, considera só as camadas visíveis da página atual, leva a elas e pode ser dispensado.
