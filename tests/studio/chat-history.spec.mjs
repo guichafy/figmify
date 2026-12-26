@@ -67,7 +67,8 @@ test("separates Canvas & IR and Code chat histories, supports rename/delete, and
   await search.fill("login");
   await expect(canvasList).toContainText("Crie uma tela de login");
   await expect(canvasList).not.toContainText("Crie uma tela de checkout");
-  await search.fill("");
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
 
   // 6. Rename the login chat and verify title updates.
   await canvasChat.getByRole("button", { name: "Renomear Crie uma tela de login" }).click();
@@ -190,4 +191,79 @@ test("shows persisted recent chats on welcome screen per area and locks switchin
   await button(page, "Permitir uma vez").click();
   await expect(codeChat.getByRole("log")).toContainText("Resposta de code");
   await expect(button(codeChat, "Novo chat")).toBeEnabled();
+});
+
+test("keeps agent tools in one row and restores the draft after inspecting a session", async ({ page }) => {
+  await button(page, "Abrir projeto").click();
+  for (const area of ["Canvas & IR", "Code"]) {
+    await button(areas(page), area).click();
+    const chat = page.getByRole("region", { name: area === "Code" ? "Chat de Code" : "Chat do Canvas" });
+    const history = chat.getByTitle(`Histórico de chats de ${area}`);
+    const session = button(chat, "Sessão ACP");
+    const header = await history.boundingBox();
+    for (const control of [session, button(chat, "Novo chat"), button(chat, "Eventos ACP"), chat.getByTitle(/^Skills do projeto/)]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      const bounds = await control.boundingBox();
+      expect(bounds.y + bounds.height / 2).toBeCloseTo(header.y + header.height / 2);
+    }
+    await prompt(page).fill(`Rascunho de ${area}`);
+    await session.click();
+    await expect(chat.getByRole("heading", { name: "Sessão ACP" })).toBeVisible();
+    await button(chat, "Eventos ACP").click();
+    await expect(chat.getByRole("heading", { name: "Eventos ACP" })).toBeVisible();
+    await history.click();
+    await expect(chat.getByRole("heading", { name: /Histórico/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(prompt(page)).toBeFocused();
+    await expect(prompt(page)).toHaveValue(`Rascunho de ${area}`);
+  }
+});
+
+test("places Code chat on the left and bounds resizing without moving the navigation", async ({ page }) => {
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  const chat = page.getByRole("complementary", { name: "Assistente de implementação" });
+  const nav = page.getByRole("navigation", { name: "Ferramentas de Code" });
+  const before = await chat.boundingBox();
+  expect(before.x).toBe(0);
+  const divider = page.getByRole("separator", { name: "Largura do agente" });
+  if (page.viewportSize().width === 1100) {
+    await expect(divider).toHaveCount(0);
+    expect(before.width).toBe(350);
+  } else {
+    const bounds = await divider.boundingBox();
+    await page.mouse.move(bounds.x + 4, bounds.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(850, bounds.y + 20);
+    await page.mouse.up();
+    await expect(divider).toHaveAttribute("aria-valuenow", "600");
+    await divider.press("Home");
+    await expect(divider).toHaveAttribute("aria-valuenow", "350");
+    await divider.press("ArrowRight");
+    await expect(divider).toHaveAttribute("aria-valuenow", "366");
+    await divider.press("Enter");
+    expect((await chat.boundingBox()).width).toBe(before.width);
+  }
+  const tabs = await nav.boundingBox();
+  await button(nav, "Componentes").click();
+  await expect(chat).toBeHidden();
+  expect(await nav.boundingBox()).toEqual(tabs);
+});
+
+test("restores the reading position when returning from history", async ({ page }) => {
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  const chat = page.getByRole("region", { name: "Chat de Code" });
+  const log = chat.getByRole("log");
+  await prompt(page).fill("Revise estas linhas\n" + "Trecho do componente\n".repeat(70));
+  await prompt(page).press("Enter");
+  await expect(log).toContainText("Resposta de code");
+  await log.evaluate((el) => new Promise((resolve) => {
+    el.addEventListener("scroll", () => resolve(), { once: true });
+    el.scrollTop = 130;
+  }));
+  await chat.getByTitle("Histórico de chats de Code").click();
+  await expect(chat.getByRole("searchbox")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(log).toHaveJSProperty("scrollTop", 130);
 });

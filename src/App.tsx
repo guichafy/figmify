@@ -1209,7 +1209,35 @@ export default function App() {
         </div>
 
         <CodeWorkspace
-          key={scope}
+          contentKey={scope}
+          showChat={showCodeChat}
+          chat={
+            <AgentPanel
+              key={projectScope}
+              {...chat}
+              agent={code}
+              contextArea={inTokens ? "tokens" : "code"}
+              busyElsewhere={canvas.busy}
+              blocked={devServer.snapshot.status === "installing" || (devServer.pending && devServer.pendingInstall())
+                ? "Aguarde a instalação das dependências." : ""}
+              visible={showCodeChat}
+              prefill={agentPrefillPrompt}
+              prefillOptions={agentPrefillOptions}
+              onClearPrefill={() => {
+                setAgentPrefillPrompt(null);
+                setAgentPrefillOptions(null);
+              }}
+              onAttach={setCodeAttached}
+              onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleOpenBrowserOrInspect}
+              browserOpen={codeBrowserShared}
+              onMappings={openMappings}
+              onOpenTokens={inTokens ? undefined : () => {
+                setTokensChatOpen(true);
+                openTokens();
+              }}
+              onClosePanel={inTokens ? () => setTokensChatOpen(false) : undefined}
+            />
+          }
           workspace={workspace}
           agent={code}
           devServer={devServer}
@@ -1355,40 +1383,6 @@ export default function App() {
             />
           )}
         </CodeWorkspace>
-
-        <aside
-          className={`studio-sidebar shrink-0 border-l border-line ${
-            showCodeChat ? "flex" : "hidden"
-          }`}
-          aria-label="Assistente de implementação"
-        >
-          <AgentPanel
-            key={projectScope}
-            {...chat}
-            agent={code}
-            contextArea={inTokens ? "tokens" : "code"}
-            busyElsewhere={canvas.busy}
-            blocked={devServer.snapshot.status === "installing" || (devServer.pending && devServer.pendingInstall())
-              ? "Aguarde a instalação das dependências." : ""}
-            visible={showCodeChat}
-            prefill={agentPrefillPrompt}
-            prefillOptions={agentPrefillOptions}
-            onClearPrefill={() => {
-              setAgentPrefillPrompt(null);
-              setAgentPrefillOptions(null);
-            }}
-            onAttach={setCodeAttached}
-            onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleOpenBrowserOrInspect}
-            browserOpen={codeBrowserShared}
-            onMappings={openMappings}
-            onOpenTokens={inTokens ? undefined : () => {
-              setTokensChatOpen(true);
-              openTokens();
-            }}
-            onClosePanel={inTokens ? () => setTokensChatOpen(false) : undefined}
-          />
-        </aside>
-
       </main>}
 
       {workspace && (

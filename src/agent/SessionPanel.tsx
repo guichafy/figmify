@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Cpu, Plug, RefreshCw, Settings2 } from "lucide-react";
+import { Check, Plug, RefreshCw, Settings2 } from "lucide-react";
 import type { AcpHarnessConfig, AcpSessionInfo, AcpSetting, AgentInventory, AgentProvider } from "../types";
 import { api } from "../lib/tauri";
 import { PROVIDERS, supportsLocalInventory } from "./providers";
@@ -18,24 +18,6 @@ import {
 interface Props {
   session: AcpSessionInfo;
   config: AcpHarnessConfig;
-}
-
-export function SessionBar({ session, config, open, toggle }: Props & { open: boolean; toggle: () => void }) {
-  const context = contextWindow(session);
-  const requested = launchOptions(config).model;
-  const label = session.connected
-    ? modelName(session) ?? "Modelo não informado"
-    : config.useMockAgent ? "Simulador local" : requested ? `Solicitado · ${requested}` : "Sessão ACP";
-  return (
-    <button className="session-bar" aria-expanded={open} onClick={toggle} title="Ver detalhes da sessão ACP">
-      <Cpu />
-      <span className="truncate">{label}</span>
-      <span className="ml-auto shrink-0 text-muted">
-        {context?.percent != null ? `Contexto ${context.percent}%` : "Detalhes"}
-      </span>
-      <ChevronDown className={open ? "rotate-180" : ""} />
-    </button>
-  );
 }
 
 const labels: Record<string, string> = {
