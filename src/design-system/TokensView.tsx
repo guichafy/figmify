@@ -1,4 +1,6 @@
 import { TokenMatches } from "./GroundingReport";
+import { FormulaEditor, formulaAt } from "./FormulaEditor";
+import type { ColorFormula } from "../types";
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
@@ -55,7 +57,7 @@ export interface FigmaVariableEditInput {
   variableName: string;
   valueType: string;
   mode: string;
-  value: string | number | boolean;
+  value: string | number | boolean | { formula: ColorFormula };
 }
 
 interface TokensViewProps {
@@ -203,6 +205,7 @@ export function TokensView({
     mode: string;
     draft: string;
     boolDraft: boolean;
+    formula?: ColorFormula;
     error: string | null;
   } | null>(null);
   const [savingVariable, setSavingVariable] = useState(false);
@@ -443,6 +446,7 @@ export function TokensView({
     setEditingValue({
       tokenId: tok.id,
       mode: targetMode,
+      formula: formulaAt(documents.find((d) => d.id === tok.sourceDocId), tok, targetMode),
       draft: initialVal,
       boolDraft: initialVal.trim().toLowerCase() === "true",
       error: null,
@@ -452,7 +456,7 @@ export function TokensView({
   const handleSaveVariableValue = async (tok: DesignToken) => {
     if (!editingValue || !onUpdateVariable || !tok.sourceDocId) return;
     const valueType = resolveVariableValueType(tok);
-    const parsed = parseVariableEditValue(
+    const parsed = editingValue.formula ? { ok: true as const, value: { formula: editingValue.formula } } : parseVariableEditValue(
       valueType,
       valueType === "BOOLEAN" ? editingValue.boolDraft : editingValue.draft,
     );
@@ -1380,6 +1384,7 @@ export function TokensView({
                                         setEditingValue({
                                           ...editingValue,
                                           mode: nextMode,
+                                          formula: formulaAt(documents.find((d) => d.id === tok.sourceDocId), tok, nextMode),
                                           draft: nextVal,
                                           boolDraft: nextVal.trim().toLowerCase() === "true",
                                           error: null,
@@ -1394,7 +1399,11 @@ export function TokensView({
                                       ))}
                                     </select>
                                   )}
-                                  {valueType === "COLOR" ? (
+                                  {valueType === "COLOR" && <FormulaEditor
+                                    doc={documents.find((d) => d.id === tok.sourceDocId)}
+                                    token={tok} value={editingValue.formula}
+                                    onChange={(formula) => setEditingValue({ ...editingValue, formula, error: null })} />}
+                                  {editingValue.formula ? null : valueType === "COLOR" ? (
                                     <>
                                       <input
                                         type="color"
@@ -1495,7 +1504,7 @@ export function TokensView({
                                     Cancelar
                                   </button>
                                 </div>
-                                {tok.aliasOf && (
+                                {tok.aliasOf && !editingValue.formula && (
                                   <p className="text-[10px] text-warning">
                                     Alias de <code className="font-mono">{tok.aliasOf}</code> — salvar converte em valor direto.
                                   </p>

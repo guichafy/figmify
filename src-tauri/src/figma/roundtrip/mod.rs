@@ -1500,13 +1500,25 @@ fn patch_variable_node_change(nc: &mut Value, var: &crate::figma::parser::RawFig
     let Some(obj) = nc.as_object_mut() else { return };
     obj.insert("name".into(), json!(var.name));
     obj.insert("variableResolvedType".into(), json!(var.value_type));
+    if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
+        entries.retain(|e| e["pluginID"] != "figmify" || e["key"] != "colorFormulas");
+    }
+    let formulas: std::collections::BTreeMap<_, _> = var.color_formulas.iter()
+        .filter(|(_, f)| !matches!(f, crate::editor::color_formulas::ColorFormula::Alias { .. })).collect();
+    if !formulas.is_empty() {
+        set_figmify_plugin_data(obj, "colorFormulas", &json!(formulas).to_string());
+    }
     let mut keys: Vec<&String> = var.mode_values.keys().collect();
     keys.sort();
     if !keys.is_empty() {
         let entries: Vec<Value> = keys
             .into_iter()
             .map(|mid| {
-                let raw_val = &var.mode_values[mid];
+                let alias;
+                let raw_val = if let Some(crate::editor::color_formulas::ColorFormula::Alias { base }) = var.color_formulas.get(mid) {
+                    alias = json!({ "alias": base });
+                    &alias
+                } else { &var.mode_values[mid] };
                 json!({
                     "modeID": parse_guid_to_value(mid),
                     "variableData": variable_value_to_kiwi(&var.value_type, raw_val)
@@ -2901,6 +2913,7 @@ mod tests {
                     ("10:11".into(), json!("#FFFFFF")),
                     ("10:12".into(), json!("#09090B")),
                 ]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
             RawFigmaVariable {
@@ -2915,6 +2928,7 @@ mod tests {
                     ("10:21".into(), json!(8.0)),
                     ("10:22".into(), json!(0.0)),
                 ]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
         ];

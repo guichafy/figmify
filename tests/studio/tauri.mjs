@@ -673,6 +673,8 @@ export function installTauri() {
             radius: args.input?.style?.toLowerCase() === "lyra" ? "0rem" : (args.input?.radius ?? "0.5rem"),
             lightTokens: { "--background": "#FFFFFF", "--foreground": "#09090B", "--primary": "#18181B", "--primary-foreground": "#FAFAFA", "--card": "#FFFFFF", "--border": "#E4E4E7" },
             darkTokens: { "--background": "#09090B", "--foreground": "#FAFAFA", "--primary": "#FAFAFA", "--primary-foreground": "#18181B", "--card": "#18181B", "--border": "#27272A" },
+            styleTokens: { "--font-sans": args.input?.font, "--shadow-md": args.input?.shadow ? "0 6px 18px rgb(0 0 0 / 18%)" : "none" },
+            changes: hasLowContrast ? [{ mode: "Light", token: "--foreground", before: "#09090B", after: "#777777" }] : [],
             contrastWarnings: hasLowContrast
               ? ["Modo Light: contraste insuficiente entre --foreground e --background (1.9:1, recomendado >= 4.5:1)."]
               : [],

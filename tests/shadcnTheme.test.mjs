@@ -6,7 +6,6 @@ import {
   SHADCN_ACCENT_THEMES,
   SHADCN_RADIUS_OPTIONS,
   SHADCN_ICON_LIBRARIES,
-  defaultSyncToCode,
   buildThemeInput,
   formatThemePreviewCss,
 } from "../src/lib/shadcnTheme.ts";
@@ -60,13 +59,6 @@ test("buildThemeInput locks Lyra radius to 0rem and preserves preset or css fiel
   assert.equal(cssDraft.syncToCode, false);
 });
 
-test("defaultSyncToCode is true only for Figmify-created apps with a repo and false for external repos", () => {
-  assert.equal(defaultSyncToCode(true, true), true);
-  assert.equal(defaultSyncToCode(true, false), false);
-  assert.equal(defaultSyncToCode(false, true), false);
-  assert.equal(defaultSyncToCode(false, false), false);
-});
-
 test("formatThemePreviewCss generates valid :root, .dark and @theme inline blocks", () => {
   const css = formatThemePreviewCss({
     style: "Nova",
@@ -84,4 +76,19 @@ test("formatThemePreviewCss generates valid :root, .dark and @theme inline block
   assert.ok(css.includes(".dark {"));
   assert.ok(css.includes("@theme inline {"));
   assert.ok(css.includes("--color-background: var(--background);"));
+});
+
+import { contrastFor, toOklch, swatchCss } from "../src/lib/themeStudio.ts";
+
+test("OKLCH controls preserve alpha and the contrast matrix grades unrounded ratios", () => {
+  const color = toOklch("#FF000080");
+  assert.equal(color.l, .628);
+  assert.equal(color.h, 29.23);
+  assert.equal(color.a, .502);
+  assert.match(swatchCss({ dark: { "--card": color } }), /\.dark .*--card: oklch\(0.628 .* \/ 0.502\)/);
+  const pair = { "--background": "#FFFFFF", "--foreground": "#000000" };
+  assert.deepEqual(contrastFor(pair, "background"), { ratio: 21, grade: "AAA" });
+  assert.equal(contrastFor({ ...pair, "--foreground": "#777777" }, "background").grade, "Falha");
+  assert.equal(contrastFor({ ...pair, "--foreground": "#767676" }, "background").grade, "AA");
+  assert.equal(contrastFor({ ...pair, "--card": "#00000000", "--card-foreground": "#FFFFFF" }, "card").ratio, 1);
 });

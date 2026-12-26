@@ -959,7 +959,7 @@ pub fn apply_ops_to_document(
                 updates,
                 create_missing,
             } => {
-                let var_ids = apply_document_variable_updates(doc, updates, *create_missing);
+                let var_ids = apply_document_variable_updates(doc, updates, *create_missing)?;
                 outcome.mutated_node_ids.extend(var_ids);
                 let snap = vec![doc.clone()];
                 let refreshed = crate::editor::modes::refresh_document_for_variables(&snap, doc, None);
@@ -1793,7 +1793,7 @@ fn apply_document_variable_updates(
     doc: &mut ParsedFigDocument,
     updates: &[VariableUpdate],
     create_missing: bool,
-) -> Vec<String> {
+) -> AppResult<Vec<String>> {
     use crate::figma::parser::{RawFigmaVariable, VariableCollection, VariableMode};
 
     let mut mutated = Vec::new();
@@ -1928,7 +1928,7 @@ fn apply_document_variable_updates(
                 var.collection_id = collection_id;
             }
             for (mid, val) in resolved_modes {
-                var.mode_values.insert(mid, val);
+                super::color_formulas::assign(var, mid, val)?;
             }
             if let Some(primary) = var
                 .mode_values
@@ -1959,13 +1959,19 @@ fn apply_document_variable_updates(
                 collection_name,
                 value_type: update.value_type.clone(),
                 value: primary,
-                mode_values: resolved_modes,
+                mode_values: HashMap::new(),
+                color_formulas: Default::default(),
                 alias_target: None,
             });
+            let var = doc.variables.last_mut().unwrap();
+            for (mid, val) in resolved_modes {
+                super::color_formulas::assign(var, mid, val)?;
+            }
             mutated.push(var_id);
         }
     }
-    mutated
+    super::color_formulas::recompute(doc, &mut mutated)?;
+    Ok(mutated)
 }
 
 pub fn count_all_nodes(doc: &ParsedFigDocument) -> usize {

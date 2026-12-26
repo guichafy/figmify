@@ -723,6 +723,7 @@ mod tests {
                     ("light".into(), json!("#FFFFFF")),
                     ("dark".into(), json!("#09090B")),
                 ]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
             RawFigmaVariable {
@@ -737,6 +738,7 @@ mod tests {
                     ("light".into(), json!("#09090B")),
                     ("dark".into(), json!("#FAFAFA")),
                 ]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
             RawFigmaVariable {
@@ -748,6 +750,7 @@ mod tests {
                 value_type: "FLOAT".into(),
                 value: json!(8.0),
                 mode_values: HashMap::from([("vega".into(), json!(8.0)), ("lyra".into(), json!(0.0))]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
             RawFigmaVariable {
@@ -759,6 +762,7 @@ mod tests {
                 value_type: "FLOAT".into(),
                 value: json!(16.0),
                 mode_values: HashMap::from([("vega".into(), json!(16.0)), ("lyra".into(), json!(14.0))]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
             RawFigmaVariable {
@@ -773,6 +777,7 @@ mod tests {
                     ("vega".into(), json!("Inter")),
                     ("lyra".into(), json!("JetBrains Mono")),
                 ]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
         ];
@@ -873,6 +878,7 @@ mod tests {
             value_type: "COLOR".into(),
             value: json!("#FAFAFA"),
             mode_values: HashMap::from([("default".into(), json!("#FAFAFA"))]),
+            color_formulas: Default::default(),
             alias_target: None,
         });
         doc.variables.push(RawFigmaVariable {
@@ -887,6 +893,7 @@ mod tests {
                 "light".into(),
                 json!({ "alias": { "guid": { "sessionID": 10, "localID": 303 } } }),
             )]),
+            color_formulas: Default::default(),
             alias_target: Some("cycle/b".into()),
         });
         doc.variables.push(RawFigmaVariable {
@@ -901,6 +908,7 @@ mod tests {
                 "light".into(),
                 json!({ "alias": { "guid": { "sessionID": 10, "localID": 302 } } }),
             )]),
+            color_formulas: Default::default(),
             alias_target: Some("cycle/a".into()),
         });
         // Re-point color/background light mode to alias primitive zinc/50

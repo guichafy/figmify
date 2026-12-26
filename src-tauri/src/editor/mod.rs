@@ -1,5 +1,6 @@
 //! Scene Graph & Transaction Engine (Engine 1 + Engine 2 of the 3-Level Evolutionary Architecture).
 
+pub mod color_formulas;
 pub mod components;
 pub(crate) mod compose;
 pub(crate) mod templates;

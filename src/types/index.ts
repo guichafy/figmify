@@ -245,7 +245,13 @@ export interface ComponentCatalogEntry {
   variantProperties: string[];
 }
 
+export type ColorFormula =
+  | { kind: "alpha"; base: string; percent: number }
+  | { kind: "mix"; base: string; other: string; percent: number }
+  | { kind: "alias"; base: string };
+
 export interface RawFigmaVariable {
+  colorFormulas?: Record<string, ColorFormula>;
   id: string;
   docId: string;
   name: string;
@@ -467,6 +473,8 @@ export interface TokenExportBundle {
 }
 
 export interface ShadcnThemeInput {
+  font?: string;
+  shadow?: number;
   css?: string | null;
   presetText?: string | null;
   style?: string | null;
@@ -480,6 +488,10 @@ export interface ShadcnThemeInput {
 }
 
 export interface ShadcnThemePreview {
+  changes: { mode: string; token: string; before: string | null; after: string }[];
+  styleTokens: Record<string, string>;
+  lightCss: Record<string, string>;
+  darkCss: Record<string, string>;
   style: string;
   iconLibrary: string | null;
   base: string | null;
