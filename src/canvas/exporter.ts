@@ -1,7 +1,8 @@
 import type { FigNode, Paint, RgbaColor } from "../types";
 import { embedImages } from "../lib/figImages";
+import { fontStack, layoutText, measureInBrowser, type MeasureText } from "../lib/textLayout";
 import { drawShape2D, drawText2D, paintChildren2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
-import { figmaBlendMode, flattenSolids, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine, visiblePaints } from "../lib/figmaGeometry";
+import { figmaBlendMode, flattenSolids, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, visiblePaints } from "../lib/figmaGeometry";
 
 function rgbaToCss(c: RgbaColor, opacity = 1): string {
   const r = Math.round(c.r * 255);
@@ -35,7 +36,8 @@ export function layerBounds(node: FigNode): [x: number, y: number, width: number
  */
 export function exportNodeToSvg(
   root: FigNode,
-  images?: Record<string, string>
+  images?: Record<string, string>,
+  measure: MeasureText = measureInBrowser
 ): string {
   const defs: string[] = [];
   const defsMap = new Map<string, string>();
@@ -161,22 +163,18 @@ export function exportNodeToSvg(
       const anchor =
         ts.textAlign === "CENTER" ? "middle" : ts.textAlign === "RIGHT" ? "end" : "start";
       const tx = anchor === "middle" ? w / 2 : anchor === "end" ? w : 0;
+      const lines = layoutText(ts, w, measure);
+      const spacing = ts.letterSpacing ? ` letter-spacing="${ts.letterSpacing}"` : "";
       body += (fills.length ? fills : ["#F1F5F9"]).map((textFill) => {
-      const tspans = textRunsByLine(ts)
-        .map((line, i) => {
-          const content = line.map(({ text, style }) => {
+        const tspans = lines.map((line, i) => {
+          const content = line.runs.map(({ text, style }) => {
             if (!style) return escapeXml(text);
             const fill = style.color ? rgbaToCss(style.color) : textFill;
-            return `<tspan fill="${fill}" font-family="${escapeXml(style.fontFamily ?? ts.fontFamily)}" font-size="${style.fontSize ?? ts.fontSize}" font-weight="${style.fontWeight ?? ts.fontWeight}">${escapeXml(text)}</tspan>`;
+            return `<tspan fill="${fill}" font-family="${escapeXml(fontStack(style.fontFamily ?? ts.fontFamily))}" font-size="${style.fontSize ?? ts.fontSize}" font-weight="${style.fontWeight ?? ts.fontWeight}">${escapeXml(text)}</tspan>`;
           }).join("");
           return `<tspan x="${tx}" y="${textBaseline(ts, i)}">${content}</tspan>`;
-        })
-        .join("");
-      return `<text fill="${textFill}" font-family="${escapeXml(
-        ts.fontFamily
-      )}, sans-serif" font-size="${ts.fontSize}" font-weight="${
-        ts.fontWeight
-      }" text-anchor="${anchor}">${tspans}</text>`;
+        }).join("");
+        return `<text fill="${textFill}" font-family="${escapeXml(fontStack(ts.fontFamily))}" font-size="${ts.fontSize}" font-weight="${ts.fontWeight}"${spacing} text-anchor="${anchor}">${tspans}</text>`;
       }).join("");
     } else if (node.nodeType === "ELLIPSE") {
       body += shape((fill, stroke) => `<ellipse cx="${w / 2}" cy="${h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${fill}"${stroke} />`);

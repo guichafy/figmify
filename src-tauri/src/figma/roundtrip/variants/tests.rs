@@ -1219,3 +1219,16 @@ fn solid_paints_are_laid_over_each_other_from_the_bottom() {
     let svg = crate::figma::exporter::render_node_to_svg_rust(node(&doc, "5:1"));
     assert!(svg.contains("fill=\"#800080\""), "{svg}");
 }
+
+#[test]
+fn a_text_with_automatic_width_becomes_fixed_when_resized() {
+    let text = |id: &str| change(id, "0:1", "TEXT", id, json!({ "textAutoResize": "WIDTH_AND_HEIGHT", "textData": { "characters": "Olá" } }));
+    let (mut doc, raw) = file(vec![text("5:1"), text("5:2"), text("5:3")]);
+    assert!(node(&doc, "5:1").text.as_ref().unwrap().auto_width);
+    let mut edited = apply(&mut doc, vec![update("5:1", NodePatch { x: Some(9.0), ..Default::default() })]);
+    edited.extend(apply(&mut doc, vec![update("5:2", NodePatch { width: Some(300.0), ..Default::default() })]));
+    let (opened, saved) = open(&save(&doc, &raw, &edited));
+    let sizing = |id: &str| raw_change(&saved, id)["textAutoResize"].clone();
+    assert_eq!([sizing("5:1"), sizing("5:2"), sizing("5:3")], [json!("WIDTH_AND_HEIGHT"), json!("HEIGHT"), json!("WIDTH_AND_HEIGHT")]);
+    assert!(!node(&opened, "5:2").text.as_ref().unwrap().auto_width);
+}

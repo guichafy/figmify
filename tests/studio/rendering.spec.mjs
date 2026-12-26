@@ -100,3 +100,69 @@ test("the Canvas engines and the exports draw paints, arcs and flips alike", asy
   const svg = await page.evaluate(() => window.exportedAssets[1].payload);
   expect(await read(page, svg.startsWith("<") ? Buffer.from(svg).toString("base64") : svg, "image/svg+xml")).toEqual(colors);
 });
+
+const TEXTS = {
+  "a paragraph": "Os projetos mais recentes aparecem aqui, com o prazo e as pessoas de cada um.",
+  "a hyphen, a slash and a date": "O guarda-chuva bem-vindo custa e/ou 2024-12-26 por entrada-saída",
+  "a long word": "Veja anticonstitucionalissimamente e siga",
+  "typed breaks and spaces": "Primeira linha\nSegunda   linha com   espaços\n\nQuarta",
+  "ideographs": "設計システムの部品を画面に置く、そして見る。",
+  "letter spacing": "Letras afastadas ocupam mais espaço na linha",
+  "several styles": "Um trecho em negrito no meio da frase comprida",
+  "centered": "Texto centralizado em mais de uma linha",
+};
+
+function installTexts(texts) {
+  const document = window.prototypeDocument;
+  const [screen] = document.pages[0].children;
+  const [sample] = screen.children.filter((layer) => layer.nodeType === "TEXT");
+  screen.children = Object.entries(texts).map(([name, characters], i) => ({
+    ...sample, id: name, name, x: (i % 2) * 200 + 10, y: Math.floor(i / 2) * 75, width: 150, height: 75,
+    fills: [{ paintType: "SOLID", color: { r: 0, g: 0, b: 0, a: 1 }, opacity: 1, visible: true }],
+    text: { ...sample.text, characters, fontSize: 12, lineHeight: 15,
+      letterSpacing: name === "letter spacing" ? 1.5 : null, textAlign: name === "centered" ? "CENTER" : "LEFT",
+      styledSegments: name === "several styles" ? [{ start: 3, end: 21, fontWeight: 700, fontSize: 14, fontFamily: null, color: null }] : [] },
+  }));
+}
+
+test("both Canvas engines break the lines of a text at the same points", async ({ page }) => {
+  await page.addInitScript(installTexts, TEXTS);
+  await page.goto(origin);
+  await button(page, "Abrir projeto").click();
+  await button(page, "Criar tela em branco").click();
+  const canvas = page.getByRole("region", { name: /Canvas editor/ });
+  const engine = canvas.getByTitle(/Alternar engine|alternar para DOM/);
+  await engine.click();
+  const clip = await canvas.locator('[data-fig-layer="screen"]').boundingBox();
+  // First and last inked column of each line, in the pixels of the design.
+  const lines = async () => page.evaluate(async ({ base64, names }) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const canvas = Object.assign(document.createElement("canvas"), { width: image.width, height: image.height });
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(image, 0, 0);
+    const scale = image.width / 400;
+    return Object.fromEntries(names.map((name, i) => [name, Array.from({ length: 5 }, (_, row) => {
+      const [left, top] = [(i % 2) * 200, Math.floor(i / 2) * 75 + row * 15];
+      const area = ctx.getImageData((left + 5) * scale, (top + 1) * scale, 190 * scale, 13 * scale);
+      // The edges of the cell belong to the frame of the selection.
+      const inked = [];
+      for (let at = 0; at < area.data.length; at += 4) if (area.data[at] < 215) inked.push((at / 4) % area.width);
+      return inked.length ? [Math.round(Math.min(...inked) / scale), Math.round(Math.max(...inked) / scale)] : null;
+    })]));
+  }, { base64: (await page.screenshot({ clip })).toString("base64"), names: Object.keys(TEXTS) });
+  const dom = await lines();
+  await engine.click();
+  await expect(canvas.locator('[data-fig-layer="screen"]')).toHaveCount(0);
+  await page.waitForTimeout(300);
+  const skia = await lines();
+  for (const name of Object.keys(TEXTS)) {
+    expect(dom[name].filter(Boolean).length, name).toBeGreaterThan(1);
+    dom[name].forEach((line, row) => {
+      const where = `${name}, line ${row + 1}: DOM ${JSON.stringify(dom[name])} Skia ${JSON.stringify(skia[name])}`;
+      expect(!!skia[name][row], where).toBe(!!line);
+      if (line) for (const side of [0, 1]) expect(Math.abs(line[side] - skia[name][row][side]), where).toBeLessThanOrEqual(3);
+    });
+  }
+});

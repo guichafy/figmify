@@ -1414,10 +1414,13 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         {
             obj.insert("textAlignVertical".into(), Value::String("TOP".into()));
         }
-        if schema_enum_supports(schema, "TextAutoResize", "NONE")
-            && !obj.contains_key("textAutoResize")
-        {
-            obj.insert("textAutoResize".into(), Value::String("NONE".into()));
+        if schema_enum_supports(schema, "TextAutoResize", "NONE") {
+            let sizing = obj.get("textAutoResize").and_then(Value::as_str);
+            if sizing.is_none() || (sizing == Some("WIDTH_AND_HEIGHT")) != ts.auto_width {
+                // As in Figma, a text with a chosen width keeps growing downwards.
+                let kept = if ts.auto_width { "WIDTH_AND_HEIGHT" } else if sizing.is_some() { "HEIGHT" } else { "NONE" };
+                obj.insert("textAutoResize".into(), kept.into());
+            }
         }
     }
 }

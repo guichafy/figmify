@@ -824,7 +824,7 @@ mod tests {
             letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
-            shared_style: None,
+            shared_style: None, auto_width: false,
         });
         label.bound_variables = HashMap::from([("fontFamily".into(), "font/sans".into())]);
         frame.children.push(label);

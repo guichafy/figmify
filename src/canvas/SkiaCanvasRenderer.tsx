@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
-import { buildFrameGeometryIndex, figmaBlendMode, flattenSolids, imageDrawRect, isRadial, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine, visiblePaints } from "../lib/figmaGeometry";
+import { buildFrameGeometryIndex, figmaBlendMode, flattenSolids, imageDrawRect, isRadial, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, visiblePaints } from "../lib/figmaGeometry";
 import { imagesOf } from "../lib/figImages";
+import { cssFont, forgetTextLayouts, savedTextLayout } from "../lib/textLayout";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
 import { SpatialRTree } from "./spatialIndex";
@@ -101,7 +102,7 @@ export function SkiaCanvasRenderer({
   const skiaImagesRef = useRef<Map<string, SkiaImage>>(new Map());
   const [ck, setCk] = useState<CanvasKit | null>(null);
   const [ckReady, setCkReady] = useState(false);
-  const [imageTick, setImageTick] = useState(0);
+  const [paintTick, setPaintTick] = useState(0);
 
   // Lazy-load Skia CanvasKit WASM once
   useEffect(() => {
@@ -117,6 +118,15 @@ export function SkiaCanvasRenderer({
     };
   }, []);
 
+  useEffect(() => {
+    const measureAgain = () => {
+      forgetTextLayouts();
+      setPaintTick((t) => t + 1);
+    };
+    document.fonts.addEventListener("loadingdone", measureAgain);
+    return () => document.fonts.removeEventListener("loadingdone", measureAgain);
+  }, []);
+
   // Load the images of this screen into the HTMLImageElement cache
   useEffect(() => {
     if (!images) return;
@@ -125,7 +135,7 @@ export function SkiaCanvasRenderer({
         const img = new Image();
         // Skia reads the pixels, which the browser allows only for a request with CORS.
         if (!images[hash].startsWith("data:")) img.crossOrigin = "anonymous";
-        img.onload = () => setImageTick((t) => t + 1);
+        img.onload = () => setPaintTick((t) => t + 1);
         img.src = images[hash];
         imageCacheRef.current.set(hash, img);
       }
@@ -271,7 +281,7 @@ export function SkiaCanvasRenderer({
     editingTextNodeId,
     geometry,
     rtree,
-    imageTick,
+    paintTick,
     onRenderStats,
   ]);
 
@@ -702,23 +712,33 @@ export function drawText2D(
       : ["#F1F5F9"];
   ctx.textBaseline = "alphabetic";
   ctx.textAlign = "left";
-  textRunsByLine(ts).forEach((line, row) => {
-    const runs = line.map(({ text, style }) => {
-      const font = `${style?.fontWeight ?? ts.fontWeight} ${style?.fontSize ?? ts.fontSize}px ${style?.fontFamily ?? ts.fontFamily}, -apple-system, sans-serif`;
-      ctx.font = font;
-      return { text, font, styles: style?.color ? [rgbaToCss(style.color)] : styles, width: ctx.measureText(text).width };
-    });
-    const length = runs.reduce((sum, run) => sum + run.width, 0);
-    const ratio = length > width ? width / length : 1;
-    const space = width - length * ratio;
+  const measure = (text: string, font: string) => {
+    ctx.font = font;
+    return ctx.measureText(text).width;
+  };
+  const spacing = ts.letterSpacing ?? 0;
+  savedTextLayout(ts, width, measure).forEach((line, row) => {
+    const space = width - line.width;
     let x = ts.textAlign === "CENTER" ? space / 2 : ts.textAlign === "RIGHT" ? space : 0;
-    for (const run of runs) {
-      ctx.font = run.font;
-      for (const style of run.styles) {
-        ctx.fillStyle = style;
-        ctx.fillText(run.text, x, textBaseline(ts, row), run.width * ratio);
+    for (const run of line.runs) {
+      const font = cssFont(ts, run.style);
+      const draw = (text: string, at: number) => {
+        for (const style of run.style?.color ? [rgbaToCss(run.style.color)] : styles) {
+          ctx.fillStyle = style;
+          ctx.fillText(text, at, textBaseline(ts, row));
+        }
+      };
+      ctx.font = font;
+      if (!spacing) draw(run.text, x);
+      else {
+        // The canvas of the macOS webview has no letter spacing.
+        let before = "";
+        for (const char of run.text) {
+          draw(char, x + measure(before, font) + spacing * Array.from(before).length);
+          before += char;
+        }
       }
-      x += run.width * ratio;
+      x += run.width;
     }
   });
 }
