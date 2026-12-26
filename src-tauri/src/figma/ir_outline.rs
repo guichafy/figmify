@@ -40,6 +40,7 @@ pub fn for_prompt(ir: &DesignIRDocument, limit: usize) -> (String, Detail) {
     }
     out.push_str("\n## Layer structure\n`×N` is a layer repeated N times and described once. After it, each repetition has only the values that change, in the order of the layers.\n");
 
+    let root = Run { layers: vec![summarize(&ir.root)], between: None };
     let whole = usize::MAX;
     let levels = [
         Level { layout: true, style: true, text: 200, depth: whole },
@@ -47,11 +48,11 @@ pub fn for_prompt(ir: &DesignIRDocument, limit: usize) -> (String, Detail) {
         Level { layout: false, style: false, text: 60, depth: whole },
     ];
     for level in levels {
-        let summary = tree(&ir.root, level);
+        let summary = tree(&root, level);
         if out.len() + summary.len() <= limit {
             // Dropping styles can free enough space to restore longer labels and body copy.
             if level.text < levels[0].text && summary.contains('…') {
-                let longer = tree(&ir.root, Level { text: levels[0].text, ..level });
+                let longer = tree(&root, Level { text: levels[0].text, ..level });
                 if out.len() + longer.len() <= limit {
                     return (out + &longer, Detail::Summary);
                 }
@@ -60,7 +61,7 @@ pub fn for_prompt(ir: &DesignIRDocument, limit: usize) -> (String, Detail) {
         }
     }
     for depth in (0..height(&ir.root)).rev() {
-        let tree = tree(&ir.root, Level { depth, ..levels[2] });
+        let tree = tree(&root, Level { depth, ..levels[2] });
         if out.len() + tree.len() <= limit {
             return (out + &tree, Detail::Partial);
         }
@@ -134,9 +135,9 @@ fn header(ir: &DesignIRDocument, limit: usize) -> String {
     out
 }
 
-fn tree(root: &DesignIRNode, level: Level) -> String {
+fn tree(root: &Run<'_>, level: Level) -> String {
     let mut out = String::new();
-    write_run(&mut out, &Run { layers: vec![root], between: None }, 0, level);
+    write_run(&mut out, root, 0, level);
     out
 }
 
@@ -148,48 +149,63 @@ fn is_icon(node: &DesignIRNode) -> bool {
     !node.children.is_empty() && node.width.max(node.height) <= 32.0 && node.children.iter().all(only_drawing)
 }
 
-fn children(node: &DesignIRNode) -> &[DesignIRNode] {
-    if is_icon(node) { &[] } else { &node.children }
-}
-
-/// Equal for layers that differ only in what `facts` lists, such as rows with other texts or
-/// another number of avatars.
-fn structure(node: &DesignIRNode) -> u64 {
-    let mut hash = DefaultHasher::new();
-    node.kind.hash(&mut hash);
-    node.text.is_some().hash(&mut hash);
-    node.code_connect.as_ref().map(|cc| &cc.component_name).hash(&mut hash);
-    let inside: Vec<_> = runs(node).iter().map(|run| (structure(run.layers[0]), run.between.map(structure))).collect();
-    inside.hash(&mut hash);
-    hash.finish()
+/// Build runs bottom-up once. Hashing a child again after grouping siblings would
+/// double the work for every frame in a chain, even before trying shorter summaries.
+struct Outline<'a> {
+    node: &'a DesignIRNode,
+    signature: u64,
+    inside: Vec<Run<'a>>,
 }
 
 /// Neighbors with the same structure.
 struct Run<'a> {
-    layers: Vec<&'a DesignIRNode>,
-    /// The same simple layer between every two of them, such as the line between the rows of a table.
-    between: Option<&'a DesignIRNode>,
+    layers: Vec<Outline<'a>>,
+    /// The same simple layer between every two of them, such as a table divider.
+    between: Option<Outline<'a>>,
 }
 
-fn runs(node: &DesignIRNode) -> Vec<Run<'_>> {
-    let all: Vec<_> = children(node).iter().map(|child| (structure(child), child)).collect();
+fn summarize(node: &DesignIRNode) -> Outline<'_> {
+    let inside = if is_icon(node) {
+        Vec::new()
+    } else {
+        runs(node.children.iter().map(summarize).collect())
+    };
+    // The number of equal rows and their individual values belong to `facts`.
+    let mut hash = DefaultHasher::new();
+    node.kind.hash(&mut hash);
+    node.text.is_some().hash(&mut hash);
+    node.code_connect.as_ref().map(|cc| &cc.component_name).hash(&mut hash);
+    inside.len().hash(&mut hash);
+    for run in &inside {
+        run.layers[0].signature.hash(&mut hash);
+        run.between.as_ref().map(|line| line.signature).hash(&mut hash);
+    }
+    Outline { node, signature: hash.finish(), inside }
+}
+
+fn runs(children: Vec<Outline<'_>>) -> Vec<Run<'_>> {
+    let mut pending = children.into_iter();
     let mut found = Vec::new();
-    let mut at = 0;
-    while at < all.len() {
-        let same = all[at..].iter().take_while(|item| item.0 == all[at].0).count();
-        let separated = match all.get(at + 1) {
-            Some(line) if same == 1 && line.1.children.is_empty() && line.1.text.is_none() =>
-                all[at..].chunks(2).skip(1).take_while(|pair| pair[0].0 == all[at].0)
-                    .zip(all[at + 1..].iter().step_by(2)).take_while(|(_, between)| between.0 == line.0).count(),
+    while let Some(first) = pending.next() {
+        let rest = pending.as_slice();
+        let same = rest.iter().take_while(|item| item.signature == first.signature).count();
+        let pairs = match rest.first() {
+            Some(line) if same == 0 && line.node.children.is_empty() && line.node.text.is_none() =>
+                rest.chunks_exact(2).take_while(|pair|
+                    pair[0].signature == line.signature && pair[1].signature == first.signature
+                ).count(),
             _ => 0,
         };
-        if separated > 0 {
-            found.push(Run { layers: (0..=separated).map(|i| all[at + i * 2].1).collect(), between: Some(all[at + 1].1) });
-            at += separated * 2 + 1;
+        let mut layers = vec![first];
+        let between = if pairs > 0 {
+            let line = pending.next();
+            layers.extend(pending.by_ref().take(2 * pairs - 1).step_by(2));
+            line
         } else {
-            found.push(Run { layers: all[at..at + same].iter().map(|item| item.1).collect(), between: None });
-            at += same;
-        }
+            layers.extend(pending.by_ref().take(same));
+            None
+        };
+        found.push(Run { layers, between });
     }
     found
 }
@@ -199,8 +215,9 @@ fn background(node: &DesignIRNode) -> Option<&String> {
 }
 
 /// What may change between layers of the same structure, always as many items for each structure.
-fn facts(run: &[&DesignIRNode], level: Level) -> Vec<String> {
-    let each: Vec<Vec<String>> = run.iter().map(|node| {
+fn facts(run: &[Outline<'_>], level: Level) -> Vec<String> {
+    let each: Vec<Vec<String>> = run.iter().map(|layer| {
+        let node = layer.node;
         let styled = |label: &str, value: Option<&String>| value.filter(|_| level.style).map(|value| format!("{label}`{value}`")).unwrap_or_default();
         // The size of a text or of a container follows the content. That of a bar in a chart is the data.
         let drawn = node.children.is_empty() && node.text.is_none();
@@ -212,7 +229,7 @@ fn facts(run: &[&DesignIRNode], level: Level) -> Vec<String> {
             styled("shape=", node.shape.as_ref()),
             if drawn { size(node) } else { String::new() },
         ];
-        own.extend(runs(node).iter().flat_map(|inside| facts(&inside.layers, level)));
+        own.extend(layer.inside.iter().flat_map(|inside| facts(&inside.layers, level)));
         own
     }).collect();
     let mut out = vec![if run.len() > 1 { format!("×{}", run.len()) } else { String::new() }];
@@ -255,7 +272,7 @@ fn short_id(node: &DesignIRNode) -> String {
 
 fn write_run(out: &mut String, run: &Run<'_>, depth: usize, level: Level) {
     let group = &run.layers;
-    let node = group[0];
+    let node = group[0].node;
     let indent = " ".repeat(depth);
     let kind = match &node.code_connect {
         Some(cc) => format!("[DS: `{}`]", cc.component_name),
@@ -274,7 +291,7 @@ fn write_run(out: &mut String, run: &Run<'_>, depth: usize, level: Level) {
     if group.len() > 1 {
         let _ = write!(out, " ×{}", group.len());
     }
-    if let Some(line) = run.between {
+    if let Some(line) = run.between.as_ref().map(|line| line.node) {
         let _ = write!(out, " ({} {} {} between them)", line.kind, self::label(line, level), size(line));
     }
     if level.layout && !node.layout_classes.is_empty() {
@@ -290,7 +307,7 @@ fn write_run(out: &mut String, run: &Run<'_>, depth: usize, level: Level) {
             }
         }
     }
-    let inside = runs(node);
+    let inside = &group[0].inside;
     let hidden = depth == level.depth && !inside.is_empty();
     if hidden {
         let _ = write!(out, " [{} layers inside, not listed]", layers(node) - 1);
@@ -304,19 +321,19 @@ fn write_run(out: &mut String, run: &Run<'_>, depth: usize, level: Level) {
     if hidden {
         return;
     }
-    for run in &inside {
+    for run in inside {
         write_run(out, run, depth + 1, level);
     }
     if !inside.is_empty() {
         for (node, change) in group.iter().zip(changes) {
-            let _ = writeln!(out, "{indent} ×{} {change}", short_id(node));
+            let _ = writeln!(out, "{indent} ×{} {change}", short_id(node.node));
         }
     }
 }
 
 /// For each repetition, the values that are not the same in all of them.
-fn changes(group: &[&DesignIRNode], level: Level) -> Vec<String> {
-    let values: Vec<_> = group.iter().map(|node| facts(&[node], level)).collect();
+fn changes(group: &[Outline<'_>], level: Level) -> Vec<String> {
+    let values: Vec<_> = group.iter().map(|node| facts(std::slice::from_ref(node), level)).collect();
     let changing: Vec<_> = (0..values[0].len()).filter(|&at| values.iter().any(|item| item[at] != values[0][at])).collect();
     if changing.is_empty() {
         return Vec::new();
@@ -388,6 +405,20 @@ mod tests {
         let (text, detail) = outline(&table(3), PROMPT_LIMIT);
         assert_eq!(detail, Detail::Full);
         assert!(text.contains(TREE_HEADING));
+    }
+
+    #[test]
+    fn deeply_nested_frames_keep_the_last_layer_in_the_summary() {
+        let mut frame = text("2:1", &format!("Última camada {}", "x".repeat(PROMPT_LIMIT)));
+        for depth in 1..=30 {
+            frame = node(&format!("1:{depth}"), "FRAME", "Container", vec![frame]);
+        }
+        let (summary, detail) = outline(&frame, PROMPT_LIMIT);
+        assert_eq!(detail, Detail::Summary);
+        assert!(summary.len() <= PROMPT_LIMIT);
+        let (_, tree) = summary.split_once("## Layer structure\n").unwrap();
+        assert_eq!(tree.matches("`Container`").count(), 30);
+        assert!(summary.contains("Última camada"));
     }
 
     #[test]
