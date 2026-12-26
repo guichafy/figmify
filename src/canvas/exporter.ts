@@ -1,4 +1,5 @@
 import type { FigNode, RgbaColor } from "../types";
+import { embedImages } from "../lib/figImages";
 import { drawImageFill2D, drawShape2D, drawText2D, paintChildren2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
 import { figmaBlendMode, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 
@@ -256,8 +257,9 @@ export async function renderNodeToDataUrl(
   // Preload referenced images
   const imgMap = new Map<string, HTMLImageElement>();
   if (images) {
+    // Embedded, because the browser does not read back a canvas with a picture from another address.
     await Promise.all(
-      Object.entries(images).map(
+      Object.entries(await embedImages(root, images)).map(
         ([hash, uri]) =>
           new Promise<void>((resolve) => {
             const img = new Image();

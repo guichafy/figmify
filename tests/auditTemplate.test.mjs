@@ -4,8 +4,8 @@ import { changes, peakMemory, slug, summary } from "../scripts/audit-template.mj
 
 const report = () => ({
   source: { file: "Página inicial (Community).fig", bytes: 2_000_000, release: true },
-  ms: { createProject: 10, snapshotClone: 1, snapshotSerialize: 2, editOneLayer: 3, undo: 4, agentSnapshotFile: 5, save: 6 },
-  payload: { snapshotBytes: 900, imageBytes: 100, agentSnapshotBytes: 800, images: 3, imagesUsed: 2, imagesUsedBytes: 90, imagesMissing: 1 },
+  ms: { createProject: 10, firstUpdate: 1, updateAfterEdit: 2, editOneLayer: 3, undo: 4, agentSnapshotFile: 5, save: 6 },
+  payload: { firstUpdateBytes: 900, editUpdateBytes: 90, imageBytes: 100, agentSnapshotBytes: 800, images: 3, imagesUsed: 2, imagesUsedBytes: 90, imagesMissing: 1 },
   document: {
     nodes: 20, closedInstances: 1, variables: 2, fonts: { Inter: 1, Geist: 4 }, pages: [{ first: null }, { first: "Início" }],
     repeatability: { layers: [20, 20], changedLayerIds: 0, internalLayers: [7, 7], sameVariableOrder: true },

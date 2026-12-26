@@ -165,7 +165,9 @@ function gatherVectorPaths(node: FigNode): VectorPathData[] {
 
 export function collectSwappableIcons(
   documents: ParsedFigDocument[],
-  preferredKeys?: string[]
+  preferredKeys?: string[],
+  /** Components of the hidden libraries, which the project does not carry. */
+  library: FigNode[] = []
 ): SwappableSymbolOption[] {
   const all: SwappableSymbolOption[] = [];
   const seen = new Set<string>();
@@ -200,6 +202,8 @@ export function collectSwappableIcons(
     }
   };
 
+  // First, because the project may know only the name of the same component.
+  for (const symbol of library) visit(symbol, symbol.docId);
   for (const doc of documents) {
     for (const page of doc.pages ?? []) {
       visit(page, doc.id);

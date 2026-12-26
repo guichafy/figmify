@@ -8,6 +8,7 @@ pub mod error;
 mod fast_refresh;
 pub mod figma;
 mod fs_atomic;
+mod image_protocol;
 pub mod mcp_server;
 #[cfg(test)]
 mod prompt_tests;
@@ -54,9 +55,10 @@ use crate::figma::roundtrip::{
 use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle};
 use crate::mcp_server::{start_guarded_mcp_bridge, LiveBridgeEndpoint};
 use crate::storybook::ScannedComponent;
-use crate::workspace::{project, Repository, WorkspaceSnapshot, WorkspaceState};
+use crate::workspace::{project, Repository, WorkspaceState};
+use crate::workspace::sync::WorkspaceUpdate;
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -64,18 +66,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorDispatchResult {
-    pub workspace: WorkspaceSnapshot,
+    pub workspace: WorkspaceUpdate,
     pub transaction: TransactionResponse,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveFigResponse {
     pub result: SaveFigResult,
-    pub workspace: WorkspaceSnapshot,
+    pub workspace: WorkspaceUpdate,
 }
 
 pub struct ManagedAppState {
@@ -125,8 +127,8 @@ fn event_channel(mode: Mode) -> &'static str {
 }
 
 #[tauri::command]
-fn get_workspace_state(state: State<'_, ManagedAppState>) -> AppResult<WorkspaceSnapshot> {
-    Ok(state.workspace.lock().to_snapshot())
+fn get_workspace_state(state: State<'_, ManagedAppState>) -> AppResult<WorkspaceUpdate> {
+    Ok(state.workspace.lock().to_full_update())
 }
 
 #[tauri::command]
@@ -134,7 +136,7 @@ async fn start_project(
     request: project::ProjectRequest,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let _turn = state.turn.try_lock().map_err(|_| {
         AppError::InvalidInput("Aguarde o agente antes de trocar de projeto.".into())
     })?;
@@ -168,7 +170,7 @@ async fn start_project(
     }
     *current = workspace;
     storybook::monitor::replace(&app, current.target_repo_path.clone());
-    Ok(current.to_snapshot())
+    Ok(current.to_update())
 }
 
 #[tauri::command]
@@ -196,7 +198,7 @@ fn open_fig_file(
     path: String,
     role: DocumentRole,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let (mut parsed, archive) = parse_fig_file_with_archive(&PathBuf::from(&path), role)?;
     let paths = open_fig_paths(&state, Some(&path));
     figma::image_recovery::recover_from_files(&mut parsed, &paths);
@@ -219,7 +221,19 @@ fn open_fig_file(
         ws.documents.push(parsed);
     }
     resolve_cross_file_references(&mut ws.documents);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
+}
+
+/// The library of a template can have thousands of components, so they only travel for a swap.
+#[tauri::command]
+async fn list_swap_options(
+    preferred: Vec<String>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<Vec<figma::parser::FigNode>> {
+    let ws = state.workspace.clone();
+    tokio::task::spawn_blocking(move || workspace::sync::swap_options(&ws.lock().documents, &preferred))
+        .await
+        .map_err(|error| AppError::InvalidInput(error.to_string()))
 }
 
 #[tauri::command]
@@ -265,13 +279,13 @@ async fn import_figma_clipboard(
     if !file_only {
         resolve_cross_file_references(&mut ws.documents);
     }
-    Ok(ClipboardImport { workspace: ws.to_snapshot(), source_images })
+    Ok(ClipboardImport { workspace: ws.to_update(), source_images })
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ClipboardImport {
-    workspace: WorkspaceSnapshot,
+    workspace: WorkspaceUpdate,
     source_images: usize,
 }
 
@@ -280,7 +294,7 @@ async fn recover_fig_images(
     doc_id: String,
     path: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     use figma::image_recovery::{missing, read_fig_images};
     let not_found = || AppError::NotFound("Documento não encontrado".into());
     let hashes = {
@@ -302,7 +316,7 @@ async fn recover_fig_images(
         doc.images.extend(images);
         resolve_cross_file_references(&mut ws.documents);
     }
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -311,7 +325,7 @@ fn import_image_files(
     node_id: Option<String>,
     files: Vec<String>,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let bytes = files.into_iter().map(|file| {
         STANDARD.decode(file).map_err(|_| AppError::InvalidInput("Imagem inválida".into()))
@@ -322,21 +336,21 @@ fn import_image_files(
         .ok_or_else(|| AppError::NotFound("Documento não encontrado".into()))?;
     crate::editor::images::import_images(doc, history, node_id.as_deref(), bytes)?;
     resolve_cross_file_references(documents);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
 fn remove_fig_document(
     doc_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     ws.documents.retain(|d| d.id != doc_id);
     state.reference_cache.discard_document(&doc_id);
     ws.raw_archives.remove(&doc_id);
     ws.history.by_doc.remove(&doc_id);
     resolve_cross_file_references(&mut ws.documents);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -345,11 +359,11 @@ fn create_new_document(
     role: DocumentRole,
     preset: Option<String>,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let doc = create_blank_document(name, role, preset.as_deref());
     let mut ws = state.workspace.lock();
     ws.documents.push(doc);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -362,7 +376,7 @@ fn dispatch_editor_ops(
         documents, history, ..
     } = &mut *ws;
     let tx = execute_in_workspace(documents, history, &req)?;
-    let snapshot = ws.to_snapshot();
+    let snapshot = ws.to_update();
     Ok(EditorDispatchResult {
         workspace: snapshot,
         transaction: tx,
@@ -378,7 +392,7 @@ fn instantiate_component(
     x: f64,
     y: f64,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let symbol = ws
         .documents
@@ -414,7 +428,7 @@ fn instantiate_component(
         &[],
     );
     resolve_cross_file_references(&mut ws.documents);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -423,7 +437,7 @@ fn switch_variant(
     node_id: String,
     variant_props: std::collections::HashMap<String, String>,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let doc_idx = ws
         .documents
@@ -444,7 +458,7 @@ fn switch_variant(
         &[],
     );
     resolve_cross_file_references(&mut ws.documents);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -454,7 +468,7 @@ fn set_instance_property(
     prop_name: String,
     value: Value,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let doc_idx = ws
         .documents
@@ -480,13 +494,13 @@ fn set_instance_property(
         &[],
     );
     resolve_cross_file_references(&mut ws.documents);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
 async fn attach_shadcn_library(
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let repo_opt = {
         let ws = state.workspace.lock();
         if ws.documents.iter().any(|d| {
@@ -494,7 +508,7 @@ async fn attach_shadcn_library(
                 && d.variable_collections.iter().any(|c| c.name == "Theme")
                 && d.variable_collections.iter().any(|c| c.name == "Style")
         }) {
-            return Ok(ws.to_snapshot());
+            return Ok(ws.to_update());
         }
         ws.target_repo_path.clone()
     };
@@ -530,13 +544,13 @@ async fn attach_shadcn_library(
         ws.documents.insert(0, doc);
         resolve_cross_file_references(&mut ws.documents);
     }
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ApplyShadcnThemeResult {
-    workspace: WorkspaceSnapshot,
+    workspace: WorkspaceUpdate,
     preview: design_systems::shadcn_theme::ShadcnThemePreview,
     synced_files: Vec<String>,
 }
@@ -564,7 +578,7 @@ async fn apply_shadcn_theme(
     let (preview, synced_files) =
         design_systems::shadcn_theme::apply_theme_to_workspace(&mut ws, &input, true)?;
     Ok(ApplyShadcnThemeResult {
-        workspace: ws.to_snapshot(),
+        workspace: ws.to_update(),
         preview,
         synced_files,
     })
@@ -577,7 +591,7 @@ fn apply_collection_mode(
     collection_id: String,
     mode_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let doc_idx = ws
         .documents
@@ -605,7 +619,7 @@ fn apply_collection_mode(
         &mutated,
         &[],
     );
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -614,7 +628,7 @@ fn apply_variable_mode(
     node_id: String,
     mode_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let doc_idx = ws
         .documents
@@ -641,7 +655,7 @@ fn apply_variable_mode(
         &mutated,
         &[],
     );
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -669,26 +683,26 @@ fn export_asset_file(
 fn undo_document_edit(
     doc_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let WorkspaceState {
         documents, history, ..
     } = &mut *ws;
     undo_in_workspace(documents, history, &doc_id)?;
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
 fn redo_document_edit(
     doc_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let WorkspaceState {
         documents, history, ..
     } = &mut *ws;
     redo_in_workspace(documents, history, &doc_id)?;
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -746,7 +760,7 @@ fn save_fig_file(
 
     Ok(SaveFigResponse {
         result: res,
-        workspace: ws.to_snapshot(),
+        workspace: ws.to_update(),
     })
 }
 
@@ -810,7 +824,7 @@ async fn scan_repo_tokens(state: State<'_, ManagedAppState>) -> AppResult<RepoTo
 async fn update_ds_token_config(
     input: UpdateDsTokenConfigInput,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let (next_store, repo_opt, active_id) = {
         let ws = state.workspace.lock();
         let active_id = ws.active_ds().id.clone();
@@ -833,11 +847,11 @@ async fn update_ds_token_config(
     ws.design_systems = next_store;
     let active = ws.active_ds().clone();
     refresh_active_modes_for_design_system(&mut ws.documents, &active);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
-async fn sync_figma_tokens_to_ds(state: State<'_, ManagedAppState>) -> AppResult<WorkspaceSnapshot> {
+async fn sync_figma_tokens_to_ds(state: State<'_, ManagedAppState>) -> AppResult<WorkspaceUpdate> {
     let (next_store, repo_opt, active_id) = {
         let ws = state.workspace.lock();
         let active_ds = ws.active_ds();
@@ -876,14 +890,14 @@ async fn sync_figma_tokens_to_ds(state: State<'_, ManagedAppState>) -> AppResult
     ws.design_systems = next_store;
     let active = ws.active_ds().clone();
     refresh_active_modes_for_design_system(&mut ws.documents, &active);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
 async fn set_active_design_system(
     profile_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let _turn = state.reserve_turn()?;
     state.reset_sessions().await;
     let mut ws = state.workspace.lock();
@@ -892,7 +906,7 @@ async fn set_active_design_system(
     commit_design_systems(&mut ws, next)?;
     let active = ws.active_ds().clone();
     refresh_active_modes_for_design_system(&mut ws.documents, &active);
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 /// Imports of a profile that the open project lacks, to warn before switching to it.
@@ -939,7 +953,7 @@ fn failed_profile_write_preserves_the_current_workspace() {
 async fn create_design_system(
     input: CreateDesignSystemInput,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let _turn = state.reserve_turn()?;
     let (snapshot, changed) = {
         let mut ws = state.workspace.lock();
@@ -947,7 +961,7 @@ async fn create_design_system(
         next.create_profile(input)?;
         let changed = ws.design_systems.active_id != next.active_id;
         commit_design_systems(&mut ws, next)?;
-        (ws.to_snapshot(), changed)
+        (ws.to_update(), changed)
     };
     if changed {
         state.reset_sessions().await;
@@ -959,19 +973,19 @@ async fn create_design_system(
 fn update_design_system(
     input: UpdateDesignSystemInput,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let mut next = ws.design_systems.clone();
     next.update_profile(input)?;
     commit_design_systems(&mut ws, next)?;
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
 async fn delete_design_system(
     profile_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let _turn = state.reserve_turn()?;
     let (snapshot, changed) = {
         let mut ws = state.workspace.lock();
@@ -979,7 +993,7 @@ async fn delete_design_system(
         next.delete_profile(&profile_id)?;
         let changed = ws.design_systems.active_id != next.active_id;
         commit_design_systems(&mut ws, next)?;
-        (ws.to_snapshot(), changed)
+        (ws.to_update(), changed)
     };
     if changed {
         state.reset_sessions().await;
@@ -991,18 +1005,18 @@ async fn delete_design_system(
 fn add_ds_component(
     component: ScannedComponent,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let mut next = ws.design_systems.clone();
     next.add_component_to_active(component)?;
     commit_design_systems(&mut ws, next)?;
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportRegistryResponse {
-    workspace: WorkspaceSnapshot,
+    workspace: WorkspaceUpdate,
     imported_count: usize,
     detected_bases: Vec<String>,
 }
@@ -1043,7 +1057,7 @@ async fn import_shadcn_registry(
     commit_design_systems(&mut ws, next)?;
 
     Ok(ImportRegistryResponse {
-        workspace: ws.to_snapshot(),
+        workspace: ws.to_update(),
         imported_count: added,
         detected_bases: result.detected_bases,
     })
@@ -1066,7 +1080,7 @@ async fn set_target_repository(
     repo_path: String,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let _turn = state.reserve_turn()?;
     let dir = project::directory(std::path::Path::new(&repo_path))?;
     let next_repo = dir.clone();
@@ -1087,31 +1101,31 @@ async fn set_target_repository(
     let mut ws = state.workspace.lock();
     repo.apply(&mut ws);
     storybook::monitor::replace(&app, ws.target_repo_path.clone());
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
 fn upsert_code_connect(
     entry: CodeConnectEntry,
     state: State<'_, ManagedAppState>,
-) -> AppResult<(WorkspaceSnapshot, CodeConnectEntry)> {
+) -> AppResult<(WorkspaceUpdate, CodeConnectEntry)> {
     let mut ws = state.workspace.lock();
     let mut next = ws.design_systems.clone();
     let saved = next.active_mut().code_connect.upsert_entry(entry);
     commit_design_systems(&mut ws, next)?;
-    Ok((ws.to_snapshot(), saved))
+    Ok((ws.to_update(), saved))
 }
 
 #[tauri::command]
 fn delete_code_connect(
     entry_id: String,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let mut ws = state.workspace.lock();
     let mut next = ws.design_systems.clone();
     next.active_mut().code_connect.remove_entry(&entry_id);
     commit_design_systems(&mut ws, next)?;
-    Ok(ws.to_snapshot())
+    Ok(ws.to_update())
 }
 
 #[tauri::command]
@@ -1821,9 +1835,17 @@ pub fn run() {
         mcp_bridge: mcp_bridge.clone(),
     };
 
+    let images = workspace.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol(image_protocol::SCHEME, move |_, request, responder| {
+            let workspace = images.clone();
+            // Another command may be holding the project, and this callback runs on the main thread.
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(image_protocol::respond(&workspace.lock(), &request));
+            });
+        })
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             install_quit_through_window(app.handle())?;
@@ -1849,7 +1871,7 @@ pub fn run() {
                 if let Ok(endpoint) = start_guarded_mcp_bridge(
                     ws_clone,
                     move |ws| {
-                        let _ = handle_emit.emit("workspace:updated", ws.to_snapshot());
+                        let _ = handle_emit.emit("workspace:updated", ws.to_update());
                     },
                     canvas_write,
                 )
@@ -1876,6 +1898,7 @@ pub fn run() {
             workspace::template_studio::save_template,
             workspace::template_studio::remove_template,
             open_fig_file,
+            list_swap_options,
             import_figma_clipboard,
             import_image_files,
             recover_fig_images,
@@ -1987,6 +2010,7 @@ pub fn run() {
                     state.dev_server.stop_if_running(None).await;
                     state.workbench_preview.stop_if_running(None).await;
                 });
+                mcp_server::remove_snapshot(&workspace::mcp_snapshot_path());
             }
         });
 }

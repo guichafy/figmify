@@ -530,6 +530,7 @@ pub(crate) fn load_workspace_from_snapshot(snapshot_path: &Path) -> Result<Works
         .map_err(|e| format!("Invalid MCP snapshot: {e}"))?;
     let mut ws = WorkspaceState::empty();
     ws.mcp_read_only = snap.read_only;
+    ws.image_files = snap.read_only.then(|| image_folder(snapshot_path));
     ws.documents = snap.documents;
     ws.detected_shadcn = snap.detected_shadcn;
     // A snapshot must never grant access to an arbitrary project. The actual
@@ -579,11 +580,65 @@ fn agent_profile(ds: &DesignSystemProfile) -> DesignSystemProfile {
     profile
 }
 
+fn image_folder(snapshot_path: &Path) -> PathBuf {
+    snapshot_path.with_extension("images")
+}
+
+/// Hashes come from the names inside a `.fig`, so only a real one becomes a file name.
+fn image_file(folder: &Path, hash: &str) -> Option<PathBuf> {
+    (!hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| folder.join(hash))
+}
+
+fn share_document(doc: &ParsedFigDocument, folder: &Path) -> io::Result<ParsedFigDocument> {
+    let mut shared = doc.without_content();
+    shared.pages = doc.pages.clone();
+    shared.thumbnail_data_uri = None;
+    if !doc.images.is_empty() {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        if let Err(error) = builder.create(folder) {
+            if error.kind() != io::ErrorKind::AlreadyExists {
+                return Err(error);
+            }
+        }
+    }
+    for (hash, uri) in &doc.images {
+        let kept = match image_file(folder, hash) {
+            Some(file) => {
+                if !file.exists() {
+                    let mut out = NamedTempFile::new_in(folder)?;
+                    out.write_all(uri.as_bytes())?;
+                    out.persist(&file).map_err(|e| e.error)?;
+                }
+                String::new()
+            }
+            None => uri.clone(),
+        };
+        shared.images.insert(hash.clone(), kept);
+    }
+    Ok(shared)
+}
+
+/// Removes the copy made for an agent.
+pub(crate) fn remove_snapshot(snapshot_path: &Path) {
+    let _ = std::fs::remove_file(snapshot_path);
+    let _ = std::fs::remove_dir_all(image_folder(snapshot_path));
+}
+
 fn persist_snapshot(ws: &WorkspaceState, snapshot_path: &Path, read_only: bool) -> io::Result<()> {
     let active = ws.active_ds();
+    // The read-only copy cannot save a file, so it goes without the hidden library, and the images stay
+    // in files of their own that are written only once.
+    let documents = if read_only {
+        let folder = image_folder(snapshot_path);
+        ws.documents.iter().map(|doc| share_document(doc, &folder)).collect::<io::Result<_>>()?
+    } else {
+        ws.documents.clone()
+    };
     let snap = McpWorkspaceSnapshot {
         read_only,
-        documents: ws.documents.clone(),
+        documents,
         code_connect: active.code_connect.clone(),
         // The active profile already carries its catalog. Keep scanned exports separate.
         component_catalog: ComponentCatalog {
@@ -1293,9 +1348,12 @@ fn dispatch(
                     {
                         return Err("Image is not referenced by this layer.".into());
                     }
-                    let (mime, data) = doc
-                        .images
-                        .get(hash)
+                    let shared = ws.image_files.as_deref()
+                        .filter(|_| doc.images.get(hash).is_some_and(String::is_empty))
+                        .and_then(|folder| std::fs::read_to_string(image_file(folder, hash)?).ok());
+                    let (mime, data) = shared
+                        .as_ref()
+                        .or_else(|| doc.images.get(hash))
                         .and_then(|uri| uri.strip_prefix("data:"))
                         .and_then(|url| url.split_once(";base64,"))
                         .ok_or("Image not found in this document.")?;

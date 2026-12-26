@@ -1,10 +1,11 @@
 import type { BrowserAction, BrowserFrame, InspectedElement, OpenBrowser } from "../agent/browser";
 import type { ConflictAction, DevServerSnapshot, EnvironmentReport } from "../agent/devServer";
 import type { VisualCapture, VisualReference } from "../agent/visualReview";
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { PersonalTemplate, ProfileOption, ProjectRequest, ProjectTemplate, TemplateDraft, TemplateInput, TemplatePreview } from "./projects";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
+import { applyUpdate, type Received, type WorkspaceUpdate } from "./workspaceSync";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
@@ -37,6 +38,7 @@ import type {
   DesignIRDocument,
   DocumentRole,
   EditorDispatchResult,
+  FigNode,
   ExportAssetResult,
   FigmaClipboardExport,
   ImportRegistryResponse,
@@ -57,6 +59,30 @@ import type {
 type CatalogUpdate = Pick<WorkspaceSnapshot,
   "targetRepoPath" | "activeDesignSystemId" | "componentCatalog" | "detectedShadcn"
 >;
+
+let received: Received | null = null;
+
+/** The images of a file have an address each. The window asks only for the ones it draws. */
+const figImageUrl = (docId: string, hash: string) => convertFileSrc(`${docId}/${hash}`, "figmify-image");
+
+/** The whole project after an answer that carries only what changed. */
+async function receive(answer: WorkspaceSnapshot | WorkspaceUpdate): Promise<WorkspaceSnapshot> {
+  if (!("revision" in answer)) return answer;
+  const next = applyUpdate(received, answer, figImageUrl);
+  // An answer was lost, so what the window has is no longer the start of this one.
+  if (!next) return receive(await invoke<WorkspaceUpdate>("get_workspace_state"));
+  received = next;
+  return next.workspace;
+}
+
+const invokeWorkspace = (command: string, args?: Record<string, unknown>) =>
+  invoke<WorkspaceSnapshot | WorkspaceUpdate>(command, args).then(receive);
+
+/** For the commands that return something else along with the project. */
+const invokeWithWorkspace = async <T extends { workspace: WorkspaceSnapshot }>(command: string, args?: Record<string, unknown>) => {
+  const answer = await invoke<T>(command, args);
+  return { ...answer, workspace: await receive(answer.workspace) };
+};
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -144,8 +170,8 @@ export interface FastRefreshPlan {
 }
 
 export const api = {
-  getWorkspaceState: () => invoke<WorkspaceSnapshot>("get_workspace_state"),
-  startProject: (request: ProjectRequest) => invoke<WorkspaceSnapshot>("start_project", { request }),
+  getWorkspaceState: () => invokeWorkspace("get_workspace_state"),
+  startProject: (request: ProjectRequest) => invokeWorkspace("start_project", { request }),
   previewTemplate: (profileId: string, template: ProjectTemplate) =>
     invoke<TemplatePreview>("preview_template", { profileId, template }),
   listTemplates: () => invoke<PersonalTemplate[]>("list_templates"),
@@ -162,22 +188,24 @@ export const api = {
     invoke<PersonalTemplate>("save_template", { draftId, choice: { id, templateId }, name }),
   removeTemplate: (id: string) => invoke<void>("remove_template", { id }),
   openFigFile: (path: string, role: DocumentRole) =>
-    invoke<WorkspaceSnapshot>("open_fig_file", { path, role }),
+    invokeWorkspace("open_fig_file", { path, role }),
+  /** Components of the hidden libraries that an instance can swap to, without layers. */
+  listSwapOptions: (preferred: string[]) => invoke<FigNode[]>("list_swap_options", { preferred }),
   readFigmaSelection: () => invoke<string | null>("read_figma_selection"),
   recoverFigImages: (docId: string, path: string) =>
-    invoke<WorkspaceSnapshot>("recover_fig_images", { docId, path }),
+    invokeWorkspace("recover_fig_images", { docId, path }),
   importImageFiles: (docId: string, nodeId: string | null, files: string[]) =>
-    invoke<WorkspaceSnapshot>("import_image_files", { docId, nodeId, files }),
+    invokeWorkspace("import_image_files", { docId, nodeId, files }),
   importFigmaClipboard: (payload: string, name?: string, sourcePath: string | null = null) =>
-    invoke<{ workspace: WorkspaceSnapshot; sourceImages: number }>(
+    invokeWithWorkspace<{ workspace: WorkspaceSnapshot; sourceImages: number }>(
       "import_figma_clipboard", { payload, name: name ?? null, sourcePath }
     ),
   removeFigDocument: (docId: string) =>
-    invoke<WorkspaceSnapshot>("remove_fig_document", { docId }),
+    invokeWorkspace("remove_fig_document", { docId }),
   createNewDocument: (name: string, role: DocumentRole = "screen", preset = "desktop") =>
-    invoke<WorkspaceSnapshot>("create_new_document", { name, role, preset }),
+    invokeWorkspace("create_new_document", { name, role, preset }),
   dispatchEditorOps: (req: TransactionRequest) =>
-    invoke<EditorDispatchResult>("dispatch_editor_ops", { req }),
+    invokeWithWorkspace<EditorDispatchResult>("dispatch_editor_ops", { req }),
   instantiateComponent: (
     targetDocId: string,
     parentId: string,
@@ -186,7 +214,7 @@ export const api = {
     x: number,
     y: number
   ) =>
-    invoke<WorkspaceSnapshot>("instantiate_component", {
+    invokeWorkspace("instantiate_component", {
       targetDocId,
       parentId,
       symbolDocId,
@@ -195,18 +223,18 @@ export const api = {
       y,
     }),
   switchVariant: (docId: string, nodeId: string, variantProps: Record<string, string>) =>
-    invoke<WorkspaceSnapshot>("switch_variant", { docId, nodeId, variantProps }),
+    invokeWorkspace("switch_variant", { docId, nodeId, variantProps }),
   setInstanceProperty: (docId: string, nodeId: string, propName: string, value: unknown) =>
-    invoke<WorkspaceSnapshot>("set_instance_property", { docId, nodeId, propName, value }),
-  attachShadcnLibrary: () => invoke<WorkspaceSnapshot>("attach_shadcn_library"),
+    invokeWorkspace("set_instance_property", { docId, nodeId, propName, value }),
+  attachShadcnLibrary: () => invokeWorkspace("attach_shadcn_library"),
   previewShadcnTheme: (input: ShadcnThemeInput) =>
     invoke<ShadcnThemePreview>("preview_shadcn_theme", { input }),
   applyShadcnTheme: (input: ShadcnThemeInput) =>
-    invoke<ApplyShadcnThemeResult>("apply_shadcn_theme", { input }),
+    invokeWithWorkspace<ApplyShadcnThemeResult>("apply_shadcn_theme", { input }),
   applyVariableMode: (docId: string, nodeId: string, modeId: string) =>
-    invoke<WorkspaceSnapshot>("apply_variable_mode", { docId, nodeId, modeId }),
+    invokeWorkspace("apply_variable_mode", { docId, nodeId, modeId }),
   applyCollectionMode: (docId: string, nodeId: string, collectionId: string, modeId: string) =>
-    invoke<WorkspaceSnapshot>("apply_collection_mode", { docId, nodeId, collectionId, modeId }),
+    invokeWorkspace("apply_collection_mode", { docId, nodeId, collectionId, modeId }),
   exportAssetFile: (params: {
     path: string;
     format: "png" | "svg" | "pdf";
@@ -217,11 +245,11 @@ export const api = {
     pixelHeight: number;
   }) => invoke<ExportAssetResult>("export_asset_file", params),
   undoDocumentEdit: (docId: string) =>
-    invoke<WorkspaceSnapshot>("undo_document_edit", { docId }),
+    invokeWorkspace("undo_document_edit", { docId }),
   redoDocumentEdit: (docId: string) =>
-    invoke<WorkspaceSnapshot>("redo_document_edit", { docId }),
+    invokeWorkspace("redo_document_edit", { docId }),
   saveFigFile: (docId: string, path?: string | null, thumbnailPngBase64?: string | null) =>
-    invoke<SaveFigResponse>("save_fig_file", {
+    invokeWithWorkspace<SaveFigResponse>("save_fig_file", {
       docId,
       path: path ?? null,
       thumbnailPngBase64: thumbnailPngBase64 ?? null,
@@ -238,21 +266,21 @@ export const api = {
   undoComponentStyle: (id: string) => invoke<void>("undo_component_style", { id }),
   scanRepoTokens: () => invoke<RepoTokensScan>("scan_repo_tokens"),
   updateDsTokenConfig: (input: UpdateDsTokenConfigInput) =>
-    invoke<WorkspaceSnapshot>("update_ds_token_config", { input }),
-  syncFigmaTokensToDs: () => invoke<WorkspaceSnapshot>("sync_figma_tokens_to_ds"),
+    invokeWorkspace("update_ds_token_config", { input }),
+  syncFigmaTokensToDs: () => invokeWorkspace("sync_figma_tokens_to_ds"),
   setActiveDesignSystem: (profileId: string) =>
-    invoke<WorkspaceSnapshot>("set_active_design_system", { profileId }),
+    invokeWorkspace("set_active_design_system", { profileId }),
   /** Imports that a project created by Figmify lacks. Empty for any other project. */
   unresolvedProfileImports: (profileId: string) =>
     invoke<string[]>("unresolved_profile_imports", { profileId }),
   createDesignSystem: (input: CreateDesignSystemInput) =>
-    invoke<WorkspaceSnapshot>("create_design_system", { input }),
+    invokeWorkspace("create_design_system", { input }),
   updateDesignSystem: (input: UpdateDesignSystemInput) =>
-    invoke<WorkspaceSnapshot>("update_design_system", { input }),
+    invokeWorkspace("update_design_system", { input }),
   deleteDesignSystem: (profileId: string) =>
-    invoke<WorkspaceSnapshot>("delete_design_system", { profileId }),
+    invokeWorkspace("delete_design_system", { profileId }),
   addDsComponent: (component: ScannedComponent) =>
-    invoke<WorkspaceSnapshot>("add_ds_component", { component }),
+    invokeWorkspace("add_ds_component", { component }),
   listShadcnRegistries: () => invoke<ShadcnRegistry[]>("list_shadcn_registries"),
   addShadcnRegistry: (name: string, template: string) =>
     invoke<DetectedShadcnConfig>("add_shadcn_registry", { name, template }),
@@ -266,19 +294,19 @@ export const api = {
   viewShadcnItem: (id: string) => invoke<ShadcnItemDetail>("view_shadcn_item", { id }),
   planShadcnAdd: (items: string[]) => invoke<ShadcnAddPlan>("plan_shadcn_add", { items }),
   addShadcnItems: (items: string[], overwrite: boolean, revision: string, confirmedInstall?: string) =>
-    invoke<ShadcnAddOutcome>("add_shadcn_items", { items, overwrite, revision, confirmedInstall }),
+    invokeWithWorkspace<ShadcnAddOutcome>("add_shadcn_items", { items, overwrite, revision, confirmedInstall }),
   initShadcnProject: (confirmedInstall?: string) =>
-    invoke<WorkspaceSnapshot>("init_shadcn_project", { confirmedInstall }),
+    invokeWorkspace("init_shadcn_project", { confirmedInstall }),
   buildShadcnRegistry: () => invoke<OwnRegistry>("build_shadcn_registry"),
   getDesignToolkit: () => invoke<DesignToolkit>("get_design_toolkit"),
   setDesignToolkit: (choice: { skills: string[]; servers: string[] } | null) =>
     invoke<DesignToolkit>("set_design_toolkit", { choice }),
   installDesignSkill: (id: string) => invoke<DesignToolkit>("install_design_skill", { id }),
   importShadcnRegistry: (source: string) =>
-    invoke<ImportRegistryResponse>("import_shadcn_registry", { source }),
+    invokeWithWorkspace<ImportRegistryResponse>("import_shadcn_registry", { source }),
   saveDesignSystemsToRepo: () => invoke<string>("save_design_systems_to_repo"),
   setTargetRepository: (repoPath: string) =>
-    invoke<WorkspaceSnapshot>("set_target_repository", { repoPath }),
+    invokeWorkspace("set_target_repository", { repoPath }),
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),
   configureFastRefresh: (revision: string) => invoke<void>("configure_fast_refresh", { revision }),
   devServerState: (targetId: string | null) => invoke<DevServerSnapshot>("dev_server_state", { targetId }),
@@ -319,9 +347,10 @@ export const api = {
       importPath,
     }),
   upsertCodeConnect: (entry: CodeConnectEntry) =>
-    invoke<[WorkspaceSnapshot, CodeConnectEntry]>("upsert_code_connect", { entry }),
+    invoke<[WorkspaceSnapshot, CodeConnectEntry]>("upsert_code_connect", { entry }).then(
+      async ([snapshot, saved]): Promise<[WorkspaceSnapshot, CodeConnectEntry]> => [await receive(snapshot), saved]),
   deleteCodeConnect: (entryId: string) =>
-    invoke<WorkspaceSnapshot>("delete_code_connect", { entryId }),
+    invokeWorkspace("delete_code_connect", { entryId }),
   saveCodeConnectToRepo: () => invoke<string>("save_code_connect_to_repo"),
   autoDiscoverCodeConnect: () => invoke<CodeConnectEntry[]>("auto_discover_code_connect"),
   workbenchPreviewState: () => invoke<WorkbenchPreviewSnapshot>("workbench_preview_state"),
@@ -415,7 +444,7 @@ export const api = {
     if (!isTauriRuntime()) {
       return () => {};
     }
-    return listen<WorkspaceSnapshot>("workspace:updated", (event) => cb(event.payload));
+    return listen<WorkspaceSnapshot>("workspace:updated", (event) => void receive(event.payload).then(cb));
   },
   listenCatalogUpdates: async (cb: (update: CatalogUpdate) => void): Promise<UnlistenFn> => {
     if (!isTauriRuntime()) return () => {};

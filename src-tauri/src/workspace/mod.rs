@@ -5,6 +5,7 @@
 pub(crate) mod library;
 pub(crate) mod project;
 pub(crate) mod repository_files;
+pub(crate) mod sync;
 #[cfg(all(test, feature = "integration-inputs"))]
 mod template_audit;
 pub(crate) mod template_studio;
@@ -68,6 +69,8 @@ pub struct WorkspaceSnapshot {
 pub struct WorkspaceState {
     /// True for the desktop fallback copy. Edits require the authenticated live bridge.
     pub(crate) mcp_read_only: bool,
+    /// Where the desktop left the images of the read-only copy. Only the MCP process has it.
+    pub(crate) image_files: Option<PathBuf>,
     pub documents: Vec<ParsedFigDocument>,
     /// Preserved original `.fig` Kiwi archives kept purely in Rust memory for lossless round-trip saves.
     pub raw_archives: HashMap<String, RawFigArchive>,
@@ -80,6 +83,7 @@ pub struct WorkspaceState {
     pub component_libraries: ComponentLibraries,
     pub acp_config: AcpHarnessConfig,
     pub detected_agents: Vec<DetectedAgent>,
+    sent: parking_lot::Mutex<sync::Sent>,
 }
 
 /// Read everything before disconnecting the agent or changing the workspace.
@@ -212,6 +216,7 @@ impl WorkspaceState {
 
         Self {
             mcp_read_only: false,
+            image_files: None,
             documents: Vec::new(),
             raw_archives: HashMap::new(),
             history: EditorHistoryStore::default(),
@@ -222,6 +227,7 @@ impl WorkspaceState {
             component_libraries: ComponentLibraries::default(),
             acp_config,
             detected_agents,
+            sent: Default::default(),
         }
     }
 
@@ -288,7 +294,7 @@ impl WorkspaceState {
         }
     }
 
-    pub fn to_snapshot(&self) -> WorkspaceSnapshot {
+    fn to_snapshot_of(&self, documents: Vec<ParsedFigDocument>) -> WorkspaceSnapshot {
         let active = self.active_ds();
         let mut modes = builtin_theme_modes();
         let mut variable_collections = Vec::new();
@@ -323,7 +329,7 @@ impl WorkspaceState {
             }
         }
         WorkspaceSnapshot {
-            documents: self.documents.clone(),
+            documents,
             history: self.history.status_map(),
             component_sets: list_component_sets(&self.documents),
             available_modes: modes,

@@ -297,7 +297,7 @@ if (handlerMatch) {
 
 const tauriTs = fs.readFileSync(tauriTsPath, "utf8");
 const frontendCommands = new Set();
-const invokeRe = /\binvoke(?:<[\s\S]*?>)?\(\s*["']([a-z0-9_]+)["']/g;
+const invokeRe = /\binvoke(?:Workspace|WithWorkspace)?(?:<[^()]*?>)?\(\s*["']([a-z0-9_]+)["']/g;
 for (const match of tauriTs.matchAll(invokeRe)) {
   frontendCommands.add(match[1]);
 }

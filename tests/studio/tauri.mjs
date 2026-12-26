@@ -473,6 +473,7 @@ export function installTauri() {
           return;
         case "plugin:dialog|open": return window.dialogPath ?? path;
         case "plugin:dialog|save": return `${path}/saida`;
+        case "list_swap_options": return [];
         case "export_asset_file":
           window.exportedAssets.push(args);
           return { path: args.path, format: args.format, bytesWritten: args.payload.length };
