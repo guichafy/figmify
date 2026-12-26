@@ -606,22 +606,25 @@ fn compute_wcag_warnings(
     warnings
 }
 
-fn repo_uses_local_radix(repo: &Path) -> bool {
-    if let Ok(btn) = scoped_entry(repo, "src/components/ui/button.tsx") {
-        if let Ok(content) = std::fs::read_to_string(btn) {
-            if content.contains("radix-ui") || content.contains("asChild") {
-                return true;
-            }
+fn local_component_base(repo: &Path) -> Option<&'static str> {
+    // A registry can add the other package without replacing the project's Button.
+    let read = |path| std::fs::read_to_string(scoped_entry(repo, path).ok()?).ok();
+    if let Some(button) = read("src/components/ui/button.tsx") {
+        if button.contains("@base-ui/react") {
+            return Some("base");
+        }
+        if button.contains("radix-ui") || button.contains("asChild") {
+            return Some("radix");
         }
     }
-    if let Ok(pkg) = scoped_entry(repo, "package.json") {
-        if let Ok(content) = std::fs::read_to_string(pkg) {
-            if content.contains("\"radix-ui\"") || content.contains("\"@radix-ui/") {
-                return true;
-            }
-        }
+    let pkg = read("package.json")?;
+    let radix = pkg.contains(r#""radix-ui""#) || pkg.contains(r#""@radix-ui/"#);
+    let base = pkg.contains(r#""@base-ui/react""#);
+    match (radix, base) {
+        (true, false) => Some("radix"),
+        (false, true) => Some("base"),
+        _ => None,
     }
-    false
 }
 
 fn resolve_theme(ws: &WorkspaceState, input: &ShadcnThemeInput) -> AppResult<ResolvedTheme> {
@@ -721,28 +724,20 @@ fn resolve_theme(ws: &WorkspaceState, input: &ShadcnThemeInput) -> AppResult<Res
 
     let contrast_warnings = compute_wcag_warnings(&light_css, &dark_css);
 
-    let local_radix = ws
-        .target_repo_path
-        .as_deref()
-        .is_some_and(repo_uses_local_radix);
-    let (effective_base, base_mismatch_warning) = match requested_base.as_deref() {
-        Some("base") if local_radix => (
-            "radix".to_string(),
-            Some(
-                "Este projeto já utiliza componentes locais em Radix UI (`asChild`). A base em `components.json` será mantida em `radix` para evitar conflitos de código."
-                    .into(),
-            ),
+    let local_base = ws.target_repo_path.as_deref().and_then(local_component_base);
+    let effective_base = local_base.or(requested_base.as_deref()).unwrap_or_else(|| {
+        if ws.active_ds().primitives == "base-ui" { "base" } else { "radix" }
+    });
+    let base_mismatch_warning = match (local_base, requested_base.as_deref()) {
+        (Some("radix"), Some("base")) => Some(
+            "Este projeto usa Radix UI (`asChild`). O tema manterá a base `radix` em `components.json` para preservar os componentes locais.".into(),
         ),
-        Some(b) => (b.to_string(), None),
-        None => (
-            if ws.active_ds().primitives == "base-ui" && !local_radix {
-                "base".to_string()
-            } else {
-                "radix".to_string()
-            },
-            None,
+        (Some("base"), Some("radix")) => Some(
+            "Este projeto usa Base UI (`render`). O tema manterá a base `base` em `components.json` para preservar os componentes locais.".into(),
         ),
+        _ => None,
     };
+    let effective_base = effective_base.to_owned();
 
     Ok(ResolvedTheme {
         preview: ShadcnThemePreview {
@@ -1381,33 +1376,37 @@ mod tests {
     }
 
     #[test]
-    fn base_ui_selection_on_radix_project_warns_and_does_not_corrupt_local_components_json() {
+    fn theme_sync_preserves_the_local_components_on_both_bases() {
         let parent = tempfile::tempdir().unwrap();
         let store = crate::design_systems::DesignSystemStore::with_builtin_presets();
-        let mut ws = ProjectRequest::Create {
-            parent: parent.path().into(),
-            name: "RadixGuard".into(),
-            profile_id: "shadcn-ui".into(),
-            source: Source::Blank {
-                preset: crate::workspace::project::Preset::Desktop,
-            },
+        for (profile, requested, expected, primitives) in [
+            ("shadcn-ui", "base", "radix-maia", "radix-ui"),
+            ("shadcn-base-ui", "radix", "base-maia", "base-ui"),
+        ] {
+            let mut ws = ProjectRequest::Create {
+                parent: parent.path().into(),
+                name: profile.into(),
+                profile_id: profile.into(),
+                source: Source::Blank {
+                    preset: crate::workspace::project::Preset::Desktop,
+                },
+            }
+            .load(&store)
+            .unwrap();
+            let root = ws.target_repo_path.clone().unwrap();
+            let input = ShadcnThemeInput {
+                style: Some("maia".into()),
+                base: Some(requested.into()),
+                sync_to_code: true,
+                ..Default::default()
+            };
+            let (preview, _) = apply_theme_to_workspace(&mut ws, &input, true).unwrap();
+            assert!(preview.base_mismatch_warning.is_some(), "{profile}");
+            let raw = std::fs::read_to_string(root.join("components.json")).unwrap();
+            let config: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(config["style"], expected);
+            assert_eq!(ws.active_ds().primitives, primitives);
         }
-        .load(&store)
-        .unwrap();
-        let root = ws.target_repo_path.clone().unwrap();
-
-        let input = ShadcnThemeInput {
-            style: Some("maia".into()),
-            base: Some("base".into()),
-            sync_to_code: true,
-            ..Default::default()
-        };
-        let (preview, _synced) = apply_theme_to_workspace(&mut ws, &input, true).unwrap();
-        assert!(preview.base_mismatch_warning.is_some());
-        let comp_json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(root.join("components.json")).unwrap()).unwrap();
-        assert_eq!(comp_json["style"], "radix-maia");
-        assert_eq!(ws.active_ds().primitives, "radix-ui");
     }
 
     #[test]

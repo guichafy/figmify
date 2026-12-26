@@ -89,16 +89,6 @@ impl Color {
         }
     }
 
-    /// `color-mix(in oklab, self share, other)`, for opaque colors.
-    pub(crate) fn mixed(self, share: f64, other: Self) -> Self {
-        let (a, b) = (to_oklab(self.rgb), to_oklab(other.rgb));
-        let mix = |i: usize| a[i] * share + b[i] * (1.0 - share);
-        Self {
-            rgb: from_oklab([mix(0), mix(1), mix(2)]),
-            alpha: 1.0,
-        }
-    }
-
     /// WCAG contrast between two opaque colors, from 1 to 21.
     pub(crate) fn contrast(self, other: Self) -> f64 {
         let (a, b) = (self.luminance() + 0.05, other.luminance() + 0.05);
@@ -244,17 +234,6 @@ fn from_oklab([l, a, b]: [f64; 3]) -> [f64; 3] {
     .map(|channel| channel.clamp(0.0, 1.0))
 }
 
-fn to_oklab([r, g, b]: [f64; 3]) -> [f64; 3] {
-    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
-    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
-    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
-    [
-        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
-        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
-        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,12 +340,9 @@ mod tests {
     }
 
     #[test]
-    fn contrast_and_mixes_match_known_values() {
+    fn contrast_matches_known_values() {
         assert!((WHITE.contrast(BLACK) - 21.0).abs() < 0.001);
         assert!((color("#767676").contrast(WHITE) - 4.54).abs() < 0.01);
         assert!(color("#8A8A8A").is_light() && !color("#6E6E6E").is_light());
-        // Measured in Chromium: color-mix(in oklab, #000000 30%, #E3E3E3) on #131314.
-        let tone = BLACK.mixed(0.3, color("#E3E3E3"));
-        assert!((tone.contrast(color("#131314")) - 5.52).abs() < 0.05);
     }
 }

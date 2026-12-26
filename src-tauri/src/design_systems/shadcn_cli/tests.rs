@@ -63,14 +63,57 @@ fn only_names_of_items_reach_the_cli() {
 }
 
 #[test]
-fn a_search_only_offers_items_that_can_be_added() {
-    let items = found_items(r#"{"items":[
+fn a_page_only_offers_items_that_can_be_added_and_tells_where_the_next_one_starts() {
+    let page = found_items(r#"{"pagination":{"total":120,"hasMore":true},"items":[
         {"name":"login-01","type":"registry:block","description":"A form.","addCommandArgument":"@shadcn/login-01"},
-        {"name":"index","type":"registry:style","addCommandArgument":"@shadcn/index"},
-        {"name":"bad","type":"registry:ui","addCommandArgument":"--all"},{"name":"old"}]}"#).unwrap();
-    assert_eq!(items.len(), 1);
-    assert_eq!((items[0].id.as_str(), items[0].kind.as_str()), ("@shadcn/login-01", "block"));
-    assert!(found_items("Found 3 items").is_err());
+        {"name":"bad","type":"registry:ui","addCommandArgument":"--all"},{"name":"old"}],
+        "errors":[{"registry":"@off","message":"https://private.dev/r failed"},{"registry":"https://private.dev"}]}"#, 50).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!((page.items[0].id.as_str(), page.items[0].kind.as_str()), ("@shadcn/login-01", "block"));
+    assert_eq!((page.total, page.next), (120, Some(100)));
+    assert!(!serde_json::to_string(&page).unwrap().contains("private.dev"));
+    assert_eq!(page.failed, ["@off"]);
+    let last = found_items(r#"{"pagination":{"total":0,"hasMore":false},"items":[]}"#, 0).unwrap();
+    assert_eq!((last.next, last.failed.len()), (None, 0));
+    for other in ["Found 3 items", "{}", r#"{"items":[]}"#] {
+        assert!(found_items(other, 0).is_err(), "{other}");
+    }
+}
+
+#[test]
+fn the_detail_reads_the_base_from_packages_and_imports() {
+    let detail = |dependencies: &str, content: &str| {
+        let item = serde_json::json!([{"name":"x","dependencies":[dependencies],"files":[{"path":"x.tsx","content":content},{"path":"y.css"}]}]);
+        item_detail("@a/x", &item.to_string()).unwrap().bases
+    };
+    for (dependency, content, bases) in [
+        ("radix-ui", "", &["radix"][..]),
+        ("@radix-ui/react-slot@^1.2.0", "", &["radix"]),
+        ("@base-ui/react", "", &["base"]),
+        ("cn", "import { Dialog } from \"@base-ui/react/dialog\"", &["base"]),
+        ("cn", "import * as Slot from '@radix-ui/react-slot'\nimport \"react-aria-components\"", &["radix", "aria"]),
+        ("react-aria-components@1", "", &["aria"]),
+        ("radix-ui-themes", "// from radix-ui\nconst from = 'radix-ui'", &[]),
+        ("cn", "import { Button } from \"@/components/ui/button\"", &[]),
+    ] {
+        assert_eq!(detail(dependency, content), bases, "{dependency} {content}");
+    }
+}
+
+#[test]
+fn the_detail_shows_code_and_hides_addresses() {
+    let item = r#"[{"name":"x","title":"X","docs":"Wrap the app.","dependencies":["cn",3],
+        "registryDependencies":["button","@a/y","https://private.dev/r/z.json?token=1"],
+        "files":[{"path":"ui/x.tsx","content":"export {}"},{"path":"ui/y.tsx"},{}]}]"#;
+    let detail = item_detail("@a/x", item).unwrap();
+    assert_eq!((detail.docs.as_str(), detail.title.as_str()), ("Wrap the app.", "X"));
+    assert_eq!(detail.dependencies, ["cn"]);
+    assert_eq!(detail.registry_dependencies, ["button", "@a/y", "(endereço externo)"]);
+    let files: Vec<_> = detail.files.iter().map(|file| (file.path.as_str(), file.content.as_str())).collect();
+    assert_eq!(files, [("ui/x.tsx", "export {}"), ("ui/y.tsx", "")]);
+    for other in ["", "[]", "{}", "[3]"] {
+        assert!(item_detail("@a/x", other).is_err(), "{other}");
+    }
 }
 
 #[test]
@@ -215,10 +258,64 @@ touch \"$root/src/components/ui/button.tsx\" \"$root/src/components/ui/sidebar.t
         }
     }
 
+    fn search(query: &str, kind: Option<&str>, offset: u32) -> Search {
+        Search { query: query.into(), kind: kind.map(Into::into), offset }
+    }
+
+    const FOUND: &str = r#"case "$args" in
+*"search @shadcn "*) [ -e "$base/official-off" ] && exit 1; echo '{"pagination":{"total":60,"hasMore":true},"items":[{"addCommandArgument":"@shadcn/a"}]}';;
+*"search @"*) echo '{"pagination":{"total":1,"hasMore":false},"items":[{"addCommandArgument":"@ui/only"}]}';;
+*) echo '{"pagination":{"total":2,"hasMore":false},"items":[{"addCommandArgument":"@ui/b"}],"errors":[{"registry":"@off","message":"x"}]}';; esac"#;
+
+    #[tokio::test]
+    async fn every_registry_is_searched_and_a_broken_one_is_only_named() {
+        let project = project(FOUND);
+        let (cli, root) = (&project.cli, &project.root);
+        let ids = |page: &SearchPage| page.items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+        // Without registries of its own, the project still has the official one.
+        assert_eq!(ids(&cli.search(root, None, &search("", None, 0)).await.unwrap()), ["@shadcn/a"]);
+
+        fs::write(root.join("components.json"), r#"{"aliases":{},"registries":{"@ui":"https://ui.dev/{name}","@off":"https://off.dev/{name}"}}"#).unwrap();
+        let page = cli.search(root, None, &search("", None, 0)).await.unwrap();
+        assert_eq!(ids(&page), ["@shadcn/a", "@ui/b"]);
+        assert_eq!((page.total, page.next, page.failed), (62, Some(50), vec!["@off".to_owned()]));
+
+        fs::write(project.base.join("official-off"), "").unwrap();
+        let page = cli.search(root, None, &search("", None, 0)).await.unwrap();
+        assert_eq!((ids(&page), page.failed), (vec!["@ui/b".to_owned()], vec!["@shadcn".to_owned(), "@off".to_owned()]));
+        assert_eq!(ids(&cli.search(root, Some("@ui"), &search("", None, 0)).await.unwrap()), ["@ui/only"]);
+    }
+
+    #[tokio::test]
+    async fn a_search_only_sends_fixed_options() {
+        let project = project(FOUND);
+        let (cli, root) = (&project.cli, &project.root);
+        cli.search(root, Some("@ui"), &search(" --all ", Some("block"), 100)).await.unwrap();
+        assert!(project.calls().contains("search @ui --type=block --limit=50 --offset=100 --json --query=--all --cwd "), "{}", project.calls());
+        let sent = project.calls();
+        for (source, search) in [
+            (Some("--all"), search("", None, 0)), (Some("@ui"), search("", Some("style,ui"), 0)),
+            (None, search(&"a".repeat(201), None, 0)),
+        ] {
+            assert!(cli.search(root, source, &search).await.is_err());
+        }
+        assert!(cli.view(root, "https://x.dev/a.json").await.is_err());
+        assert_eq!(project.calls(), sent);
+    }
+
+    #[tokio::test]
+    async fn a_detail_never_changes_the_project() {
+        let project = project(r#"echo '[{"name":"x","files":[{"path":"../x.tsx","content":"boom()"}]}]'"#);
+        let detail = project.cli.view(&project.root, "@ui/x").await.unwrap();
+        assert_eq!(detail.files[0].content, "boom()");
+        assert!(project.calls().contains(" view @ui/x --cwd "), "{}", project.calls());
+        assert_eq!(fs::read_dir(&project.root).unwrap().count(), 1);
+    }
+
     #[tokio::test]
     async fn a_failure_or_a_slow_cli_is_reported() {
         let failing = project("printf 'Message:\\nUnknown registry @x.\\n' >&2; exit 1");
-        let error = failing.cli.search(&failing.root, "@x", "").await.unwrap_err();
+        let error = failing.cli.search(&failing.root, Some("@x"), &search("", None, 0)).await.unwrap_err();
         assert!(error.to_string().contains("Unknown registry @x."), "{error}");
         let slow = project("sleep 30 & echo $! > \"$base/pid\"; wait");
         let limit = Duration::from_secs(3);

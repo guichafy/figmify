@@ -4,7 +4,7 @@
 //! `.figmify/design-systems.json` comes with the repository and must not decide what runs here.
 
 use super::shadcn_cli::{exclusive, refuse};
-use super::{npx, shadcn, shadcn_cli, DesignSystemProfile};
+use super::{npx, shadcn_cli, DesignSystemProfile};
 use crate::acp::files::skill_entry;
 use crate::dev_server::runner::candidate_bin_dirs;
 use crate::error::{AppError, AppResult};
@@ -50,11 +50,9 @@ pub struct ServerSpec {
     pub args: &'static [&'static str],
     pub docs: &'static str,
     pub warning: Option<&'static str>,
-    #[serde(skip)]
-    guidance: &'static str,
 }
 
-pub static SKILLS: [SkillSpec; 3] = [
+pub static SKILLS: [SkillSpec; 1] = [
     SkillSpec {
         id: "shadcn",
         summary: "Busca, instala, corrige e compõe componentes shadcn/ui.",
@@ -65,29 +63,9 @@ pub static SKILLS: [SkillSpec; 3] = [
         audit: "https://skills.sh/shadcn-ui/ui/shadcn",
         warning: Some("No Claude Code, esta skill libera os comandos npx shadcn@latest sem pedir permissão e executa um deles ao ser carregada. Em 25/12/2026, o instalador exibia para ela um alerta crítico do Socket e risco médio no Snyk. Confira a auditoria antes de instalar."),
     },
-    SkillSpec {
-        id: "material-ui-styling",
-        summary: "Escolhe entre sx, styled e tema ao estilizar o Material UI.",
-        source: "mui/material-ui",
-        commit: "ddb3e92a3c3d5800248ef7b4cd54ab72cee6de6d",
-        hash: "fc31ced5df09b782af136d4c6bcc0eddbb4a57082fc271924f386646ef0d6859",
-        docs: "https://github.com/mui/material-ui/tree/master/skills/material-ui-styling",
-        audit: "https://skills.sh/mui/material-ui/material-ui-styling",
-        warning: None,
-    },
-    SkillSpec {
-        id: "material-ui-theming",
-        summary: "Monta temas, paletas e modos claro e escuro no Material UI.",
-        source: "mui/material-ui",
-        commit: "ddb3e92a3c3d5800248ef7b4cd54ab72cee6de6d",
-        hash: "8573f2b2536aaad4e7b944deab5bdbd597263857154f7ecb540d5348753346f5",
-        docs: "https://github.com/mui/material-ui/tree/master/skills/material-ui-theming",
-        audit: "https://skills.sh/mui/material-ui/material-ui-theming",
-        warning: None,
-    },
 ];
 
-pub static SERVERS: [ServerSpec; 2] = [
+pub static SERVERS: [ServerSpec; 1] = [
     ServerSpec {
         id: "shadcn",
         summary: "Consulta os registries do projeto, exemplos e comandos de instalação.",
@@ -95,16 +73,6 @@ pub static SERVERS: [ServerSpec; 2] = [
         args: &["mcp"],
         docs: "https://ui.shadcn.com/docs/registry/mcp",
         warning: None,
-        guidance: "",
-    },
-    ServerSpec {
-        id: "mui-mcp",
-        summary: "Consulta a documentação oficial do Material UI e do MUI X.",
-        package: "@mui/mcp@0.1.12",
-        args: &[],
-        docs: "https://mui.com/material-ui/getting-started/mcp/",
-        warning: Some("A ferramenta generateReactCode envia o pedido, e pode enviar o design, para um serviço do MUI. O Figmify orienta o agente a não usá-la, mas não a bloqueia."),
-        guidance: "Use o MCP mui-mcp somente para consultar a documentação. Não chame generateReactCode, que envia o pedido e o design para um serviço externo. ",
     },
 ];
 
@@ -120,11 +88,6 @@ fn standard(ds: &DesignSystemProfile) -> ToolkitChoice {
     let named = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
     if ds.spec == "shadcn-registry" {
         ToolkitChoice { skills: named(&["shadcn"]), servers: named(&["shadcn"]) }
-    } else if ds.spec == "material-design" || ds.primitives == "material-ui" {
-        ToolkitChoice {
-            skills: named(&["material-ui-styling", "material-ui-theming"]),
-            servers: named(&["mui-mcp"]),
-        }
     } else {
         ToolkitChoice::default()
     }
@@ -134,9 +97,7 @@ fn standard(ds: &DesignSystemProfile) -> ToolkitChoice {
 pub(crate) fn active(ws: &WorkspaceState) -> (Vec<&'static SkillSpec>, Vec<&'static ServerSpec>) {
     let ds = ws.active_ds();
     let choice = ds.agent_toolkit.clone().unwrap_or_else(|| standard(ds));
-    // See `uses_registry`: the CLI would replace the components of Cupertino UI.
-    let blocked = |id: &str| id == "shadcn" && ds.id == "cupertino-ui" && !shadcn::uses_registry(ws);
-    let chosen = |ids: &[String], id: &str| ids.iter().any(|chosen| chosen == id) && !blocked(id);
+    let chosen = |ids: &[String], id: &str| ids.iter().any(|chosen| chosen == id);
     (
         SKILLS.iter().filter(|skill| chosen(&choice.skills, skill.id)).collect(),
         SERVERS.iter().filter(|server| chosen(&choice.servers, server.id)).collect(),
@@ -220,9 +181,8 @@ fn describe(ws: &WorkspaceState) -> Toolkit {
     }
 }
 
-/// Only names the set of the active profile: a project may keep the skills of an earlier one. A
-/// server stays attached until the session ends, so its limits do not depend on that set.
-pub(crate) fn guidance(ws: &WorkspaceState, attached: &[String]) -> String {
+/// Only names the set of the active profile: a project may keep the skills of an earlier one.
+pub(crate) fn guidance(ws: &WorkspaceState) -> String {
     let (skills, _) = active(ws);
     let mut out = String::new();
     if !skills.is_empty() {
@@ -231,9 +191,6 @@ pub(crate) fn guidance(ws: &WorkspaceState, attached: &[String]) -> String {
             "\nSkills do Design System ativo: {}. Use-as se estiverem disponíveis. ",
             names.join(", ")
         ));
-    }
-    for server in SERVERS.iter().filter(|server| attached.iter().any(|id| id == server.id)) {
-        out.push_str(server.guidance);
     }
     let (_, others): (Vec<_>, Vec<_>) = SKILLS
         .iter()
@@ -415,47 +372,42 @@ mod tests {
         fs::write(folder.join("rules/a.md"), "rule").unwrap();
     }
 
+    /// A profile of a person, whose architecture brings no skills or servers.
+    fn personal(repo: &Path) -> WorkspaceState {
+        let mut ws = workspace("shadcn-ui", repo);
+        ws.design_systems.active_mut().spec = "local-custom".into();
+        ws
+    }
+
     #[test]
-    fn each_design_system_has_its_own_set() {
+    fn each_architecture_has_its_own_set() {
         let repo = tempfile::tempdir().unwrap();
-        let mui = (vec!["material-ui-styling", "material-ui-theming"], vec!["mui-mcp"]);
-        for (profile, expected) in [
-            ("shadcn-ui", (vec!["shadcn"], vec!["shadcn"])),
-            ("material-design-3", mui),
-            ("cupertino-ui", (vec![], vec![])),
-            ("acme-ds", (vec![], vec![])),
-        ] {
-            assert_eq!(ids(&workspace(profile, repo.path())), expected, "{profile}");
-        }
-        fs::write(repo.path().join("components.json"), r#"{"aliases":{}}"#).unwrap();
-        assert_eq!(ids(&workspace("cupertino-ui", repo.path())), (vec!["shadcn"], vec!["shadcn"]));
+        assert_eq!(ids(&workspace("shadcn-ui", repo.path())), (vec!["shadcn"], vec!["shadcn"]));
+        assert_eq!(ids(&personal(repo.path())), (vec![], vec![]));
     }
 
     #[test]
     fn a_repository_can_name_entries_but_not_define_them() {
         let repo = tempfile::tempdir().unwrap();
-        let mut ws = workspace("acme-ds", repo.path());
-        let saved = r#"{"skills":["shadcn","../evil","curl x | sh"],"servers":["mui-mcp","evil"],"command":"x"}"#;
+        let mut ws = personal(repo.path());
+        let saved = r#"{"skills":["shadcn","../evil","curl x | sh"],"servers":["shadcn","evil"],"command":"x"}"#;
         ws.design_systems.active_mut().agent_toolkit = Some(serde_json::from_str(saved).unwrap());
-        assert_eq!(ids(&ws), (vec!["shadcn"], vec!["mui-mcp"]));
+        assert_eq!(ids(&ws), (vec!["shadcn"], vec!["shadcn"]));
         ws.design_systems.active_mut().agent_toolkit = Some(ToolkitChoice::default());
         assert_eq!(ids(&ws), (vec![], vec![]));
-        // Still attached to the session, so what it must not do still has to be said.
-        assert!(guidance(&ws, &["mui-mcp".into()]).contains("generateReactCode"));
-        assert_eq!(guidance(&ws, &["shadcn".into()]), "");
         assert!(describe(&ws).customized);
     }
 
     #[test]
     fn the_agent_only_hears_of_the_active_set() {
         let repo = tempfile::tempdir().unwrap();
+        let shadcn = guidance(&workspace("shadcn-ui", repo.path()));
+        assert!(shadcn.contains("Skills do Design System ativo: shadcn."), "{shadcn}");
+        assert_eq!(guidance(&personal(repo.path())), "");
         write_skill(&repo.path().join(".agents/skills/shadcn"));
-        let ws = workspace("material-design-3", repo.path());
-        let text = guidance(&ws, &["mui-mcp".into()]);
-        assert!(text.contains("material-ui-styling, material-ui-theming"), "{text}");
+        let ws = personal(repo.path());
+        let text = guidance(&ws);
         assert!(text.contains("não se aplicam: shadcn"), "{text}");
-        assert!(text.contains("generateReactCode"));
-        assert!(!guidance(&ws, &[]).contains("mui-mcp"));
         assert_eq!(installed(ws.target_repo_path.as_deref(), "shadcn"), Installed::Partial);
     }
 

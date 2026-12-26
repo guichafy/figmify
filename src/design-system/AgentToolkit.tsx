@@ -4,7 +4,7 @@ import { isDevinCloud, isDevinSandbox, supportsLocalInventory } from "../agent/p
 import type { AgentController } from "../agent/useAgent";
 import { api } from "../lib/tauri";
 import type { AcpHarnessConfig, AgentInventory, DesignToolkit, ToolkitSkill } from "../types";
-import { button, primary, useAction } from "./ShadcnRegistries";
+import { button, primary, useAction } from "./registryUi";
 
 const installed = { yes: "Instalada no projeto", partial: "Instalada para parte dos agentes", no: "Não instalada" };
 

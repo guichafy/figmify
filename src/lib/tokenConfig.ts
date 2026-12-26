@@ -11,7 +11,6 @@ const ALLOWED_FORMATS = new Set([
   "tailwind-v4",
   "shadcn-css-vars",
   "css-vars",
-  "mui-theme",
   "dtcg-json",
   "custom",
 ]);
@@ -20,7 +19,6 @@ const ALLOWED_MODE_STRATEGIES = new Set([
   "class-dark",
   "data-theme",
   "media",
-  "mui-color-schemes",
   "none",
 ]);
 

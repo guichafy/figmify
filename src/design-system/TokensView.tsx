@@ -65,7 +65,7 @@ type TokenFilter = "all" | "figma" | "mapped" | "unmapped" | "profile" | "observ
 function defaultConfigFor(ds?: DesignSystemProfile | null): DesignSystemTokenConfig {
   if (ds?.tokenConfig) return ds.tokenConfig;
   return {
-    format: ds?.styling === "mui_sx" ? "mui-theme" : ds?.styling === "tailwind" ? "tailwind-v4" : "css-vars",
+    format: ds?.styling === "tailwind" ? "tailwind-v4" : "css-vars",
     targetFiles: [],
     cssPrefix: null,
     modeStrategy: ds?.styling === "tailwind" ? "class-dark" : "none",
@@ -879,7 +879,6 @@ export function TokensView({
                   <option value="tailwind-v4">Tailwind v4 (@theme)</option>
                   <option value="shadcn-css-vars">shadcn CSS vars (:root / .dark)</option>
                   <option value="css-vars">CSS Custom Properties (:root)</option>
-                  <option value="mui-theme">Material UI (createTheme)</option>
                   <option value="dtcg-json">W3C DTCG JSON</option>
                   <option value="custom">Personalizado</option>
                 </select>
@@ -898,7 +897,6 @@ export function TokensView({
                   <option value="class-dark">Classe .dark</option>
                   <option value="data-theme">Atributo [data-theme]</option>
                   <option value="media">@media prefers-color-scheme</option>
-                  <option value="mui-color-schemes">MUI colorSchemes</option>
                   <option value="none">Modo único</option>
                 </select>
               </div>

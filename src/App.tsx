@@ -1413,9 +1413,7 @@ export default function App() {
               onOpenComponentCode={handleOpenComponentCode}
               activeDesignSystem={activeDesignSystem}
               catalog={workspace.componentCatalog}
-              registries={activeDesignSystem?.spec === "shadcn-registry"
-                // As in `uses_registry`: shadcn components replace the local ones of Cupertino.
-                && (activeDesignSystem.id !== "cupertino-ui" || !!workspace.detectedShadcn) && (
+              registries={activeDesignSystem?.spec === "shadcn-registry" && (
                 <ShadcnRegistries
                   project={workspace.detectedShadcn}
                   hasRepo={!!workspace.targetRepoPath}
@@ -1430,8 +1428,6 @@ export default function App() {
               )}
               toolkit={activeDesignSystem && (
                 <AgentToolkit
-                  // Cupertino gets the shadcn set only with a `components.json`.
-                  key={String(!!workspace.detectedShadcn)}
                   profile={activeDesignSystem.name}
                   hasRepo={!!workspace.targetRepoPath}
                   config={workspace.acpConfig}

@@ -1556,7 +1556,7 @@ async fn send_prompt(
                 let shadcn = session.design_mcps.iter().any(|name| name == "shadcn");
                 enriched.push_str(&design_systems::shadcn::guidance(&ws, session.mcp_attached, shadcn));
             }
-            enriched.push_str(&design_systems::toolkit::guidance(&ws, &session.design_mcps));
+            enriched.push_str(&design_systems::toolkit::guidance(&ws));
         }
         if let Some(kind) = token_task {
             enriched.push_str(&build_token_task_instructions(&ws, repo, kind));
@@ -1913,9 +1913,12 @@ pub fn run() {
             import_shadcn_registry,
             design_systems::shadcn::list_shadcn_registries,
             design_systems::shadcn::add_shadcn_registry,
+            design_systems::shadcn::use_shadcn_registry,
+            design_systems::shadcn::remove_shadcn_registry,
             design_systems::shadcn::refresh_shadcn_project,
             design_systems::shadcn_cli::inspect_shadcn_project,
             design_systems::shadcn_cli::search_shadcn_items,
+            design_systems::shadcn_cli::view_shadcn_item,
             design_systems::shadcn_cli::plan_shadcn_add,
             design_systems::shadcn_cli::add_shadcn_items,
             design_systems::shadcn_cli::init_shadcn_project,

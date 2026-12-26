@@ -565,7 +565,7 @@ mod tests {
             let parent = tempfile::tempdir().unwrap();
             let request: ProjectRequest = serde_json::from_value(json!({
                 "kind": "create", "parent": parent.path(), "name": "Portal da Ação",
-                "profileId": "acme-ds", "source": { "mode": "blank", "preset": "desktop" }
+                "profileId": "shadcn-ui", "source": { "mode": "blank", "preset": "desktop" }
             }))
             .unwrap();
             let workspace = request.load(&DesignSystemStore::default()).unwrap();
@@ -639,28 +639,29 @@ mod tests {
     fn only_created_projects_report_what_a_profile_lacks() {
         let project = Created::new();
         let data = project.data.path();
-        let store = DesignSystemStore::default();
-        let profile = |id: &str| store.profiles.iter().find(|ds| ds.id == id).unwrap();
-        let lacks = |id: &str, root: &Path| created_project_lacks_in(profile(id), root, data);
-        let material = "@mui/material/Button".to_owned();
-        assert!(lacks("material-design-3", &project.root).unwrap().contains(&material));
-        assert_eq!(lacks("acme-ds", &project.root).unwrap(), Vec::<String>::new());
+        let own = DesignSystemStore::default().active().clone();
+        let mut other = own.clone();
+        other.catalog_components[0].import_path = "@studio/ui/Button".into();
+        let lacks = |root: &Path| created_project_lacks_in(&other, root, data);
+        let missing = ["@studio/ui/Button"];
+        assert_eq!(lacks(&project.root).unwrap(), missing);
+        assert_eq!(created_project_lacks_in(&own, &project.root, data).unwrap(), Vec::<String>::new());
 
         // Still the project that Figmify created after the person changes and approves it.
         project.add_dependency();
         let install = project.target().install;
         project.store().approve(&project.root, &install.revision).unwrap();
-        assert!(lacks("material-design-3", &project.root).unwrap().contains(&material));
+        assert_eq!(lacks(&project.root).unwrap(), missing);
 
         let copy = project.parent.path().join("Cópia");
         copy_dir(&project.root, &copy);
-        assert_eq!(lacks("material-design-3", &copy).unwrap(), Vec::<String>::new());
+        assert_eq!(lacks(&copy).unwrap(), Vec::<String>::new());
 
         // Unknown is not the same as nothing missing.
         fs::remove_file(data.join(LEDGER_FILE)).unwrap();
-        assert_eq!(lacks("material-design-3", &project.root).unwrap(), Vec::<String>::new());
+        assert_eq!(lacks(&project.root).unwrap(), Vec::<String>::new());
         fs::create_dir(data.join(LEDGER_FILE)).unwrap();
-        assert!(lacks("material-design-3", &project.root).is_err());
+        assert!(lacks(&project.root).is_err());
     }
 
     #[test]

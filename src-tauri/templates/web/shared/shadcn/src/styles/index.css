@@ -1,0 +1,72 @@
+/*
+ * source: only src/ is scanned, so other files in the project do not trigger style updates.
+ * theme(inline): a token in theme.css named like a Tailwind variable cannot change its utilities.
+ */
+@import "tailwindcss" source("..") theme(inline);
+@import "tw-animate-css";
+@import "./theme.css";
+
+/* `dark:` follows the class of <html>, not the system. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Used by the components of shadcn. The primitives only write `data-orientation`. */
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"]));
+
+/* Each utility uses the token of the same name in theme.css, or the value after the comma. */
+@theme inline {
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-background: var(--background, #09090b);
+  --color-foreground: var(--foreground, #fafafa);
+  --color-card: var(--card, #18181b);
+  --color-card-foreground: var(--card-foreground, #fafafa);
+  --color-popover: var(--popover, #18181b);
+  --color-popover-foreground: var(--popover-foreground, #fafafa);
+  --color-primary: var(--primary, #fafafa);
+  --color-primary-foreground: var(--primary-foreground, #18181b);
+  --color-secondary: var(--secondary, #27272a);
+  --color-secondary-foreground: var(--secondary-foreground, #fafafa);
+  --color-muted: var(--muted, #27272a);
+  --color-muted-foreground: var(--muted-foreground, #a1a1aa);
+  --color-accent: var(--accent, #27272a);
+  --color-accent-foreground: var(--accent-foreground, #fafafa);
+  --color-destructive: var(--destructive, #b91c1c);
+  --color-destructive-foreground: var(--destructive-foreground, #fafafa);
+  --color-border: var(--border, #27272a);
+  --color-input: var(--input, #71717a);
+  --color-ring: var(--ring, #d4d4d8);
+  --color-chart-1: var(--chart-1, #3b82f6);
+  --color-chart-2: var(--chart-2, #10b981);
+  --color-chart-3: var(--chart-3, #f59e0b);
+  --color-chart-4: var(--chart-4, #a855f7);
+  --color-chart-5: var(--chart-5, #f43f5e);
+  --color-sidebar: var(--sidebar, #18181b);
+  --color-sidebar-foreground: var(--sidebar-foreground, #fafafa);
+  --color-sidebar-primary: var(--sidebar-primary, #fafafa);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground, #18181b);
+  --color-sidebar-accent: var(--sidebar-accent, #27272a);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground, #fafafa);
+  --color-sidebar-border: var(--sidebar-border, #27272a);
+  --color-sidebar-ring: var(--sidebar-ring, #d4d4d8);
+  --radius-sm: calc(var(--radius, 8px) - 4px);
+  --radius-md: calc(var(--radius, 8px) - 2px);
+  --radius-lg: var(--radius, 8px);
+  --radius-xl: calc(var(--radius, 8px) + 4px);
+}
+
+@utility no-scrollbar {
+  scrollbar-width: none;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  .dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+}

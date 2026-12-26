@@ -4,7 +4,6 @@ use super::color::Color;
 use super::scheme::{self, shown, Theme};
 use super::theme::{is_written, readable_on, replaced_comment};
 use super::{Stack, THEME_FILE};
-use crate::design_systems::mui_modes::MuiModes;
 use crate::dev_server::{read_limited, read_up_to, safe_file};
 use crate::figma::css::is_value;
 use crate::figma::tokens::{DesignToken, EXPORT_HEADER};
@@ -72,12 +71,10 @@ fn needed(export: &str, theme: &Theme) -> String {
 /// An app created by Figmify, as its files are now.
 struct App {
     stack: Stack,
-    /// `None` when a person made it switch modes or when nothing says which one it has.
+    /// `None` when a person made it switch modes.
     light: Option<bool>,
     styles: String,
     project_brand: String,
-    /// Whether the app uses the brand of the styles, and not only the one of the project.
-    reads_brand: bool,
     brand: String,
     brand_foreground: String,
     /// Brands that the app cannot have, for the comment that lists the colors it ignores.
@@ -94,23 +91,10 @@ impl App {
         let project_brand = captured(&read("src/project.ts")?, r#"\bbrand:\s*["']([^"']+)["']"#)?;
         Color::parse(&project_brand)?;
 
-        let mui =
-            read("src/theme.ts").filter(|theme| theme.contains("var(--md-sys-color-surface,"));
-        let mut reads_brand = true;
-        let (stack, light) = if let Some(theme) = mui {
-            reads_brand = theme.contains("var(--brand,");
-            let mut modes = MuiModes::default();
-            modes.read(&theme);
-            (Stack::Mui, modes.only_light())
-        } else if styles.contains("var(--background,") {
-            (Stack::Shadcn, Some(!has_dark_class(&read("index.html")?)))
-        } else if styles.contains("var(--cupertino-window,") {
-            (
-                Stack::Cupertino,
-                Some(!has_dark_class(&read("index.html")?)),
-            )
+        let (stack, light) = if styles.contains("var(--background,") {
+            (Stack::Shadcn, !has_dark_class(&read("index.html")?))
         } else if styles.contains("var(--brand)") {
-            (Stack::Tailwind, Some(true))
+            (Stack::Tailwind, true)
         } else {
             return None;
         };
@@ -118,16 +102,15 @@ impl App {
         let follows_system = matches(&styles, r"prefers-color-scheme\s*:\s*(?:dark|light)");
         let mut app = Self {
             stack,
-            light: light.filter(|_| !follows_system),
+            light: (!follows_system).then_some(light),
             styles,
-            reads_brand,
             brand_foreground: readable_on(&project_brand).into(),
             brand: project_brand.clone(),
             project_brand,
             ignored: Vec::new(),
         };
         let read_theme = || read_up_to(&safe_file(root, THEME_FILE).ok()??, MAX_THEME_BYTES).ok()?;
-        if let Some(theme) = read_theme().filter(|_| reads_brand) {
+        if let Some(theme) = read_theme() {
             app.keep_brand(&theme);
         }
         Some(app)
@@ -165,9 +148,6 @@ impl App {
         };
         self.brand.clone_from(&token.value);
         self.brand_foreground = readable_on(&self.brand).into();
-        if !self.reads_brand {
-            self.ignore_brand();
-        }
     }
 
     /// Goes back to the brand of the project.
@@ -199,7 +179,7 @@ impl App {
         );
         let mut replaced = self.ignored.clone();
         if let Some(light) = self.light {
-            let theme = scheme::resolve(tokens, &self.brand, self.stack, Some(light));
+            let theme = scheme::resolve(tokens, self.stack, Some(light));
             let values = needed(export, &theme);
             if !values.is_empty() {
                 let page = if light { "light" } else { "dark" };
@@ -210,7 +190,7 @@ impl App {
             }
             replaced.extend(theme.replaced);
         } else {
-            css += "\n/*\n * The page switches modes, or its mode is unknown, so only the brand was added. Variables that are\n * not above have the values in the styles of the app. Check the contrast in each mode.\n */\n";
+            css += "\n/*\n * The page switches modes, so only the brand was added. Variables that are\n * not above have the values in the styles of the app. Check the contrast in each mode.\n */\n";
         }
         css + &replaced_comment(&replaced)
     }
@@ -233,10 +213,8 @@ impl App {
     /// Only the page as it is now, so the modes of the export still work in a page that changes. Also
     /// says which change that is.
     fn selector(&self) -> (&'static str, &'static str) {
-        match (self.stack, self.light) {
-            (Stack::Shadcn | Stack::Cupertino, Some(false)) => {
-                (":root.dark:not([data-theme])", "loses the class dark")
-            }
+        match self.light {
+            Some(false) => (":root.dark:not([data-theme])", "loses the class dark"),
             _ => (":root:not(.dark):not([data-theme])", "gets the class dark"),
         }
     }

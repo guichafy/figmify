@@ -13,7 +13,7 @@ use crate::dev_server::{chooses_packages, InstallStore, PendingInstall};
 use crate::error::{AppError, AppResult};
 use crate::workspace::WorkspaceSnapshot;
 use crate::ManagedAppState;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -27,6 +27,10 @@ pub const PACKAGE: &str = "shadcn@4.24.1";
 const READ_LIMIT: Duration = Duration::from_secs(60);
 const CHANGE_LIMIT: Duration = Duration::from_secs(5 * 60);
 const MAX_ITEMS: usize = 20;
+const PAGE: u32 = 50;
+/// What can be added to a screen. Themes, styles and fonts belong to the project, and the CLI refuses
+/// a search with a type that it does not know.
+const KINDS: [&str; 8] = ["ui", "component", "block", "page", "hook", "lib", "file", "item"];
 const CHANGED: &str = "O projeto ou o registry mudou depois da revisão. Revise os itens novamente.";
 
 pub(super) fn refuse<T>(message: impl Into<String>) -> AppResult<T> {
@@ -72,13 +76,46 @@ pub struct AddOutcome {
     pub kept: Vec<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegistryItem {
     /// Address accepted by `add`, such as `@shadcn/login-01`.
     pub id: String,
     pub kind: String,
     pub description: String,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPage {
+    pub items: Vec<RegistryItem>,
+    pub total: u64,
+    /// Where the next page starts, when there is one.
+    pub next: Option<u32>,
+    /// Registries that did not answer. Only their names: the reason has the address.
+    pub failed: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ItemFile {
+    pub path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemDetail {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    /// What the registry asks the person to do, as plain text.
+    pub docs: String,
+    pub files: Vec<ItemFile>,
+    pub dependencies: Vec<String>,
+    pub registry_dependencies: Vec<String>,
+    /// Primitives in the packages or in the imports, in the names of `components.json`. Empty when
+    /// the item does not say.
+    pub bases: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -101,6 +138,14 @@ fn valid_item(item: &str) -> bool {
         regex::Regex::new(&format!(r"^(?:@{name}/{name}|{name}/{name}/{name}|{name})$")).unwrap()
     });
     item.len() <= 200 && !item.contains("..") && !item.ends_with(".json") && ITEM.is_match(item)
+}
+
+const OFFICIAL: &str = "@shadcn";
+
+struct Search {
+    query: String,
+    kind: Option<String>,
+    offset: u32,
 }
 
 fn valid_source(source: &str) -> bool {
@@ -162,16 +207,54 @@ impl Cli {
         .await
     }
 
-    async fn search(&self, root: &Path, source: &str, query: &str) -> AppResult<Vec<RegistryItem>> {
-        if !valid_source(source) || query.chars().count() > 200 {
+    /// Without a source, looks in every registry of the project.
+    async fn search(&self, root: &Path, source: Option<&str>, search: &Search) -> AppResult<SearchPage> {
+        if source.is_some_and(|source| !valid_source(source)) || search.query.chars().count() > 200 {
             return refuse("Escolha uma origem como @shadcn e uma busca de até 200 caracteres.");
         }
-        let mut args = vec!["search".to_owned(), source.to_owned(), "--limit=30".into(), "--json".into()];
-        if !query.trim().is_empty() {
-            args.push(format!("--query={}", query.trim()));
+        let kinds = match search.kind.as_deref() {
+            None => KINDS.join(","),
+            Some(kind) if KINDS.contains(&kind) => kind.to_owned(),
+            Some(_) => return refuse("Escolha um tipo de item da lista."),
+        };
+        let page = |source: Option<&str>| {
+            let mut args = vec!["search".to_owned()];
+            args.extend(source.map(str::to_owned));
+            args.push(format!("--type={kinds}"));
+            args.push(format!("--limit={PAGE}"));
+            args.push(format!("--offset={}", search.offset));
+            args.push("--json".into());
+            if !search.query.trim().is_empty() {
+                args.push(format!("--query={}", search.query.trim()));
+            }
+            async move { found_items(&self.run(root, &args, READ_LIMIT).await?, search.offset) }
+        };
+        let configured = registry::detect_shadcn_components_json(root).is_some_and(|c| !c.registries.is_empty());
+        if source.is_some() || !configured {
+            return page(Some(source.unwrap_or(OFFICIAL))).await;
         }
-        let out = self.run(root, &args, READ_LIMIT).await?;
-        found_items(&out)
+        // Named registries fail together. Without names the CLI reports each failure on its own, but
+        // it leaves the official one out.
+        let (official, others) = tokio::join!(page(Some(OFFICIAL)), page(None));
+        let mut found = others?;
+        match official {
+            Ok(official) => {
+                found.items.splice(0..0, official.items);
+                found.total += official.total;
+                found.next = found.next.or(official.next);
+            }
+            Err(_) => found.failed.insert(0, OFFICIAL.into()),
+        }
+        Ok(found)
+    }
+
+    /// Reads an item without adding it. Its code is only text here.
+    async fn view(&self, root: &Path, id: &str) -> AppResult<ItemDetail> {
+        if !valid_item(id) {
+            return refuse("Escolha um item da lista.");
+        }
+        let out = self.run(root, &["view".to_owned(), id.to_owned()], READ_LIMIT).await?;
+        item_detail(id, &out)
     }
 
     async fn plan(&self, root: &Path, items: &[String]) -> AppResult<AddPlan> {
@@ -296,27 +379,100 @@ fn missing_packages<'a>(root: &Path, planned: &'a [String]) -> impl Iterator<Ite
     })
 }
 
-fn found_items(out: &str) -> AppResult<Vec<RegistryItem>> {
+fn found_items(out: &str, offset: u32) -> AppResult<SearchPage> {
     let invalid = || AppError::InvalidInput("A CLI do shadcn devolveu uma busca em outro formato.".into());
     let root: serde_json::Value = serde_json::from_str(out).map_err(|_| invalid())?;
     let items = root["items"].as_array().ok_or_else(invalid)?;
-    Ok(items
-        .iter()
-        .filter_map(|item| {
-            let id = item["addCommandArgument"].as_str().filter(|id| valid_item(id))?;
-            let kind = item["type"].as_str().unwrap_or_default().trim_start_matches("registry:");
-            // Catalog and theme entries are not something to add to a screen.
-            if matches!(kind, "style" | "base" | "theme" | "font") {
-                return None;
-            }
-            let description = item["description"].as_str().unwrap_or_default();
-            Some(RegistryItem {
-                id: id.into(),
-                kind: kind.chars().take(40).collect(),
-                description: description.chars().take(300).collect(),
+    let failed = root["errors"].as_array().into_iter().flatten();
+    Ok(SearchPage {
+        total: root["pagination"]["total"].as_u64().ok_or_else(invalid)?,
+        next: (root["pagination"]["hasMore"] == true).then_some(offset.saturating_add(PAGE)),
+        failed: failed
+            .filter_map(|error| error["registry"].as_str().filter(|name| registry::namespace(name)))
+            .map(str::to_owned)
+            .collect(),
+        items: items
+            .iter()
+            .filter_map(|item| {
+                let id = item["addCommandArgument"].as_str().filter(|id| valid_item(id))?;
+                let kind = item["type"].as_str().unwrap_or_default().trim_start_matches("registry:");
+                Some(RegistryItem {
+                    id: id.into(),
+                    kind: kind.chars().take(40).collect(),
+                    description: short(&item["description"]),
+                })
+            })
+            .collect(),
+    })
+}
+
+fn short(value: &serde_json::Value) -> String {
+    value.as_str().unwrap_or_default().chars().take(300).collect()
+}
+
+fn item_detail(id: &str, out: &str) -> AppResult<ItemDetail> {
+    let invalid = || AppError::InvalidInput("A CLI do shadcn devolveu o item em outro formato.".into());
+    let root: serde_json::Value = serde_json::from_str(out).map_err(|_| invalid())?;
+    let item = root.get(0).filter(|item| item.is_object()).ok_or_else(invalid)?;
+    let names = |field: &str| -> Vec<String> {
+        let all = item[field].as_array().into_iter().flatten();
+        all.filter_map(|name| Some(name.as_str()?.chars().take(200).collect())).collect()
+    };
+    let files: Vec<_> = item["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|file| {
+            Some(ItemFile {
+                path: file["path"].as_str()?.to_owned(),
+                content: file["content"].as_str().unwrap_or_default().to_owned(),
             })
         })
-        .collect())
+        .collect();
+    let dependencies = names("dependencies");
+    Ok(ItemDetail {
+        id: id.to_owned(),
+        title: short(&item["title"]),
+        description: short(&item["description"]),
+        docs: item["docs"].as_str().unwrap_or_default().chars().take(4000).collect(),
+        bases: bases(&dependencies, &files),
+        files,
+        dependencies,
+        // The CLI also takes addresses here, and one of a private registry is not for the screen.
+        registry_dependencies: names("registryDependencies")
+            .into_iter()
+            .map(|name| if valid_item(&name) { name } else { "(endereço externo)".into() })
+            .collect(),
+    })
+}
+
+fn bases(dependencies: &[String], files: &[ItemFile]) -> Vec<&'static str> {
+    static IMPORT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?m)(?:from|^\s*import|import\()\s*["']([^"'\s]+)["']"#).unwrap()
+    });
+    let imports = files.iter().flat_map(|file| IMPORT.captures_iter(&file.content));
+    let packages: Vec<&str> = dependencies
+        .iter()
+        .map(String::as_str)
+        .chain(imports.map(|found| found.get(1).expect("a package").as_str()))
+        .collect();
+    let uses = |names: &[&str]| {
+        packages.iter().any(|package| {
+            names.iter().any(|name| {
+                package.strip_prefix(name).is_some_and(|rest| {
+                    name.ends_with('/') || rest.is_empty() || rest.starts_with(['/', '@'])
+                })
+            })
+        })
+    };
+    [
+        ("radix", &["radix-ui", "@radix-ui/"][..]),
+        ("base", &["@base-ui/", "@base-ui-components/"]),
+        ("aria", &["react-aria-components", "react-aria", "@react-aria/"]),
+    ]
+    .into_iter()
+    .filter_map(|(base, names)| uses(names).then_some(base))
+    .collect()
 }
 
 fn parse_plan(out: &str) -> AppResult<AddPlan> {
@@ -417,11 +573,19 @@ pub async fn inspect_shadcn_project(state: State<'_, ManagedAppState>) -> AppRes
 
 #[tauri::command]
 pub async fn search_shadcn_items(
-    source: String,
+    source: Option<String>,
     query: String,
+    kind: Option<String>,
+    offset: u32,
     state: State<'_, ManagedAppState>,
-) -> AppResult<Vec<RegistryItem>> {
-    Cli::system()?.search(&configured(&state)?, source.trim(), &query).await
+) -> AppResult<SearchPage> {
+    let search = Search { query, kind, offset };
+    Cli::system()?.search(&configured(&state)?, source.as_deref(), &search).await
+}
+
+#[tauri::command]
+pub async fn view_shadcn_item(id: String, state: State<'_, ManagedAppState>) -> AppResult<ItemDetail> {
+    Cli::system()?.view(&configured(&state)?, &id).await
 }
 
 #[tauri::command]

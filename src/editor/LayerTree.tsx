@@ -127,7 +127,7 @@ export function LayerTree({
   const libraryGroups = groupLibraryComponentSets(componentSets, query);
   const libraryNames = new Set(componentSets.map((cs) => cs.setName.toLowerCase()));
   const showAttachShadcnCard =
-    activeDesignSystem?.id === "shadcn-ui" &&
+    (activeDesignSystem?.id === "shadcn-ui" || activeDesignSystem?.id === "shadcn-base-ui") &&
     !hasLibraryDocument(documents) &&
     Boolean(onAttachShadcnLibrary);
 

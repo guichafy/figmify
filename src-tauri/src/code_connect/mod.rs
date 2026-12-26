@@ -139,7 +139,8 @@ impl Default for CodeConnectRegistry {
 }
 
 impl CodeConnectRegistry {
-    /// Starter mappings corresponding to the built-in `AcmeDesignSystem.fig` sample workspace.
+    /// Mappings of the `AcmeDesignSystem.fig` fixture.
+    #[cfg(test)]
     pub fn sample_acme_registry() -> Self {
         Self {
             version: "1.0".into(),
@@ -148,7 +149,7 @@ impl CodeConnectRegistry {
             entries: vec![
                 CodeConnectEntry {
                     id: "cc-btn-primary".into(),
-                    figma_component_key: Some("acme-ds:button-primary".into()),
+                    figma_component_key: Some("shadcn-ui:button-primary".into()),
                     figma_name_pattern: "Button/Primary".into(),
                     component_name: "Button".into(),
                     import_path: "@/components/ui/Button".into(),
@@ -176,7 +177,7 @@ impl CodeConnectRegistry {
                 },
                 CodeConnectEntry {
                     id: "cc-btn-secondary".into(),
-                    figma_component_key: Some("acme-ds:button-secondary".into()),
+                    figma_component_key: Some("shadcn-ui:button-secondary".into()),
                     figma_name_pattern: "Button/Secondary".into(),
                     component_name: "Button".into(),
                     import_path: "@/components/ui/Button".into(),
@@ -204,7 +205,7 @@ impl CodeConnectRegistry {
                 },
                 CodeConnectEntry {
                     id: "cc-badge-status".into(),
-                    figma_component_key: Some("acme-ds:badge-status".into()),
+                    figma_component_key: Some("shadcn-ui:badge-status".into()),
                     figma_name_pattern: "Badge/Status".into(),
                     component_name: "StatusBadge".into(),
                     import_path: "@/components/ui/StatusBadge".into(),
@@ -232,7 +233,7 @@ impl CodeConnectRegistry {
                 },
                 CodeConnectEntry {
                     id: "cc-input-textfield".into(),
-                    figma_component_key: Some("acme-ds:input-textfield".into()),
+                    figma_component_key: Some("shadcn-ui:input-textfield".into()),
                     figma_name_pattern: "Input/TextField".into(),
                     component_name: "TextField".into(),
                     import_path: "@/components/ui/TextField".into(),
@@ -251,7 +252,7 @@ impl CodeConnectRegistry {
                 },
                 CodeConnectEntry {
                     id: "cc-card-metric".into(),
-                    figma_component_key: Some("acme-ds:card-metric".into()),
+                    figma_component_key: Some("shadcn-ui:card-metric".into()),
                     figma_name_pattern: "Card/Metric".into(),
                     component_name: "MetricCard".into(),
                     import_path: "@/components/ui/MetricCard".into(),
@@ -498,7 +499,7 @@ mod tests {
     fn test_code_connect_priority_matching() {
         let reg = CodeConnectRegistry::sample_acme_registry();
         let m1 = reg
-            .find_match(Some("acme-ds:button-primary"), "Renamed Button")
+            .find_match(Some("shadcn-ui:button-primary"), "Renamed Button")
             .unwrap();
         assert_eq!(m1.component_name, "Button");
 

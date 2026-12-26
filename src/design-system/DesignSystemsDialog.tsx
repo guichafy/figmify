@@ -47,7 +47,6 @@ interface DesignSystemsDialogProps {
 
 const PRIMITIVE_HINT: Record<string, string> = {
   proprietary: "Use a API do Design System documentada no Code Connect e no catálogo de componentes.",
-  "material-ui": "Use variant, slotProps, sx e as cores de theme.palette.",
   "radix-ui": "Use asChild para composição e data-state para os estados.",
   "base-ui": "Use a prop render para composição e data-open ou data-checked para os estados.",
   "react-aria": "Use onPress para ações e data-hovered ou data-pressed para os estados.",
@@ -317,7 +316,7 @@ export function DesignSystemsDialog({
     const importPath = newCompPath.trim();
     if (!clean || !selectedProfile || !importPath) return;
     if (/[\s'"\\`]/.test(importPath)) {
-      setErrorMsg("Informe apenas o módulo, como @mui/material ou @/components/Button.");
+      setErrorMsg("Informe apenas o módulo, como @studio/ui ou @/components/Button.");
       return;
     }
     if (!/^[A-Z][A-Za-z0-9_$]*$/.test(clean)) {
@@ -614,7 +613,6 @@ export function DesignSystemsDialog({
                   className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs text-ink"
                 >
                   <option value="proprietary-ds">Proprietária</option>
-                  <option value="material-design">Material Design 3 / MUI</option>
                   <option value="shadcn-registry">shadcn Registry</option>
                   <option value="npm-package">Pacote npm</option>
                   <option value="local-custom">Biblioteca local</option>
@@ -630,7 +628,7 @@ export function DesignSystemsDialog({
                   required
                   value={packageScope}
                   onChange={(e) => setPackageScope(e.target.value)}
-                  placeholder="@mui/material ou @/components/ui"
+                  placeholder="@studio/ui ou @/components/ui"
                   className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 font-mono text-xs text-ink"
                 />
               </div>
@@ -646,7 +644,6 @@ export function DesignSystemsDialog({
                   className="mt-1 w-full rounded-lg border border-line bg-panel px-2.5 py-1.5 text-xs text-ink"
                 >
                   <option value="tokens_css">Tokens e CSS próprio</option>
-                  <option value="mui_sx">MUI sx / Emotion Theme</option>
                   <option value="tailwind">Tailwind CSS v4</option>
                   <option value="css_modules">CSS Modules</option>
                   <option value="styled_components">Styled Components</option>
@@ -698,7 +695,6 @@ export function DesignSystemsDialog({
               {(
                 [
                   ["proprietary", "Próprio do DS", "API própria"],
-                  ["material-ui", "Material UI / M3", "sx / slotProps"],
                   ["radix-ui", "Radix UI", "asChild"],
                   ["base-ui", "Base UI", "render prop"],
                   ["react-aria", "React Aria", "onPress"],

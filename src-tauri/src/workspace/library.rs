@@ -255,7 +255,7 @@ mod tests {
         assert_eq!(item.name, "Cadastro");
         assert!(lib.save(&draft, "cadastro").is_err());
         assert!(lib.save(&draft, " ").is_err());
-        assert!(lib.load(&item.id, "acme-ds").is_err());
+        assert!(lib.load(&item.id, "shadcn-ui").is_err());
         assert!(lib.remove("../base.fig").is_err());
         draft.bind(store.active().clone()).unwrap();
         assert_eq!(lib.profile(&item.id, &ds.id).unwrap().name, ds.name);
@@ -322,7 +322,9 @@ mod tests {
         };
         let mut changed = store.active().clone();
         changed.brand_color = "#3CD000".into();
-        assert!(draft.bind(store.profiles[1].clone()).is_err());
+        let mut other = store.active().clone();
+        other.id = "outro".into();
+        assert!(draft.bind(other).is_err());
         assert!(draft.bind(changed).is_err());
         draft.bind(store.active().clone()).unwrap();
     }

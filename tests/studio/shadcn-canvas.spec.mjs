@@ -263,6 +263,27 @@ test.afterEach(async ({ page }) => {
   expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
 });
 
+test("offers the offline library and keeps Base UI when an existing project has no components.json", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { designSystems } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
+    const base = { ...designSystems[0], id: "shadcn-base-ui", name: "shadcn/ui · Base UI", primitives: "base-ui" };
+    window.attachedShadcnLibrary = window.projectDocuments;
+    window.projectDocuments = {
+      documents: window.projectDocuments.documents.filter((doc) => doc.role === "screen"),
+      designSystems: [base],
+      activeDesignSystemId: base.id,
+    };
+  });
+  await button(page, "Abrir projeto").click();
+  await page.getByRole("tab", { name: "Assets" }).click();
+  await button(page, "Adicionar biblioteca shadcn/ui").click();
+  await expect(button(page, "Adicionar biblioteca shadcn/ui")).toBeHidden();
+  await expect(button(page, "Inserir Button")).toBeVisible();
+  expect(await page.evaluate(() => window.attachShadcnLibraryCalls)).toHaveLength(1);
+  await button(page, "Tema shadcn").first().click();
+  await expect.poll(() => page.evaluate(() => window.previewShadcnThemeRequests?.at(-1)?.base)).toBe("base");
+});
+
 test("instantiates real shadcn library Button from Assets, edits VARIANT/BOOLEAN/INSTANCE_SWAP/TEXT props, switches Theme+Style modes and applies tweakcn theme", async ({ page }) => {
   await button(page, "Abrir projeto").click();
 

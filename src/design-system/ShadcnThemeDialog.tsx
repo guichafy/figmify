@@ -38,8 +38,8 @@ function parseInitialStyle(detected?: DetectedShadcnConfig | null): string {
   return hit?.id ?? "vega";
 }
 
-function parseInitialBase(detected?: DetectedShadcnConfig | null): "radix" | "base" {
-  const raw = detected?.base?.toLowerCase() ?? detected?.style?.toLowerCase() ?? "";
+function parseInitialBase(detected?: DetectedShadcnConfig | null, primitives?: string): "radix" | "base" {
+  const raw = detected?.base?.toLowerCase() || detected?.style?.toLowerCase() || primitives || "";
   return raw.startsWith("base") ? "base" : "radix";
 }
 
@@ -137,7 +137,7 @@ export function ShadcnThemeDialog({
     accentTheme: "default",
     radius: "0.5rem",
     iconLibrary: detectedShadcn?.iconLibrary || "lucide",
-    base: parseInitialBase(detectedShadcn),
+    base: parseInitialBase(detectedShadcn, activeDesignSystem?.primitives),
     activeColorMode: currentColorMode,
     syncToCode: defaultSyncToCode(hasRepo, isFigmifyApp),
     css: "",
@@ -174,13 +174,13 @@ export function ShadcnThemeDialog({
       accentTheme: "default",
       radius: "0.5rem",
       iconLibrary: detectedShadcn?.iconLibrary || "lucide",
-      base: parseInitialBase(detectedShadcn),
+      base: parseInitialBase(detectedShadcn, activeDesignSystem?.primitives),
       activeColorMode: currentColorMode,
       syncToCode: defaultSyncToCode(hasRepo, isFigmifyApp),
       css: "",
       presetText: "",
     });
-  }, [open, detectedShadcn, hasRepo, isFigmifyApp, currentColorMode]);
+  }, [open, detectedShadcn, activeDesignSystem?.primitives, hasRepo, isFigmifyApp, currentColorMode]);
 
   // Close on Escape
   useEffect(() => {

@@ -115,20 +115,20 @@ test("mergeProposalIntoTokenConfig preserves existing manual mappings and resolv
 
 test("a proposal without a valid mode strategy keeps the saved one", () => {
   const current = {
-    format: "mui-theme",
+    format: "css-vars",
     targetFiles: [],
     cssPrefix: null,
-    modeStrategy: "mui-color-schemes",
+    modeStrategy: "data-theme",
     notes: null,
     mappings: [],
   };
   for (const [modeStrategy, expected] of [
-    [undefined, "mui-color-schemes"],
-    ["automatic", "mui-color-schemes"],
+    [undefined, "data-theme"],
+    ["automatic", "data-theme"],
     ["none", "none"],
     ["media", "media"],
   ]) {
-    const proposal = parseTokenProposalJson({ targetFiles: ["src/theme.ts"], modeStrategy });
+    const proposal = parseTokenProposalJson({ targetFiles: ["src/theme.css"], modeStrategy });
     assert.equal(mergeProposalIntoTokenConfig(current, proposal).modeStrategy, expected);
   }
 });

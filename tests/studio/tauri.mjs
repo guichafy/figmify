@@ -372,12 +372,12 @@ export function installTauri() {
   };
   window.designToolkit = {
     customized: false, installer: "skills@1.12.2",
-    skills: ["shadcn", "material-ui-styling"].map((id) => ({
+    skills: ["shadcn", "outra-skill"].map((id) => ({
       id, summary: `Skill ${id}`, source: "example/repo", commit: "0123456789", docs: "https://example.org/docs",
       audit: "https://example.org/audit", warning: id === "shadcn" ? "Alerta de auditoria" : null,
       active: id === "shadcn", installed: "no",
     })),
-    servers: [["shadcn", "shadcn@4.24.1"], ["mui-mcp", "@mui/mcp@0.1.12"]].map(([id, pkg]) => ({
+    servers: [["shadcn", "shadcn@4.24.1"], ["outro-mcp", "outro-mcp@1.0.0"]].map(([id, pkg]) => ({
       id, package: pkg, summary: `MCP ${id}`, docs: "https://example.org/docs", warning: null, active: id === "shadcn",
     })),
   };
@@ -570,6 +570,7 @@ export function installTauri() {
         }
         case "attach_shadcn_library": {
           (window.attachShadcnLibraryCalls ??= []).push(true);
+          if (window.attachedShadcnLibrary) Object.assign(workspace, window.attachedShadcnLibrary);
           return structuredClone({ ...workspace, targetRepoPath: repoPath });
         }
         case "preview_shadcn_theme": {
@@ -588,7 +589,7 @@ export function installTauri() {
             contrastWarnings: hasLowContrast
               ? ["Modo Light: contraste insuficiente entre --foreground e --background (1.9:1, recomendado >= 4.5:1)."]
               : [],
-            baseMismatchWarning: args.input?.base === "base"
+            baseMismatchWarning: args.input?.base === "base" && workspace.detectedShadcn?.base === "radix"
               ? "O projeto usa Radix UI (`radix-ui`), mas o preset selecionado usa Base UI (`base`)."
               : null,
             ignoredTokens: [],
@@ -902,7 +903,10 @@ export function installTauri() {
         case "list_shadcn_registries":
           window.shadcnRequests.push(command);
           if (window.directoryOffline) throw new Error("Diretório indisponível");
-          return [{ name: "@community", description: "Community forms" }];
+          return [
+            { name: "@community", description: "Community forms", homepage: "https://example.org/", items: 12, unavailable: false },
+            { name: "@offline", description: "", homepage: null, items: null, unavailable: true },
+          ];
         case "add_shadcn_registry": {
           window.shadcnRequests.push(command);
           const detected = workspace.detectedShadcn;
@@ -910,18 +914,37 @@ export function installTauri() {
           detected.registries.push(args.name);
           return structuredClone(detected);
         }
+        case "use_shadcn_registry":
+        case "remove_shadcn_registry": {
+          window.shadcnRequests.push({ command, ...args });
+          if (window.shadcnConfigError) throw new Error(window.shadcnConfigError);
+          const detected = workspace.detectedShadcn;
+          detected.registries = command.startsWith("use")
+            ? [...detected.registries, args.name].sort() : detected.registries.filter((name) => name !== args.name);
+          return structuredClone(detected);
+        }
         case "inspect_shadcn_project":
           return structuredClone({ ...window.shadcnProject, pendingInstall: window.pendingInstall ?? null });
         case "search_shadcn_items":
           window.shadcnRequests.push({ command, ...args });
-          return structuredClone(window.shadcnItems ?? []);
+          await window.shadcnSearchDelay?.(args);
+          return { items: [], total: 0, next: null, failed: [], ...structuredClone(window.shadcnPages?.(args) ?? {}) };
+        case "view_shadcn_item":
+          window.shadcnRequests.push({ command, ...args });
+          if (window.shadcnViewError) throw new Error(window.shadcnViewError);
+          return structuredClone({
+            id: args.id, title: "", description: "", docs: "", files: [], dependencies: [], registryDependencies: [], bases: [],
+            ...window.shadcnDetail,
+          });
         case "plan_shadcn_add":
           window.shadcnRequests.push({ command, ...args });
+          if (window.shadcnPlanError) throw new Error(window.shadcnPlanError);
           return {
             command: `npx shadcn@4.24.1 add ${args.items.join(" ")} --yes`, dependencies: ["cn"], other: ["2 CSS variables added"],
             files: [
               { path: "src/components/login-form.tsx", action: "create" },
               { path: "src/components/ui/button.tsx", action: "overwrite" },
+              ...(window.shadcnPlanFiles ?? []),
             ],
             pendingInstall: window.pendingInstall ?? null,
             revision: "r1",

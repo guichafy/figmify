@@ -446,10 +446,10 @@ export interface TokenMappingEntry {
 }
 
 export interface DesignSystemTokenConfig {
-  format: "tailwind-v4" | "shadcn-css-vars" | "css-vars" | "mui-theme" | "dtcg-json" | "custom" | string;
+  format: "tailwind-v4" | "shadcn-css-vars" | "css-vars" | "dtcg-json" | "custom" | string;
   targetFiles: string[];
   cssPrefix: string | null;
-  modeStrategy: "class-dark" | "data-theme" | "media" | "mui-color-schemes" | "none" | string;
+  modeStrategy: "class-dark" | "data-theme" | "media" | "none" | string;
   mappings: TokenMappingEntry[];
   notes: string | null;
 }
@@ -722,14 +722,12 @@ export type AcpUiEvent =
 
 export type DesignSystemSpec =
   | "proprietary-ds"
-  | "material-design"
   | "shadcn-registry"
   | "npm-package"
   | "local-custom"
   | string;
 export type PrimitiveEngine =
   | "proprietary"
-  | "material-ui"
   | "radix-ui"
   | "base-ui"
   | "react-aria"
@@ -753,12 +751,35 @@ export interface DetectedShadcnConfig {
 export interface ShadcnRegistry {
   name: string;
   description: string;
+  homepage: string | null;
+  items: number | null;
+  unavailable: boolean;
 }
 
 export interface ShadcnItem {
   id: string;
   kind: string;
   description: string;
+}
+
+export interface ShadcnSearchPage {
+  items: ShadcnItem[];
+  total: number;
+  next: number | null;
+  failed: string[];
+}
+
+export interface ShadcnItemDetail {
+  id: string;
+  title: string;
+  description: string;
+  /** What the registry asks the person to do, as plain text. */
+  docs: string;
+  files: { path: string; content: string }[];
+  dependencies: string[];
+  registryDependencies: string[];
+  /** Empty when the item does not say. */
+  bases: ("base" | "radix" | "aria")[];
 }
 
 /** Packages that the project's current install approval does not cover. */

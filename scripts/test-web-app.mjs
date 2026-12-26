@@ -270,7 +270,7 @@ async function checkContrast(page) {
       color[3] *= opacity;
       const [high, low] = [over(color, background), background].map(luminance).sort((a, b) => b - a);
       const contrast = (high + 0.05) / (low + 0.05);
-      const minimum = element.closest(":disabled, .Mui-disabled") ? 2.5 : 4.5;
+      const minimum = element.closest(":disabled") ? 2.5 : 4.5;
       if (contrast < minimum) found.push(`${text}: ${contrast.toFixed(2)}`);
     }
     return found;
@@ -294,12 +294,44 @@ async function checkBackground(page) {
   }
 }
 
+// Exercise composition and portals in both implementations of the same catalog.
+async function checkShadcnControls(page) {
+  await page.goto(new URL("?controls", page.url()).href);
+  const form = page.locator("form");
+  for (const role of ["checkbox", "switch"]) {
+    const control = form.getByRole(role);
+    await control.click();
+    assert.equal(await control.getAttribute("aria-checked"), "true");
+  }
+  await form.getByRole("tab", { name: "Detalhes" }).click();
+  await form.getByText("Mais informações").waitFor();
+  const select = form.getByRole("combobox");
+  await select.click();
+  await page.getByRole("option", { name: "Opção B" }).click();
+  await page.getByRole("listbox").waitFor({ state: "hidden" });
+  await select.click();
+  await page.getByRole("option", { name: "Opção B", selected: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await form.getByRole("button", { name: "Abrir" }).click();
+  const dialog = page.getByRole("dialog", { name: "Título" });
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await form.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("menuitem", { name: "Item" }).click();
+  await page.getByRole("menu").waitFor({ state: "hidden" });
+  const trigger = form.getByRole("button", { name: "Dica" });
+  await trigger.hover();
+  const tooltip = page.getByRole("tooltip", { name: "Texto" });
+  await tooltip.waitFor();
+  const id = await tooltip.getAttribute("id");
+  assert(id && (await trigger.getAttribute("aria-describedby")) === id);
+}
+
 // Rendering finds what the types do not, such as a component that throws or warns in the console.
 async function checkCatalog(url) {
   const page = await openApp(url);
-  await page.goto(url.href);
-  await page.getByRole("listitem").nth(2).waitFor();
-  await page.evaluate(async () => (await import("/src/catalog.check.tsx")).mount());
+  await page.goto(new URL("/catalog.html", url).href);
   await page.locator("#catalog").waitFor({ state: "attached" });
   await page.waitForTimeout(500); // Effects run after the first paint and can also report errors.
   await checkContrast(page);
@@ -316,6 +348,7 @@ async function checkCatalog(url) {
     });
     assert.notEqual(background, "rgba(0, 0, 0, 0)", "bg-popover não gerou estilo.");
     assert.equal(underline, expected, "dark: não segue a página.");
+    await checkShadcnControls(page);
   }
   assert.deepEqual(page.errors, []);
   await page.close();
@@ -373,22 +406,8 @@ try {
       { "px-6": "24px", "font-bold": "700" },
     );
   }
-  const shown = await page.evaluate((brand) => {
-    const element = document.body.appendChild(document.createElement("i"));
-    element.style.backgroundColor = brand;
-    const fill = (node) => node && getComputedStyle(node).backgroundColor;
-    const colors = {
-      styles: getComputedStyle(document.documentElement).getPropertyValue("--brand").trim(),
-      expected: fill(element),
-      button: fill(document.querySelector(".MuiButton-contained.MuiButton-colorPrimary")),
-    };
-    element.remove();
-    return colors;
-  }, brand);
-  assert.equal(shown.styles, brand, "Os estilos perderam a cor da marca.");
-  if (JSON.parse(before[0]).dependencies["@mui/material"]) {
-    assert.equal(shown.button, shown.expected, "O botão do Material não tem a cor da marca.");
-  }
+  const shown = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--brand").trim());
+  assert.equal(shown, brand, "Os estilos perderam a cor da marca.");
   await checkMocks(page);
   await checkContrast(page);
   await checkBackground(page);

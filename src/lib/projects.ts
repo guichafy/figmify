@@ -6,7 +6,7 @@ export const screenSizes = {
   mobile: { label: "Celular", width: 390, height: 844 },
 };
 
-type IncludedTemplate = "login" | "dashboard" | "checkout" | "example";
+type IncludedTemplate = "login" | "dashboard" | "checkout";
 export type ProjectTemplate = IncludedTemplate | { custom: string };
 
 export type TemplateInput = { origin: "agent"; prompt: string } | { origin: "figma"; path: string };
@@ -39,7 +39,7 @@ export function templateProfiles(configured: ProfileOption[], saved: PersonalTem
 
 export function templateOptions(profileId: string, configured: ProfileOption[], saved: PersonalTemplate[]) {
   const personal = saved.filter(t => t.profileId === profileId);
-  const included = configured.some(p => p.id === profileId) ? projectTemplates(profileId) : [];
+  const included = configured.some(p => p.id === profileId) ? projectTemplates : [];
   return [
     ...personal.map(t => ({ id: t.id, label: t.name, value: { custom: t.id }, personal: t })),
     ...included.map(t => ({ ...t, value: t.id, personal: null })),
@@ -55,25 +55,22 @@ export type ProjectRequest =
   | { kind: "open"; path: string }
   | { kind: "create"; parent: string; name: string; profileId: string; source: ProjectSource };
 
-export function projectTemplates(profileId: string) {
-  const choices: { id: IncludedTemplate; label: string }[] = [
-    { id: "login", label: "Login" },
-    { id: "dashboard", label: "Painel" },
-    { id: "checkout", label: "Checkout" },
-  ];
-  if (profileId === "acme-ds") choices.push({ id: "example", label: "Acme Checkout" });
-  return choices;
-}
+export const projectTemplates: { id: IncludedTemplate; label: string }[] = [
+  { id: "login", label: "Login" },
+  { id: "dashboard", label: "Painel" },
+  { id: "checkout", label: "Checkout" },
+];
 
-// Mirrors `stack_for` in src-tauri/src/workspace/web_app/mod.rs, only to say what is coming.
-function stackTools({ id, spec, styling }: Pick<DesignSystemProfile, "id" | "spec" | "styling">): string[] {
-  if (id === "shadcn-ui") return ["Tailwind CSS", "Radix UI"];
-  if (id === "cupertino-ui") return ["Tailwind CSS", "Base UI"];
-  return spec === "material-design" || styling === "mui_sx" ? ["Material UI"] : ["Tailwind CSS"];
+type AppProfile = Pick<DesignSystemProfile, "spec" | "primitives">;
+
+// Mirrors `stack_for` and `primitives` in src-tauri/src/workspace/web_app/mod.rs, only to say what is coming.
+function stackTools({ spec, primitives }: AppProfile): string[] {
+  if (spec !== "shadcn-registry" || primitives === "react-aria") return ["Tailwind CSS"];
+  return ["Tailwind CSS", primitives === "base-ui" ? "Base UI" : "Radix UI"];
 }
 
 // Without a profile, only what every app has.
-export function appDetails(profile: Pick<DesignSystemProfile, "id" | "spec" | "styling"> | null) {
+export function appDetails(profile: AppProfile | null) {
   return {
     tools: ["React", "Vite", "TypeScript", ...(profile ? stackTools(profile) : []), "npm"],
     folders: [
