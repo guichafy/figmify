@@ -1509,8 +1509,12 @@ fn patch_variable_node_change(nc: &mut Value, var: &crate::figma::parser::RawFig
     if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
         entries.retain(|e| e["pluginID"] != "figmify" || e["key"] != "colorFormulas");
     }
+    // Newly authored collections can still use symbolic mode IDs. Store the exact
+    // GUID used by variableDataValues so the formula remains resolvable on import.
     let formulas: std::collections::BTreeMap<_, _> = var.color_formulas.iter()
-        .filter(|(_, f)| !matches!(f, crate::editor::color_formulas::ColorFormula::Alias { .. })).collect();
+        .filter(|(_, f)| !matches!(f, crate::editor::color_formulas::ColorFormula::Alias { .. }))
+        .filter_map(|(mode, formula)| Some((guid_value_to_string(&parse_guid_to_value(mode))?, formula)))
+        .collect();
     if !formulas.is_empty() {
         set_figmify_plugin_data(obj, "colorFormulas", &json!(formulas).to_string());
     }

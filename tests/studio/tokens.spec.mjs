@@ -335,6 +335,51 @@ test("edits Figma variables live by mode with alias warning, Undo/Redo, and expl
   expect(await page.evaluate(() => window.writtenGeneratedFiles.at(-1)?.content)).toContain("--brand-primary: #22C55E;");
 });
 
+test("editing a calculated color loads the current mode and submits IDs for Mix", async ({ page }) => {
+  await page.evaluate(() => {
+    const variables = ["Fundo", "Texto", "Borda"].map((name, i) => ({
+      id: "1:" + (10 + i), docId: "doc-lib", name, valueType: "COLOR", collectionId: "1:1", collectionName: "Tema",
+      value: i === 0 ? "#000000" : "#FFFFFF", modeValues: { "1:2": i === 0 ? "#000000" : "#FFFFFF", "1:3": "#FFFFFF" },
+      colorFormulas: i === 2 ? { "1:2": { kind: "alpha", base: "1:11", percent: 75 } } : {},
+    }));
+    window.projectDocuments = { documents: [{
+      id: "doc-lib", name: "Biblioteca.ds.fig", role: "design_system", filePath: null, pages: [], images: {}, components: [], nodeCount: 0, variables,
+      variableCollections: [{ id: "1:1", name: "Tema", defaultModeId: "1:2", modes: [{ name: "Light", modeId: "1:2" }, { name: "Dark", modeId: "1:3" }] }],
+    }] };
+    window.mockTokensBundle = {
+      tokens: variables.map((v) => ({
+        id: v.id, name: v.name, cssVar: "--" + v.name.toLowerCase(), collection: v.collectionName,
+        collectionId: v.collectionId, tokenType: "color", rawValueType: v.valueType, value: v.value, sourceDoc: "Biblioteca.ds.fig",
+        sourceDocId: v.docId, sourceKind: "figma_variable", modeValues: { Light: v.value, Dark: "#FFFFFF" },
+      })),
+      observedTokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "", shadcnCss: "",
+    };
+  });
+  await button(page, "Abrir projeto").click();
+  await button(canvasTools(page), "Tokens").click();
+  await button(page, "Editar valor de Borda").click();
+  const kind = page.getByLabel("Tipo de cor");
+  await expect(kind).toHaveValue("alpha");
+  await expect(page.getByLabel("Cor de origem")).toHaveValue("1:11");
+  await expect(page.getByRole("spinbutton", { name: /Opacidade/ })).toHaveValue("75");
+  await page.getByLabel("Modo de Borda").selectOption("Dark");
+  await expect(kind).toHaveValue("fixed");
+  await kind.selectOption("mix");
+  await page.getByRole("spinbutton", { name: /Segunda cor/ }).fill("30");
+  await button(page, "Aplicar").click();
+  await expect.poll(() => page.evaluate(() => window.editorRequests.at(-1)?.ops[0].updates[0])).toMatchObject({
+    collectionName: "1:1", variableName: "Borda", valueType: "COLOR",
+    modeValues: { Dark: { formula: { kind: "mix", base: "1:10", other: "1:11", percent: 30 } } },
+  });
+  await button(page, "Editar valor de Borda").click();
+  await page.getByLabel("Modo de Borda").selectOption("Dark");
+  await expect(kind).toHaveValue("mix");
+  await expect(page.getByRole("spinbutton", { name: /Segunda cor/ })).toHaveValue("30");
+  await page.getByLabel("Modo de Borda").selectOption("Light");
+  await expect(kind).toHaveValue("alpha");
+  expect(await page.pageErrors()).toEqual([]);
+});
+
 test("starts with the tokens of the screens, links the suggested names at once and exports only what is used", async ({ page }) => {
   await page.evaluate(() => {
     const token = (name, value, inUse) => ({
