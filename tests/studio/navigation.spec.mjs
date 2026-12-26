@@ -1042,14 +1042,14 @@ test("selects Claude Code and Codex with one-time npx confirmation and Bypass ga
   });
 });
 
-test("changes session model inline, updates the session bar and persists it to settings", async ({ page }) => {
+test("changes session model inline, updates the composer and persists it to settings", async ({ page }) => {
   await button(areas(page), "Code").click();
   const chat = page.getByRole("region", { name: "Chat de Code" });
   await chat.getByTitle("Conectar agente", { exact: true }).click();
   await chat.getByTitle("Ver detalhes da sessão ACP").click();
 
   await chat.getByRole("combobox", { name: "Alterar Modelo" }).selectOption("modelo-pro");
-  await expect(chat.getByTitle("Ver detalhes da sessão ACP")).toContainText("Modelo Pro");
+  await expect(chat.getByRole("heading", { name: "Modelo Pro" })).toBeVisible();
   await chat.getByRole("combobox", { name: "Alterar Esforço" }).selectOption("high");
   await chat.getByRole("checkbox", { name: "Alterar Modo rápido" }).check();
 
@@ -1067,7 +1067,8 @@ test("changes session model inline, updates the session bar and persists it to s
 
   await chat.getByTitle("Desconectar agente", { exact: true }).click();
   await chat.getByTitle("Conectar agente", { exact: true }).click();
-  await expect(chat.getByTitle("Ver detalhes da sessão ACP")).toContainText("Modelo Pro");
+  await chat.getByTitle("Voltar à conversa").click();
+  await expect(chat.getByTitle("Configurar agente")).toContainText("Modelo Pro");
 });
 
 test("keeps chat header, session panel and Tokens free of Devin labels for Claude Code and Codex", async ({ page }) => {

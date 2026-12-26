@@ -10,6 +10,14 @@ O projeto abre em **Canvas & IR**, a não ser que seja um repositório web sem a
 2. Clique em **Implementar** para preparar um pedido em **Code** com a seleção atual. Revise antes de enviar. Também é possível iniciar pelo inspetor, Code Connect, Componentes ou Tokens. Clique na linha de camadas e tokens para inspecionar o contexto. Desmarcar **Anexar** omite a seleção do pedido. O MCP do Figmify continua disponível se habilitado.
 3. Cada área tem rascunho, histórico persistido, permissões e sessão ACP próprios. A barra compacta no topo do chat exibe o título da conversa ativa, abre o **Histórico** filtrado exclusivamente pela área atual (**Canvas & IR** para criação/edição de telas ou **Code** para implementação/revisão/tokens) e permite iniciar um **Novo chat**, buscar, renomear ou excluir conversas salvas localmente em `dev.figmify.app/chats-v1` (fora do repositório Git). Ao reabrir uma conversa antiga e enviar uma nova mensagem, o Figmify inicia uma nova sessão ACP com um resumo limitado dos turnos anteriores daquele chat. A seleção e o Design System são comuns às duas áreas. Um pedido pode ser executado por vez. Quando houver uma permissão pendente, clique na área sinalizada no menu. **Enter** envia o pedido e **Shift+Enter** quebra a linha.
 
+### Painel do agente
+
+Em **Code**, o chat fica à esquerda de **Arquivos** e **Navegador**. **Tokens** abre o mesmo chat sob demanda. Arraste a divisória para ajustar a largura sem deslocar as abas. Com foco na divisória, use as setas horizontais para ajustar, **Home** e **End** para ir aos limites e **Enter** ou clique duplo para restaurar. Na largura mínima da janela, o painel fica fixo em 350 px. No **Canvas**, o chat continua no inspetor à direita.
+
+- Clique em **Histórico** ou no título da conversa para buscar por título, trecho ou seleção. A busca permanece no topo e a lista marca a conversa atual. O botão de balão com um sinal de mais inicia um **Novo chat**.
+- Os ícones de plugue, processador, terminal e livro controlam a conexão, a **Sessão ACP**, os **Eventos ACP** e as **Skills**. Use **Voltar à conversa** ou **Esc** para retomar o rascunho.
+- Clique no nome do agente no campo de escrita para configurar o provedor e as permissões. A varinha abre sugestões de pedido.
+
 ## Implementar e conferir em Code
 
 - **Arquivos** abre a árvore do repositório selecionado em modo de leitura com realce de sintaxe (*syntax highlighting*) adaptado aos temas claro e escuro (com fallback automático para texto puro em arquivos muito grandes para preservar a fluidez). Escolha um arquivo e use **Pedir ao agente** para preparar uma mensagem com o caminho relativo. Atualize a árvore após alterações externas. O leitor aceita texto UTF-8 até 1 MiB e 20 mil linhas. Exibe até mil entradas por pasta e omite caminhos ocultos, links simbólicos e pastas de dependências e build.
@@ -135,7 +143,7 @@ No modo comparação do **Navegador**, registrar **Layout**, **Tipografia** ou *
 
 ## Inspecionar a sessão do agente
 
-No chat de **Canvas & IR** ou de **Code**, selecione o repositório e clique na faixa **Sessão ACP** abaixo da barra do agente. Use **Conectar agente** para consultar a sessão sem enviar um pedido. Depois de conectar, a faixa mostra o modelo informado pelo agente e, quando disponível, a porcentagem de contexto ocupada.
+No chat de **Canvas & IR** ou de **Code**, selecione o repositório e clique no ícone de processador **Sessão ACP** no cabeçalho. Use **Conectar agente** para consultar a sessão sem enviar um pedido. Depois de conectar, o modelo informado aparece junto ao nome do agente e a porcentagem de contexto ocupada, quando disponível, aparece ao lado do processador.
 
 - **Opções da sessão** mostra a configuração atual e as alternativas que o agente anunciou. Expanda **Modelo** para buscar por nome ou ID. Quando o agente anuncia opções `select` ou booleanas (como `model`, `effort`/`reasoning_effort`/`thought_level` ou `fast`), você pode trocá-las diretamente no painel via `acp_set_config_option`, sem desconectar nem perder o histórico. O **modo de permissão** não pode ser alterado por esse controle (continua protegido em **Configurar**). Trocar o modelo atualiza `acp-config-v1.json` automaticamente fora do simulador e do Devin `--cloud`; opções secundárias permanecem efêmeras na sessão atual.
 - **Janela de contexto** mostra uso e capacidade em tokens quando o ACP envia `usage_update`. Se houver apenas uma opção de tamanho, o painel mostra esse valor. Sem esses dados, o tamanho fica indisponível. Os tokens de entrada e saída da resposta aparecem separadamente na conversa, junto do modelo selecionado ao enviar e das skills do Figmify que entraram no pedido.

@@ -3,6 +3,7 @@ import { Component, Files, Globe, Link2, SwatchBook } from "lucide-react";
 import type { FigNode, VisualIssue, WorkspaceSnapshot } from "../types";
 import type { InspectedElement } from "./browser";
 import type { AgentController } from "./useAgent";
+import { CodeSidebar } from "./CodeSidebar";
 import { CodeBrowser } from "./CodeBrowser";
 import {
   DevServerOutputPanel,
@@ -48,39 +49,10 @@ interface Props {
 }
 
 export function CodeWorkspace({
-  workspace,
-  agent,
-  devServer,
-  runner,
-  docId,
-  selection,
-  visible,
-  busyElsewhere,
-  page,
-  shared,
-  onShared,
-  onPage,
-  onPrepare,
-  onSelectRepo,
-  onInspectSite,
-  inspectRequestNonce,
-  onReportIssue,
-  requestedFile,
-  colorRevision,
-  children,
-}: Props) {
-  const { turns, busy, session } = agent;
-  const images = workspace.documents.find((d) => d.id === docId)?.images;
-  const [filesVisited, setFilesVisited] = useState(false);
-  const [configRevision, setConfigRevision] = useState(0);
-  const lastTurn = turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
+  contentKey, showChat, chat, ...props
+}: Props & { contentKey: string; showChat: boolean; chat: ReactNode }) {
+  const { workspace, visible, page, onPage, shared, devServer } = props;
   const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
-  const locked = busy || busyElsewhere;
-
-  useEffect(() => {
-    if (visible && page === "files") setFilesVisited(true);
-  }, [visible, page]);
-
   return (
     <section
       aria-label="Code"
@@ -122,6 +94,49 @@ export function CodeWorkspace({
           </button>
         </div>
       </nav>
+      <div className="flex min-h-0 flex-1">
+        <CodeSidebar visible={showChat}>{chat}</CodeSidebar>
+        <CodeContent key={contentKey} {...props} />
+      </div>
+    </section>
+  );
+}
+
+function CodeContent({
+  workspace,
+  agent,
+  devServer,
+  runner,
+  docId,
+  selection,
+  visible,
+  busyElsewhere,
+  page,
+  onShared,
+  onPage,
+  onPrepare,
+  onSelectRepo,
+  onInspectSite,
+  inspectRequestNonce,
+  onReportIssue,
+  requestedFile,
+  colorRevision,
+  children,
+}: Props) {
+  const { turns, busy, session } = agent;
+  const images = workspace.documents.find((d) => d.id === docId)?.images;
+  const [filesVisited, setFilesVisited] = useState(false);
+  const [configRevision, setConfigRevision] = useState(0);
+  const lastTurn = turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
+  const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
+  const locked = busy || busyElsewhere;
+
+  useEffect(() => {
+    if (visible && page === "files") setFilesVisited(true);
+  }, [visible, page]);
+
+  return (
+    <div className="flex min-w-0 flex-1 flex-col">
       {visible && workspace.targetRepoPath && (
         <>
           <FastRefresh
@@ -186,6 +201,6 @@ export function CodeWorkspace({
           <MissingImports profile={profile} revision={`${lastTurn}/${devServer.snapshot.status}`} />
         )}
       </DevServerOutputPanel>
-    </section>
+    </div>
   );
 }

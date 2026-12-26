@@ -3,7 +3,6 @@ import {
   Check,
   CodeXml,
   Frame,
-  MessageSquarePlus,
   Paintbrush,
   Pencil,
   Search,
@@ -20,7 +19,6 @@ interface Props {
   activeChatId: string | null;
   locked: boolean;
   onSelect: (chatId: string) => void;
-  onNewChat: () => void;
   onRename: (chatId: string, title: string) => Promise<boolean>;
   onDelete: (chatId: string) => Promise<boolean>;
   onClose: () => void;
@@ -50,7 +48,6 @@ export function ChatHistoryView({
   activeChatId,
   locked,
   onSelect,
-  onNewChat,
   onRename,
   onDelete,
   onClose,
@@ -96,49 +93,40 @@ export function ChatHistoryView({
   }
 
   return (
-    <div className="figmify-scroll flex-1 overflow-auto p-4">
-      <div className="mb-3 flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h2 className="flex items-center gap-2 text-[16px] font-semibold text-ink">
-            {design ? <Paintbrush size={16} className="text-accent" /> : <CodeXml size={16} className="text-accent" />}
-            Histórico · {design ? "Canvas & IR" : "Code"}
-          </h2>
-          <p className="mt-1 text-xs text-muted">
-            {design
-              ? "Conversas de criação e edição de telas salvas neste projeto."
-              : "Conversas de implementação, revisão e tokens salvas neste projeto."}
-          </p>
-        </div>
+    <div className="flex min-h-0 flex-1 flex-col px-3">
+      <div className="flex items-center justify-between gap-2 py-3">
+        <h2 className="min-w-0">
+          Histórico · {design ? "Canvas & IR" : "Code"}
+        </h2>
         <button type="button" onClick={onClose} title="Voltar à conversa" aria-label="Voltar à conversa">
           <X />
         </button>
       </div>
-
-      <div className="mb-3 flex items-center gap-2">
-        {history.length > 0 && (
+      {history.length > 0 && (
+        <div className="mb-2 flex items-center gap-2">
           <label className="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-line bg-surface px-2.5 focus-within:border-accent">
             <Search size={13} className="shrink-0 text-muted" aria-hidden="true" />
             <input
               type="search"
+              autoFocus
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && query) {
+                  event.preventDefault();
+                  setQuery("");
+                }
+              }}
               aria-label={design ? "Buscar chats de Canvas & IR" : "Buscar chats de Code"}
               placeholder="Buscar no histórico…"
-              className="min-w-0 flex-1 bg-transparent py-1.5 text-xs text-ink outline-none"
+              className="chat-search min-w-0 flex-1 bg-transparent py-1.5 text-xs text-ink"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </label>
-        )}
-        <button
-          type="button"
-          className="primary shrink-0"
-          disabled={locked}
-          onClick={onNewChat}
-        >
-          <MessageSquarePlus size={14} aria-hidden="true" />
-          Novo chat
-        </button>
-      </div>
-
+          <span className="text-xs text-muted" role="status">
+            {filtered.length} {filtered.length === 1 ? "conversa" : "conversas"}
+          </span>
+        </div>
+      )}
       {loading && !history.length ? (
         <p className="py-8 text-center text-xs text-muted" role="status">
           Carregando histórico…
@@ -162,7 +150,7 @@ export function ChatHistoryView({
         </p>
       ) : (
         <ul
-          className="space-y-2"
+          className="figmify-scroll min-h-0 space-y-1 overflow-y-auto pb-3"
           aria-label={design ? "Conversas salvas em Canvas & IR" : "Conversas salvas em Code"}
         >
           {filtered.map((item) => {
@@ -193,6 +181,7 @@ export function ChatHistoryView({
                       onChange={(e) => setEditingTitle(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === "Escape") {
+                          e.stopPropagation();
                           setEditingId(null);
                           setEditingTitle("");
                         }
@@ -225,6 +214,7 @@ export function ChatHistoryView({
                       <button
                         type="button"
                         className="chat-history-open"
+                        aria-current={isCurrent || undefined}
                         disabled={locked && !isCurrent}
                         onClick={() => onSelect(item.id)}
                       >
