@@ -27,12 +27,16 @@ struct Snapshot {
     collections: BTreeMap<String, String>,
 }
 
-fn capture(ws: &WorkspaceState, doc: &ParsedFigDocument, node: &FigNode) -> AppResult<Snapshot> {
+fn capture(
+    documents: &[ParsedFigDocument],
+    doc: &ParsedFigDocument,
+    node: &FigNode,
+) -> AppResult<Snapshot> {
     let mut names = BTreeMap::new();
     let mut modes = BTreeMap::new();
     let mut collections = BTreeMap::new();
     // IDs are file-local, so prefer the selected document over library files.
-    for source in ws.documents.iter().filter(|d| d.id != doc.id).chain([doc]) {
+    for source in documents.iter().filter(|d| d.id != doc.id).chain([doc]) {
         for var in &source.variables {
             names.insert(var.id.clone(), var.name.clone());
         }
@@ -208,6 +212,19 @@ fn target<'a>(
     Ok((root, format!(".figmify/baselines/{key}.json"), doc, node))
 }
 
+pub(crate) fn compare_files(
+    before: &ParsedFigDocument,
+    after: &ParsedFigDocument,
+    node_id: &str,
+) -> AppResult<Value> {
+    let snapshot = |doc: &ParsedFigDocument| {
+        let node = find_node(doc, node_id)
+            .ok_or_else(|| AppError::NotFound("A camada deve existir nos dois arquivos.".into()))?;
+        capture(std::slice::from_ref(doc), doc, node)
+    };
+    compare(snapshot(before)?, snapshot(after)?)
+}
+
 pub(crate) fn diff(ws: &WorkspaceState, doc_id: &str, node_id: &str) -> AppResult<Option<Value>> {
     let (root, rel, doc, node) = target(ws, doc_id, node_id)?;
     let file = scoped_entry(root, &rel).map_err(AppError::InvalidInput)?;
@@ -218,12 +235,12 @@ pub(crate) fn diff(ws: &WorkspaceState, doc_id: &str, node_id: &str) -> AppResul
         return Err(AppError::InvalidInput("Baseline excede 64 MiB.".into()));
     }
     let before: Snapshot = serde_json::from_slice(&fs::read(file)?)?;
-    compare(before, capture(ws, doc, node)?).map(Some)
+    compare(before, capture(&ws.documents, doc, node)?).map(Some)
 }
 
 fn save(ws: &WorkspaceState, doc_id: &str, node_id: &str) -> AppResult<()> {
     let (root, rel, doc, node) = target(ws, doc_id, node_id)?;
-    let bytes = serde_json::to_vec(&capture(ws, doc, node)?)?;
+    let bytes = serde_json::to_vec(&capture(&ws.documents, doc, node)?)?;
     if bytes.len() > MAX_BYTES {
         return Err(AppError::InvalidInput(
             "A seleção excede 64 MiB. Escolha um frame menor.".into(),

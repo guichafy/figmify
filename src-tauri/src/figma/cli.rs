@@ -10,6 +10,7 @@ pub const HELP: &str = "figmify-cli <comando> <arquivo.fig> --root <pasta> [--js
   info | tree | tokens
   query <expressão> [--offset N] [--limit 1..500]
   find <nome exato>
+  diff <revisão.fig> --node ID
   lint [--node ID] [--preset recommended|strict|accessibility]
   export --out <arquivo.svg|png|pdf|json|css> [--node ID] [--force]
   mcp   Conectar por stdio à sessão externa habilitada no aplicativo.";
@@ -46,6 +47,7 @@ pub fn run(args: &[String]) -> Result<Value, String> {
     };
     let allowed: &[&str] = match *command {
         "info" | "tree" | "tokens" if rest.is_empty() => &[],
+        "diff" if rest.len() == 1 => &["--node"],
         "lint" if rest.is_empty() => &["--node", "--preset"],
         "query" | "find" if rest.len() == 1 => &["--offset", "--limit"],
         "export" if rest.is_empty() => &["--node", "--out", "--force"],
@@ -73,6 +75,16 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         "info" => Ok(
             json!({"name":doc.name,"version":doc.figma_version,"pages":doc.pages.len(),"nodeCount":doc.node_count,"components":doc.components.len(),"variables":doc.variables.len()}),
         ),
+        "diff" => {
+            let id = node_id.ok_or("Indique a camada com --node.")?;
+            let revised = scoped_entry(root, rest[0])?;
+            if !revised.is_file() || !rest[0].to_ascii_lowercase().ends_with(".fig") {
+                return Err("Escolha uma revisão .fig existente.".into());
+            }
+            let after =
+                parse_fig_file(&revised, DocumentRole::Screen).map_err(|e| e.to_string())?;
+            crate::workspace::baseline::compare_files(&doc, &after, id).map_err(|e| e.to_string())
+        }
         "tree" => Ok(doc.pages.iter().map(tree).collect()),
         "tokens" => Ok(json!(tokens())),
         "lint" => {

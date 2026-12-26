@@ -376,12 +376,14 @@ export default function App() {
   const revealLayer = useCallback((docId: string, nodeId: string) => {
     const doc = workspace?.documents.find((d) => d.id === docId);
     const frame = doc && findRootFrameForNode(doc, nodeId);
-    if (!frame) return;
+    if (!frame) return false;
+    setReveal({ id: nodeId });
     setSelectedDocId(docId);
     setSelectedFrameId(frame.id);
     setSelectedNodeId(nodeId);
     setCanvasPage("canvas");
     setInspectorOpen((open) => ({ ...open, canvas: true }));
+    return true;
   }, [workspace?.documents]);
 
   // Refresh Semantic Design IR whenever selected frame or Code Connect registry changes
@@ -1386,12 +1388,7 @@ export default function App() {
             missingFonts={missingFonts}
             onRevealLayer={(id) => selectedDocId && revealLayer(selectedDocId, id)}
             checks={selectedDocId ? { docId: selectedDocId, onEdit: handleDispatchOps } : null}
-            onInspectNode={(id) => {
-              setReveal({ id });
-              setSelectedNodeId(id);
-              setCanvasPage("canvas");
-              setInspectorOpen((open) => ({ ...open, canvas: true }));
-            }}
+            onInspectNode={(id) => selectedDocId && revealLayer(selectedDocId, id)}
           />
         )}
         <CodeToolbar
@@ -1834,17 +1831,9 @@ export default function App() {
           session={activeAgent.session}
           detectedAgents={workspace.detectedAgents}
           onInspect={(docId, id) => {
-            const doc = workspace.documents.find((item) => item.id === docId);
-            const frame = doc && findRootFrameForNode(doc, id);
-            if (!frame) return notify("A camada não está mais disponível.");
+            if (!revealLayer(docId, id)) return notify("A camada não está mais disponível.");
             setSettingsOpen(false);
             openArea("canvas");
-            setCanvasPage("canvas");
-            setSelectedDocId(docId);
-            setSelectedFrameId(frame.id);
-            setSelectedNodeId(id);
-            setInspectorOpen((open) => ({ ...open, canvas: true }));
-            setReveal({ id });
           }}
           onClose={() => setSettingsOpen(false)}
           onSave={handleSaveAcpConfig}

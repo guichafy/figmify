@@ -35,6 +35,10 @@ fn cli_reads_scoped_designs_and_exports_without_overwriting_by_default() {
     assert!(result(&["tokens", input])["tokens"].is_array());
     let frames = result(&["query", input, "//FRAME[@width > 0]", "--limit", "1"]);
     let frame = frames["nodes"][0]["nodeId"].as_str().unwrap();
+    assert_eq!(
+        result(&["diff", input, input, "--node", frame]),
+        serde_json::json!({"added":[],"removed":[],"changed":[]})
+    );
     for (out, magic) in [
         ("out.svg", b"<?xml".as_slice()),
         ("out.png", b"\x89PNG"),
