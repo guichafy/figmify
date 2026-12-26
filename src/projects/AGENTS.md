@@ -6,6 +6,7 @@ Interface inicial do aplicativo para abrir projetos existentes, criar projetos n
 
 - [ProjectHome.tsx](ProjectHome.tsx) e [ProjectHome.css](ProjectHome.css) — tela **Projetos**, recentes locais, seleção de origem e confirmação de documentos não salvos antes de trocar de projeto.
 - [ProjectArt.tsx](ProjectArt.tsx) e [ProjectFields.tsx](ProjectFields.tsx) — miniaturas visuais, seletores de Design System, resumo do app que será criado (`AppDetails`) miniatura do `.fig` escolhido (`FigFileCard`) e prévia em Canvas (`DomSvgRenderer`).
+- [CommunitySource.tsx](CommunitySource.tsx) — **Link da Community**, etapas para salvar a cópia local e crédito do template. A regra do endereço está em [../lib/community.ts](../lib/community.ts) e em `origin.rs`: mude as duas juntas. O link só abre no navegador da pessoa (`openExternalUrl`); nada ali pode consultar o Figma.
 - [TemplateBuilder.tsx](TemplateBuilder.tsx) — criador de templates pessoais via agente em sessão isolada ou arquivo `.fig` local.
 
 ## Invariantes críticos

@@ -4,6 +4,7 @@
 
 pub(crate) mod fig_preview;
 pub(crate) mod library;
+mod origin;
 pub(crate) mod project;
 pub(crate) mod repository_files;
 pub(crate) mod sync;

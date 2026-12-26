@@ -2,6 +2,7 @@
 //! Stage the next workspace in isolation so failed switches leave the editor intact.
 use super::{
     library::{self, Library},
+    origin::Origin,
     web_app,
     Repository, WorkspaceState,
 };
@@ -51,7 +52,12 @@ pub(crate) enum ProjectRequest {
 pub(crate) enum Source {
     Blank { preset: Preset },
     Template { template: Template },
-    Figma { path: PathBuf },
+    Figma {
+        path: PathBuf,
+        /// What the person knows about the source, when it came from the Figma Community.
+        #[serde(default)]
+        origin: Option<Origin>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -197,9 +203,12 @@ fn create(parent: &Path, name: &str, files: ProjectFiles, report: &dyn Fn(Step))
         ));
     }
     let parent = directory(parent)?;
-    let ProjectFiles { mut ds, screen, library } = files;
+    let ProjectFiles { mut ds, screen, library, credit } = files;
     report(Step::App);
-    let app = web_app::render(name, &ds)?;
+    let mut app = web_app::render(name, &ds)?;
+    if let Some(readme) = app.iter_mut().find(|file| file.path == "README.md") {
+        readme.bytes.extend(credit.bytes());
+    }
     ds.token_config.target_files = vec![web_app::THEME_FILE.into()];
     let mut profiles = DesignSystemStore::with_builtin_presets();
     profiles.profiles.retain(|p| p.id != ds.id);
@@ -303,6 +312,8 @@ struct ProjectFiles {
     ds: DesignSystemProfile,
     screen: Vec<u8>,
     library: Option<Vec<u8>>,
+    /// Added to the README.
+    credit: String,
 }
 
 impl Source {
@@ -314,9 +325,10 @@ impl Source {
     ) -> AppResult<ProjectFiles> {
         let configured = || profile(profiles, profile_id);
         let (ds, doc) = match self {
-            Self::Figma { path } => {
+            Self::Figma { path, origin } => {
                 return Ok(ProjectFiles {
                     ds: configured()?,
+                    credit: origin.map(|origin| origin.credit()).transpose()?.unwrap_or_default(),
                     screen: read_fig(&path)?,
                     library: None,
                 })
@@ -357,6 +369,7 @@ impl Source {
                         ds,
                         screen,
                         library: Some(generate_shadcn_design_system_fig()?),
+                        credit: String::new(),
                     });
                 }
                 (ds, doc)
@@ -365,7 +378,7 @@ impl Source {
                 let (label, layout) = match template {
                     Template::Custom(id) => {
                         let (ds, screen) = library()?.load(&id, profile_id)?;
-                        return Ok(ProjectFiles { ds, screen, library: None });
+                        return Ok(ProjectFiles { ds, screen, library: None, credit: String::new() });
                     }
                     Template::Login => ("Login", Layout::Login),
                     Template::Dashboard => ("Painel", Layout::Dashboard),
@@ -391,6 +404,7 @@ impl Source {
                         ds,
                         screen,
                         library: Some(lib_bytes),
+                        credit: String::new(),
                     });
                 }
                 let mut doc = create_blank_document("Telas.fig".into(), DocumentRole::Screen, None);
@@ -418,6 +432,7 @@ impl Source {
                 &Default::default(),
             )?,
             library: None,
+            credit: String::new(),
         })
     }
 }
@@ -591,7 +606,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let path = parent.path().join("origem.fig");
         let source = || {
-            Source::Figma { path: path.clone() }
+            Source::Figma { path: path.clone(), origin: None }
                 .resolve(&DesignSystemStore::default(), "shadcn-ui", Library::local)
                 .unwrap()
         };
@@ -620,6 +635,9 @@ mod tests {
             ("Em branco", json!({"mode":"blank", "preset":"desktop"})),
             ("Modelo", json!({"mode":"template", "template":"login"})),
             ("Do Figma", json!({"mode":"figma", "path":fig})),
+            ("Da Community", json!({"mode":"figma", "path":fig, "origin": {
+                "title": "Kit", "url": "https://www.figma.com/community/file/12", "author": "Estúdio", "license": "MIT"
+            }})),
         ] {
             let request: ProjectRequest = serde_json::from_value(json!({
                 "kind":"create", "parent":parent.path(), "name":name, "profileId":"shadcn-ui",
@@ -631,6 +649,8 @@ mod tests {
             for file in ["package.json", "package-lock.json", "src/App.tsx", ".gitignore", "Telas.fig"] {
                 assert!(root.join(file).is_file(), "{name}: {file}");
             }
+            let readme = fs::read_to_string(root.join("README.md")).unwrap();
+            assert_eq!(readme.contains("## Origem do design"), name == "Da Community", "{readme}");
             assert!(ws
                 .repo_scanned_components
                 .iter()
@@ -706,6 +726,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         // Everything is written before the invalid design is found.
         let files = ProjectFiles {
+            credit: String::new(),
             ds: profile(&DesignSystemStore::default(), "shadcn-ui").unwrap(),
             screen: b"broken".to_vec(),
             library: Some(generate_sample_design_system_fig().unwrap()),

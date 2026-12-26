@@ -1195,3 +1195,34 @@ test("the creation says which step it is in", async ({ page }) => {
   await page.evaluate(() => window.finishCreation());
   await expect(page.getByTitle(`Trocar repositório de código · ${vitrine}`)).toBeVisible();
 });
+
+test("who only has the link of a template reaches the file and leaves the credit in the project", async ({ page }) => {
+  await page.getByRole("button", { name: /^Importar do Figma/ }).click();
+  const link = page.getByLabel("Link da Community");
+  await expect(button(page, "Abrir")).toBeDisabled();
+  await link.fill("https://www.figma.com/design/abc");
+  await expect(link).toHaveAttribute("aria-invalid", "true");
+  await expect(button(page, "Abrir")).toBeDisabled();
+  await expect(page.getByLabel("Licença")).toBeHidden();
+
+  await link.fill("https://www.figma.com/community/file/1449/painel?fuid=99");
+  const steps = page.getByRole("region", { name: "Do link ao arquivo" }).getByRole("listitem");
+  await expect(steps).toHaveCount(4);
+  await expect(steps.nth(2)).toContainText("Save local copy");
+  await button(page, "Abrir").click();
+  expect(await read(page, "openedPages")).toEqual(["https://www.figma.com/community/file/1449/painel"]);
+
+  await page.evaluate(() => { window.dialogPath = "/downloads/Painel (Community).fig"; });
+  await page.getByRole("button", { name: /^Arquivo do Figma/ }).click();
+  await expect(steps).toHaveCount(0);
+  await page.getByLabel("Autor").fill("Estúdio Azul");
+  await page.getByLabel("Licença").fill("CC BY 4.0");
+  await page.evaluate(() => { window.dialogPath = "/projects"; });
+  await page.getByLabel("Local da nova pasta").click();
+  await button(page, "Criar projeto").click();
+  await expect(page.getByTitle("Trocar repositório de código · /projects/Painel")).toBeVisible();
+  expect((await read(page, "projectRequests")).at(-1).source).toEqual({
+    mode: "figma", path: "/downloads/Painel (Community).fig",
+    origin: { title: "Painel", url: "https://www.figma.com/community/file/1449/painel", author: "Estúdio Azul", license: "CC BY 4.0" },
+  });
+});

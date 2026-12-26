@@ -162,7 +162,7 @@ fn escape_html(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn escape_markdown(value: &str) -> String {
+pub(crate) fn escape_markdown(value: &str) -> String {
     let mut escaped = String::new();
     for c in value.chars() {
         if r"\`*[]<>".contains(c) {
