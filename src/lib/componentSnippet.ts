@@ -50,13 +50,15 @@ function figmaProperty(source: Record<string, unknown>, name: string) {
 export function mappedProps(
   mappings: PropMapping[],
   overrides: Record<string, unknown> = {},
-  variants: Record<string, string> = {}
+  variants: Record<string, string> = {},
+  componentProps: Record<string, unknown> = {}
 ) {
   const props: Record<string, string> = {};
   for (const mapping of mappings) {
     if (!mapping.codeProp.trim()) continue;
     const resolved = mapping.fixedValue
       ?? figmaProperty(overrides, mapping.figmaProp)
+      ?? figmaProperty(componentProps, mapping.figmaProp)
       ?? figmaProperty(variants, mapping.figmaProp)
       ?? mapping.defaultValue;
     if (resolved != null) props[mapping.codeProp] = String(resolved);

@@ -34,12 +34,28 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceVariableCollection {
+    pub doc_id: String,
+    pub doc_name: String,
+    pub id: String,
+    pub name: String,
+    pub default_mode_id: String,
+    pub modes: Vec<VariableMode>,
+    pub variable_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceSnapshot {
     pub documents: Vec<ParsedFigDocument>,
     pub history: HashMap<String, HistoryStatus>,
     pub component_sets: Vec<ComponentSetInfo>,
     pub available_modes: Vec<VariableMode>,
+    #[serde(default)]
+    pub variable_collections: Vec<WorkspaceVariableCollection>,
     pub target_repo_path: Option<String>,
+    #[serde(default)]
+    pub is_figmify_app: bool,
     pub active_design_system_id: String,
     pub design_systems: Vec<DesignSystemProfile>,
     pub detected_shadcn: Option<DetectedShadcnConfig>,
@@ -258,8 +274,26 @@ impl WorkspaceState {
     pub fn to_snapshot(&self) -> WorkspaceSnapshot {
         let active = self.active_ds();
         let mut modes = builtin_theme_modes();
+        let mut variable_collections = Vec::new();
         for doc in &self.documents {
             for col in &doc.variable_collections {
+                let variable_count = doc
+                    .variables
+                    .iter()
+                    .filter(|v| {
+                        (!v.collection_id.is_empty() && v.collection_id == col.id)
+                            || v.collection_name.eq_ignore_ascii_case(&col.name)
+                    })
+                    .count();
+                variable_collections.push(WorkspaceVariableCollection {
+                    doc_id: doc.id.clone(),
+                    doc_name: doc.name.clone(),
+                    id: col.id.clone(),
+                    name: col.name.clone(),
+                    default_mode_id: col.default_mode_id.clone(),
+                    modes: col.modes.clone(),
+                    variable_count,
+                });
                 for m in &col.modes {
                     let norm = m.name.trim().to_lowercase().replace(' ', "-");
                     if !modes.iter().any(|x| {
@@ -276,10 +310,15 @@ impl WorkspaceState {
             history: self.history.status_map(),
             component_sets: list_component_sets(&self.documents),
             available_modes: modes,
+            variable_collections,
             target_repo_path: self
                 .target_repo_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            is_figmify_app: self
+                .target_repo_path
+                .as_deref()
+                .is_some_and(web_app::is_figmify_app),
             active_design_system_id: active.id.clone(),
             design_systems: self.design_systems.profiles.clone(),
             detected_shadcn: self.detected_shadcn.clone(),

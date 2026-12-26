@@ -56,28 +56,49 @@ pub fn execute_transaction(
     }
 
     let before_pages = doc.pages.clone();
+    let before_variables = doc.variables.clone();
+    let before_collections = doc.variable_collections.clone();
     let outcome = match apply_ops_to_document(doc, &req.ops) {
         Ok(outcome) => outcome,
         Err(error) => {
             // An operation may have changed the document before another one failed.
             doc.pages = before_pages;
+            doc.variables = before_variables;
+            doc.variable_collections = before_collections;
             return Err(error);
         }
     };
     let mut changed_ids = outcome.mutated_node_ids.clone();
     changed_ids.extend(components::follow_edited_components(&before_pages, doc, &outcome));
     let after_pages = doc.pages.clone();
+    let vars_changed = doc.variables != before_variables || doc.variable_collections != before_collections;
 
     let edit_state = history_store.get_or_create(&doc.id);
-    edit_state.record(
-        req.label.clone(),
-        req.source.clone(),
-        req.coalesce_key.clone(),
-        before_pages,
-        after_pages,
-        &changed_ids,
-        &outcome.deleted_node_ids,
-    );
+    if vars_changed {
+        edit_state.record_with_variables(
+            req.label.clone(),
+            req.source.clone(),
+            req.coalesce_key.clone(),
+            before_pages,
+            after_pages,
+            before_variables,
+            doc.variables.clone(),
+            before_collections,
+            doc.variable_collections.clone(),
+            &changed_ids,
+            &outcome.deleted_node_ids,
+        );
+    } else {
+        edit_state.record(
+            req.label.clone(),
+            req.source.clone(),
+            req.coalesce_key.clone(),
+            before_pages,
+            after_pages,
+            &changed_ids,
+            &outcome.deleted_node_ids,
+        );
+    }
 
     Ok(TransactionResponse {
         outcome,
@@ -173,7 +194,10 @@ pub fn create_blank_document(
         vector_paths: vec![],
         vector_network: None,
         active_mode_id: None,
+        active_modes: HashMap::new(),
         variant_properties: HashMap::new(),
+        component_prop_defs: vec![],
+        component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
         children: vec![],
@@ -212,7 +236,10 @@ pub fn create_blank_document(
         vector_paths: vec![],
         vector_network: None,
         active_mode_id: None,
+        active_modes: HashMap::new(),
         variant_properties: HashMap::new(),
+        component_prop_defs: vec![],
+        component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
         children: vec![starter_frame],

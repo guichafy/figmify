@@ -275,6 +275,7 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
                 dtcg_json: "{}".into(),
                 css_variables: String::new(),
                 tailwind_theme: String::new(),
+                shadcn_css: String::new(),
             });
 
         self.update(json!({

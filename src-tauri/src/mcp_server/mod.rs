@@ -13,17 +13,21 @@ mod context;
 mod tests;
 
 use crate::code_connect::CodeConnectRegistry;
+use crate::design_systems::shadcn_theme::{apply_theme_to_workspace_as, ShadcnThemeInput};
 use crate::design_systems::DesignSystemProfile;
-use crate::editor::components::switch_instance_variant;
+use crate::editor::components::{
+    list_component_sets as editor_list_component_sets, set_instance_property,
+    switch_instance_variant,
+};
 use crate::editor::library::{execute_in_workspace, undo_in_workspace};
-use crate::editor::modes::apply_variable_mode_to_node;
+use crate::editor::modes::{apply_collection_mode_to_node, apply_variable_mode_to_node};
 use crate::editor::ops::{parse_hex_color, EditorOp, NodePatch, TextPatch};
 use crate::editor::{
     create_blank_document, TransactionRequest,
     TransactionResponse,
 };
 use crate::figma::exporter::render_node_to_svg_rust;
-use crate::figma::ir::build_design_ir;
+use crate::figma::ir::build_design_ir_with_spec;
 use crate::figma::parser::{
     find_node, resolve_cross_file_references, AutoLayout, DocumentRole, Paint, ParsedFigDocument,
 };
@@ -718,6 +722,24 @@ fn schemas_for(access: Access) -> Value {
             }
         },
         {
+            "name": "list_component_sets",
+            "description": "List real Figma Component Sets, their variants, and native component properties (VARIANT, BOOLEAN, TEXT, INSTANCE_SWAP) across all open .fig documents and libraries.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "query": { "type": "string", "maxLength": 200 },
+                    "offset": { "type": "integer", "minimum": 0 },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }
+        },
+        {
+            "name": "list_variable_collections",
+            "description": "List native Figma Variable Collections (such as Theme and Style), their modes, and variable definitions across all open .fig documents.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
             "name": "get_active_design_system",
             "description": "Return the active 3-layer Design System profile (brand, spec, primitives, styling, guidelines, reference tokens).",
             "inputSchema": { "type": "object", "properties": {} }
@@ -944,6 +966,85 @@ fn schemas_for(access: Access) -> Value {
                 },
                 "required": ["docId", "nodeId", "modeId"]
             }
+        },
+        {
+            "name": "instantiate_component",
+            "description": "Instantiate a real Component Set or SYMBOL from an open .fig library onto a frame or page, optionally applying variantProps and native componentProps (BOOLEAN, TEXT, INSTANCE_SWAP) in one undoable edit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string" },
+                    "parentId": { "type": "string" },
+                    "componentSetId": { "type": "string" },
+                    "symbolId": { "type": "string" },
+                    "componentKey": { "type": "string" },
+                    "componentName": { "type": "string" },
+                    "name": { "type": "string" },
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "width": { "type": "number" },
+                    "height": { "type": "number" },
+                    "labelText": { "type": "string" },
+                    "variantProps": {
+                        "type": "object",
+                        "additionalProperties": { "type": "string" }
+                    },
+                    "componentProps": {
+                        "type": "object",
+                        "additionalProperties": {}
+                    }
+                },
+                "required": ["docId", "parentId"]
+            }
+        },
+        {
+            "name": "set_instance_properties",
+            "description": "Set one or more native Figma component properties (BOOLEAN, TEXT, INSTANCE_SWAP, VARIANT) on an INSTANCE in a single undoable edit.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string" },
+                    "nodeId": { "type": "string" },
+                    "properties": {
+                        "type": "object",
+                        "additionalProperties": {}
+                    }
+                },
+                "required": ["docId", "nodeId", "properties"]
+            }
+        },
+        {
+            "name": "set_collection_mode",
+            "description": "Switch a single native Variable Collection mode (e.g. Theme -> Light or Style -> Lyra) on a frame or node without disturbing other active collections.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "docId": { "type": "string" },
+                    "nodeId": { "type": "string" },
+                    "collection": { "type": "string" },
+                    "mode": { "type": "string" }
+                },
+                "required": ["docId", "nodeId", "collection", "mode"]
+            }
+        },
+        {
+            "name": "apply_shadcn_theme",
+            "description": "Apply a shadcn/ui Create preset or tweakcn CSS theme to Canvas variables and open frames only. Never writes files to the repository in Design mode.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "css": { "type": "string" },
+                    "presetText": { "type": "string" },
+                    "style": { "type": "string" },
+                    "baseColor": { "type": "string" },
+                    "accentTheme": { "type": "string" },
+                    "radius": { "type": "string" },
+                    "iconLibrary": { "type": "string" },
+                    "base": { "type": "string" },
+                    "activeColorMode": { "type": "string", "enum": ["light", "dark"] },
+                    "syncToCode": { "type": "boolean" }
+                }
+            }
         }
     ]);
     if let (Some(items), Some(edits)) = (tools.as_array_mut(), writes.as_array_mut()) {
@@ -1030,6 +1131,87 @@ fn list_components(ws: &WorkspaceState, args: &Value) -> Result<String, String> 
         json!({"localComponents":items,"total":total,"nextOffset":(end < total).then_some(end)})
             .to_string(),
     )
+}
+
+fn list_component_sets_mcp(ws: &WorkspaceState, args: &Value) -> Result<String, String> {
+    #[derive(Default, Deserialize)]
+    #[serde(default, deny_unknown_fields)]
+    struct Page {
+        query: String,
+        offset: usize,
+        limit: Option<usize>,
+    }
+    let page: Page = serde_json::from_value(args.clone())
+        .map_err(|_| "Expected optional query string and non-negative integer offset and limit.")?;
+    let limit = page.limit.unwrap_or(50);
+    if page.query.chars().count() > 200 || !(1..=50).contains(&limit) {
+        return Err("Use a query of up to 200 characters and a limit of 1 to 50.".into());
+    }
+    let query = page.query.trim().to_lowercase();
+    let all = editor_list_component_sets(&ws.documents);
+    let mut items = Vec::new();
+    let mut total = 0usize;
+    for set in all {
+        if !query.is_empty()
+            && !set.set_name.to_lowercase().contains(&query)
+            && !set.variants.iter().any(|v| {
+                v.component_key
+                    .as_deref()
+                    .is_some_and(|k| k.to_lowercase().contains(&query))
+            })
+        {
+            continue;
+        }
+        if total >= page.offset && items.len() < limit {
+            items.push(set);
+        }
+        total += 1;
+    }
+    let end = page.offset.saturating_add(items.len());
+    Ok(
+        json!({ "componentSets": items, "total": total, "nextOffset": (end < total).then_some(end) })
+            .to_string(),
+    )
+}
+
+fn list_variable_collections_mcp(ws: &WorkspaceState, args: &Value) -> Result<String, String> {
+    if args != &json!({}) {
+        return Err("list_variable_collections takes no arguments.".into());
+    }
+    let mut seen = HashSet::new();
+    let mut collections = Vec::new();
+    for doc in &ws.documents {
+        for col in &doc.variable_collections {
+            let key = format!("{}:{}", col.id, col.name.to_lowercase());
+            if !seen.insert(key) {
+                continue;
+            }
+            let vars: Vec<Value> = doc
+                .variables
+                .iter()
+                .filter(|v| {
+                    v.collection_id == col.id || v.collection_name.eq_ignore_ascii_case(&col.name)
+                })
+                .map(|v| {
+                    json!({
+                        "id": v.id,
+                        "name": v.name,
+                        "valueType": v.value_type
+                    })
+                })
+                .collect();
+            collections.push(json!({
+                "id": col.id,
+                "name": col.name,
+                "docId": doc.id,
+                "docName": doc.name,
+                "defaultModeId": col.default_mode_id,
+                "modes": col.modes,
+                "variables": vars
+            }));
+        }
+    }
+    Ok(json!({ "collections": collections }).to_string())
 }
 
 fn dispatch(
@@ -1126,7 +1308,7 @@ fn dispatch(
                         &ds.reference_tokens,
                         Some(&ds.token_config),
                     );
-                    let ir = build_design_ir(node, &ds.code_connect, &tokens.tokens);
+                    let ir = build_design_ir_with_spec(node, &ds.code_connect, &tokens.tokens, &ds.spec);
                     if tool_name == "get_frame_ir" {
                         ir.llm_markdown
                     } else {
@@ -1146,6 +1328,8 @@ fn dispatch(
         "get_code_connect" => json!(ds.code_connect).to_string(),
         "get_design_tokens" => json!(ws.design_tokens()).to_string(),
         "list_components" => list_components(ws, args)?,
+        "list_component_sets" => list_component_sets_mcp(ws, args)?,
+        "list_variable_collections" => list_variable_collections_mcp(ws, args)?,
         "get_shadcn_context" => {
             if args != &json!({}) {
                 return Err("get_shadcn_context takes no arguments.".into());
@@ -1197,12 +1381,14 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             )
         }
 
-        "compose_frame" | "create_frame" | "create_element" | "insert_ds_component" => {
-            match compose::create(ws, tool_name, args) {
-                Ok(text) => (text, true),
-                Err(error) => (error, false),
-            }
-        }
+        "compose_frame"
+        | "instantiate_component"
+        | "create_frame"
+        | "create_element"
+        | "insert_ds_component" => match compose::create(ws, tool_name, args) {
+            Ok(text) => (text, true),
+            Err(error) => (error, false),
+        },
         "update_node" => {
             let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
             let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
@@ -1519,6 +1705,127 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
                     )
                 }
                 Err(e) => (format!("Mode switch failed: {}", e), false),
+            }
+        }
+
+        "set_collection_mode" => {
+            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
+            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
+            let collection = args
+                .get("collection")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            if collection.trim().is_empty() || mode.trim().is_empty() {
+                return ("collection and mode are required".into(), false);
+            }
+            let Some(doc_idx) = ws.documents.iter().position(|d| d.id == doc_id) else {
+                return (format!("Document '{}' not found.", doc_id), false);
+            };
+            let before = ws.documents[doc_idx].pages.clone();
+            let docs_ro = ws.documents.clone();
+            let active_ds = ws.active_ds().clone();
+            match apply_collection_mode_to_node(
+                &docs_ro,
+                &mut ws.documents[doc_idx],
+                node_id,
+                collection,
+                mode,
+                Some(&active_ds),
+            ) {
+                Ok(mutated) => {
+                    let after = ws.documents[doc_idx].pages.clone();
+                    ws.history.get_or_create(doc_id).record(
+                        format!("Agente: Modo {collection} → {mode}"),
+                        "ai_mcp".into(),
+                        None,
+                        before,
+                        after,
+                        &mutated,
+                        &[],
+                    );
+                    (
+                        json!({
+                            "collection": collection,
+                            "modeApplied": mode,
+                            "updatedNodes": mutated.len()
+                        })
+                        .to_string(),
+                        true,
+                    )
+                }
+                Err(e) => (format!("Collection mode switch failed: {}", e), false),
+            }
+        }
+
+        "set_instance_properties" => {
+            let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
+            let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(props) = args.get("properties").and_then(|v| v.as_object()) else {
+                return ("properties object is required".into(), false);
+            };
+            if props.is_empty() {
+                return ("properties must contain at least one key".into(), false);
+            }
+            let Some(doc_idx) = ws.documents.iter().position(|d| d.id == doc_id) else {
+                return (format!("Document '{}' not found.", doc_id), false);
+            };
+            let before = ws.documents[doc_idx].pages.clone();
+            let mut staged = ws.documents.clone();
+            let mut ordered: Vec<(&String, &Value)> = props.iter().collect();
+            ordered.sort_by(|a, b| a.0.cmp(b.0));
+            let mut mutated_ids = Vec::new();
+            for (k, v) in ordered {
+                match set_instance_property(&mut staged, doc_idx, node_id, k, v.clone()) {
+                    Ok(ids) => mutated_ids.extend(ids),
+                    Err(e) => return (format!("Property '{k}' failed: {e}"), false),
+                }
+            }
+            crate::editor::layout::recompute_document_layouts(&mut staged[doc_idx]);
+            let after = staged[doc_idx].pages.clone();
+            ws.documents[doc_idx] = staged.remove(doc_idx);
+            let mut seen = HashSet::new();
+            mutated_ids.retain(|id| seen.insert(id.clone()));
+            ws.history.get_or_create(doc_id).record(
+                "Agente: Propriedades da instância".into(),
+                "ai_mcp".into(),
+                None,
+                before,
+                after,
+                &mutated_ids,
+                &[],
+            );
+            (
+                json!({ "updated": true, "nodeId": node_id, "mutatedNodeIds": mutated_ids })
+                    .to_string(),
+                true,
+            )
+        }
+
+        "apply_shadcn_theme" => {
+            let mut input: ShadcnThemeInput = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(e) => return (format!("Invalid theme input: {e}"), false),
+            };
+            // Design mode MCP must NEVER write files to the repository on disk.
+            input.sync_to_code = false;
+            match apply_theme_to_workspace_as(
+                ws,
+                &input,
+                false,
+                Some("Agente: Aplicar tema shadcn".into()),
+                "ai_mcp",
+            ) {
+                Ok((preview, _)) => (
+                    json!({
+                        "applied": true,
+                        "canvasOnly": true,
+                        "preview": preview
+                    })
+                    .to_string(),
+                    true,
+                ),
+                Err(e) => (format!("Theme application failed: {e}"), false),
             }
         }
 

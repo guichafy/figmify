@@ -1314,19 +1314,52 @@ export const node = process;
 #[cfg(feature = "integration-inputs")]
 const SHADCN_USAGE: &str = r#"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Sidebar, SidebarNavItem } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export const usage = (
   <form>
-    <Input name="email" type="email" value="" onChange={(e) => e.target.value} required />
+    <Label htmlFor="email" required>E-mail</Label>
+    <Input id="email" name="email" type="email" value="" onChange={(e) => e.target.value} required />
+    <Textarea placeholder="Notas" />
+    <Checkbox checked={false} />
+    <Switch checked={false} />
+    <Select defaultValue="a">
+      <SelectTrigger><SelectValue placeholder="Escolha" /></SelectTrigger>
+      <SelectContent><SelectItem value="a">Opção A</SelectItem></SelectContent>
+    </Select>
     <Button type="submit" className="w-full" onClick={(e) => e.preventDefault()}>Enviar</Button>
     <Button asChild><a href="/">x</a></Button>
     <Badge title="Plano">Ativo</Badge>
-    <Card id="orders" label="Pedidos" value="10"><CardContent>Hoje</CardContent></Card>
+    <Avatar size="sm"><AvatarFallback>AB</AvatarFallback></Avatar>
+    <Card id="orders" label="Pedidos" value="10"><CardContent>Hoje</CardContent><CardFooter>Fim</CardFooter></Card>
     <Card><CardHeader><CardTitle>Pedidos</CardTitle><CardDescription>Hoje</CardDescription></CardHeader></Card>
+    <Tabs defaultValue="first"><TabsList><TabsTrigger value="first">Visão</TabsTrigger></TabsList><TabsContent value="first">OK</TabsContent></Tabs>
+    <Separator orientation="horizontal" />
+    <Sidebar><SidebarNavItem active>Painel</SidebarNavItem></Sidebar>
+    <Table density="compact"><TableHeader><TableRow><TableHead>Item</TableHead></TableRow></TableHeader><TableBody><TableRow><TableCell>A</TableCell></TableRow></TableBody></Table>
+    <Skeleton variant="line" />
+    <Progress value={50} />
+    <Dialog><DialogTrigger asChild><Button>Abrir</Button></DialogTrigger><DialogContent><DialogHeader><DialogTitle>Título</DialogTitle><DialogDescription>Texto</DialogDescription></DialogHeader><DialogFooter>OK</DialogFooter></DialogContent></Dialog>
+    <DropdownMenu><DropdownMenuTrigger asChild><Button>Menu</Button></DropdownMenuTrigger><DropdownMenuContent><DropdownMenuItem>Item</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+    <Tooltip><TooltipTrigger asChild><Button>Dica</Button></TooltipTrigger><TooltipContent>Texto</TooltipContent></Tooltip>
     <Alert id="notice"><AlertTitle>Aviso</AlertTitle><AlertDescription>Texto</AlertDescription></Alert>
   </form>
 );
@@ -1395,6 +1428,12 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
     fn value(prop_type: &str, value: &str) -> serde_json::Value {
         match prop_type {
             "boolean" => serde_json::Value::Bool(value == "true"),
+            "number" => value
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(serde_json::Value::Number)
+                .unwrap_or_else(|| value.into()),
             _ => value.into(),
         }
     }

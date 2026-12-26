@@ -84,12 +84,17 @@ pub(super) fn implementation_context(
         ));
     }
     let end = offset + nodes.len();
+    let target_active_modes = resolve_active_modes_map(ws, root);
+    let mut target = json!({
+        "docId": doc.id, "nodeId": root.id, "name": root.name,
+        "width": root.width, "height": root.height,
+        "sourceX":root.x, "sourceY":root.y
+    });
+    if !target_active_modes.is_empty() {
+        target["activeModes"] = Value::Object(target_active_modes);
+    }
     Ok(json!({
-        "target": {
-            "docId": doc.id, "nodeId": root.id, "name": root.name,
-            "width": root.width, "height": root.height,
-            "sourceX":root.x, "sourceY":root.y
-        },
+        "target": target,
         "designSystem": {
             "id":ds.id, "name":ds.name, "framework":ds.framework, "styling":ds.styling,
             "spec":ds.spec, "primitives":ds.primitives, "packageScope":ds.package_scope,
@@ -133,8 +138,12 @@ impl Page<'_> {
             "fills":self.paints(node,"fill",&node.fills),
             "strokes":self.paints(node,"stroke",&node.strokes), "strokeWeight":node.stroke_weight,
             "effects":node.effects.iter().filter(|e|e.visible).collect::<Vec<_>>(),
-            "activeModeId":node.active_mode_id, "boundVariables":node.bound_variables,
+            "activeModeId":node.active_mode_id,
+            "activeModes":resolve_active_modes_map(self.ws, node),
+            "boundVariables":node.bound_variables,
             "variantProperties":node.variant_properties,
+            "componentProps":node.instance_ref.as_ref().map(|i| &i.component_prop_values),
+            "resolvedIcons":self.resolved_icons(node),
             "codeConnect":self.binding(node),
         });
         if !node.vector_paths.is_empty() {
@@ -157,6 +166,32 @@ impl Page<'_> {
         }
         compact(&mut layer);
         layer
+    }
+
+    fn resolved_icons(&self, node: &FigNode) -> Map<String, Value> {
+        let mut icons = Map::new();
+        let Some(inst) = &node.instance_ref else {
+            return icons;
+        };
+        for (prop, val) in &inst.component_prop_values {
+            let Some(raw) = val.as_str() else { continue };
+            if let Some(slug) = raw.strip_prefix("shadcn:icon/") {
+                icons.insert(prop.clone(), json!(slug));
+                continue;
+            }
+            // Fallback: resolve local or cross-file SYMBOL name when value is a GUID or key
+            for doc in &self.ws.documents {
+                if let Some(sym) = doc
+                    .components
+                    .iter()
+                    .find(|c| c.node_id == raw || c.component_key.as_deref() == Some(raw))
+                {
+                    icons.insert(prop.clone(), json!(sym.name));
+                    break;
+                }
+            }
+        }
+        icons
     }
 
     fn record_token(&mut self, node: &FigNode, property: &str, binding: &str) {
@@ -249,12 +284,26 @@ impl Page<'_> {
 
     fn binding(&mut self, node: &FigNode) -> Option<Value> {
         let (name, key) = component_identity(node)?;
+        if key.is_some_and(|k| k.starts_with("shadcn:icon/")) {
+            return None;
+        }
         let inst = node.instance_ref.as_ref();
         let Some(entry) = self.ws.active_ds().code_connect.find_match(key, name) else {
-            self.pending.push(json!({
+            let mut item = json!({
                 "nodeId":node.id, "kind":"unmappedComponent", "name":name, "componentKey":key,
                 "sourceDocId":inst.and_then(|i|i.source_doc_id.as_ref()), "symbolId":inst.and_then(|i|i.symbol_id.as_ref())
-            }));
+            });
+            if self.ws.active_ds().spec == "shadcn-registry" {
+                if let Some(hint) =
+                    crate::code_connect::shadcn_match::classify_unmapped_shadcn_instance(name)
+                {
+                    item["suggestedKind"] = json!(hint.suggested_kind);
+                    if let Some(suggested_item) = hint.suggested_item {
+                        item["suggestedItem"] = json!(suggested_item);
+                    }
+                }
+            }
+            self.pending.push(item);
             return None;
         };
         self.components.entry(&entry.id).or_insert_with(|| {
@@ -295,6 +344,47 @@ impl Page<'_> {
         }
         Some(binding)
     }
+}
+
+fn resolve_active_modes_map(ws: &WorkspaceState, node: &FigNode) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (col_id, mode_id) in &node.active_modes {
+        let mut col_label = col_id.clone();
+        let mut mode_label = mode_id.clone();
+        'outer: for doc in &ws.documents {
+            for col in &doc.variable_collections {
+                if col.id == *col_id || col.name.eq_ignore_ascii_case(col_id) {
+                    col_label = col.name.clone();
+                    if let Some(m) = col
+                        .modes
+                        .iter()
+                        .find(|m| m.mode_id == *mode_id || m.name.eq_ignore_ascii_case(mode_id))
+                    {
+                        mode_label = m.name.clone();
+                    }
+                    break 'outer;
+                }
+            }
+        }
+        out.insert(col_label, json!(mode_label));
+    }
+    if out.is_empty() {
+        if let Some(ref mode_id) = node.active_mode_id {
+            'fallback: for doc in &ws.documents {
+                for col in &doc.variable_collections {
+                    if let Some(m) = col
+                        .modes
+                        .iter()
+                        .find(|m| m.mode_id == *mode_id || m.name.eq_ignore_ascii_case(mode_id))
+                    {
+                        out.insert(col.name.clone(), json!(m.name));
+                        break 'fallback;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn compact(value: &mut Value) {
@@ -403,5 +493,38 @@ mod tests {
             page["components"][cc.entry_id]["notes"],
             "Primary brand action button"
         );
+    }
+
+    #[test]
+    fn code_connect_and_implementation_context_respect_component_prop_priority() {
+        let mut ws = crate::workspace::WorkspaceState::initialize_with_sample();
+        ws.active_ds_mut().code_connect.entries[0].prop_mappings.push(PropMapping {
+            figma_prop: "disabled".into(),
+            code_prop: "disabled".into(),
+            prop_type: "boolean".into(),
+            fixed_value: None,
+            default_value: Some("false".into()),
+        });
+        let doc = &ws.documents[1];
+        let mut node = find_node(doc, "2:18").unwrap().clone();
+        node.instance_ref
+            .as_mut()
+            .unwrap()
+            .component_prop_values
+            .insert("disabled".into(), json!(true));
+        node.instance_ref
+            .as_mut()
+            .unwrap()
+            .component_prop_values
+            .insert("leftIcon".into(), json!("shadcn:icon/plus"));
+        let ir = build_design_ir(&node, &ws.active_ds().code_connect, &[]);
+        let cc = ir.root.code_connect.unwrap();
+        assert_eq!(cc.resolved_props.get("disabled").map(String::as_str), Some("true"));
+        assert!(cc.example_usage.contains("disabled={true}"));
+        let page: Value =
+            serde_json::from_str(&implementation_context(&ws, doc, &node, &json!({})).unwrap())
+                .unwrap();
+        assert_eq!(page["nodes"][0]["componentProps"]["disabled"], json!(true));
+        assert_eq!(page["nodes"][0]["componentProps"]["leftIcon"], json!("shadcn:icon/plus"));
     }
 }

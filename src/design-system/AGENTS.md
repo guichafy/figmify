@@ -10,6 +10,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [LiveComponentPreview.tsx](LiveComponentPreview.tsx) — host iframe da aplicação real via Vite com inspetor visual React (`postMessage` autenticado por token de sessão, modos **Na página** / **Focar**, seletor de instâncias, picker de componentes no DOM e escala externa do viewport real).
 - [ComponentCatalogView.tsx](ComponentCatalogView.tsx) e [ComponentTemplates.tsx](ComponentTemplates.tsx) — catálogo local do perfil e do projeto com prévia Vite opcional e templates de JSX por repositório e perfil.
 - [ShadcnRegistries.tsx](ShadcnRegistries.tsx) — origens do projeto, diretório público, busca, revisão e instalação pela CLI, inicialização e registry próprio.
+- [ShadcnThemeDialog.tsx](ShadcnThemeDialog.tsx) — diálogo **Tema shadcn** com abas de presets `shadcn/ui Create` (8 estilos, 5 bases, 10 destaques) e importação segura de CSS `tweakcn`, prévia ao vivo Light/Dark, avisos WCAG/base e sincronização explícita com o código.
 - [AgentToolkit.tsx](AgentToolkit.tsx) — skills e MCPs do perfil ativo: instalação confirmada, conexão por sessão e personalização do conjunto.
 - [MetricComparison.tsx](MetricComparison.tsx) — medidas de tipografia, espaçamentos e raios agrupadas por propriedade e declaração no TSX.
 - [ComponentStyleFix.tsx](ComponentStyleFix.tsx) — sugestão de variáveis CSS medidas na instância React, revisão da troca, aplicação direta no TSX e reversão do último ajuste.
@@ -17,7 +18,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [PreviewContextForm.tsx](PreviewContextForm.tsx) e [previewContext.ts](../lib/previewContext.ts) — ordem e props JSON dos providers TSX das prévias isoladas por repositório e perfil.
 - [StyleBatchReview.tsx](StyleBatchReview.tsx) — revisão das alterações do componente ativo, seleção parcial, bloqueio de prévia desatualizada e confirmação do lote.
 - [ConnectColor.tsx](ConnectColor.tsx) — comparação de fundo, texto e borda com a instância React e vínculo do fundo com tokens do código.
-- [TokensView.tsx](TokensView.tsx) — hub de gerenciamento de Design Tokens (extração em 3 níveis: Variables com aliases/modes → Styles locais → valores observados das camadas), detecção estática do repositório, fluxo assistido pelo agente ACP (sugestão somente leitura com diff revisável e configuração no projeto), edição de vínculos Figma → DS, exportação W3C DTCG/CSS/Tailwind v4 `@theme` e detector de drift.
+- [TokensView.tsx](TokensView.tsx) — hub de gerenciamento de Design Tokens (extração em 3 níveis: Variables com aliases/modes → Styles locais → valores observados das camadas), detecção estática do repositório, fluxo assistido pelo agente ACP (sugestão somente leitura com diff revisável e configuração no projeto), edição de vínculos Figma → DS, gatilho **Tema shadcn**, exportação **shadcn / tweakcn (`@theme inline`)**, Tailwind v4 `@theme`, CSS e W3C DTCG e detector de drift.
 
 ## Invariantes críticos
 

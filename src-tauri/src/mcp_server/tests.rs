@@ -542,7 +542,7 @@ fn cross_file_overrides_survive_v101_and_reach_ir_and_context() {
     ] {
         let doc = &ws.documents[1];
         assert_eq!(doc.figma_version, 101);
-        let ir = build_design_ir(
+        let ir = crate::figma::ir::build_design_ir(
             find_node(doc, id).unwrap(),
             &ws.active_ds().code_connect,
             &[],
@@ -843,8 +843,8 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         .unwrap()
         .contains("example.org"));
     let mut saved = load_workspace_from_snapshot(&snapshot).unwrap();
-    assert_eq!(session_tool_names(true).len(), 25);
-    assert_eq!(code_tool_names().len(), 13);
+    assert_eq!(session_tool_names(true).len(), 31);
+    assert_eq!(code_tool_names().len(), 15);
     for state in [&mut ws, &mut saved] {
         let read = |state: &mut WorkspaceState, tool, args: Value| {
             let (text, changed) = dispatch(state, tool, &args, Access::ReadOnly).unwrap();
@@ -878,4 +878,322 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         assert!(try_execute(state, "list_components", &json!({"limit":51})).is_err());
         assert!(try_execute(state, "get_shadcn_context", &json!({"path":"another"})).is_err());
     }
+}
+
+fn has_one_of_key(val: &Value) -> bool {
+    match val {
+        Value::Object(map) => {
+            map.contains_key("oneOf") || map.values().any(has_one_of_key)
+        }
+        Value::Array(arr) => arr.iter().any(has_one_of_key),
+        _ => false,
+    }
+}
+
+fn shadcn_workspace_with_library() -> (WorkspaceState, String, String) {
+    let mut ws = WorkspaceState::empty();
+    ws.design_systems.set_active("shadcn-ui").unwrap();
+    let lib_bytes = crate::figma::shadcn_kit::generate_shadcn_design_system_fig().unwrap();
+    let (lib_doc, _) = crate::figma::parser::parse_fig_bytes_with_archive(
+        &lib_bytes,
+        None,
+        "Biblioteca.ds.fig".into(),
+        DocumentRole::DesignSystem,
+    )
+    .unwrap();
+    let screen = create_blank_document("Telas.fig".into(), DocumentRole::Screen, Some("desktop"));
+    let screen_id = screen.id.clone();
+    let page_id = screen.pages[0].id.clone();
+    ws.documents.push(lib_doc);
+    ws.documents.push(screen);
+    resolve_cross_file_references(&mut ws.documents);
+    (ws, screen_id, page_id)
+}
+
+#[test]
+fn mcp_design_agent_can_list_sets_compose_nested_shadcn_screen_and_switch_modes_and_props() {
+    let (mut ws, screen_id, page_id) = shadcn_workspace_with_library();
+
+    // 1. list_component_sets returns Button with variant/size + showLeftIcon/leftIcon
+    let (sets_raw, mutated) = dispatch(&mut ws, "list_component_sets", &json!({"query": "Button"}), Access::ReadOnly).unwrap();
+    assert!(!mutated);
+    let sets_val: Value = serde_json::from_str(&sets_raw).unwrap();
+    let btn_set = sets_val["componentSets"].as_array().unwrap().iter().find(|s| s["setName"] == "Button").unwrap();
+    assert!(btn_set["propDefs"].as_array().unwrap().iter().any(|p| p["name"] == "showLeftIcon"));
+    assert!(btn_set["propDefs"].as_array().unwrap().iter().any(|p| p["name"] == "leftIcon"));
+
+    // 2. list_variable_collections returns Theme(Light/Dark) and Style(Vega..Rhea)
+    let (cols_raw, mutated) = dispatch(&mut ws, "list_variable_collections", &json!({}), Access::ReadOnly).unwrap();
+    assert!(!mutated);
+    let cols_val: Value = serde_json::from_str(&cols_raw).unwrap();
+    let cols = cols_val["collections"].as_array().unwrap();
+    assert!(cols.iter().any(|c| c["name"] == "Theme" && c["modes"].as_array().unwrap().len() == 2));
+    assert!(cols.iter().any(|c| c["name"] == "Style" && c["modes"].as_array().unwrap().len() == 8));
+
+    // 3. compose_frame with nested Auto Layout FRAME + semantic tokens + real Button instance
+    let (composed_raw, mutated) = dispatch(
+        &mut ws,
+        "compose_frame",
+        &json!({
+            "docId": screen_id,
+            "parentId": page_id,
+            "name": "Settings Card",
+            "width": 640,
+            "height": 420,
+            "fillToken": "color/background",
+            "modes": { "Theme": "Dark", "Style": "Vega" },
+            "autoLayout": { "direction": "VERTICAL", "spacing": 16, "padding": 24 },
+            "elements": [
+                {
+                    "nodeType": "FRAME",
+                    "name": "CardContainer",
+                    "width": 592,
+                    "height": 220,
+                    "fillToken": "color/card",
+                    "strokeToken": "color/border",
+                    "strokeWeight": 1,
+                    "radiusToken": "radius/card",
+                    "autoLayout": { "direction": "VERTICAL", "spacing": 12, "padding": 20 },
+                    "elements": [
+                        {
+                            "componentName": "Button",
+                            "variantProps": { "variant": "outline", "size": "sm" },
+                            "componentProps": {
+                                "showLeftIcon": true,
+                                "leftIcon": "shadcn:icon/plus",
+                                "label": "Novo"
+                            }
+                        }
+                    ]
+                }
+            ]
+        }),
+        Access::Canvas,
+    )
+    .unwrap();
+    assert!(mutated);
+    let composed: Value = serde_json::from_str(&composed_raw).unwrap();
+    let frame_id = composed["frameId"].as_str().unwrap().to_string();
+
+    let screen = ws.documents.iter().find(|d| d.id == screen_id).unwrap();
+    let root = find_node(screen, &frame_id).unwrap();
+    let card = &root.children[0];
+    assert_eq!(card.name, "CardContainer");
+    assert_eq!(card.bound_variables.get("fill").map(String::as_str), Some("color/card"));
+    let btn = &card.children[0];
+    assert_eq!(btn.node_type, "INSTANCE");
+    assert_eq!(btn.instance_ref.as_ref().unwrap().resolution, "cross_file_ds");
+    assert_eq!(btn.variant_properties.get("variant").map(String::as_str), Some("outline"));
+    assert_eq!(btn.variant_properties.get("size").map(String::as_str), Some("sm"));
+    assert_eq!(btn.children[0].visible, true);
+    assert_eq!(btn.children[1].text.as_ref().unwrap().characters, "Novo");
+    let btn_id = btn.id.clone();
+
+    // 4. set_collection_mode(Style -> Lyra) and set_instance_properties work undoably with "Agente: ..." label
+    let (_, m_mode) = dispatch(
+        &mut ws,
+        "set_collection_mode",
+        &json!({ "docId": screen_id, "nodeId": frame_id, "collection": "Style", "mode": "Lyra" }),
+        Access::Canvas,
+    )
+    .unwrap();
+    assert!(m_mode);
+    assert!(ws
+        .history
+        .by_doc
+        .get(&screen_id)
+        .and_then(|s| s.undo_stack.last())
+        .is_some_and(|e| e.label.starts_with("Agente:") && e.source == "ai_mcp"));
+    let screen = ws.documents.iter().find(|d| d.id == screen_id).unwrap();
+    let card_after = &find_node(screen, &frame_id).unwrap().children[0];
+    assert_eq!(card_after.corner_radius, 0.0);
+
+    let (_, m_props) = dispatch(
+        &mut ws,
+        "set_instance_properties",
+        &json!({
+            "docId": screen_id,
+            "nodeId": btn_id,
+            "properties": { "label": "Atualizar", "showLeftIcon": false }
+        }),
+        Access::Canvas,
+    )
+    .unwrap();
+    assert!(m_props);
+    assert!(ws
+        .history
+        .by_doc
+        .get(&screen_id)
+        .and_then(|s| s.undo_stack.last())
+        .is_some_and(|e| e.label.starts_with("Agente:") && e.source == "ai_mcp"));
+    let screen = ws.documents.iter().find(|d| d.id == screen_id).unwrap();
+    let btn_after = find_node(screen, &btn_id).unwrap();
+    assert_eq!(btn_after.children[0].visible, false);
+    assert_eq!(btn_after.children[1].text.as_ref().unwrap().characters, "Atualizar");
+}
+
+#[test]
+fn mcp_enforces_canvas_only_theme_depth_128_limit_no_oneof_and_code_readonly_isolation() {
+    let parent = tempfile::tempdir().unwrap();
+    let store = crate::design_systems::DesignSystemStore::with_builtin_presets();
+    let mut ws = crate::workspace::project::ProjectRequest::Create {
+        parent: parent.path().into(),
+        name: "McpGuard".into(),
+        profile_id: "shadcn-ui".into(),
+        source: crate::workspace::project::Source::Blank {
+            preset: crate::workspace::project::Preset::Desktop,
+        },
+    }
+    .load(&store)
+    .unwrap();
+    let root = ws.target_repo_path.clone().unwrap();
+    let theme_before = std::fs::read_to_string(root.join("src/styles/theme.css")).unwrap();
+    let comp_before = std::fs::read_to_string(root.join("components.json")).unwrap();
+
+    // 1. apply_shadcn_theme in Design NEVER writes theme.css or components.json even if syncToCode=true
+    let (_, m_theme) = dispatch(
+        &mut ws,
+        "apply_shadcn_theme",
+        &json!({
+            "style": "nova",
+            "accentTheme": "blue",
+            "syncToCode": true
+        }),
+        Access::Canvas,
+    )
+    .unwrap();
+    assert!(m_theme);
+    assert_eq!(std::fs::read_to_string(root.join("src/styles/theme.css")).unwrap(), theme_before);
+    assert_eq!(std::fs::read_to_string(root.join("components.json")).unwrap(), comp_before);
+    // Verify MCP apply_shadcn_theme records neutral agent label + ai_mcp source in history
+    assert!(ws
+        .history
+        .by_doc
+        .values()
+        .any(|s| s.undo_stack.last().is_some_and(|e| e.label == "Agente: Aplicar tema shadcn" && e.source == "ai_mcp")));
+
+    // 2. compose_frame with 129 recursive nodes OR depth 7 fails cleanly leaving doc untouched
+    let screen_doc = ws.documents.iter().find(|d| d.role == DocumentRole::Screen).unwrap();
+    let screen_id = screen_doc.id.clone();
+    let page_id = screen_doc.pages[0].id.clone();
+    let frames_before = screen_doc.pages[0].children.len();
+
+    let too_many: Vec<Value> = (0..129)
+        .map(|i| json!({ "nodeType": "RECTANGLE", "name": format!("R{i}"), "width": 10, "height": 10 }))
+        .collect();
+    assert!(dispatch(
+        &mut ws,
+        "compose_frame",
+        &json!({ "docId": screen_id, "parentId": page_id, "name": "TooMany", "width": 400, "height": 400, "elements": too_many }),
+        Access::Canvas,
+    )
+    .is_err());
+
+    // Build depth-7 nested frame chain
+    let mut deep = json!({ "nodeType": "TEXT", "text": "leaf" });
+    for d in 0..7 {
+        deep = json!({
+            "nodeType": "FRAME",
+            "name": format!("D{d}"),
+            "width": 100,
+            "height": 100,
+            "elements": [deep]
+        });
+    }
+    assert!(dispatch(
+        &mut ws,
+        "compose_frame",
+        &json!({ "docId": screen_id, "parentId": page_id, "name": "TooDeep", "width": 400, "height": 400, "elements": [deep] }),
+        Access::Canvas,
+    )
+    .is_err());
+    assert_eq!(
+        ws.documents.iter().find(|d| d.id == screen_id).unwrap().pages[0].children.len(),
+        frames_before
+    );
+
+    // 3. Every MCP tool schema has ZERO "oneOf" keys anywhere
+    for access in [Access::ReadOnly, Access::Canvas, Access::Standalone] {
+        let schemas = schemas_for(access);
+        assert!(!has_one_of_key(&schemas), "Found forbidden oneOf in MCP schema");
+    }
+
+    // 4. On Code read-only bridge, all 4 new write tools fail while 2 new read tools succeed
+    assert!(dispatch(&mut ws, "list_component_sets", &json!({}), Access::ReadOnly).is_ok());
+    assert!(dispatch(&mut ws, "list_variable_collections", &json!({}), Access::ReadOnly).is_ok());
+    for write_tool in [
+        "instantiate_component",
+        "set_instance_properties",
+        "set_collection_mode",
+        "apply_shadcn_theme",
+    ] {
+        assert!(
+            dispatch(&mut ws, write_tool, &json!({}), Access::ReadOnly).is_err(),
+            "{write_tool} must fail in ReadOnly mode"
+        );
+    }
+}
+
+#[test]
+fn design_and_code_prompts_expose_shadcn_library_guidance_and_active_modes() {
+    let (mut ws, screen_id, page_id) = shadcn_workspace_with_library();
+    let design_prompt = crate::acp::turn::prompt(
+        crate::acp::turn::Mode::Design,
+        "Crie uma tela de configurações",
+        &ws.active_ds().build_acp_context_block(),
+        None,
+        true,
+        "",
+        None,
+    );
+    assert!(design_prompt.contains("list_component_sets"));
+    assert!(design_prompt.contains("list_variable_collections"));
+    assert!(design_prompt.contains("get_shadcn_context"));
+
+    let (composed_raw, _) = dispatch(
+        &mut ws,
+        "compose_frame",
+        &json!({
+            "docId": screen_id,
+            "parentId": page_id,
+            "name": "HandoffFrame",
+            "width": 480,
+            "height": 320,
+            "modes": { "Theme": "Dark", "Style": "Nova" },
+            "elements": [
+                {
+                    "componentName": "Button",
+                    "componentProps": {
+                        "showLeftIcon": true,
+                        "leftIcon": "shadcn:icon/sparkles",
+                        "label": "Gerar"
+                    }
+                }
+            ]
+        }),
+        Access::Canvas,
+    )
+    .unwrap();
+    let frame_id = serde_json::from_str::<Value>(&composed_raw).unwrap()["frameId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (ctx_raw, _) = dispatch(
+        &mut ws,
+        "get_implementation_context",
+        &json!({ "docId": screen_id, "nodeId": frame_id }),
+        Access::ReadOnly,
+    )
+    .unwrap();
+    let ctx: Value = serde_json::from_str(&ctx_raw).unwrap();
+    assert_eq!(ctx["target"]["activeModes"]["Theme"], "Dark");
+    assert_eq!(ctx["target"]["activeModes"]["Style"], "Nova");
+    let btn_node = ctx["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["type"] == "INSTANCE" && n["componentProps"].is_object())
+        .unwrap();
+    assert_eq!(btn_node["componentProps"]["showLeftIcon"], json!(true));
+    assert_eq!(btn_node["resolvedIcons"]["leftIcon"], json!("sparkles"));
 }

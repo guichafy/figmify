@@ -42,6 +42,7 @@ import {
   isComponentLike,
   type NodeBounds,
 } from "../lib/figmaGeometry";
+import { resolveActiveCollectionModeId } from "../lib/shadcnAssets";
 import type {
   CodeConnectRegistry,
   DesignIRDocument,
@@ -49,6 +50,7 @@ import type {
   EditorOp,
   FigNode,
   HistoryStatus,
+  VariableCollection,
   VariableMode,
 } from "../types";
 
@@ -84,6 +86,7 @@ interface CanvasViewportProps {
   codeConnect: CodeConnectRegistry;
   activeDesignSystem: DesignSystemProfile | null;
   availableModes: VariableMode[];
+  variableCollections?: VariableCollection[];
   frameIr: DesignIRDocument | null;
   historyStatus: HistoryStatus | null;
   onSelectNode: (nodeId: string) => void;
@@ -100,6 +103,19 @@ interface CanvasViewportProps {
   onCreateNewDocument: () => void;
   onOpenFig: () => void;
   onApplyVariableMode: (nodeId: string, modeId: string) => void;
+  onApplyCollectionMode?: (
+    nodeId: string,
+    collectionId: string,
+    modeId: string
+  ) => void;
+  onOpenShadcnTheme?: () => void;
+  onInstantiateComponentAt?: (
+    symbolDocId: string,
+    symbolNodeId: string,
+    parentId: string,
+    x: number,
+    y: number
+  ) => Promise<void> | void;
   onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
 
@@ -143,6 +159,7 @@ export function CanvasViewport({
   codeConnect,
   activeDesignSystem,
   availableModes,
+  variableCollections = [],
   frameIr,
   historyStatus,
   onSelectNode,
@@ -155,6 +172,9 @@ export function CanvasViewport({
   onCreateNewDocument,
   onOpenFig,
   onApplyVariableMode,
+  onApplyCollectionMode,
+  onOpenShadcnTheme,
+  onInstantiateComponentAt,
   onExportAsset,
 }: CanvasViewportProps) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -1244,11 +1264,37 @@ export function CanvasViewport({
     if (hoveredNodeId) onHoverNode(null);
   };
 
-  // Drag-and-drop DS Component from Left Panel "Assets" directly onto Canvas
+  // Drag-and-drop real Library Component or DS Component from Left Panel "Assets" directly onto Canvas
   const handleAssetDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragOverAsset(false);
     if (!rootFrame) return;
+
+    const rawLibrary = e.dataTransfer.getData("application/x-figmify-library-symbol");
+    if (rawLibrary && onInstantiateComponentAt) {
+      try {
+        const payload = JSON.parse(rawLibrary) as {
+          symbolDocId: string;
+          symbolNodeId: string;
+        };
+        const { canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
+        const container = hitTestContainerAt(canvasX, canvasY);
+        const parentId = container?.id ?? rootFrame.id;
+        const localX = Math.round(canvasX - (container?.x ?? 0) - 40);
+        const localY = Math.round(canvasY - (container?.y ?? 0) - 18);
+        await onInstantiateComponentAt(
+          payload.symbolDocId,
+          payload.symbolNodeId,
+          parentId,
+          Math.max(0, localX),
+          Math.max(0, localY)
+        );
+      } catch {
+        // ignore invalid drag payload
+      }
+      return;
+    }
+
     const raw = e.dataTransfer.getData("application/x-figmify-ds-component");
     if (!raw) return;
     try {
@@ -1464,55 +1510,99 @@ export function CanvasViewport({
             <span className="hidden min-[1200px]:inline">{rendererBackend === "skia" ? "Skia" : "DOM"}</span>
           </button>
 
-          {/* Live Variable Mode Switcher (M6) */}
-          {availableModes.length > 0 && (
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  setModeMenuOpen((v) => !v);
-                  setExportMenuOpen(false);
-                  setZoomMenuOpen(false);
-                }}
-                aria-expanded={modeMenuOpen}
-                title={`Alternar Variable Mode dentro de ${activeDesignSystem?.name ?? "Design System ativo"} (Dark / Light / High Contrast)`}
-                className="flex min-h-6 items-center gap-1 rounded-md border border-line bg-workspace px-2 py-0.5 text-[11px] text-body hover:border-accent/60"
-              >
-                <SunMoon className="h-3 w-3 text-warning" aria-hidden="true" />
-                <span className="hidden max-w-24 truncate min-[1400px]:inline">
-                  {availableModes.find((m) => m.modeId === rootFrame.activeModeId)?.name ??
-                    "Mode"}
-                </span>
-              </button>
-              {modeMenuOpen && (
-                <div className="absolute right-0 top-8 z-40 w-48 rounded-xl border border-line bg-panel p-1 text-xs shadow-popover">
-                  <div className="truncate px-2 py-1 text-[10px] font-semibold text-muted">
-                    Modos · {activeDesignSystem?.name ?? "DS"}
-                  </div>
-                  {availableModes.map((m) => {
-                    const active = (rootFrame.activeModeId ?? "dark") === m.modeId;
-                    return (
-                      <button
-                        key={m.modeId}
-                        type="button"
-                        onClick={() => {
-                          onApplyVariableMode(rootFrame.id, m.modeId);
-                          setModeMenuOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] ${
-                          active
-                            ? "bg-action text-white"
-                            : "text-body hover:bg-hover"
-                        }`}
-                      >
-                        <span>{m.name}</span>
-                        {active && <span className="font-mono text-[10px]">✓</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+          {/* Live Multi-Collection Variable Modes Switcher (with single-mode fallback) */}
+          {variableCollections.length > 0 && onApplyCollectionMode ? (
+            <div className="flex items-center gap-1">
+              {variableCollections.map((col) => {
+                const activeId = resolveActiveCollectionModeId(rootFrame, col);
+                return (
+                  <label
+                    key={col.id}
+                    className="flex min-h-6 items-center gap-1 rounded-md border border-line bg-workspace px-1.5 py-0.5 text-[10px] text-muted"
+                  >
+                    <span className="hidden font-medium min-[1280px]:inline">
+                      {col.name}
+                    </span>
+                    <select
+                      aria-label={`Modo da coleção ${col.name}`}
+                      value={activeId}
+                      onChange={(e) =>
+                        onApplyCollectionMode(rootFrame.id, col.id, e.target.value)
+                      }
+                      className="bg-transparent text-[10px] font-medium text-ink focus:outline-none"
+                    >
+                      {col.modes.map((m) => (
+                        <option key={m.modeId} value={m.modeId}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })}
             </div>
+          ) : (
+            availableModes.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModeMenuOpen((v) => !v);
+                    setExportMenuOpen(false);
+                    setZoomMenuOpen(false);
+                  }}
+                  aria-expanded={modeMenuOpen}
+                  title={`Alternar Variable Mode dentro de ${activeDesignSystem?.name ?? "Design System ativo"} (Dark / Light / High Contrast)`}
+                  className="flex min-h-6 items-center gap-1 rounded-md border border-line bg-workspace px-2 py-0.5 text-[11px] text-body hover:border-accent/60"
+                >
+                  <SunMoon className="h-3 w-3 text-warning" aria-hidden="true" />
+                  <span className="hidden max-w-24 truncate min-[1400px]:inline">
+                    {availableModes.find((m) => m.modeId === rootFrame.activeModeId)?.name ??
+                      "Mode"}
+                  </span>
+                </button>
+                {modeMenuOpen && (
+                  <div className="absolute right-0 top-8 z-40 w-48 rounded-xl border border-line bg-panel p-1 text-xs shadow-popover">
+                    <div className="truncate px-2 py-1 text-[10px] font-semibold text-muted">
+                      Modos · {activeDesignSystem?.name ?? "DS"}
+                    </div>
+                    {availableModes.map((m) => {
+                      const active = (rootFrame.activeModeId ?? "dark") === m.modeId;
+                      return (
+                        <button
+                          key={m.modeId}
+                          type="button"
+                          onClick={() => {
+                            onApplyVariableMode(rootFrame.id, m.modeId);
+                            setModeMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] ${
+                            active
+                              ? "bg-action text-white"
+                              : "text-body hover:bg-hover"
+                          }`}
+                        >
+                          <span>{m.name}</span>
+                          {active && <span className="font-mono text-[10px]">✓</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          )}
+
+          {/* Compact shadcn theme trigger */}
+          {activeDesignSystem?.spec === "shadcn-registry" && onOpenShadcnTheme && (
+            <button
+              type="button"
+              onClick={onOpenShadcnTheme}
+              title="Configurar tema shadcn/ui Create ou importar tweakcn CSS"
+              className="flex min-h-6 items-center gap-1 rounded-md border border-accent/45 bg-selected px-2 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/15"
+            >
+              <span>Tema shadcn</span>
+            </button>
           )}
 
           {/* Export PNG / SVG / PDF Dropdown (M5) */}
@@ -1786,7 +1876,10 @@ export function CanvasViewport({
           onPointerLeave={handlePointerLeave}
           onDoubleClick={handleDoubleClick}
           onDragOver={(e) => {
-            if (e.dataTransfer.types.includes("application/x-figmify-ds-component")) {
+            if (
+              e.dataTransfer.types.includes("application/x-figmify-library-symbol") ||
+              e.dataTransfer.types.includes("application/x-figmify-ds-component")
+            ) {
               e.preventDefault();
               e.dataTransfer.dropEffect = "copy";
               setIsDragOverAsset(true);

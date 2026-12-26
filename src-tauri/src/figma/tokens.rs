@@ -100,6 +100,8 @@ pub struct TokenExportBundle {
     pub dtcg_json: String,
     pub css_variables: String,
     pub tailwind_theme: String,
+    #[serde(default)]
+    pub shadcn_css: String,
 }
 
 pub fn normalize_css_var(name: &str) -> String {
@@ -253,6 +255,7 @@ pub fn extract_design_tokens_with_config(
     let dtcg_json = build_dtcg_json(&tokens);
     let css_variables = build_css_variables(&tokens, token_config);
     let tailwind_theme = build_tailwind_v4_theme(&tokens, token_config);
+    let shadcn_css = build_shadcn_css(&tokens);
 
     TokenExportBundle {
         tokens,
@@ -260,7 +263,82 @@ pub fn extract_design_tokens_with_config(
         dtcg_json,
         css_variables,
         tailwind_theme,
+        shadcn_css,
     }
+}
+
+/// Emit standalone `tweakcn` / shadcn Tailwind v4 CSS (`:root`, `.dark`, `@theme inline`).
+fn build_shadcn_css(tokens: &[DesignToken]) -> String {
+    let mut light_map: BTreeMap<String, String> = BTreeMap::new();
+    let mut dark_map: BTreeMap<String, String> = BTreeMap::new();
+    for (css_var, l, d) in crate::workspace::web_app::scheme::SHADCN_SEMANTIC_DEFAULTS {
+        light_map.insert((*css_var).into(), l.to_uppercase());
+        dark_map.insert((*css_var).into(), d.to_uppercase());
+    }
+    let mut radius = String::from("0.5rem");
+    for tok in tokens {
+        let stripped = tok
+            .css_var
+            .strip_prefix("--color-")
+            .map(|s| format!("--{s}"))
+            .unwrap_or_else(|| tok.css_var.clone());
+        if stripped == "--radius" || tok.name.eq_ignore_ascii_case("radius/control") {
+            if let Some(px) = tok.value.strip_suffix("px").and_then(|n| n.trim().parse::<f64>().ok()) {
+                radius = format!("{}rem", (px / 16.0 * 1000.0).round() / 1000.0);
+            } else if !tok.value.trim().is_empty() {
+                radius = tok.value.clone();
+            }
+            continue;
+        }
+        if light_map.contains_key(&stripped) {
+            let l_val = tok
+                .mode_values
+                .iter()
+                .find(|(m, _)| m.eq_ignore_ascii_case("light"))
+                .map(|(_, v)| v.clone());
+            let d_val = tok
+                .mode_values
+                .iter()
+                .find(|(m, _)| m.eq_ignore_ascii_case("dark"))
+                .map(|(_, v)| v.clone());
+            if let Some(lv) = l_val {
+                light_map.insert(stripped.clone(), lv);
+            }
+            if let Some(dv) = d_val {
+                dark_map.insert(stripped.clone(), dv);
+            } else if tok.mode_values.is_empty() {
+                dark_map.insert(stripped.clone(), tok.value.clone());
+            }
+        }
+    }
+
+    let mut lines = vec![
+        format!("{EXPORT_HEADER} — shadcn/ui + tweakcn Tailwind v4 theme */"),
+        ":root {".to_string(),
+        format!("  --radius: {};", css_value(&radius)),
+    ];
+    for (k, v) in &light_map {
+        lines.push(format!("  {k}: {};", css_value(v)));
+    }
+    lines.push("}".to_string());
+    lines.push(String::new());
+    lines.push(".dark {".to_string());
+    for (k, v) in &dark_map {
+        lines.push(format!("  {k}: {};", css_value(v)));
+    }
+    lines.push("}".to_string());
+    lines.push(String::new());
+    lines.push("@theme inline {".to_string());
+    lines.push("  --radius-sm: calc(var(--radius) - 4px);".to_string());
+    lines.push("  --radius-md: calc(var(--radius) - 2px);".to_string());
+    lines.push("  --radius-lg: var(--radius);".to_string());
+    lines.push("  --radius-xl: calc(var(--radius) + 4px);".to_string());
+    for k in light_map.keys() {
+        let slug = k.trim_start_matches("--");
+        lines.push(format!("  --color-{slug}: var({k});"));
+    }
+    lines.push("}".to_string());
+    lines.join("\n")
 }
 
 fn build_mode_name_map(doc: &ParsedFigDocument) -> HashMap<String, String> {
@@ -927,7 +1005,10 @@ mod tests {
                 vector_paths: vec![],
                 vector_network: None,
                 active_mode_id: None,
+                active_modes: HashMap::new(),
                 variant_properties: HashMap::new(),
+                component_prop_defs: vec![],
+                component_prop_refs: HashMap::new(),
                 interactions: vec![],
                 flow_start: None,
                 children: vec![FigNode {
@@ -973,7 +1054,10 @@ mod tests {
                     vector_paths: vec![],
                     vector_network: None,
                     active_mode_id: None,
+                    active_modes: HashMap::new(),
                     variant_properties: HashMap::new(),
+                    component_prop_defs: vec![],
+                    component_prop_refs: HashMap::new(),
                     interactions: vec![],
                     flow_start: None,
                     children: vec![],
@@ -985,6 +1069,7 @@ mod tests {
                 id: "1:10".into(),
                 doc_id: "doc-1".into(),
                 name: "Brand/Primary".into(),
+                collection_id: "1:1".into(),
                 collection_name: "Semantic".into(),
                 value_type: "COLOR".into(),
                 value: Value::String("#4F46E5".into()),
@@ -1168,5 +1253,17 @@ mod tests {
         token.mode_values.clear();
         config.mode_strategy = "none".into();
         assert!(!build_css_variables(&[token], Some(&config)).contains("single mode"));
+    }
+
+    #[test]
+    fn token_export_bundle_emits_tweakcn_compatible_shadcn_css_with_theme_inline() {
+        let mut store = crate::design_systems::DesignSystemStore::with_builtin_presets();
+        let ds = store.set_active("shadcn-ui").unwrap().clone();
+        let bundle = extract_design_tokens_with_config(&[], &ds.reference_tokens, Some(&ds.token_config));
+        assert!(bundle.shadcn_css.contains(":root {"));
+        assert!(bundle.shadcn_css.contains(".dark {"));
+        assert!(bundle.shadcn_css.contains("@theme inline {"));
+        assert!(bundle.shadcn_css.contains("--color-background: var(--background);"));
+        assert!(bundle.shadcn_css.contains("--radius-sm: calc(var(--radius) - 4px);"));
     }
 }

@@ -5,10 +5,11 @@ Interface interativa da área **Canvas & IR**: manipulação direta no Canvas in
 ## Mapa do módulo
 
 - [CanvasViewport.tsx](CanvasViewport.tsx) — viewport 2D infinito, cursores (`V`, `H`/Espaço, `M`/Alt redlines, `Z`), réguas (`Shift+R`), overlay de cobertura DS (`Shift+O`), gestos de arraste/redimensionamento e despacho de `EditorOp`.
-- [DesignEditorPanel.tsx](DesignEditorPanel.tsx) — aba **Design** (geometria, preenchimentos, imagens, variantes, Variable Modes, Auto Layout e desvincular instância).
+- [DesignEditorPanel.tsx](DesignEditorPanel.tsx) — aba **Design** (geometria, preenchimentos, imagens, variantes, propriedades nativas via `InstancePropsEditor`, Variable Modes multi-coleção, gatilho **Tema shadcn**, Auto Layout e desvincular instância).
+- [InstancePropsEditor.tsx](InstancePropsEditor.tsx) — edição de propriedades `VARIANT`, `BOOLEAN`, `TEXT` e `INSTANCE_SWAP` (seletor pesquisável de ícones SVG) em instâncias de `ComponentSet`.
 - [InspectorPanel.tsx](InspectorPanel.tsx) — abas do inspetor, identidade da camada e **IR & Audit**.
 - [CodeConnectCard.tsx](CodeConnectCard.tsx) — cartão **Code Connect** da aba **Design**: componente vinculado à camada ou atalho para criar o vínculo.
-- [LayerTree.tsx](LayerTree.tsx) — documentos abertos, páginas, busca/filtro, cópia de página inteira para o Figma e remoção segura de documentos.
+- [LayerTree.tsx](LayerTree.tsx) — documentos abertos, páginas, busca/filtro, aba **Assets** com `ComponentSet`s reais da biblioteca `.ds.fig` por categoria (arraste e `+`), atalho para anexar `Biblioteca.ds.fig` shadcn/ui, cópia de página inteira para o Figma e remoção segura de documentos.
 - [ImagePicker.tsx](ImagePicker.tsx) — leitura e validação de arquivos de imagem importados para preenchimentos.
 - [FigmaMiniPreview.tsx](FigmaMiniPreview.tsx) — busca e prévia reduzida de camadas Figma (compartilhada com `CodeConnectView`).
 

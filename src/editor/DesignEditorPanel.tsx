@@ -20,11 +20,12 @@ import {
   Trash2,
   Ungroup,
   Unlock,
-  Unlink,
   X,
 } from "lucide-react";
 import { paintToHex } from "../lib/figmaGeometry";
+import { resolveActiveCollectionModeId } from "../lib/shadcnAssets";
 import { ImagePicker, type ImportImages } from "./ImagePicker";
+import { InstancePropsEditor } from "./InstancePropsEditor";
 import type {
   AutoLayout,
   ComponentSetInfo,
@@ -32,7 +33,9 @@ import type {
   DesignToken,
   EditorOp,
   FigNode,
+  ParsedFigDocument,
   RgbaColor,
+  VariableCollection,
   VariableMode,
 } from "../types";
 
@@ -43,16 +46,25 @@ interface DesignEditorPanelProps {
   isRootFrame: boolean;
   parentHasAutoLayout: boolean;
   activeDesignSystem: DesignSystemProfile | null;
+  documents?: ParsedFigDocument[];
   tokens: DesignToken[];
   componentSets: ComponentSetInfo[];
   availableModes: VariableMode[];
+  variableCollections?: VariableCollection[];
   onDispatchOps: (
     label: string,
     ops: EditorOp[],
     coalesceKey?: string
   ) => Promise<string | null>;
   onSwitchVariant: (nodeId: string, variantProps: Record<string, string>) => void;
+  onSetInstanceProperty?: (nodeId: string, propName: string, value: unknown) => void;
   onApplyVariableMode: (nodeId: string, modeId: string) => void;
+  onApplyCollectionMode?: (
+    nodeId: string,
+    collectionId: string,
+    modeId: string
+  ) => void;
+  onOpenShadcnTheme?: () => void;
   onInstantiateComponent: (symbolDocId: string, symbolNodeId: string) => void;
   onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
@@ -81,12 +93,17 @@ export function DesignEditorPanel({
   isRootFrame,
   parentHasAutoLayout,
   activeDesignSystem,
+  documents = [],
   tokens,
   componentSets,
   availableModes,
+  variableCollections = [],
   onDispatchOps,
   onSwitchVariant,
+  onSetInstanceProperty,
   onApplyVariableMode,
+  onApplyCollectionMode,
+  onOpenShadcnTheme,
   onInstantiateComponent,
   onExportAsset,
 }: DesignEditorPanelProps) {
@@ -375,30 +392,69 @@ export function DesignEditorPanel({
               Componentes, Variantes &amp; Modes
             </h3>
           </div>
+          {activeDesignSystem?.spec === "shadcn-registry" && onOpenShadcnTheme && (
+            <button
+              type="button"
+              onClick={onOpenShadcnTheme}
+              className="rounded-md border border-accent/45 bg-selected px-2 py-0.5 text-[10px] font-medium text-accent hover:bg-accent/15"
+            >
+              Tema shadcn
+            </button>
+          )}
         </div>
 
-        {/* Live Variable Mode Switcher on Frames/Pages */}
+        {/* Live Multi-Collection Variable Modes on Frames/Pages */}
         {(node.nodeType === "FRAME" || node.nodeType === "CANVAS" || node.isComponentSet) &&
-          availableModes.length > 0 && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2 py-1.5">
-              <span className="flex items-center gap-1 text-[10px] text-muted">
-                <SunMoon className="h-3 w-3 text-warning" />
-                Mode
-              </span>
-              <select
-                aria-label="Variable Mode ativo"
-                value={node.activeModeId ?? "dark"}
-                onChange={(e) => onApplyVariableMode(node.id, e.target.value)}
-                className="rounded border border-line bg-panel px-1.5 py-0.5 text-[10px] text-ink"
-              >
-                {availableModes.map((m) => (
-                  <option key={m.modeId} value={m.modeId}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
+          (variableCollections.length > 0 && onApplyCollectionMode ? (
+            <div className="space-y-1.5">
+              {variableCollections.map((col) => (
+                <div
+                  key={col.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2 py-1.5"
+                >
+                  <span className="flex items-center gap-1 text-[10px] text-muted">
+                    <SunMoon className="h-3 w-3 text-warning" />
+                    {col.name}
+                  </span>
+                  <select
+                    aria-label={`Inspetor modo ${col.name}`}
+                    value={resolveActiveCollectionModeId(node, col)}
+                    onChange={(e) =>
+                      onApplyCollectionMode(node.id, col.id, e.target.value)
+                    }
+                    className="rounded border border-line bg-panel px-1.5 py-0.5 text-[10px] text-ink"
+                  >
+                    {col.modes.map((m) => (
+                      <option key={m.modeId} value={m.modeId}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ))}
             </div>
-          )}
+          ) : (
+            availableModes.length > 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2 py-1.5">
+                <span className="flex items-center gap-1 text-[10px] text-muted">
+                  <SunMoon className="h-3 w-3 text-warning" />
+                  Mode
+                </span>
+                <select
+                  aria-label="Variable Mode ativo"
+                  value={node.activeModeId ?? "dark"}
+                  onChange={(e) => onApplyVariableMode(node.id, e.target.value)}
+                  className="rounded border border-line bg-panel px-1.5 py-0.5 text-[10px] text-ink"
+                >
+                  {availableModes.map((m) => (
+                    <option key={m.modeId} value={m.modeId}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )
+          ))}
 
         {/* Promote Frame/Node into Master Component or Component Set */}
         {!isRootFrame &&
@@ -496,77 +552,28 @@ export function DesignEditorPanel({
           </button>
         )}
 
-        {/* INSTANCE Variant Property Switcher + Detach */}
-        {node.nodeType === "INSTANCE" && (() => {
-          const symId = node.instanceRef?.symbolId;
-          const ckey = node.componentKey ?? node.instanceRef?.componentKey;
-          const matchedSet = componentSets.find((cs) =>
-            cs.docId === node.instanceRef?.sourceDocId &&
-            cs.variants.some((v) => v.symbolId === symId && (!ckey || v.componentKey === ckey))
-          ) ?? componentSets.find((cs) =>
-            ckey && cs.variants.some((v) => v.componentKey === ckey)
-          );
-          const currentProps = node.variantProperties ?? {};
-          return (
-            <div className="space-y-2 rounded-lg border border-component/30 bg-workspace p-2">
-              {matchedSet ? (
-                <>
-                  <div className="text-[10px] font-semibold text-component">
-                    Variantes · {matchedSet.setName}
-                  </div>
-                  <div className="space-y-1.5">
-                    {Object.entries(matchedSet.properties).map(([propName, values]) => (
-                      <div key={propName} className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] text-muted">{propName}</span>
-                        <select
-                          aria-label={`Propriedade ${propName}`}
-                          value={currentProps[propName] ?? values[0] ?? ""}
-                          onChange={(e) =>
-                            onSwitchVariant(node.id, {
-                              ...currentProps,
-                              [propName]: e.target.value,
-                            })
-                          }
-                          className="rounded border border-line bg-workspace px-2 py-0.5 text-[10px] text-ink"
-                        >
-                          {values.map((v) => (
-                            <option key={v} value={v}>
-                              {v}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
-                  </div>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onDispatchOps("Criar Component Set com Variantes", [
-                      { op: "create_component_set", nodeId: node.id, name: node.name },
-                    ])
-                  }
-                  className="flex w-full items-center justify-center gap-1 rounded border border-component/30 bg-component/8 px-2 py-1 text-[10px] font-medium text-component hover:bg-component/15"
-                >
-                  <Plus className="h-3 w-3" /> Converter em Component Set (Variantes)
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() =>
-                  void onDispatchOps("Desvincular instância", [
-                    { op: "detach_instance", nodeId: node.id },
-                  ])
-                }
-                className="flex w-full items-center justify-center gap-1 rounded border border-line bg-workspace px-2 py-1 text-[10px] text-muted hover:border-warning/40 hover:text-warning"
-              >
-                <Unlink className="h-3 w-3" /> Desvincular instância
-              </button>
-            </div>
-          );
-        })()}
+        {/* INSTANCE Variant + Native Component Properties Switcher + Detach */}
+        {node.nodeType === "INSTANCE" && (
+          <InstancePropsEditor
+            node={node}
+            componentSets={componentSets}
+            documents={documents}
+            onSwitchVariant={onSwitchVariant}
+            onSetInstanceProperty={(nid, prop, val) =>
+              onSetInstanceProperty?.(nid, prop, val)
+            }
+            onCreateComponentSet={() =>
+              void onDispatchOps("Criar Component Set com Variantes", [
+                { op: "create_component_set", nodeId: node.id, name: node.name },
+              ])
+            }
+            onDetachInstance={() =>
+              void onDispatchOps("Desvincular instância", [
+                { op: "detach_instance", nodeId: node.id },
+              ])
+            }
+          />
+        )}
       </section>
 
       {/* 3. Auto Layout (Taffy Rust Engine) */}

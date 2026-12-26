@@ -47,6 +47,7 @@ interface TokensViewProps {
   onToggleAgent: () => void;
   onSelectRepo: () => void;
   onOpenDesignSystems: () => void;
+  onOpenShadcnTheme?: () => void;
   onSaveTokenConfig: (input: UpdateDsTokenConfigInput) => Promise<void>;
   onSyncFigmaToDs: () => Promise<void>;
   onExportTokensFile: (relativePath: string, content: string) => Promise<void>;
@@ -111,6 +112,7 @@ export function TokensView({
   onToggleAgent,
   onSelectRepo,
   onOpenDesignSystems,
+  onOpenShadcnTheme,
   onSaveTokenConfig,
   onSyncFigmaToDs,
   onExportTokensFile,
@@ -124,8 +126,13 @@ export function TokensView({
 }: TokensViewProps) {
   const savedConfig = useMemo(() => defaultConfigFor(activeDesignSystem), [activeDesignSystem]);
 
-  const [exportFormat, setExportFormat] = useState<"tailwind" | "css" | "dtcg">(
-    activeDesignSystem && activeDesignSystem.styling !== "tailwind" ? "css" : "tailwind",
+  const isShadcnProfile = activeDesignSystem?.spec === "shadcn-registry";
+  const [exportFormat, setExportFormat] = useState<"tailwind" | "shadcn" | "css" | "dtcg">(
+    isShadcnProfile
+      ? "shadcn"
+      : activeDesignSystem && activeDesignSystem.styling !== "tailwind"
+        ? "css"
+        : "tailwind",
   );
   const [filter, setFilter] = useState<TokenFilter>(initialFilter.startsWith("#") ? "observed" : "all");
   const [search, setSearch] = useState(initialFilter);
@@ -165,8 +172,14 @@ export function TokensView({
 
   useEffect(() => {
     if (!activeDesignSystem) return;
-    setExportFormat(activeDesignSystem.styling === "tailwind" ? "tailwind" : "css");
-  }, [activeDesignSystem?.id, activeDesignSystem?.styling]);
+    setExportFormat(
+      activeDesignSystem.spec === "shadcn-registry"
+        ? "shadcn"
+        : activeDesignSystem.styling === "tailwind"
+          ? "tailwind"
+          : "css",
+    );
+  }, [activeDesignSystem?.id, activeDesignSystem?.spec, activeDesignSystem?.styling]);
 
   useEffect(() => {
     setCfgFormat(savedConfig.format);
@@ -290,11 +303,13 @@ export function TokensView({
   }
 
   const codeContent =
-    exportFormat === "tailwind"
-      ? bundle.tailwindTheme
-      : exportFormat === "css"
-        ? bundle.cssVariables
-        : bundle.dtcgJson;
+    exportFormat === "shadcn"
+      ? bundle.shadcnCss || bundle.tailwindTheme
+      : exportFormat === "tailwind"
+        ? bundle.tailwindTheme
+        : exportFormat === "css"
+          ? bundle.cssVariables
+          : bundle.dtcgJson;
 
   const targetFile = defaultTokenExportPath(savedConfig, exportFormat);
   const drifts = frameIr?.audit.driftFindings ?? [];
@@ -580,6 +595,16 @@ export function TokensView({
         </div>
 
         <div className="flex items-center gap-2">
+          {isShadcnProfile && onOpenShadcnTheme && (
+            <button
+              type="button"
+              onClick={onOpenShadcnTheme}
+              className="flex min-h-8 items-center gap-1.5 rounded-lg border border-accent/45 bg-selected px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/15"
+            >
+              <Palette className="size-3.5" aria-hidden="true" />
+              <span>Tema shadcn</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={agentBusy && !agentOpen}
@@ -1236,6 +1261,7 @@ export function TokensView({
               <div className="flex rounded-lg bg-surface p-1 text-xs">
                 {(
                   [
+                    ["shadcn", "shadcn / tweakcn (@theme inline)"],
                     ["tailwind", "Tailwind v4 @theme"],
                     ["css", "CSS :root"],
                     ["dtcg", "W3C DTCG JSON"],
