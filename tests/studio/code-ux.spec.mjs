@@ -251,3 +251,14 @@ test("freezing selection releases on escape and diagnostics prepare a Code draft
   await button(browser, "Enviar erros ao agente").click();
   await expect(prompt(page)).toHaveValue(/TypeError · linha 12, coluna 3/);
 });
+
+test("capturing the local page opens a dirty editable Canvas document", async ({page}) => {
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Navegador").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  await browser.getByLabel("URL do servidor local").fill("http://localhost:5173");
+  await button(browser, "Abrir").click();
+  await button(browser, "Capturar tela para o Canvas").click();
+  await expect(page.getByRole("textbox", { name: "Nome da camada" })).toHaveValue("Captura local");
+  await expect(page.getByRole("tab", {name: /^Layers/})).toHaveAttribute("aria-selected", "true");
+});

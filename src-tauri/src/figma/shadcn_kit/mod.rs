@@ -149,6 +149,7 @@ pub(crate) fn make_frame(
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: vec![],
     }
 }
@@ -231,6 +232,7 @@ pub(crate) fn make_text(
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: vec![],
     }
 }

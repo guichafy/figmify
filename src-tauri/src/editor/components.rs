@@ -207,6 +207,7 @@ pub fn create_component_set_from_node(
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: vec![base_node.clone(), variant2.clone()],
     };
 
@@ -1538,6 +1539,7 @@ mod prop_tests {
             color_styles: vec![],
             mirror: None,
             arc: None,
+            conversions: Default::default(),
             children: vec![],
         };
 
@@ -1632,6 +1634,7 @@ mod prop_tests {
                 color_styles: vec![],
                 mirror: None,
                 arc: None,
+                conversions: Default::default(),
                 children: vec![],
             };
 
@@ -1702,6 +1705,7 @@ mod prop_tests {
                 color_styles: vec![],
                 mirror: None,
                 arc: None,
+                conversions: Default::default(),
                 children: vec![icon_slot, label_node],
             }
         };
@@ -1770,6 +1774,7 @@ mod prop_tests {
             color_styles: vec![],
             mirror: None,
             arc: None,
+            conversions: Default::default(),
             children: vec![
                 make_variant("1:41", "default", "#FAFAFA", "#18181B"),
                 make_variant("1:42", "outline", "#09090B", "#FAFAFA"),

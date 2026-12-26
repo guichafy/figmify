@@ -273,6 +273,17 @@ impl InstanceRef {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Conversion {
+    pub kind: String,
+    pub source_path: String,
+    pub source_hash: String,
+    pub node_id: Option<String>,
+    #[serde(default)]
+    pub variables: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FigNode {
     pub id: String,
     pub doc_id: String,
@@ -334,6 +345,9 @@ pub struct FigNode {
     /// Flip inside the box of the layer, applied before the rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
+    /// Only pages carry conversion records, including records for deleted roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversions: Option<Box<HashMap<String, Conversion>>>,
     /// Names of the shared color styles of the fills and strokes. Their paints are already in the layer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub color_styles: Vec<String>,
@@ -1377,6 +1391,7 @@ fn build_document_from_message(
             color_styles: vec![],
             mirror: None,
             arc: None,
+            conversions: Default::default(),
             children: virtual_children,
         };
         return Ok(ParsedFigDocument {

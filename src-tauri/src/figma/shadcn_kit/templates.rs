@@ -388,6 +388,7 @@ pub(crate) fn generate_shadcn_template_screen(
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: vec![root],
     };
 

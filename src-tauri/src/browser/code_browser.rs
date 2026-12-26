@@ -351,6 +351,24 @@ pub async fn code_browser_action(
 }
 
 #[tauri::command]
+pub async fn capture_browser_to_canvas(
+    id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<super::capture::Imported> {
+    let _turn = state.reserve_turn()?;
+    let capture = {
+        let mut preview = state.preview.lock().await;
+        let session = preview.as_mut().filter(|p| p.id == id).ok_or_else(|| {
+            AppError::InvalidInput("A prévia foi encerrada.".into())
+        })?;
+        session.browser.measure_dom().await?
+    };
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || capture.import(&mut workspace.lock()))
+        .await.map_err(|_| AppError::InvalidInput("Falha ao importar a tela.".into()))?
+}
+
+#[tauri::command]
 pub async fn inspect_code_browser_element(
     id: String,
     x: f64,

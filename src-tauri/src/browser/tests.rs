@@ -1036,3 +1036,39 @@ async fn chrome_picker_crosses_frames_and_shadow_and_restores_motion_without_lea
     assert!(log.contains("TypeError") && log.contains("Erro no console") && log.contains("Vite"),"{log}");
     assert!(!log.contains("private-data"));
 }
+
+#[cfg(feature = "integration-inputs")]
+#[tokio::test]
+#[ignore = "Requer Google Chrome local e sockets loopback"]
+async fn chrome_captures_editable_local_layers_and_modes_in_one_reversible_transaction() {
+    use crate::editor::library::{undo_in_workspace,redo_in_workspace};
+    let mut chrome = Browser::open(&preview_server().await, 640, 400).await.unwrap();
+    chrome.call("Runtime.evaluate", json!({"expression":r#"
+        document.documentElement.className='keep dark';
+        document.head.innerHTML='<style>:root{--action:#112233}.dark{--action:#abcdef}</style>';
+        document.body.innerHTML='<section style="display:flex;gap:12px;background:var(--action);border-radius:9px;border:2px solid red;padding:10px"><span>Comprar</span><input type=password value=private><svg width=20 height=20><path d="M1 1L19 1L10 19Z" /></svg></section>';
+    "#})).await.unwrap();
+    let capture = chrome.measure_dom().await.unwrap();
+    assert_eq!(chrome.call("Runtime.evaluate",json!({"expression":"document.documentElement.className"})).await.unwrap()["result"]["value"],"keep dark");
+    let mut ws = crate::workspace::WorkspaceState::empty();
+    capture.import(&mut ws).unwrap();
+    let doc = &ws.documents[0];
+    let id = doc.id.clone();
+    let section = &doc.pages[0].children[0].children[0].children[0];
+    assert_eq!(section.auto_layout.as_ref().unwrap().spacing,12.);
+    assert_eq!(section.corner_radius,9.);
+    assert_eq!(section.stroke_weight,2.);
+    assert_eq!(section.fills[0].color.as_ref().unwrap().to_hex(),"#ABCDEF");
+    assert_eq!(section.children[0].children[0].text.as_ref().unwrap().characters,"Comprar");
+    assert!(!section.children[2].children[0].vector_paths.is_empty());
+    assert!(!serde_json::to_string(&doc).unwrap().contains("private"));
+    assert_eq!(doc.variables[0].mode_values["light"],"#112233ff");
+    let bytes = crate::figma::roundtrip::serialize_document_to_fig_bytes(doc,None,&Default::default(),&Default::default()).unwrap();
+    let saved = crate::figma::parser::parse_fig_bytes_with_archive(&bytes,None,"Capture.fig".into(),crate::figma::parser::DocumentRole::Screen).unwrap().0;
+    assert!(serde_json::to_string(&saved).unwrap().contains("Comprar"));
+    undo_in_workspace(&mut ws.documents,&mut ws.history,&id).unwrap();
+    assert!(ws.documents[0].variables.is_empty());
+    assert!(ws.documents[0].pages[0].children[0].children.is_empty());
+    redo_in_workspace(&mut ws.documents,&mut ws.history,&id).unwrap();
+    assert_eq!(ws.documents[0].variables.len(),1);
+}

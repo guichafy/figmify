@@ -402,6 +402,8 @@ export const api = {
   shareCodeBrowser: (id: string) => invoke<OpenBrowser>("share_code_browser", { id }),
   codeBrowserAction: (id: string, action: BrowserAction) =>
     invoke<BrowserFrame>("code_browser_action", { id, action }),
+  captureBrowserToCanvas: (id: string) =>
+    invokeWithWorkspace<{ workspace: WorkspaceSnapshot; docId: string; frameId: string; truncated: boolean }>("capture_browser_to_canvas", { id }),
   inspectCodeBrowserElement: (id: string, x: number, y: number, ancestorDepth = 0) =>
     invoke<InspectedElement | null>("inspect_code_browser_element", {
       id,

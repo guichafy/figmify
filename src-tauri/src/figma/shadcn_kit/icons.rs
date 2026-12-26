@@ -142,6 +142,7 @@ pub(crate) fn build_icons_page(
             color_styles: vec![],
             mirror: None,
             arc: None,
+            conversions: Default::default(),
             children: vec![],
         };
         by_slug.insert((*slug).to_string(), icon.clone());
@@ -190,6 +191,7 @@ pub(crate) fn build_icons_page(
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children,
     };
     (page, by_slug)

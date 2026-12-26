@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Camera,
   Copy,
   Crosshair,
   Globe,
@@ -59,6 +60,7 @@ interface Props {
   runner: RunController;
   inspectRequestNonce?: number;
   onShared: (shared: boolean) => void;
+  onCapture: (result: Awaited<ReturnType<typeof api.captureBrowserToCanvas>>) => void;
   onPrepare: (request: string) => void;
   onInspect: (element?: InspectedElement | null) => void;
   onIssue: (issue: VisualIssue) => void;
@@ -77,6 +79,7 @@ export function CodeBrowser({
   runner,
   inspectRequestNonce = 0,
   onShared,
+  onCapture,
   onPrepare,
   onInspect,
   onIssue,
@@ -187,6 +190,20 @@ export function CodeBrowser({
       }
     } finally {
       running.current = false;
+    }
+  }
+
+  async function captureCanvas() {
+    if (!browser || busy || pending || inspectMode) return;
+    setPending(true);
+    setError("");
+    try {
+      const result = await api.captureBrowserToCanvas(browser.id);
+      if (current.current === browser.id) onCapture(result);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setPending(false);
     }
   }
 
@@ -657,6 +674,12 @@ export function CodeBrowser({
             </option>
           ))}
         </select>
+        {browser && (
+          <button type="button" title="Capturar tela para o Canvas" aria-label="Capturar tela para o Canvas"
+            disabled={busy || pending || inspectMode} onClick={() => void captureCanvas()}>
+            <Camera />
+          </button>
+        )}
         {browser?.devtools && (
           <BrowserDiagnostics key={browser.id} entries={browser.frame.diagnostics ?? []}
             send={send} busy={busy} prepare={onPrepare} />

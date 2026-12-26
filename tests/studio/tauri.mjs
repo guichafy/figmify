@@ -1552,6 +1552,22 @@ export function installTauri() {
           } else if (args.action.kind === "back") index--;
           else if (args.action.kind === "forward") index++;
           return frame();
+        case "capture_browser_to_canvas": {
+          if (!browser || args.id !== "browser-1") break;
+          const docId = "capture", frameId = "1:10";
+          const root = {
+            docId, id: frameId, nodeType: "FRAME", name: "Captura local",
+            width: browser.width, height: browser.height, x: 0, y: 0, rotation: 0, opacity: 1, visible: true,
+            fills: [], strokes: [], effects: [], children: [], boundVariables: {}, variantProperties: {},
+          };
+          const doc = {
+            id: docId, name: "Captura local.fig", role: "screen", pages: [{ ...root, id: "0:1", nodeType: "CANVAS", name: "Telas", children: [root] }],
+            images: {}, components: [], variableCollections: [], variables: [], nodeCount: 2,
+          };
+          workspace.documents.push(doc);
+          workspace.history[docId] = { dirty: true, canUndo: true };
+          return { workspace: structuredClone({ ...workspace, targetRepoPath: path }), docId, frameId, truncated: false };
+        }
         case "inspect_code_browser_element": {
           if (!browser || args.id !== "browser-1") break;
           window.inspectedPoints.push(args);
