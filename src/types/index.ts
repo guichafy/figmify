@@ -369,7 +369,8 @@ export interface DesignSystemAudit {
   unmappedInstances: number;
   /** Icons and logos, which stay out of the coverage. */
   iconInstances?: number;
-  coveragePercent: number;
+  /** `null` when the frame has no component to link. */
+  coveragePercent: number | null;
   unmappedComponents: UnmappedComponentReport[];
   boundTokensCount: number;
   hardcodedValuesCount: number;

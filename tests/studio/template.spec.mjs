@@ -58,6 +58,16 @@ test("the missing fonts are listed, reach the agent and lead to a text that uses
   await expect(inspector.getByRole("combobox", { name: "Família tipográfica" })).toHaveValue("Outra Fonte Ausente");
 });
 
+test("a screen without components shows no percentage", async ({ page }) => {
+  await tools(page).getByRole("button", { name: /^IR & Audit/ }).click();
+  await expect(tools(page).getByRole("button", { name: "IR & Audit Sem componentes" })).toBeVisible();
+  await expect(tools(page)).not.toContainText("DS 100%");
+  const report = page.getByRole("dialog", { name: "IR & Audit" }).getByRole("region", { name: "Cobertura do Design System" });
+  await expect(report).toContainText("Sem componentes");
+  await expect(report).toContainText("Este frame não contém instâncias.");
+  await expect(report).not.toContainText("%");
+});
+
 test("the warning about images appears only where they are used, leads to the layers and can be dismissed", async ({ page }) => {
   const notice = page.getByRole("status").filter({ hasText: "no arquivo por quem o publicou" });
   const inspector = page.getByRole("complementary", { name: "Inspetor de propriedades" });

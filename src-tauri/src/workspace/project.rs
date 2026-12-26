@@ -722,6 +722,6 @@ mod tests {
         let ir = crate::figma::ir::build_design_ir(root, &login_ws.active_ds().code_connect, &[]);
         assert!(ir.audit.total_instances >= 5);
         assert_eq!(ir.audit.unmapped_instances, 0, "unmapped: {:?}", ir.audit.unmapped_components);
-        assert_eq!(ir.audit.coverage_percent, 100.0);
+        assert_eq!(ir.audit.coverage_percent, Some(100.0));
     }
 }

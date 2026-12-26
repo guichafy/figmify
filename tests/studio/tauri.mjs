@@ -860,7 +860,7 @@ export function installTauri() {
           frameId: args.nodeId, frameName: "Checkout", usedImports: [], llmMarkdown: "# Checkout",
           root: { id: args.nodeId, children: [] },
           audit: { frameId: args.nodeId, frameName: "Checkout", totalNodes: 1, mappedInstances: 0, totalInstances: 0,
-            coveragePercent: 100, unmappedComponents: [], driftFindings: [],
+            coveragePercent: null, unmappedComponents: [], driftFindings: [],
             boundTokensCount: 0, hardcodedValuesCount: 0, unmappedInstances: 0 },
         };
         case "set_missing_fonts":

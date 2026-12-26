@@ -1249,3 +1249,12 @@ fn the_ir_lists_the_fonts_and_the_ones_this_computer_lacks() {
     assert!(listed.contains("only if the person agrees"));
     assert!(!ir(&Default::default()).contains("**Missing fonts:**"));
 }
+
+#[test]
+fn a_frame_without_instances_has_no_coverage() {
+    let (doc, _) = file(vec![change("5:0", "0:1", "FRAME", "Capa", json!({}))]);
+    let ir = crate::figma::ir::build_design_ir(node(&doc, "5:0"), &Default::default(), &[]);
+    assert_eq!(ir.audit.coverage_percent, None);
+    assert!(ir.llm_markdown.contains("no component instances in this frame"), "{}", ir.llm_markdown);
+    assert!(!ir.llm_markdown.contains("100.0%"));
+}

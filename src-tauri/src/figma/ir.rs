@@ -72,7 +72,8 @@ pub struct DesignSystemAudit {
     /// Icons and logos. They have no component to link, so they stay out of the coverage.
     #[serde(default)]
     pub icon_instances: usize,
-    pub coverage_percent: f64,
+    /// `None` when the frame has no component to link.
+    pub coverage_percent: Option<f64>,
     pub unmapped_components: Vec<UnmappedComponentReport>,
     pub bound_tokens_count: usize,
     pub hardcoded_values_count: usize,
@@ -192,11 +193,8 @@ pub fn build_design_ir_with_spec(
     );
 
     let unmapped_instances = total_instances.saturating_sub(mapped_instances);
-    let coverage_percent = if total_instances == 0 {
-        100.0
-    } else {
-        ((mapped_instances as f64 / total_instances as f64) * 1000.0).round() / 10.0
-    };
+    let coverage_percent = (total_instances > 0)
+        .then(|| ((mapped_instances as f64 / total_instances as f64) * 1000.0).round() / 10.0);
 
     let audit = DesignSystemAudit {
         frame_id: frame.id.clone(),
@@ -580,10 +578,12 @@ fn render_llm_markdown(
     } else if let Some(ref mode_id) = frame.active_mode_id {
         out.push_str(&format!("- **Active Mode:** `{mode_id}`\n"));
     }
-    out.push_str(&format!(
-        "- **Design System Coverage:** `{:.1}%` ({}/{} instances mapped)\n",
-        audit.coverage_percent, audit.mapped_instances, audit.total_instances
-    ));
+    out.push_str(&match audit.coverage_percent {
+        Some(percent) => format!(
+            "- **Design System Coverage:** `{percent:.1}%` ({}/{} instances mapped)\n", audit.mapped_instances, audit.total_instances
+        ),
+        None => "- **Design System Coverage:** no component instances in this frame, so there is nothing to map\n".into(),
+    });
     out.push_str(&format!(
         "- **Token Audit:** {} bound tokens, {} hardcoded values\n",
         audit.bound_tokens_count, audit.hardcoded_values_count
@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(ir.audit.total_instances, 9);
         assert_eq!(ir.audit.mapped_instances, 8);
         assert_eq!(ir.audit.unmapped_instances, 1);
-        assert!(ir.audit.coverage_percent > 88.0);
+        assert!(ir.audit.coverage_percent.unwrap() > 88.0);
         assert_eq!(ir.audit.unmapped_components[0].figma_name, "PromoBanner/AnnualDiscount");
         assert!(ir.audit.hardcoded_values_count >= 1);
         assert!(ir.llm_markdown.contains("import { Button } from '@/components/ui/Button';"));

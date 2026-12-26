@@ -102,7 +102,9 @@ function AuditReport({ audit, inspect }: { audit: DesignSystemAudit; inspect: (i
     <>
       <section aria-label="Cobertura do Design System" className="shrink-0 space-y-3 border-b border-line bg-workspace px-5 py-4">
         <div className="flex items-center gap-3">
-          <span className="text-xl font-semibold tabular-nums">{coveragePercent.toLocaleString("pt-BR")}%</span>
+          <span className={`text-xl font-semibold tabular-nums ${coveragePercent === null ? "text-muted" : ""}`}>
+            {coveragePercent === null ? "Sem componentes" : `${coveragePercent.toLocaleString("pt-BR")}%`}
+          </span>
           <div>
             <h3 className="font-semibold">Cobertura do Code Connect</h3>
             <p className="mt-0.5 text-muted">{totalInstances
@@ -112,10 +114,10 @@ function AuditReport({ audit, inspect }: { audit: DesignSystemAudit; inspect: (i
           </div>
           <span className="ml-auto text-muted">Vínculos com tokens <strong className="ml-1 text-ink">{audit.boundTokensCount}</strong></span>
         </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-edge" aria-hidden="true">
+        {coveragePercent !== null && <div className="h-1.5 overflow-hidden rounded-full bg-edge" aria-hidden="true">
           <div className={`h-full rounded-full ${coveragePercent >= 80 ? "bg-success" : "bg-warning"}`}
             style={{ width: `${coveragePercent}%` }} />
-        </div>
+        </div>}
       </section>
       <div className="grid min-h-0 grid-cols-2 divide-x divide-line">
         <section className="flex min-h-0 flex-col" aria-label="Instâncias sem vínculo">
