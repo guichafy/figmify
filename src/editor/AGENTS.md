@@ -8,6 +8,7 @@ Interface interativa da área **Canvas & IR**: manipulação direta no Canvas in
 - [DesignEditorPanel.tsx](DesignEditorPanel.tsx) — aba **Design** (geometria, preenchimentos, imagens, variantes, propriedades nativas via `InstancePropsEditor`, Variable Modes multi-coleção, gatilho **Tema shadcn**, Auto Layout e desvincular instância).
 - [InstancePropsEditor.tsx](InstancePropsEditor.tsx) — edição de propriedades `VARIANT`, `BOOLEAN`, `TEXT` e `INSTANCE_SWAP` (seletor pesquisável de ícones SVG) em instâncias de `ComponentSet`.
 - [CanvasToolbar.tsx](CanvasToolbar.tsx) — navegação entre **Canvas**, **Protótipo** e **Tokens**, controle do inspetor e indicador de cobertura do DS.
+- [CollectionModesMenu.tsx](CollectionModesMenu.tsx) — modos das coleções de variáveis na barra do Canvas. Com mais de uma coleção, ficam em um só menu para que **Exportar** e **Salvar .fig** continuem visíveis em 1100×700.
 - [InspectorPanel.tsx](InspectorPanel.tsx) — inspetor direito recolhível com identidade da camada e propriedades de **Design** ou interações de **Protótipo**.
 - [FrameAuditDialog.tsx](FrameAuditDialog.tsx) — modal **IR & Audit** do frame, seleção de camadas com pendências e cópia de Markdown ou JSON.
 - [MissingFontsDialog.tsx](MissingFontsDialog.tsx) — botão e lista das fontes do arquivo que faltam no computador. A detecção fica em [../lib/fonts.ts](../lib/fonts.ts), e `set_missing_fonts` leva a lista à IR.

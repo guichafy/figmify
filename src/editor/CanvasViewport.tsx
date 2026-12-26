@@ -42,7 +42,7 @@ import {
   localPosition,
   type NodeBounds,
 } from "../lib/figmaGeometry";
-import { resolveActiveCollectionModeId } from "../lib/shadcnAssets";
+import { CollectionModesMenu } from "./CollectionModesMenu";
 import type {
   CodeConnectRegistry,
   DesignSystemProfile,
@@ -1500,35 +1500,11 @@ export function CanvasViewport({
 
           {/* Live Multi-Collection Variable Modes Switcher (with single-mode fallback) */}
           {variableCollections.length > 0 && onApplyCollectionMode ? (
-            <div className="flex items-center gap-1">
-              {variableCollections.map((col) => {
-                const activeId = resolveActiveCollectionModeId(rootFrame, col);
-                return (
-                  <label
-                    key={col.id}
-                    className="flex min-h-6 items-center gap-1 rounded-md border border-line bg-workspace px-1.5 py-0.5 text-[10px] text-muted"
-                  >
-                    <span className="hidden font-medium min-[1280px]:inline">
-                      {col.name}
-                    </span>
-                    <select
-                      aria-label={`Modo da coleção ${col.name}`}
-                      value={activeId}
-                      onChange={(e) =>
-                        onApplyCollectionMode(rootFrame.id, col.id, e.target.value)
-                      }
-                      className="bg-transparent text-[10px] font-medium text-ink focus:outline-none"
-                    >
-                      {col.modes.map((m) => (
-                        <option key={m.modeId} value={m.modeId}>
-                          {m.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                );
-              })}
-            </div>
+            <CollectionModesMenu
+              collections={variableCollections}
+              frame={rootFrame}
+              onApply={(collectionId, modeId) => onApplyCollectionMode(rootFrame.id, collectionId, modeId)}
+            />
           ) : (
             availableModes.length > 0 && (
               <div className="relative">
