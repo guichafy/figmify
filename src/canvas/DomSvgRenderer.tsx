@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { figmaBlendMode, layerPaths, linearGradientLine, splitAtMask, strokeCap, strokeJoin } from "../lib/figmaGeometry";
+import { figmaBlendMode, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin } from "../lib/figmaGeometry";
 import { embedImages, embeddedImages, type FigImages } from "../lib/figImages";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import { exportNodeToSvg, layerBounds } from "./exporter";
@@ -175,10 +175,13 @@ function NodeSurface({
         ? `${node.cornerRadii[0]}px ${node.cornerRadii[1]}px ${node.cornerRadii[2]}px ${node.cornerRadii[3]}px`
         : node.cornerRadius || undefined;
 
-  const rotationCss =
-    node.rotation && Math.abs(node.rotation) > 0.01
-      ? `rotate(${node.rotation}deg)`
-      : undefined;
+  const mirror = mirrorTransform(node, width, height);
+  // The exported or presented layer turns around its center, where the flip needs no offset.
+  const transform = [
+    node.rotation && Math.abs(node.rotation) > 0.01 ? `rotate(${node.rotation}deg)` : "",
+    mirror && !isRoot ? `translate(${mirror[2]}px, ${mirror[3]}px)` : "",
+    mirror ? `scale(${mirror[0]}, ${mirror[1]})` : "",
+  ].filter(Boolean).join(" ") || undefined;
 
   if (node.nodeType === "LINE") {
     const stroke = borderColor ?? solidFill ?? "#94A3B8";
@@ -193,8 +196,8 @@ function NodeSurface({
           width,
           height: Math.max(height, sw + 4),
           opacity: node.opacity,
-          transform: rotationCss,
-          transformOrigin: "0 0",
+          transform,
+          transformOrigin: isRoot ? "center" : "0 0",
           overflow: "visible",
         }}
       >
@@ -230,7 +233,7 @@ function NodeSurface({
           width,
           height,
           opacity: node.opacity,
-          transform: rotationCss,
+          transform,
           transformOrigin: isRoot ? "center" : "0 0",
           mixBlendMode: figmaBlendMode(node.blendMode),
           filter: layerBlur ? `blur(${layerBlur.radius}px)` : undefined,
@@ -289,7 +292,7 @@ function NodeSurface({
     backgroundImage: node.nodeType === "TEXT" ? undefined : bgStyle.backgroundImage,
     borderRadius,
     opacity: node.opacity,
-    transform: rotationCss,
+    transform,
     transformOrigin: isRoot ? "center" : "0 0",
     mixBlendMode: figmaBlendMode(node.blendMode),
     boxShadow: shadows || undefined,

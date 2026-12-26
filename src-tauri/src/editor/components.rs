@@ -201,6 +201,7 @@ pub fn create_component_set_from_node(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        mirror: None,
         arc: None,
         children: vec![base_node.clone(), variant2.clone()],
     };
@@ -1173,7 +1174,7 @@ fn follow_appearance(old: &FigNode, new: &FigNode, node: &mut FigNode) {
 fn follow_layer(old: &FigNode, new: &FigNode, node: &mut FigNode) {
     follow_appearance(old, new, node);
     follow!(old, new, node: name, visible, clips_content, layout_positioning, opacity, rotation, blend_mode,
-        is_mask, constraints, x, y, width, height, vector_paths, arc);
+        is_mask, constraints, x, y, width, height, vector_paths, arc, mirror);
     if let (Some(was), Some(is), Some(text)) = (&old.text, &new.text, &mut node.text) {
         // Own words keep following the style.
         let own = (text.characters != was.characters).then(|| text.characters.clone());
@@ -1526,6 +1527,7 @@ mod prop_tests {
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            mirror: None,
             arc: None,
             children: vec![],
         };
@@ -1618,6 +1620,7 @@ mod prop_tests {
                 component_prop_refs: HashMap::from([("characters".into(), "p:label".into())]),
                 interactions: vec![],
                 flow_start: None,
+                mirror: None,
                 arc: None,
                 children: vec![],
             };
@@ -1686,6 +1689,7 @@ mod prop_tests {
                 component_prop_refs: HashMap::new(),
                 interactions: vec![],
                 flow_start: None,
+                mirror: None,
                 arc: None,
                 children: vec![icon_slot, label_node],
             }
@@ -1752,6 +1756,7 @@ mod prop_tests {
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            mirror: None,
             arc: None,
             children: vec![
                 make_variant("1:41", "default", "#FAFAFA", "#18181B"),

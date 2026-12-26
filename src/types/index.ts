@@ -180,6 +180,8 @@ export interface FigNode {
   flowStart?: FlowStart | null;
   /** Only when the ellipse is a ring, a slice or an open arc. Angles in radians, clockwise from the right side. */
   arc?: EllipseArc;
+  /** Flip inside the box of the layer, applied before the rotation. */
+  mirror?: "HORIZONTAL" | "VERTICAL";
   children: FigNode[];
 }
 

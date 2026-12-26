@@ -106,7 +106,7 @@ pub(super) fn implementation_context(
                 "mappingsCount": ds.token_config.mappings.len(),
             }
         },
-        "coordinates": "px before transforms. x/y relative to parent, targetX/targetY relative to selection. In the DOM canvas, child layers rotate in degrees about their top-left corner (transform-origin: 0 0).",
+        "coordinates": "px before transforms. x/y relative to parent, targetX/targetY relative to selection. In the DOM canvas, child layers rotate in degrees about their top-left corner (transform-origin: 0 0), and mirror flips a layer and its children inside its own box before the rotation.",
         "offset": offset, "nextOffset": (end < total).then_some(end), "totalNodes":total,
         "nodes":nodes, "components":page.components, "tokens":page.tokens, "pending":page.pending,
     }).to_string())
@@ -146,6 +146,9 @@ impl Page<'_> {
             "resolvedIcons":self.resolved_icons(node),
             "codeConnect":self.binding(node),
         });
+        if let Some(mirror) = node.mirror {
+            layer["mirror"] = json!(mirror);
+        }
         if let Some(arc) = &node.arc {
             // In degrees, as conic gradients and chart libraries expect them.
             layer["arc"] = json!({

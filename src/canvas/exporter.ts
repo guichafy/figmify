@@ -1,7 +1,7 @@
 import type { FigNode, RgbaColor } from "../types";
 import { embedImages } from "../lib/figImages";
 import { drawImageFill2D, drawShape2D, drawText2D, paintChildren2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
-import { figmaBlendMode, layerPaths, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { figmaBlendMode, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 
 function rgbaToCss(c: RgbaColor, opacity = 1): string {
   const r = Math.round(c.r * 255);
@@ -98,6 +98,8 @@ export function exportNodeToSvg(
     if (node.rotation && Math.abs(node.rotation) > 0.01) {
       transforms.push(isRoot ? `rotate(${node.rotation} ${w / 2} ${h / 2})` : `rotate(${node.rotation})`);
     }
+    const mirror = mirrorTransform(node, w, h);
+    if (mirror) transforms.push(`translate(${mirror[2]} ${mirror[3]}) scale(${mirror[0]} ${mirror[1]})`);
     const tfAttr = transforms.length ? ` transform="${transforms.join(" ")}"` : "";
     const blend = figmaBlendMode(node.blendMode);
     const blendAttr = blend ? ` style="mix-blend-mode:${blend}"` : "";
@@ -301,6 +303,8 @@ export async function renderNodeToDataUrl(
       ctx.rotate((node.rotation * Math.PI) / 180);
       if (isRoot) ctx.translate(-w / 2, -h / 2);
     }
+    const mirror = mirrorTransform(node, w, h);
+    if (mirror) ctx.transform(mirror[0], 0, 0, mirror[1], mirror[2], mirror[3]);
 
     if (node.nodeType !== "TEXT") {
       drawShape2D(ctx, node, w, h);

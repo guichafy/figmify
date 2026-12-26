@@ -53,7 +53,7 @@ function matching(from: FigNode, index: number, to: FigNode): number {
     child.name === name && to.children.slice(0, at).filter((other) => other.name === name).length === occurrence);
 }
 
-const LOOK = ["visible", "opacity", "rotation", "blendMode", "cornerRadius", "cornerRadii", "fills", "strokes", "strokeWeight", "effects", "clipsContent", "arc"] as const;
+const LOOK = ["visible", "opacity", "rotation", "blendMode", "cornerRadius", "cornerRadii", "fills", "strokes", "strokeWeight", "effects", "clipsContent", "arc", "mirror"] as const;
 
 /** `next` with what `layer` changed in relation to `base`, its layer in the component. */
 function withChanges(layer: FigNode, base: FigNode, next: FigNode): FigNode {

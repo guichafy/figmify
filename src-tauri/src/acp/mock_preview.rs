@@ -181,8 +181,15 @@ fn layer_style(node: &Value) -> Value {
     if node["type"] == "ELLIPSE" {
         style["borderRadius"] = json!("50%");
     }
-    if let Some(deg) = node["rotation"].as_f64().filter(|deg| *deg != 0.0) {
-        style["transform"] = json!(format!("rotate({deg}deg)"));
+    let turned = node["rotation"].as_f64().filter(|deg| *deg != 0.0).map(|deg| format!("rotate({deg}deg)"));
+    let flipped = match node["mirror"].as_str() {
+        Some("HORIZONTAL") => Some("translateX(100%) scaleX(-1)".to_string()),
+        Some("VERTICAL") => Some("translateY(100%) scaleY(-1)".to_string()),
+        _ => None,
+    };
+    if turned.is_some() || flipped.is_some() {
+        style["transform"] = json!(turned.into_iter().chain(flipped).collect::<Vec<_>>().join(" "));
+        style["transformOrigin"] = json!("0 0");
     }
     if node["vectorPaths"].is_array() {
         return style;
