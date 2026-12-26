@@ -24,7 +24,7 @@ use crate::figma::parser::{parse_fig_bytes_with_archive, resolve_cross_file_refe
 use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle, EXPORT_HEADER};
 use crate::mcp_server::persist_read_only_snapshot;
 use crate::storybook::{
-    scan_repository_components, ScannedComponent, ComponentCatalog,
+    scan_repository_catalog, ComponentCatalog, ComponentLibraries, ScannedComponent,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -75,6 +75,7 @@ pub struct WorkspaceState {
     pub design_systems: DesignSystemStore,
     pub detected_shadcn: Option<DetectedShadcnConfig>,
     pub repo_scanned_components: Vec<ScannedComponent>,
+    pub component_libraries: ComponentLibraries,
     pub acp_config: AcpHarnessConfig,
     pub detected_agents: Vec<DetectedAgent>,
 }
@@ -83,7 +84,7 @@ pub struct WorkspaceState {
 /// A repository without a saved profile must never inherit another project's edits.
 pub(crate) struct Repository {
     path: PathBuf,
-    components: Vec<ScannedComponent>,
+    catalog: ComponentCatalog,
     shadcn: Option<DetectedShadcnConfig>,
     profiles: Option<DesignSystemStore>,
     mappings: Option<CodeConnectRegistry>,
@@ -107,7 +108,7 @@ impl Repository {
             None
         };
         Ok(Self {
-            components: scan_repository_components(&path)?,
+            catalog: scan_repository_catalog(&path)?,
             shadcn: detect_shadcn_components_json(&path),
             profiles,
             mappings,
@@ -121,13 +122,17 @@ impl Repository {
                 ws.acp_config.reset_bypass();
             }
             let mut fresh = DesignSystemStore::with_builtin_presets();
-            // Preserve the chosen built-in preset, never its project-specific contents.
-            let _ = fresh.set_active(&ws.active_ds().id);
+            // Only infer a starting profile for a new repository. Saved links and tokens win.
+            let base = self.shadcn.as_ref().and_then(|config| config.base.as_deref())
+                .or_else(|| self.catalog.libraries.single_base());
+            if base == Some("base") {
+                fresh.set_active("shadcn-base-ui").expect("built-in profile");
+            }
             ws.design_systems = fresh;
         }
         ws.target_repo_path = Some(self.path);
         ws.detected_shadcn = self.shadcn;
-        ws.repo_scanned_components = self.components;
+        ws.set_repository_catalog(self.catalog);
         if let Some(store) = self.profiles {
             ws.design_systems = store;
         } else if let Some(mappings) = self.mappings {
@@ -212,6 +217,7 @@ impl WorkspaceState {
             design_systems: DesignSystemStore::with_builtin_presets(),
             detected_shadcn: None,
             repo_scanned_components: vec![],
+            component_libraries: ComponentLibraries::default(),
             acp_config,
             detected_agents,
         }
@@ -257,6 +263,11 @@ impl WorkspaceState {
         self.design_systems.active_mut()
     }
 
+    pub(crate) fn set_repository_catalog(&mut self, catalog: ComponentCatalog) {
+        self.repo_scanned_components = catalog.local_components;
+        self.component_libraries = catalog.libraries;
+    }
+
     /// Prefer a scanned definition only when it is the same export of the same module.
     pub fn component_catalog(&self) -> ComponentCatalog {
         let mut merged: Vec<ScannedComponent> = self.repo_scanned_components.clone();
@@ -271,6 +282,7 @@ impl WorkspaceState {
         }
         ComponentCatalog {
             local_components: merged,
+            libraries: self.component_libraries.clone(),
         }
     }
 
@@ -460,6 +472,56 @@ mod tests {
             .map(|c| c.id.as_str())
             .collect();
         assert_eq!(ids, ["local", "package", "default"]);
+    }
+
+    #[test]
+    fn library_detection_separates_declared_packages_from_source_imports_and_saved_profiles() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut ws = WorkspaceState::empty();
+        let read = |ws: &mut WorkspaceState| Repository::load(repo.path().into()).unwrap().apply(ws);
+        std::fs::write(repo.path().join("package.json"), r#"{
+            "dependencies":{"@base-ui/react":"1","radix-ui":"2"},
+            "devDependencies":{"react-aria-components":"3"},
+            "scripts":{"test":"echo ignored"}
+        }"#).unwrap();
+        std::fs::write(repo.path().join("Menu.tsx"), r#"
+            // import { Btn } from 'radix-ui'
+            const example = "from 'react-aria'";
+            import {
+                Menu as Root
+            } from "@base-ui/react/menu";
+            export const Menu = () => <Root />;
+        "#).unwrap();
+        std::fs::write(repo.path().join("Ignored.test.tsx"), "import 'react-aria';").unwrap();
+        read(&mut ws);
+        assert_eq!(ws.active_ds().id, "shadcn-base-ui");
+        assert_eq!(ws.component_libraries.declared, ["radix", "base", "aria"]);
+        assert_eq!(ws.component_libraries.single_base(), Some("base"));
+        assert_eq!(ws.component_libraries.by_file["Menu.tsx"], ["base"]);
+        ws.design_systems.save_to_path(repo.path()).unwrap();
+        std::fs::write(repo.path().join("Button.jsx"), "export { Slot } from '@radix-ui/react-slot';").unwrap();
+        std::fs::write(repo.path().join("components.json"), r#"{"aliases":{},"style":"radix-nova"}"#).unwrap();
+        read(&mut ws);
+        assert_eq!(ws.component_libraries.single_base(), None);
+        assert_eq!(ws.to_snapshot().component_catalog.libraries.by_file["Button.jsx"], ["radix"]);
+        assert_eq!(ws.active_ds().id, "shadcn-base-ui");
+        let empty = tempfile::tempdir().unwrap();
+        Repository::load(empty.path().into()).unwrap().apply(&mut ws);
+        assert!(ws.component_libraries.by_file.is_empty());
+        assert!(ws.component_libraries.declared.is_empty());
+        assert_eq!(ws.active_ds().id, "shadcn-ui");
+    }
+
+    #[test]
+    fn library_detection_respects_config_and_ignores_unrelated_packages() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut ws = WorkspaceState::empty();
+        std::fs::write(repo.path().join("components.json"), r#"{"aliases":{},"style":"base-vega"}"#).unwrap();
+        std::fs::write(repo.path().join("package.json"),
+            r#"{"dependencies":{"radix-ui":"2","fake-react-aria":"3","radix-ui-other":"4"}}"#).unwrap();
+        Repository::load(repo.path().into()).unwrap().apply(&mut ws);
+        assert_eq!(ws.active_ds().id, "shadcn-base-ui");
+        assert_eq!(ws.component_libraries.declared, ["radix"]);
     }
 
     #[test]

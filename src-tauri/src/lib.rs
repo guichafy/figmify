@@ -167,6 +167,7 @@ async fn start_project(
         workspace.acp_config.reset_bypass();
     }
     *current = workspace;
+    storybook::monitor::replace(&app, current.target_repo_path.clone());
     Ok(current.to_snapshot())
 }
 
@@ -1003,7 +1004,7 @@ fn add_ds_component(
 struct ImportRegistryResponse {
     workspace: WorkspaceSnapshot,
     imported_count: usize,
-    detected_primitives: Option<String>,
+    detected_bases: Vec<String>,
 }
 
 #[tauri::command]
@@ -1033,7 +1034,6 @@ async fn import_shadcn_registry(
     let mut next = ws.design_systems.clone();
     let added = next.merge_registry_components_into_active(
         result.components,
-        result.detected_primitives.clone(),
         if is_url {
             Some(source.trim().to_string())
         } else {
@@ -1045,7 +1045,7 @@ async fn import_shadcn_registry(
     Ok(ImportRegistryResponse {
         workspace: ws.to_snapshot(),
         imported_count: added,
-        detected_primitives: result.detected_primitives,
+        detected_bases: result.detected_bases,
     })
 }
 
@@ -1086,6 +1086,7 @@ async fn set_target_repository(
     state.reference_cache.clear();
     let mut ws = state.workspace.lock();
     repo.apply(&mut ws);
+    storybook::monitor::replace(&app, ws.target_repo_path.clone());
     Ok(ws.to_snapshot())
 }
 
@@ -1860,6 +1861,7 @@ pub fn run() {
             Ok(())
         })
         .manage(managed)
+        .manage(storybook::monitor::CatalogMonitor::default())
         .manage(code_connect::styles::StyleHistory::default())
         .manage(workspace::template_studio::Studio::default())
         .invoke_handler(tauri::generate_handler![
@@ -1915,7 +1917,6 @@ pub fn run() {
             design_systems::shadcn::add_shadcn_registry,
             design_systems::shadcn::use_shadcn_registry,
             design_systems::shadcn::remove_shadcn_registry,
-            design_systems::shadcn::refresh_shadcn_project,
             design_systems::shadcn_cli::inspect_shadcn_project,
             design_systems::shadcn_cli::search_shadcn_items,
             design_systems::shadcn_cli::view_shadcn_item,
@@ -1979,6 +1980,7 @@ pub fn run() {
         .expect("error while building Figmify")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                storybook::monitor::replace(app, None);
                 let state = app.state::<ManagedAppState>();
                 tauri::async_runtime::block_on(async {
                     state.reset_sessions().await;

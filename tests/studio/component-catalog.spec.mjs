@@ -1629,13 +1629,16 @@ test("shadcn removes a registry only after a confirmation and explains a refusal
   expect((await requests(page)).filter(({ command }) => command === "remove_shadcn_registry")).toHaveLength(2);
 });
 
-test("shadcn keeps project origins separate and updates the local configuration explicitly", async ({ page }) => {
+test("shadcn reflects external configuration changes automatically and keeps project origins separate", async ({ page }) => {
   await shadcnProject(page);
   await openRegistries(page);
   await button(page, "Configuração").click();
   await expect(page.getByText(/@app\/ui · base-nova/)).toBeVisible();
-  await button(page, "Atualizar projeto").click();
-  await expect(page.getByText(/catálogo local atualizados/)).toBeVisible();
+  await expect(button(page, "Atualizar projeto")).toHaveCount(0);
+  await page.evaluate(() => window.emitCatalogUpdate({
+    detectedShadcn: { uiAlias: "@app/ui", registries: ["@studio"], base: "radix", style: "radix-nova" },
+  }));
+  await expect(page.getByText(/@app\/ui · radix-nova/)).toBeVisible();
   await button(page, "Adicionar registry").click();
   await page.getByText("Cadastrar outro endereço").click();
   await page.getByLabel("Nome do registry").fill("@equipe");
@@ -1644,7 +1647,7 @@ test("shadcn keeps project origins separate and updates the local configuration 
   await expect(page.getByRole("heading", { name: "@equipe" })).toBeVisible();
   await expect(registry(page, "@equipe")).toBeVisible();
   expect(await requests(page)).toEqual([
-    "refresh_shadcn_project", "list_shadcn_registries", "add_shadcn_registry", searchOf("@equipe"),
+    "list_shadcn_registries", "add_shadcn_registry", searchOf("@equipe"),
   ]);
 });
 

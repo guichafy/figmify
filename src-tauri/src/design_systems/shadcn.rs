@@ -271,15 +271,6 @@ pub async fn remove_shadcn_registry(
     configure(&state, repository(&state)?, move |repo: &Path| remove_registry(repo, &name)).await
 }
 
-#[tauri::command]
-pub async fn refresh_shadcn_project(
-    state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
-    let _turn = state.reserve_turn()?;
-    let repo = repository(&state)?;
-    rescan(&state, repo).await
-}
-
 /// Reads the configuration and the components again. The caller holds the turn.
 pub(super) async fn rescan(
     state: &ManagedAppState,
@@ -288,7 +279,7 @@ pub(super) async fn rescan(
     let workspace = state.workspace.clone();
     tokio::task::spawn_blocking(move || {
         let config = registry::detect_shadcn_components_json(&repo);
-        let components = crate::storybook::scan_repository_components(&repo)?;
+        let catalog = crate::storybook::scan_repository_catalog(&repo)?;
         let mut ws = workspace.lock();
         if ws.target_repo_path.as_ref() != Some(&repo) {
             return Err(AppError::InvalidInput(
@@ -296,7 +287,7 @@ pub(super) async fn rescan(
             ));
         }
         ws.detected_shadcn = config;
-        ws.repo_scanned_components = components;
+        ws.set_repository_catalog(catalog);
         Ok(ws.to_snapshot())
     })
     .await
@@ -324,6 +315,10 @@ pub(crate) fn context(ws: &crate::workspace::WorkspaceState) -> Value {
         "active": uses_registry(ws),
         "profile": { "id": ds.id, "primitives": ds.primitives, "uiAlias": ds.package_scope },
         "componentsJson": config,
+        "libraries": {
+            "declared": ws.component_libraries.declared,
+            "imported": ws.component_libraries.imported(),
+        },
         "defaultRegistry": "@shadcn",
         "cli": format!("npx {}", super::shadcn_cli::PACKAGE),
         "directory": "https://ui.shadcn.com/docs/directory",
@@ -336,9 +331,9 @@ pub(crate) fn guidance(
     figmify: bool,
     shadcn: bool,
 ) -> String {
-    let mut out = format!("\nshadcn/ui — dados do projeto: {}\nSe as instruções do perfil ativo divergirem destas, siga as do perfil.\n", context(ws));
+    let mut out = format!("\nshadcn/ui — dados do projeto: {}\nA base do perfil orienta a geração inicial. Para cada componente existente, confira suas props e os imports do próprio arquivo. Um projeto pode combinar Radix UI (asChild), Base UI (render) e React Aria (onPress). Os pacotes declarados não garantem que um componente os use.\n", context(ws));
     if figmify {
-        out.push_str("Consulte get_shadcn_context para atualizar a configuração e list_components com query para distinguir exports do repositório de sugestões do perfil. ");
+        out.push_str("Consulte get_shadcn_context para atualizar a configuração e list_components com query para distinguir exports do repositório de sugestões do perfil. fileLibraries indica as bibliotecas importadas no arquivo, que pode ter vários exports. ");
     }
     let cli = super::shadcn_cli::PACKAGE;
     out.push_str(&format!("Use a CLI sempre como npx {cli}, mesmo que a skill ou a documentação citem @latest. O add --yes ainda pergunta antes de substituir um arquivo e, sem resposta, para no meio com código 0: revise com --dry-run, responda às perguntas e confira se todos os arquivos previstos existem. Use --overwrite somente se a pessoa pedir. "));
@@ -545,6 +540,6 @@ mod tests {
         .unwrap();
         assert_eq!(result.components.len(), 1);
         assert!(result.components[0].props.is_empty());
-        assert_eq!(result.detected_primitives.as_deref(), Some("radix-ui"));
+        assert_eq!(result.detected_bases, ["radix"]);
     }
 }

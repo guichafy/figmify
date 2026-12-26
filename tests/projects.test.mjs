@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { designSystemOptions, detectedLibraries } from "../src/lib/designSystems.ts";
 import { existsSync, readFileSync } from "node:fs";
 import {
   appDetails, missingComponents, pathName, recentProjects, saveRecents, templateOptions, templateProfiles, unsavedDocuments,
@@ -103,4 +104,31 @@ test("the form lists only what the app of each profile installs", () => {
   }
   // The profile saved with a personal template is not known here.
   assert.deepEqual(appDetails(null).tools, ["React", "Vite", "TypeScript", "npm"]);
+});
+
+test("shadcn options keep the chosen library and leave independent profiles alone", () => {
+  const base = { id: "shadcn-base-ui", name: "shadcn/ui · Base UI", primitives: "base-ui" };
+  const radix = { id: "shadcn-ui", name: "shadcn/ui (Default)", primitives: "radix-ui" };
+  const custom = { ...base, id: "custom", name: "Minha marca" };
+  const profiles = [base, custom, radix];
+  const { options, libraries } = designSystemOptions(profiles, base.id);
+  assert.deepEqual(options, [{ ...base, name: "shadcn/ui" }, custom]);
+  assert.deepEqual(libraries.map(item => item.label), ["Radix UI", "Base UI"]);
+  assert.equal(designSystemOptions(profiles, custom.id).options[0].id, radix.id);
+  const renamed = { ...base, name: "Marca antiga" };
+  assert.equal(designSystemOptions([renamed, radix], radix.id).options[0], renamed);
+  assert.equal(designSystemOptions([base], base.id).options[0].id, base.id);
+});
+
+test("detected libraries distinguish actual imports from packages and the shadcn configuration", () => {
+  assert.deepEqual(detectedLibraries(undefined, { registries: ["@ui"] }), []);
+  const scan = {
+    declared: ["base", "aria"],
+    byFile: { "Button.tsx": ["radix"], "Menu.tsx": ["radix", "base"] },
+  };
+  assert.deepEqual(detectedLibraries(scan, { base: "base" }), [
+    { id: "radix", label: "Radix UI", sources: ["2 arquivos"], paths: ["Button.tsx", "Menu.tsx"] },
+    { id: "base", label: "Base UI", sources: ["1 arquivo", "package.json", "components.json"], paths: ["Menu.tsx"] },
+    { id: "aria", label: "React Aria", sources: ["package.json"], paths: [] },
+  ]);
 });

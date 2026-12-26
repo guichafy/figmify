@@ -539,7 +539,7 @@ pub(crate) fn load_workspace_from_snapshot(snapshot_path: &Path) -> Result<Works
         .and_then(|cwd| cwd.canonicalize())
         .ok()
         .filter(|cwd| repo.as_ref() == Some(cwd));
-    ws.repo_scanned_components = snap.component_catalog.local_components;
+    ws.set_repository_catalog(snap.component_catalog);
     if let Some(ds) = snap.active_design_system {
         let ds_id = ds.id.clone();
         if let Some(existing) = ws
@@ -588,6 +588,7 @@ fn persist_snapshot(ws: &WorkspaceState, snapshot_path: &Path, read_only: bool) 
         // The active profile already carries its catalog. Keep scanned exports separate.
         component_catalog: ComponentCatalog {
             local_components: ws.repo_scanned_components.clone(),
+            libraries: ws.component_libraries.clone(),
         },
         active_design_system: Some(agent_profile(active)),
         detected_shadcn: crate::design_systems::shadcn::current_config(ws),
@@ -706,12 +707,12 @@ fn schemas_for(access: Access) -> Value {
         },
         {
             "name": "get_shadcn_context",
-            "description": "Read project shadcn aliases, base, style, CSS, icon library and registry names. No network or installation. Check active before using shadcn.",
+            "description": "Read project shadcn aliases, base, style, CSS, icon library, registry names and declared vs imported component libraries. No network or installation. Check active before using shadcn.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         },
         {
             "name": "list_components",
-            "description": "Search local exports and Design System suggestions by name or import path. Pass query (even empty) for compact pages with origin and nextOffset. Profile entries do not prove installation. With no arguments returns the full legacy catalog.",
+            "description": "Search local exports and Design System suggestions by name or import path. Pass query (even empty) for compact pages with origin, fileLibraries (direct imports in the source file) and nextOffset. Profile entries do not prove installation. With no arguments returns the full legacy catalog.",
             "inputSchema": {
                 "type": "object", "additionalProperties": false,
                 "properties": {
@@ -1119,7 +1120,10 @@ fn list_components(ws: &WorkspaceState, args: &Value) -> Result<String, String> 
             } else {
                 "profile"
             };
+            let libraries = ws.component_libraries.by_file.get(&component.file_path)
+                .filter(|_| origin == "repository");
             items.push(json!({
+                "fileLibraries": libraries.map(Vec::as_slice).unwrap_or_default(),
                 "id": component.id, "name": component.name, "importPath": component.import_path,
                 "exportType": component.export_type, "origin": origin, "props": component.props,
             }));

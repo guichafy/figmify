@@ -1,4 +1,3 @@
-import { RefreshCw } from "lucide-react";
 import { api } from "../lib/tauri";
 import type { ComponentCatalog, DetectedShadcnConfig, ShadcnProject } from "../types";
 import { button, consent, primary, type Action } from "./registryUi";
@@ -42,14 +41,7 @@ export function RegistryProject({ project, cli, disabled, action: { pending, run
 
       {project && (
         <section className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-ink">Configuração do projeto</h2>
-            <button className={button} disabled={disabled} onClick={() => void run("refresh", async () => {
-              const snapshot = await api.refreshShadcnProject();
-              onUpdate(snapshot.detectedShadcn, snapshot.componentCatalog);
-              return "Configuração e catálogo local atualizados.";
-            })}><RefreshCw className="size-3.5" />Atualizar projeto</button>
-          </div>
+          <h2 className="text-sm font-semibold text-ink">Configuração do projeto</h2>
           <p className="break-all font-mono">{[project.uiAlias, project.style, project.base, project.iconLibrary, project.tailwindCss].filter(Boolean).join(" · ")}</p>
           {cli && <p>Consultas e instalações usam <code>{cli.package}</code>, baixado pelo npx.</p>}
         </section>

@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
+import { designSystemOptions, shadcnLibrary } from "../lib/designSystems";
 import { appDetails, type ProfileOption, type TemplatePreview } from "../lib/projects";
 import type { DesignSystemProfile } from "../types";
 
@@ -37,6 +38,8 @@ export function DesignSystemSelect({ profile, profiles, onSelect, onManage, hasP
   onManage: () => void;
   hasProject: boolean;
 }) {
+  const { options, libraries } = designSystemOptions(profiles, profile.id);
+  const library = shadcnLibrary(profile);
   return (
     <div>
       <div className="mb-2 flex items-center justify-between">
@@ -48,10 +51,27 @@ export function DesignSystemSelect({ profile, profiles, onSelect, onManage, hasP
       <div className="relative">
         <span className="pointer-events-none absolute top-4 left-3.5 size-2.5 rounded-full ring-1 ring-edge" style={{ backgroundColor: profile.brandColor }} />
         <select id="project-ds" value={profile.id} className="project-field" onChange={e => onSelect(e.target.value)}>
-          {profiles.map(ds => <option key={ds.id} value={ds.id}>{ds.name}{ds.templateId ? " · Meus templates" : ""}</option>)}
+          {options.map(ds => <option key={ds.id} value={ds.id}>{ds.name}{ds.templateId ? " · Meus templates" : ""}</option>)}
         </select>
         <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-3 text-muted" size={18} />
       </div>
+      {library && libraries.length > 1 && (
+        <details className="mt-2.5 text-xs text-muted">
+          <summary className="w-fit cursor-pointer font-medium hover:text-ink">Opções avançadas</summary>
+          <fieldset className="mt-3">
+            <legend className={label}>Biblioteca inicial</legend>
+            <div className="grid grid-cols-2 gap-2">
+              {libraries.map(item => (
+                <button key={item.id} type="button" aria-pressed={item.id === profile.id}
+                  className={`${choice} h-9`} onClick={() => { if (item.id !== profile.id) onSelect(item.id); }}>
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 leading-relaxed">Define os componentes iniciais. O Figmify detecta automaticamente outras bibliotecas no projeto.</p>
+          </fieldset>
+        </details>
+      )}
     </div>
   );
 }

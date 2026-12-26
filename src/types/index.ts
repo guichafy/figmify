@@ -560,8 +560,16 @@ export interface ScannedComponent {
   sourcePreview: string;
 }
 
+export type ComponentLibrary = "radix" | "base" | "aria";
+
+export interface ComponentLibraries {
+  declared: ComponentLibrary[];
+  byFile: Record<string, ComponentLibrary[]>;
+}
+
 export interface ComponentCatalog {
   localComponents: ScannedComponent[];
+  libraries?: ComponentLibraries;
 }
 
 export type WorkbenchPreviewStatus =
@@ -904,7 +912,7 @@ export interface UpdateDesignSystemInput {
 export interface ImportRegistryResponse {
   workspace: WorkspaceSnapshot;
   importedCount: number;
-  detectedPrimitives: string | null;
+  detectedBases: ComponentLibrary[];
 }
 
 export interface HistoryStatus {

@@ -13,6 +13,7 @@ import {
   Settings,
   type LucideIcon,
 } from "lucide-react";
+import { designSystemOptions, shadcnLibrary } from "../lib/designSystems";
 import { ThemeSwitch } from "./ThemeSwitch";
 import type { DesignSystemProfile, StudioTab } from "../types";
 import type { AgentController } from "../agent/useAgent";
@@ -70,6 +71,7 @@ export function TopBar({
   onSelectRepo,
   onOpenSettings,
 }: TopBarProps) {
+  const { options } = designSystemOptions(designSystems, activeDesignSystem?.id ?? "");
   const agentBusy = canvas.busy || code.busy;
   const [dsMenuOpen, setDsMenuOpen] = useState(false);
 
@@ -138,11 +140,11 @@ export function TopBar({
               />
               <div className="absolute left-0 top-10 z-50 w-72 rounded-xl border border-line bg-panel p-1.5 shadow-popover">
                 <div className="px-2.5 py-1.5 text-[10px] font-semibold text-muted">
-                  Design Systems ({designSystems.length})
+                  Design Systems ({options.length})
                 </div>
 
                 <div className="max-h-[60vh] space-y-0.5 overflow-y-auto">
-                  {designSystems.map((ds) => {
+                  {options.map((ds) => {
                     const isActive = ds.id === activeDesignSystem?.id;
                     return (
                       <button
@@ -169,7 +171,7 @@ export function TopBar({
                           <div className="min-w-0">
                             <div className="truncate font-semibold">{ds.name}</div>
                             <div className="truncate font-mono text-[10px] text-muted">
-                              {ds.spec} · {ds.primitives} · {ds.codeConnect.entries.length} connect
+                              {shadcnLibrary(ds) ? "Detecção automática" : `${ds.spec} · ${ds.primitives}`} · {ds.codeConnect.entries.length} connect
                             </div>
                           </div>
                         </div>

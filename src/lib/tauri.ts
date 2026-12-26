@@ -54,6 +54,10 @@ import type {
   WorkspaceSnapshot,
 } from "../types";
 
+type CatalogUpdate = Pick<WorkspaceSnapshot,
+  "targetRepoPath" | "activeDesignSystemId" | "componentCatalog" | "detectedShadcn"
+>;
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -255,7 +259,6 @@ export const api = {
   /** Takes the address from the public directory. */
   useShadcnRegistry: (name: string) => invoke<DetectedShadcnConfig>("use_shadcn_registry", { name }),
   removeShadcnRegistry: (name: string) => invoke<DetectedShadcnConfig>("remove_shadcn_registry", { name }),
-  refreshShadcnProject: () => invoke<WorkspaceSnapshot>("refresh_shadcn_project"),
   inspectShadcnProject: () => invoke<ShadcnProject>("inspect_shadcn_project"),
   /** Without a source, looks in every registry of the project. */
   searchShadcnItems: (source: string | null, query: string, kind: string | null, offset: number) =>
@@ -413,6 +416,10 @@ export const api = {
       return () => {};
     }
     return listen<WorkspaceSnapshot>("workspace:updated", (event) => cb(event.payload));
+  },
+  listenCatalogUpdates: async (cb: (update: CatalogUpdate) => void): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) return () => {};
+    return listen<CatalogUpdate>("catalog:updated", (event) => cb(event.payload));
   },
   listenDevServerUpdates: async (
     cb: (snap: DevServerSnapshot) => void
