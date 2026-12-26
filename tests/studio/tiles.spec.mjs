@@ -1,4 +1,4 @@
-import { test, expect, origin, serveApp } from "./app.mjs";
+import { test, expect, origin, readPixels, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
 
 function scene() {
@@ -21,6 +21,49 @@ function scene() {
     ],
   };
 }
+
+test("Skia tiles keep rotated layers and children of rotated frames across tile edges", async ({ page }) => {
+  await serveApp(page);
+  await page.addInitScript(installTauri);
+  await page.addInitScript(() => {
+    const fill = (r, g, b) => [{ paintType: "SOLID", color: { r, g, b, a: 1 }, opacity: 1, visible: true }];
+    const base = {
+      docId: "tiles", nodeType: "RECTANGLE", name: "Item", visible: true, opacity: 1, x: 0, y: 0,
+      width: 420, height: 24, strokes: [], effects: [], children: [], boundVariables: {}, variantProperties: {}, fills: [],
+    };
+    const screen = {
+      ...base, id: "screen", nodeType: "FRAME", width: 520, height: 500, fills: fill(1, 1, 1), clipsContent: true,
+      children: [
+        ...Array.from({ length: 252 }, (_, i) => ({ ...base, id: "filler" + i, x: i, width: 1 })),
+        { ...base, id: "red", x: 500, y: 50, rotation: 90, fills: fill(1, 0, 0) },
+        { ...base, id: "parent", nodeType: "FRAME", x: 220, y: 50, rotation: 90,
+          children: [{ ...base, id: "blue", fills: fill(0, 0, 1) }] },
+      ],
+    };
+    window.prototypeDocument = {
+      id: "tiles", name: "Rotação.fig", role: "screen", filePath: null, images: {}, components: [],
+      variables: [], variableCollections: [], nodeCount: 257, pages: [
+        { ...base, id: "page", nodeType: "CANVAS", width: 0, height: 0, children: [screen] },
+      ],
+    };
+  });
+  await page.goto(origin);
+  await page.getByRole("button", { name: "Abrir projeto", exact: true }).click();
+  await page.getByRole("button", { name: "Criar tela em branco" }).click();
+  const canvas = page.getByRole("region", { name: /Canvas editor/ });
+  const engine = canvas.getByTitle(/Alternar engine|alternar para DOM/);
+  await engine.click();
+  const clip = await canvas.locator('[data-fig-layer="screen"]').boundingBox();
+  const points = [488, 208].flatMap((x) => [150, 250, 265, 350, 450].map((y) => [x / 520, y / 500]));
+  const pixels = async () => readPixels(page, (await page.screenshot({ clip })).toString("base64"), points);
+  const expected = [...Array(5).fill("255,0,0"), ...Array(5).fill("0,0,255")];
+  await expect.poll(pixels).toEqual(expected);
+  await engine.click();
+  await expect(canvas.locator("canvas[data-tiles]")).toHaveAttribute("data-tile-state", "ready", { timeout: 15000 });
+  await expect.poll(pixels).toEqual(expected);
+  expect(await page.pageErrors()).toEqual([]);
+  expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
+});
 
 test("tiles pan and zoom a 10k scene without re-rasterizing during the gesture", async ({ page }) => {
   await serveApp(page);

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
 import { buildFrameGeometryIndex, figmaBlendMode, flattenSolids, imageDrawRect, isRadial, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, visiblePaints } from "../lib/figmaGeometry";
+import type { NodeBounds } from "../lib/figmaGeometry";
 import { imagesOf } from "../lib/figImages";
 import { cssFont, forgetTextLayouts, listenToTypography, savedTextLayout } from "../lib/textLayout";
 import type { FigNode, Paint, RgbaColor } from "../types";
@@ -152,7 +153,7 @@ export function SkiaCanvasRenderer({
   // Build STR Spatial R-Tree once per scene mutation for frustum culling
   const { geometry, rtree } = useMemo(() => {
     const geom = buildFrameGeometryIndex(rootFrame);
-    return { geometry: geom, rtree: new SpatialRTree(geom.orderedNodes) };
+    return { geometry: geom, rtree: new SpatialRTree(paintBounds(geom.orderedNodes)) };
   }, [rootFrame]);
 
   // Cleanup Skia GPU surface on unmount
@@ -598,11 +599,36 @@ function paintNodeSkia(scene: SkiaScene, node: FigNode, isRoot: boolean) {
 /** Area of a layer in the pixels of the canvas: left, top, right and bottom. */
 type PixelBox = [number, number, number, number];
 
-function pixelBox(ctx: CanvasRenderingContext2D, w: number, h: number): PixelBox {
-  const { a, b, c, d, e, f } = ctx.getTransform();
+function pixelBox({ a, b, c, d, e, f }: DOMMatrix, w: number, h: number): PixelBox {
   const xs = [e, e + a * w, e + c * h, e + a * w + c * h];
   const ys = [f, f + b * w, f + d * h, f + b * w + d * h];
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+// The editor's boxes are upright. Culling needs the painted extent of each
+// layer, including rotations inherited from containers outside the tile.
+function paintBounds(nodes: NodeBounds[]): NodeBounds[] {
+  if (!nodes.some(({ node }) => node.rotation)) return nodes;
+  const transforms: (DOMMatrix | undefined)[] = [];
+  return nodes.map((box) => {
+    const { node, depth, width, height } = box;
+    const parent = transforms[depth - 1];
+    const rotation = node.rotation && Math.abs(node.rotation) > 0.01 ? node.rotation : 0;
+    const mirror = mirrorTransform(node, width, height);
+    if (!parent && !rotation && !mirror) {
+      transforms[depth] = undefined;
+      return box;
+    }
+    const matrix = parent ? parent.translate(node.x, node.y) : new DOMMatrix().translateSelf(box.x, box.y);
+    if (rotation) {
+      const cx = depth ? 0 : width / 2, cy = depth ? 0 : height / 2;
+      matrix.translateSelf(cx, cy).rotateSelf(rotation).translateSelf(-cx, -cy);
+    }
+    if (mirror) matrix.translateSelf(mirror[2], mirror[3]).scaleSelf(mirror[0], mirror[1]);
+    transforms[depth] = matrix;
+    const [x, y, right, bottom] = pixelBox(matrix, width, height);
+    return { ...box, x, y, right, bottom, width: right - x, height: bottom - y };
+  });
 }
 
 const overlaps = (a: PixelBox, b: PixelBox) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
@@ -645,7 +671,7 @@ function paintNodeOverlay2D(
     if (drawFallbackShapes) drawShape2D(ctx, node, w, h, imageCache);
     else if (drawnTexts.length && !figmaBlendMode(node.blendMode) && visiblePaints(node.fills).length) {
       // The shape is in the Skia layer, below this one, so a text that it covers would still show.
-      const box = pixelBox(ctx, w, h);
+      const box = pixelBox(ctx.getTransform(), w, h);
       if (drawnTexts.some((text) => overlaps(text, box))) {
         ctx.save();
         ctx.globalCompositeOperation = "destination-out";
@@ -654,7 +680,7 @@ function paintNodeOverlay2D(
       }
     }
   }
-  if (paintsText) drawnTexts.push(pixelBox(ctx, w, h));
+  if (paintsText) drawnTexts.push(pixelBox(ctx.getTransform(), w, h));
 
   // Crisp OS-Native Typography (TEXT nodes)
   if (node.nodeType === "TEXT" && editingTextNodeId !== node.id) {
