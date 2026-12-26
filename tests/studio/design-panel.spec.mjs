@@ -2,6 +2,8 @@ import { test, expect, origin, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
 
 const button = (container, name) => container.getByRole("button", { name, exact: true });
+const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Canvas & IR" });
+const inspector = (page) => page.getByRole("complementary", { name: "Inspetor de propriedades" });
 const card = (page) => page.getByRole("region", { name: "Code Connect da camada" });
 
 // Runs in the page. A screen with a linked instance, an unlinked one and a plain rectangle.
@@ -20,6 +22,16 @@ function installScreen() {
         children: [instance("linked", "Button/Primary"), instance("loose", "Date/Range"), { ...base, id: "box", name: "Fundo" }] },
     ] }],
   };
+  window.frameIr = {
+    frameId: "home", frameName: "Início", usedImports: [], root: { id: "home", children: [] }, llmMarkdown: "# Início",
+    audit: {
+      frameId: "home", frameName: "Início", totalNodes: 4, mappedInstances: 1, totalInstances: 2,
+      coveragePercent: 50, unmappedInstances: 1, boundTokensCount: 2, hardcodedValuesCount: 1,
+      unmappedComponents: [{ nodeId: "loose", figmaName: "Date/Range", resolution: "unresolved_external", componentKey: null }],
+      driftFindings: [{ nodeId: "box", nodeName: "Fundo", property: "fill", rawValue: "#5555ee",
+        suggestedToken: "color/primary", suggestedValue: "#5555ff", severity: "warning" }],
+    },
+  };
   window.codeConnectEntries = [{
     id: "button", figmaComponentKey: "", figmaNamePattern: "Button/*", componentName: "Button", importPath: "@/components/ui/button",
     exportType: "named", storybookId: "", propMappings: [], slots: [], notes: "", source: "manual",
@@ -34,7 +46,6 @@ test.beforeEach(async ({ page }) => {
   await button(page, "Abrir projeto").click();
   await button(page, "Criar tela em branco").click();
   await page.getByRole("tab", { name: /^Layers/ }).click();
-  await page.getByRole("tab", { name: "Design", exact: true }).click();
 });
 
 test.afterEach(async ({ page }) => {
@@ -44,9 +55,8 @@ test.afterEach(async ({ page }) => {
 
 const select = (page, name) => page.getByText(name, { exact: true }).first().click();
 
-test("Design shows the linked component and there is no Inspect tab", async ({ page }) => {
-  await expect(page.getByRole("tablist", { name: "Modo do inspetor" }).getByRole("tab"))
-    .toHaveText(["Design", "Protótipo", "IR & Audit"]);
+test("Design shows the linked component directly in the inspector", async ({ page }) => {
+  await expect(inspector(page).getByRole("tablist")).toHaveCount(0);
   await select(page, "Button/Primary");
   await expect(card(page)).toContainText("<Button />");
   await expect(card(page)).toContainText("@/components/ui/button");
@@ -65,4 +75,72 @@ test("Design starts a mapping for an unlinked component and stays quiet on a pla
     .getByRole("button", { name: "Code Connect", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByLabel("Componente React", { exact: true })).toHaveValue("");
   await expect(page.getByLabel("Nome ou padrão no Figma")).toHaveValue("Date/Range");
+});
+
+test("collapsing Design gives the full panel width to Canvas and preserves selection across Prototype", async ({ page }) => {
+  const canvas = page.getByRole("region", { name: "Canvas editor interativo estilo Figma" });
+  const width = () => canvas.evaluate((element) => element.clientWidth);
+  const before = await width();
+  const panelWidth = await inspector(page).evaluate((element) => element.offsetWidth);
+  await select(page, "Fundo");
+  await button(tools(page), "Recolher painel de Design").click();
+  await expect(button(tools(page), "Mostrar painel de Design")).toHaveAttribute("aria-expanded", "false");
+  await expect(inspector(page)).toHaveCount(0);
+  await expect.poll(width).toBe(before + panelWidth);
+
+  await button(tools(page), "Protótipo").click();
+  await expect(button(tools(page), "Protótipo")).toHaveAttribute("aria-current", "page");
+  await expect(inspector(page).getByRole("heading", { name: "Fundo" })).toBeVisible();
+  await expect(button(inspector(page), "Reproduzir")).toBeVisible();
+  await expect.poll(width).toBe(before);
+  await button(tools(page), "Canvas").click();
+  await expect.poll(width).toBe(before + panelWidth);
+  await button(tools(page), "Mostrar painel de Design").press("Enter");
+  await expect.poll(width).toBe(before);
+  await expect(inspector(page).getByLabel("Nome da camada")).toHaveValue("Fundo");
+});
+
+test("the DS badge opens the frame audit independently of the mapping overlay and copies both IR formats", async ({ page }) => {
+  const badge = button(tools(page), "IR & Audit DS 50%");
+  const overlay = button(page, "Overlay Code Connect / DS (Shift+O)");
+  const dialog = page.getByRole("dialog", { name: "IR & Audit" });
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async (text) => { window.copiedIr = text; } } });
+  });
+  await expect(overlay).toHaveAttribute("aria-pressed", "false");
+  await badge.click();
+  await expect(dialog).toContainText("1 de 2 instâncias com vínculo");
+  await expect(dialog).toContainText("color/primary");
+  await page.keyboard.press("Shift+O");
+  for (const format of ["Markdown", "JSON"]) {
+    await button(dialog, format).click();
+    const expected = await page.evaluate((format) =>
+      format === "JSON" ? JSON.stringify(window.frameIr.root, null, 2) : window.frameIr.llmMarkdown, format);
+    await expect(dialog.locator("pre")).toHaveText(expected);
+    await button(dialog, "Copiar IR").click();
+    await expect.poll(() => page.evaluate(() => window.copiedIr)).toBe(expected);
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(badge).toBeFocused();
+  await expect(overlay).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Shift+O");
+  await expect(overlay).toHaveAttribute("aria-pressed", "true");
+  await overlay.click();
+  await expect(overlay).toHaveAttribute("aria-pressed", "false");
+});
+
+test("audit findings open the affected layer in Design even from Prototype or a collapsed panel", async ({ page }) => {
+  const badge = button(tools(page), "IR & Audit DS 50%");
+  const dialog = page.getByRole("dialog", { name: "IR & Audit" });
+  await button(tools(page), "Recolher painel de Design").click();
+  await badge.click();
+  await dialog.getByRole("button", { name: /Date\/Range/ }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(button(card(page), "+ Mapear no Code Connect")).toBeVisible();
+  await button(tools(page), "Protótipo").click();
+  await badge.click();
+  await dialog.getByRole("button", { name: /Fundo/ }).click();
+  await expect(button(tools(page), "Canvas")).toHaveAttribute("aria-current", "page");
+  await expect(inspector(page).getByLabel("Nome da camada")).toHaveValue("Fundo");
 });

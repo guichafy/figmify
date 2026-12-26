@@ -846,10 +846,11 @@ export function installTauri() {
           };
           return { ...workspace, targetRepoPath: path, documents: [doc] };
         }
-        case "get_frame_ir": return {
+        case "get_frame_ir": return window.frameIr ?? {
           frameId: args.nodeId, frameName: "Checkout", usedImports: [], llmMarkdown: "# Checkout",
           root: { id: args.nodeId, children: [] },
-          audit: { frameId: args.nodeId, totalNodes: 1, mappedInstances: 0, totalInstances: 0,
+          audit: { frameId: args.nodeId, frameName: "Checkout", totalNodes: 1, mappedInstances: 0, totalInstances: 0,
+            coveragePercent: 100, unmappedComponents: [], driftFindings: [],
             boundTokensCount: 0, hardcodedValuesCount: 0, unmappedInstances: 0 },
         };
         case "list_templates":

@@ -58,7 +58,7 @@ test.beforeEach(async ({ page }) => {
   await button(page, "Abrir projeto").click();
   await button(page, "Criar tela em branco").click();
   await page.getByRole("tab", { name: /^Layers/ }).click();
-  await page.getByRole("tab", { name: "Protótipo" }).click();
+  await button(page.getByRole("navigation", { name: "Ferramentas de Canvas & IR" }), "Protótipo").click();
 });
 
 test.afterEach(async ({ page }) => {
