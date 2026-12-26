@@ -581,19 +581,6 @@
   color: var(--color-accent);
   position: relative;
 }
-.agent-context select {
-  min-width: 0;
-  flex: 1;
-  padding: 0 24px 0 0;
-  appearance: none;
-  background: transparent;
-  text-overflow: ellipsis;
-  color: var(--color-ink);
-}
-.agent-context svg:nth-of-type(2) {
-  pointer-events: none;
-  margin-left: -26px;
-}
 .agent-context label {
   margin-left: 10px;
   cursor: pointer;

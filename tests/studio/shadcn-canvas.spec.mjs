@@ -386,3 +386,141 @@ test("instantiates real shadcn library Button from Assets, edits VARIANT/BOOLEAN
   expect(applied).toHaveLength(1);
   expect(applied[0]).toMatchObject({ style: "lyra", radius: "0rem" });
 });
+
+async function openContextProject(page) {
+  await page.evaluate(() => {
+    const { documents: [library, screen], componentSets } = window.projectDocuments;
+    const icons = library.pages[0];
+    for (const name of ["check", "check-circle-2"]) {
+      icons.children.push({
+        ...icons.children[0], id: name, name, componentKey: "shadcn:icon/" + name,
+        vectorPaths: [{ data: name === "check" ? "M2 8L6 12L14 4" : "M1 8a7 7 0 1 0 14 0a7 7 0 1 0-14 0M5 8l2 2 4-4", windingRule: "NONZERO" }],
+      });
+    }
+    const frame = screen.pages[0].children[0];
+    const sets = componentSets.map(({ setId, setName }) => ({
+      ...frame, id: setId, docId: library.id, name: setName, isComponentSet: true,
+    }));
+    library.pages.push({
+      ...icons, id: "0:3", name: "Components",
+      children: [...sets, { ...sets[0], id: "set:checkbox", name: "Checkbox" }],
+    });
+    frame.children = [{ ...frame, id: "1:2", name: "Título" }];
+  });
+  await button(page, "Abrir projeto").click();
+}
+
+test("browses library categories from Canvas and cancels without disturbing an inner layer", async ({ page }) => {
+  await openContextProject(page);
+  const chat = page.getByRole("region", { name: "Chat do Canvas" });
+  const trigger = chat.getByRole("button", { name: /Seleção enviada ao agente/ });
+  const attach = chat.getByRole("checkbox", { name: "Anexar" });
+  const draft = chat.getByRole("textbox", { name: "Pedido ao agente" });
+  const picker = page.getByRole("dialog", { name: "Selecionar contexto" });
+  const search = picker.getByRole("combobox");
+  const sidebar = page.getByRole("complementary", { name: /Arquivos Figma/ });
+  await sidebar.getByRole("button", { name: "Título", exact: true }).click();
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await draft.fill("Revise o título");
+  await attach.uncheck();
+  await trigger.click();
+  await expect(search).toBeFocused();
+  await expect(picker.getByRole("treeitem", { selected: true })).toContainText("Título");
+  await expect(picker.getByRole("treeitem", { name: /Button.*24 variantes/ })).toBeVisible();
+  await expect(picker.getByRole("treeitem", { name: /Ícones/ })).toHaveAttribute("aria-expanded", "false");
+  await search.fill("inexistente");
+  await search.press("Enter");
+  await expect(picker.getByRole("status")).toHaveText("Nenhum item encontrado");
+  await button(picker, "Limpar busca").click();
+  await picker.getByRole("treeitem", { name: /Formulários/ }).click();
+  await expect(picker.getByRole("treeitem", { name: /Checkbox/ })).toBeVisible();
+  await search.fill("button");
+  await search.press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toContainText("Camada · Título");
+  await expect(attach).not.toBeChecked();
+  await expect(draft).toHaveValue("Revise o título");
+  await trigger.click();
+  await picker.getByRole("treeitem", { name: /Button/ }).click();
+  await expect(trigger).toContainText("Button");
+  await expect(attach).toBeChecked();
+  expect(await page.evaluate(() => window.prompts)).toEqual([]);
+  expect(await page.pageErrors()).toEqual([]);
+});
+
+test("searches closed groups in Code, distinguishes icons and attaches only the chosen set", async ({ page }) => {
+  await openContextProject(page);
+  await button(page.getByRole("navigation", { name: "Áreas do projeto" }), "Code").click();
+  const chat = page.getByRole("region", { name: "Chat de Code" });
+  const trigger = chat.getByRole("button", { name: /Seleção enviada ao agente/ });
+  const search = page.getByRole("combobox", { name: "Buscar em todos os arquivos" });
+  await trigger.click();
+  await search.fill("check");
+  await expect(page.getByRole("treeitem")).toHaveText([
+    /check.*Icons \(Lucide\)/, /Checkbox.*Components/, /check-circle-2.*Icons \(Lucide\)/,
+  ]);
+  await search.press("ArrowDown");
+  await search.press("Enter");
+  await expect(trigger).toContainText("Checkbox");
+  await expect(button(chat, "Ver referência do Figma")).toBeVisible();
+  await trigger.click();
+  await search.fill("icone");
+  await expect(page.getByRole("treeitem")).toHaveCount(5);
+  await chat.getByRole("textbox", { name: "Pedido ao agente" }).click();
+  await expect(search).toBeHidden();
+  await expect(trigger).toContainText("Checkbox");
+  const prompt = chat.getByRole("textbox", { name: "Pedido ao agente" });
+  await page.evaluate(() => {
+    window.replyHold = new Promise(resolve => { window.finishReply = resolve; });
+  });
+  await prompt.fill("Revise este componente");
+  await prompt.press("Enter");
+  await expect.poll(() => page.evaluate(() => window.prompts.at(-1))).toMatchObject({
+    mode: "code", attachFrameDocId: "doc-lib", attachFrameNodeId: "set:checkbox",
+  });
+  await expect(trigger).toBeDisabled();
+  await page.evaluate(() => window.finishReply());
+  await expect(trigger).toBeEnabled();
+  expect(await page.pageErrors()).toEqual([]);
+});
+
+test("keeps large context lists bounded and restores browsing after a search", async ({ page }) => {
+  await page.evaluate(() => {
+    const icons = window.projectDocuments.documents[0].pages[0].children;
+    for (let i = 0; i < 300; i++) {
+      icons.push({ ...icons[0], id: "extra:" + i, name: "icone-" + i, componentKey: "shadcn:icon/" + i });
+    }
+  });
+  await openContextProject(page);
+  await page.getByRole("button", { name: /Seleção enviada ao agente/ }).click();
+  const picker = page.getByRole("dialog", { name: "Selecionar contexto" });
+  await picker.getByRole("treeitem", { name: /Ícones/ }).click();
+  const tree = picker.getByRole("tree");
+  await tree.evaluate(element => { element.scrollTop = element.scrollHeight; });
+  const last = tree.getByRole("treeitem", { name: "icone-299", exact: true });
+  await expect(last).toBeInViewport();
+  expect(await tree.getByRole("treeitem").count()).toBeLessThan(30);
+  const search = picker.getByRole("combobox");
+  for (const term of ["button", "search"]) {
+    await search.fill(term);
+    await expect(tree.getByRole("treeitem", { name: new RegExp(term, "i") })).toBeInViewport();
+    await button(picker, "Limpar busca").click();
+    await expect(last).toBeInViewport();
+    await expect(search).toBeFocused();
+  }
+  await last.click();
+  await expect(page.getByRole("button", { name: /Seleção enviada ao agente/ })).toContainText("icone-299");
+});
+
+test("offers guidance when no design is open and leaves the draft available", async ({ page }) => {
+  await page.evaluate(() => { window.projectDocuments = { documents: [] }; });
+  await button(page, "Abrir projeto").click();
+  const chat = page.getByRole("region", { name: "Chat do Canvas" });
+  const trigger = chat.getByRole("button", { name: /Seleção enviada ao agente/ });
+  await trigger.click();
+  await expect(page.getByText("Abra um arquivo .fig ou selecione uma camada no Canvas.")).toBeVisible();
+  await page.getByRole("combobox", { name: "Buscar em todos os arquivos" }).press("Escape");
+  await expect(trigger).toBeFocused();
+  await expect(chat.getByRole("checkbox", { name: "Anexar" })).toBeDisabled();
+  await expect(chat.getByRole("textbox", { name: "Pedido ao agente" })).toBeEditable();
+});

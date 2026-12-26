@@ -13,7 +13,6 @@ import {
   Eye,
   FileCheck2,
   FolderGit2,
-  Frame,
   History,
   Layers,
   Link2,
@@ -33,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { ContextPicker } from "./ContextPicker";
 import { ChatHistoryView } from "./ChatHistoryView";
 import { PermissionActions } from "./PermissionActions";
 import { PreviewModal, type PreviewModalPayload } from "./PreviewModal";
@@ -605,7 +605,6 @@ export function AgentPanel({
     : requestedModel ? `Solicitado · ${requestedModel}` : null;
   const usage = contextWindow(session)?.percent;
   const area = design ? "Canvas & IR" : "Code";
-  const frameKey = (doc: string, node: string) => JSON.stringify([doc, node]);
   return (
     <section
       className="agent-root agent-chat"
@@ -928,38 +927,18 @@ export function AgentPanel({
           <div className="agent-compose">
             {presets && quickActions}
             <div className="agent-context">
-              <Frame />
-              <select
-                aria-label="Seleção enviada ao agente"
-                disabled={locked}
-                value={target ? frameKey(target.docId, target.nodeId) : ""}
-                onChange={(e) => {
-                  const [doc, node] = JSON.parse(e.target.value);
-                  onSelect(doc, node);
+              <ContextPicker
+                documents={documents}
+                sets={workspace.componentSets}
+                docId={docId}
+                frame={frame}
+                selection={node}
+                disabled={locked || !visible}
+                onSelect={(doc, id) => {
+                  if (doc !== docId || id !== node?.id) onSelect(doc, id);
                   setAttach(true);
                 }}
-              >
-                {!target && (
-                  <option disabled value="">
-                    Escolher frame
-                  </option>
-                )}
-                {local && target && (
-                  <option value={frameKey(target.docId, target.nodeId)}>Camada · {target.name}</option>
-                )}
-                {documents.map((d) => (
-                  <optgroup key={d.id} label={d.name}>
-                    {d.pages.flatMap((p) =>
-                      p.children.map((f) => (
-                        <option value={frameKey(d.id, f.id)} key={f.id}>
-                          {f.name}
-                        </option>
-                      )),
-                    )}
-                  </optgroup>
-                ))}
-              </select>
-              <ChevronDown />
+              />
               {!design && node && (
                 <button
                   type="button"
