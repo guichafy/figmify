@@ -1133,6 +1133,7 @@ mod tests {
                 color_styles: vec![],
                 mirror: None,
                 arc: None,
+                conversions: Default::default(),
                 children: vec![FigNode {
                     id: "1:1".into(),
                     doc_id: "doc-1".into(),
@@ -1185,6 +1186,7 @@ mod tests {
                     color_styles: vec![],
                     mirror: None,
                     arc: None,
+                    conversions: Default::default(),
                     children: vec![],
                 }],
             }],

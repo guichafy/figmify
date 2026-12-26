@@ -12,6 +12,7 @@ pub(crate) mod activity;
 mod batch;
 pub mod external;
 mod compose;
+mod conversion;
 mod context;
 #[cfg(test)]
 mod tests;
@@ -866,6 +867,22 @@ fn schemas_for(access: Access) -> Value {
         batch::schema(),
         compose::schema(),
         {
+            "name": "conversion_status", "description": "List conversions, source hashes, missing files and orphaned roots for a document.",
+            "inputSchema": {"type":"object","properties":{"docId":{"type":"string"}},"required":["docId"]}
+        },
+        {
+            "name": "upsert_variables", "description": "Sync variables by key tokens:<sourcePath> on a page. Supply relative sourcePath, sourceHash and modeValues by mode name. Use hex colors.",
+            "inputSchema": conversion::input(true)
+        },
+        {
+            "name": "upsert_screen", "description": "Compose or refresh route:/path by key, relative sourcePath and sourceHash. Same layout arguments as compose_frame.",
+            "inputSchema": conversion::input(false)
+        },
+        {
+            "name": "upsert_component", "description": "Compose or refresh sourcePath#ExportName with a relative TSX/JSX path and sourceHash. Suggest a local Code Connect binding.",
+            "inputSchema": conversion::input(false)
+        },
+        {
             "name": "create_document",
             "description": "Create a new blank editable .fig document with a starter artboard (desktop | mobile | tablet | component).",
             "inputSchema": {
@@ -1153,6 +1170,8 @@ fn schemas_for(access: Access) -> Value {
     if let (Some(items), Some(edits)) = (tools.as_array_mut(), writes.as_array_mut()) {
         if access == Access::Canvas {
             edits.retain(|tool| tool["name"] != "save_fig_document");
+        } else {
+            edits.retain(|tool| !matches!(tool["name"].as_str(), Some("conversion_status" | "upsert_screen" | "upsert_component" | "upsert_variables")));
         }
         items.append(edits);
     }
@@ -1484,6 +1503,10 @@ fn dispatch(
             }
             if access != Access::Standalone && tool_name == "save_fig_document" {
                 return Err("Use Save in the desktop app to persist a .fig file.".into());
+            }
+            if matches!(tool_name, "conversion_status" | "upsert_variables" | "upsert_screen" | "upsert_component") {
+                if access != Access::Canvas { return Err("Requires a live Design turn".into()); }
+                return conversion::execute(ws, tool_name, args);
             }
             let (text, mutated) = execute_write(ws, tool_name, args);
             return if mutated { Ok((text, true)) } else { Err(text) };

@@ -142,6 +142,7 @@ export interface InstanceRef {
 }
 
 export interface FigNode {
+  conversions?: Record<string, { kind: string; sourcePath: string; sourceHash: string; nodeId?: string | null; variables: string[] }>;
   id: string;
   docId: string;
   name: string;

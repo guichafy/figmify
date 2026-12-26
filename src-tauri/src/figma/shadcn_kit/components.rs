@@ -325,6 +325,7 @@ pub(crate) fn build_components_page(
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: sets,
     }
 }

@@ -98,6 +98,7 @@ interface Props {
   onPage: (page: CodePage) => void;
   onPrepare: (request: string) => void;
   onSelectRepo: () => void;
+  onCapture: (result: { workspace: WorkspaceSnapshot; docId: string; frameId: string; truncated: boolean }) => void;
   onInspectSite: (element?: InspectedElement | null) => void;
   inspectRequestNonce?: number;
   onReportIssue: (issue: VisualIssue) => void;
@@ -135,6 +136,7 @@ function CodeContent({
   onPage,
   onPrepare,
   onSelectRepo,
+  onCapture,
   onInspectSite,
   inspectRequestNonce,
   onReportIssue,
@@ -208,6 +210,7 @@ function CodeContent({
             onShared={onShared}
             inspectRequestNonce={inspectRequestNonce}
             onPrepare={onPrepare}
+            onCapture={onCapture}
             onInspect={onInspectSite}
             onIssue={onReportIssue}
           />

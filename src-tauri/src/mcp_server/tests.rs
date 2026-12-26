@@ -483,7 +483,11 @@ fn list_tools_matches_the_transport_authority() {
     let read = names(Access::ReadOnly);
     let live = names(Access::Canvas);
     let standalone = names(Access::Standalone);
-    assert!(read.is_subset(&live) && live.is_subset(&standalone));
+    assert!(read.is_subset(&live) && read.is_subset(&standalone));
+    assert_eq!(
+        live.difference(&standalone).map(String::as_str).collect::<HashSet<_>>(),
+        HashSet::from(["conversion_status", "upsert_component", "upsert_variables", "upsert_screen"])
+    );
     assert!(read.contains("render_frame_svg") && read.contains("get_project_skills"));
     assert!(!read.contains("compose_frame") && live.contains("compose_frame"));
     assert!(!live.contains("save_fig_document") && standalone.contains("save_fig_document"));
@@ -846,7 +850,7 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         .unwrap()
         .contains("example.org"));
     let mut saved = load_workspace_from_snapshot(&snapshot).unwrap();
-    assert_eq!(session_tool_names(true).len(), 35);
+    assert_eq!(session_tool_names(true).len(), 39);
     assert_eq!(code_tool_names().len(), 21);
     for state in [&mut ws, &mut saved] {
         let read = |state: &mut WorkspaceState, tool, args: Value| {

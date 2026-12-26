@@ -1633,6 +1633,16 @@ export default function App() {
               setAgentPrefillPrompt(text);
             }}
             onSelectRepo={handleSelectRepo}
+            onCapture={({ workspace, docId, frameId, truncated }) => {
+              setWorkspace(workspace);
+              setSelectedDocId(docId);
+              setSelectedFrameId(frameId);
+              setSelectedNodeId(frameId);
+              setCanvasPage("canvas");
+              setCanvasSidebarTab("layers");
+              setActiveTab("canvas");
+              notify(truncated ? "Captura parcial. A página excedeu o limite de camadas ou profundidade." : "Tela capturada em um novo arquivo editável.");
+            }}
             onInspectSite={handleInspectSite}
             inspectRequestNonce={inspectRequestNonce}
             onReportIssue={(issue) => void handleReportVisualIssue(issue)}

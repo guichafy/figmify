@@ -1176,6 +1176,11 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
 
     obj.insert("name".into(), Value::String(node.name.clone()));
     obj.insert("visible".into(), Value::Bool(node.visible));
+    if curr_type == "CANVAS" && schema_message_has_field(schema, "NodeChange", "pluginData") {
+        if let Some(records) = &node.conversions {
+            set_figmify_plugin_data(obj, "conversions", &json!(records).to_string());
+        }
+    }
     if curr_type == "CANVAS" || curr_type == "DOCUMENT" {
         return;
     }

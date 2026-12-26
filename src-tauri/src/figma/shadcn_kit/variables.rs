@@ -532,6 +532,7 @@ pub(crate) fn build_tokens_page(doc_id: &str, id_gen: &mut IdGen) -> FigNode {
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: vec![board],
     }
 }

@@ -2019,6 +2019,7 @@ pub fn run() {
             browser::code_browser::share_code_browser,
             browser::code_browser::compare_code_browser,
             browser::code_browser::code_browser_action,
+            browser::code_browser::capture_browser_to_canvas,
             browser::code_browser::inspect_code_browser_element,
             browser::code_browser::close_code_browser,
             acp_status,

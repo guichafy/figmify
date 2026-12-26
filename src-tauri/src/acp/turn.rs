@@ -196,6 +196,7 @@ pub fn prompt(
     let mut out = format!("Pedido do usuário\n{request}\n\n{ds_header}\n");
     if mode == Mode::Design {
         out.insert_str(0, crate::acp::DESIGN_PREFIX);
+        out.push_str("Para converter código, consulte conversion_status, sincronize tokens com upsert_variables, componentes com upsert_component e rotas com upsert_screen. Use chaves estáveis, sourcePath relativo e sourceHash de origem. Preserve vínculos existentes.\n");
         out.push_str("Trabalhe exclusivamente no Canvas local do Figmify via MCP. Não escreva código ou arquivos, nem use terminal. Consulte list_frames, get_active_design_system e get_design_tokens. Use a seleção como referência. Para nova tela, preserve o original e use compose_frame com docId e parentId da página de telas, nome, dimensões em px e elements de componentes do DS e camadas editáveis. Se faltar uma página de telas, use create_document. Para ajustes solicitados na seleção, use as ferramentas de edição e preserve as demais camadas. Confira o resultado com get_implementation_context e informe o nome e ID do frame, alterações e pendências.\n");
         if mcp {
             out.push_str("Antes de concluir, use lint_document com docId, nodeId e preset recommended no frame editado. Relate pendências relevantes. Uma sugestão estética não autoriza mudanças fora do pedido.\n");

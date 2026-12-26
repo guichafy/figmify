@@ -934,6 +934,7 @@ fn neighbors(history: &Value, port: u16) -> (Option<u64>, Option<u64>) {
     )
 }
 
+pub(crate) mod capture;
 pub(crate) mod code_browser;
 mod comparison;
 pub(crate) mod inspect;

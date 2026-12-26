@@ -122,6 +122,19 @@ pub struct VariableUpdate {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum EditorOp {
+    /// Internal validated payloads only. Neither IPC nor agents may supply arbitrary scene trees.
+    #[serde(skip)]
+    ImportFrame {
+        page_id: String,
+        frame: Box<FigNode>,
+        replace_id: Option<String>,
+    },
+    #[serde(skip)]
+    RecordConversion {
+        page_id: String,
+        key: String,
+        record: crate::figma::parser::Conversion,
+    },
     CreateNode {
         #[serde(rename = "parentId")]
         parent_id: String,
@@ -355,6 +368,48 @@ pub fn apply_ops_to_document(
     for op in ops {
         check_instance_structure(doc, op)?;
         match op {
+            EditorOp::ImportFrame { page_id, frame, replace_id } => {
+                let page = doc.pages.iter_mut().find(|n| n.id == *page_id && !n.locked)
+                    .ok_or_else(|| AppError::InvalidInput("Escolha uma página editável.".into()))?;
+                let mut root = *frame.clone();
+                fn ids(node: &FigNode, out: &mut Vec<String>) {
+                    out.push(node.id.clone());
+                    for child in &node.children { ids(child, out); }
+                }
+                if let Some(id) = replace_id {
+                    let old = page.children.iter_mut().find(|n| n.id == *id && !n.locked)
+                        .ok_or_else(|| AppError::InvalidInput("A camada foi movida ou está bloqueada.".into()))?;
+                    for child in &old.children { ids(child, &mut outcome.deleted_node_ids); }
+                    root.id = old.id.clone();
+                    root.x = old.x;
+                    root.y = old.y;
+                    root.component_key = old.component_key.clone();
+                    root.interactions = old.interactions.clone();
+                    root.flow_start = old.flow_start.clone();
+                    for child in &root.children { ids(child, &mut outcome.created_node_ids); }
+                    *old = root;
+                } else {
+                    ids(&root, &mut outcome.created_node_ids);
+                    page.children.push(root);
+                }
+                let id = replace_id.as_ref().unwrap_or(&frame.id);
+                if outcome.created_node_ids.len() > 128 {
+                    return Err(AppError::InvalidInput("A importação excede 128 camadas.".into()));
+                }
+                outcome.mutated_node_ids.extend(outcome.created_node_ids.iter().cloned());
+                outcome.mutated_node_ids.push(id.clone());
+                outcome.primary_selected_id = Some(id.clone());
+            }
+            EditorOp::RecordConversion { page_id, key, record } => {
+                let page = doc.pages.iter_mut().find(|n| n.id == *page_id && !n.locked)
+                    .ok_or_else(|| AppError::InvalidInput("Escolha uma página editável.".into()))?;
+                let records = page.conversions.get_or_insert_with(Default::default);
+                records.insert(key.clone(), record.clone());
+                if serde_json::to_vec(records).map_or(true, |s| s.len() > 512 * 1024) {
+                    return Err(AppError::InvalidInput("Limite de conversões por página atingido.".into()));
+                }
+                outcome.mutated_node_ids.push(page_id.clone());
+            }
             EditorOp::CreateNode {
                 parent_id,
                 index,
@@ -582,6 +637,7 @@ pub fn apply_ops_to_document(
                     color_styles: vec![],
                     mirror: None,
                     arc: None,
+                    conversions: Default::default(),
                     children: members,
                 };
                 insert_child_node(doc, &parent_id, Some(first_idx), group_node)?;
@@ -801,6 +857,7 @@ pub fn apply_ops_to_document(
                     color_styles: vec![],
                     mirror: None,
                     arc: None,
+                    conversions: Default::default(),
                     children: vec![],
                 };
                 doc.pages.push(page);
@@ -1111,6 +1168,7 @@ fn build_ds_component_instance(
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: vec![],
     };
 
@@ -1209,11 +1267,12 @@ fn build_ds_component_instance(
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: vec![child_text],
     }
 }
 
-fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> FigNode {
+pub(crate) fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> FigNode {
     let ntype = spec.node_type.to_uppercase();
     let default_name = match ntype.as_str() {
         "FRAME" => "Frame",
@@ -1383,6 +1442,7 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
         color_styles: vec![],
         mirror: None,
         arc: None,
+        conversions: Default::default(),
         children: vec![],
     }
 }
