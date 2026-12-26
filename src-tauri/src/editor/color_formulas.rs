@@ -257,4 +257,57 @@ mod tests {
             .color_formulas
             .is_empty());
     }
+
+    #[test]
+    fn calculated_colors_follow_named_modes_when_kiwi_assigns_guids() {
+        let mut doc = create_blank_document("Named.fig".into(), DocumentRole::DesignSystem, None);
+        (doc.variable_collections, doc.variables) = build_collections_and_variables(&doc.id);
+        let theme = &mut doc.variable_collections[0];
+        let mode = theme
+            .modes
+            .iter_mut()
+            .find(|m| m.mode_id == "10:11")
+            .unwrap();
+        mode.mode_id = "light".into();
+        theme.default_mode_id = "light".into();
+        for variable in &mut doc.variables {
+            if let Some(color) = variable.mode_values.remove("10:11") {
+                variable.mode_values.insert("light".into(), color);
+            }
+        }
+        let base = doc.variables[0].id.clone();
+        let target = doc.variables[1].id.clone();
+        assign(
+            &mut doc.variables[1],
+            "light".into(),
+            json!({"formula":{"kind":"alpha","base":base,"percent":50}}),
+        )
+        .unwrap();
+        recompute(&mut doc, &mut vec![]).unwrap();
+        let bytes =
+            serialize_document_to_fig_bytes(&doc, None, &HashSet::new(), &HashSet::new()).unwrap();
+        let (mut parsed, _) = parse_fig_bytes_with_archive(
+            &bytes,
+            None,
+            "Named.fig".into(),
+            DocumentRole::DesignSystem,
+        )
+        .unwrap();
+        let mode_id = parsed
+            .variable_collections
+            .iter()
+            .find(|c| c.name == "Theme")
+            .unwrap()
+            .modes
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case("light"))
+            .unwrap()
+            .mode_id
+            .clone();
+        let color = parsed.variables.iter_mut().find(|v| v.id == base).unwrap();
+        assign(color, mode_id.clone(), json!("#102030")).unwrap();
+        recompute(&mut parsed, &mut vec![]).unwrap();
+        let after = parsed.variables.iter().find(|v| v.id == target).unwrap();
+        assert_eq!(after.mode_values[&mode_id], "#10203080");
+    }
 }

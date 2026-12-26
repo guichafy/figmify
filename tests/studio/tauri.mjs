@@ -407,6 +407,22 @@ export function installTauri() {
     if (valueType === "BOOLEAN") return String(Boolean(value));
     return String(value);
   };
+  const resolveMockColor = (tokens, docId, mode, formula) => {
+    const channels = (id) => {
+      const source = tokens.find((item) => item.sourceDocId === docId && item.id === id);
+      const hex = source.modeValues[mode] ?? source.value;
+      const [r, g, b, a = 255] = hex.slice(1).match(/../g).map((part) => parseInt(part, 16));
+      return [r, g, b, a];
+    };
+    const color = channels(formula.base);
+    if (formula.kind === "alpha") color[3] = 255 * formula.percent / 100;
+    if (formula.kind === "mix") {
+      const other = channels(formula.other);
+      color.forEach((channel, i) => { color[i] += (other[i] - channel) * formula.percent / 100; });
+    }
+    if (color[3] === 255) color.pop();
+    return "#" + color.map((channel) => Math.round(channel).toString(16).padStart(2, "0")).join("").toUpperCase();
+  };
   const rebuildMockBundleExports = (bundle) => {
     const cssLines = (bundle.tokens ?? []).map((t) => `  ${t.cssVar}: ${t.value};`);
     bundle.cssVariables = `:root {\n${cssLines.join("\n")}\n}`;
@@ -773,6 +789,8 @@ export function installTauri() {
             if (bundle) {
               const stack = tokenHistoryByDoc.get(docId) ?? { undo: [], redo: [] };
               const before = structuredClone(bundle);
+              const doc = workspace.documents.find((item) => item.id === docId);
+              const beforeVariables = structuredClone(doc?.variables);
               for (const op of args.req.ops) {
                 for (const upd of op.updates ?? []) {
                   const tok = (bundle.tokens ?? []).find(
@@ -783,7 +801,17 @@ export function installTauri() {
                   if (!tok) continue;
                   tok.modeValues = { ...(tok.modeValues ?? {}) };
                   for (const [modeKey, rawVal] of Object.entries(upd.modeValues ?? {})) {
-                    const formatted = formatMockTokenValue(upd.valueType, rawVal);
+                    const formatted = rawVal?.formula ? resolveMockColor(bundle.tokens, docId, modeKey, rawVal.formula)
+                      : formatMockTokenValue(upd.valueType, rawVal);
+                    const variable = doc?.variables?.find((item) => item.id === tok.id);
+                    if (variable) {
+                      const group = doc.variableCollections.find((item) => item.id === variable.collectionId);
+                      const modeId = group?.modes.find((item) => item.name === modeKey)?.modeId ?? modeKey;
+                      variable.colorFormulas ??= {};
+                      if (rawVal?.formula) variable.colorFormulas[modeId] = structuredClone(rawVal.formula);
+                      else delete variable.colorFormulas[modeId];
+                      variable.modeValues[modeId] = formatted;
+                    }
                     if (modeKey === "default") {
                       tok.value = formatted;
                       const firstMode = Object.keys(tok.modeValues)[0];
@@ -798,7 +826,7 @@ export function installTauri() {
                 }
               }
               rebuildMockBundleExports(bundle);
-              stack.undo.push({ label: args.req.label, before, after: structuredClone(bundle) });
+              stack.undo.push({ label: args.req.label, before, after: structuredClone(bundle), beforeVariables, afterVariables: structuredClone(doc?.variables) });
               stack.redo = [];
               tokenHistoryByDoc.set(docId, stack);
             }
@@ -843,6 +871,8 @@ export function installTauri() {
             const entry = stack.undo.pop();
             stack.redo.push(entry);
             window.mockTokensBundle = structuredClone(entry.before);
+            const doc = workspace.documents.find((item) => item.id === args.docId);
+            if (doc && entry.beforeVariables) doc.variables = structuredClone(entry.beforeVariables);
           }
           syncDocHistoryStatus(args.docId);
           return structuredClone({ ...workspace, targetRepoPath: repoPath });
@@ -854,6 +884,8 @@ export function installTauri() {
             const entry = stack.redo.pop();
             stack.undo.push(entry);
             window.mockTokensBundle = structuredClone(entry.after);
+            const doc = workspace.documents.find((item) => item.id === args.docId);
+            if (doc && entry.afterVariables) doc.variables = structuredClone(entry.afterVariables);
           }
           syncDocHistoryStatus(args.docId);
           return structuredClone({ ...workspace, targetRepoPath: repoPath });
