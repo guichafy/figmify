@@ -29,6 +29,7 @@ import { LayerTree, type CanvasSidebarTab } from "./editor/LayerTree";
 import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, missingImageCount, unlinkedImageCount } from "./lib/figmaClipboard";
 import { hideImageNotice, isImageNoticeHidden, unsavedDocuments } from "./lib/projects";
 import { nextScreenX, screenOf, screenParent, startingScreen } from "./lib/prototype";
+import { lastScreen, pickInitialSelection, rememberScreen, startFrame } from "./lib/startScreen";
 import { ProjectHome } from "./projects/ProjectHome";
 import { PrototypePanel } from "./prototype/PrototypePanel";
 import { PrototypePlayer } from "./prototype/PrototypePlayer";
@@ -91,24 +92,6 @@ function findRootFrameForNode(doc: ParsedFigDocument, nodeId: string): FigNode |
     }
   }
   return null;
-}
-
-function pickInitialSelection(docs: ParsedFigDocument[]): {
-  docId: string | null;
-  frameId: string | null;
-  nodeId: string | null;
-} {
-  // Prefer a Screen document over a DesignSystem document on initial open
-  const screenDoc =
-    docs.find((d) => d.role === "screen" && d.pages.some((p) => p.children.length > 0)) ??
-    docs.find((d) => d.pages.some((p) => p.children.length > 0));
-  if (!screenDoc) return { docId: docs[0]?.id ?? null, frameId: null, nodeId: null };
-  const firstFrame = screenDoc.pages.flatMap((p) => p.children)[0];
-  return {
-    docId: screenDoc.id,
-    frameId: firstFrame?.id ?? null,
-    nodeId: firstFrame?.id ?? null,
-  };
 }
 
 interface ComponentState {
@@ -292,7 +275,7 @@ export default function App() {
       const snap = await api.getWorkspaceState();
       setWorkspace(snap);
       setProjectPath(snap.targetRepoPath);
-      const init = pickInitialSelection(snap.documents);
+      const init = pickInitialSelection(snap.documents, lastScreen(snap.targetRepoPath));
       setSelectedDocId(init.docId);
       setSelectedFrameId(init.frameId);
       setSelectedNodeId(init.nodeId);
@@ -512,6 +495,14 @@ export default function App() {
     return findRootFrameForNode(selectedDoc, selectedFrameId);
   }, [selectedDoc, selectedFrameId]);
 
+  const screenFile = selectedDoc?.role === "design_system" ? null : selectedDoc?.filePath;
+  const screenId = rootFrame?.id;
+  useEffect(() => {
+    if (!showProjects && projectPath && screenFile && screenId) {
+      rememberScreen({ project: projectPath, file: screenFile, frameId: screenId });
+    }
+  }, [showProjects, projectPath, screenFile, screenId]);
+
   // A design turn can create a new page/frame in one MCP transaction.
   // Keep subsequent edits focused on that frame, including undo/redo.
   const previousDocuments = useRef<ParsedFigDocument[]>([]);
@@ -587,7 +578,7 @@ export default function App() {
       const snap = await api.openFigFile(path, role);
       setWorkspace(snap);
       const added = snap.documents.find((d) => d.filePath === path);
-      const firstFrame = added?.pages.flatMap((p) => p.children)[0];
+      const firstFrame = added && startFrame(added);
       if (added && firstFrame) {
         setSelectedDocId(added.id);
         setSelectedFrameId(firstFrame.id);
@@ -636,7 +627,7 @@ export default function App() {
   };
 
   const enterProject = (snap: WorkspaceSnapshot, isNew: boolean) => {
-    const init = pickInitialSelection(snap.documents);
+    const init = pickInitialSelection(snap.documents, isNew ? null : lastScreen(snap.targetRepoPath));
     previousDocuments.current = [];
     setWorkspace(snap);
     setProjectPath(snap.targetRepoPath);

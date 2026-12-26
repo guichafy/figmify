@@ -107,6 +107,7 @@ export function LayersPanel({
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   // An empty page has nothing to put on the canvas, so it is only listed here.
   const [emptyPage, setEmptyPage] = useState<PageRef | null>(null);
+  const [showEmpty, setShowEmpty] = useState<Record<string, boolean>>({});
   const listRef = useRef<HTMLElement>(null);
   const pagesRef = useRef<HTMLElement>(null);
   const scrolledTo = useRef("");
@@ -230,6 +231,11 @@ export function LayersPanel({
             const name = fileName(doc);
             const isDs = doc.role === "design_system";
             const isClip = doc.role === "clipboard";
+            // Published files use empty pages as separators and titles.
+            const emptyCount = doc.pages.filter((page) => !page.children.length).length;
+            const collapsible = emptyCount > 0 && emptyCount < doc.pages.length;
+            const emptyShown = !collapsible || !!showEmpty[doc.id];
+            const isActive = (page: FigNode) => current?.doc.id === doc.id && current.page.id === page.id;
             return (
               <div key={doc.id}>
                 <div className="flex items-center gap-1.5 rounded-lg bg-surface px-2.5 py-1.5">
@@ -267,8 +273,8 @@ export function LayersPanel({
                   )}
                 </div>
                 <ul className="mt-0.5 space-y-0.5">
-                  {doc.pages.map((page) => {
-                    const active = current?.doc.id === doc.id && current.page.id === page.id;
+                  {doc.pages.filter((page) => emptyShown || page.children.length || isActive(page)).map((page) => {
+                    const active = isActive(page);
                     const count = page.children.length;
                     return (
                       <li key={page.id}>
@@ -278,7 +284,7 @@ export function LayersPanel({
                           aria-current={active ? "page" : undefined}
                           aria-label={`${page.name} (${count} ${count === 1 ? "item" : "itens"})`}
                           title={page.name}
-                          className={`flex min-h-6 w-full items-center gap-2 rounded-md py-0.5 pr-2 pl-1 text-left text-[11px] ${
+                          className={`flex min-h-6 w-full scroll-my-2 items-center gap-2 rounded-md py-0.5 pr-2 pl-1 text-left text-[11px] ${
                             active ? "bg-selected font-semibold text-ink" : "text-body hover:bg-surface"
                           }`}
                         >
@@ -290,6 +296,16 @@ export function LayersPanel({
                     );
                   })}
                 </ul>
+                {collapsible && (
+                  <button
+                    type="button"
+                    aria-expanded={emptyShown}
+                    onClick={() => setShowEmpty((prev) => ({ ...prev, [doc.id]: !emptyShown }))}
+                    className="mt-0.5 min-h-6 w-full rounded-md py-0.5 pr-2 pl-[15px] text-left text-[11px] text-muted hover:bg-surface hover:text-body"
+                  >
+                    {emptyShown ? "Ocultar" : "Mostrar"} {emptyCount === 1 ? "1 página vazia" : `${emptyCount} páginas vazias`}
+                  </button>
+                )}
               </div>
             );
           })}

@@ -81,7 +81,12 @@ async function review(page, view) {
 
 test("lists the pages of every file and shows the layers of one page at a time", async ({ page }) => {
   await expect(pages(page).getByRole("button", { name: /^(Capa|Telas|Componentes|Ícones)\b/ }))
+    .toHaveText(["Telas1", "Componentes2", "Ícones2"]);
+  await button(pages(page), "Mostrar 1 página vazia").click();
+  await expect(pages(page).getByRole("button", { name: /^(Capa|Telas|Componentes|Ícones)\b/ }))
     .toHaveText(["Capa0", "Telas1", "Componentes2", "Ícones2"]);
+  await button(pages(page), "Ocultar 1 página vazia").click();
+  await expect(pageRow(page, "Capa")).toHaveCount(0);
   await expect(pageRow(page, "Telas")).toHaveAttribute("aria-current", "page");
   await expect(row(page, "Login")).toHaveAttribute("aria-current", "true");
 
@@ -95,8 +100,35 @@ test("lists the pages of every file and shows the layers of one page at a time",
   await review(page, "icons");
 });
 
+test("a project opens on a screen instead of the cover and later on the last screen", async ({ page }) => {
+  await page.addInitScript(() => {
+    const [screens] = window.projectDocuments.documents;
+    const [cover, app] = screens.pages;
+    const [login] = app.children;
+    const screen = (id, name) => ({ ...login, id, name, children: [], width: 1440, height: 900 });
+    cover.children = [screen("8:1", "Cover")];
+    app.children = [login, screen("8:2", "Painel"), screen("8:3", "Perfil")];
+  });
+  const reopen = async () => {
+    await page.reload();
+    await button(page, "Abrir projeto").click();
+    await page.getByRole("tab", { name: "Layers" }).click();
+  };
+  await page.evaluate(() => localStorage.removeItem("figmify.last-screens"));
+  await reopen();
+  await expect(row(page, "Painel")).toHaveAttribute("aria-current", "true");
+  await row(page, "Perfil").click();
+  await expect(row(page, "Perfil")).toHaveAttribute("aria-current", "true");
+  // Looking up a component of the library does not replace the screen.
+  await pageRow(page, "Componentes").click();
+  await expect(row(page, "Button")).toHaveAttribute("aria-current", "true");
+  await reopen();
+  await expect(row(page, "Perfil")).toHaveAttribute("aria-current", "true");
+});
+
 test("shows an empty page without changing the canvas", async ({ page }) => {
   await useDomCanvas(page);
+  await button(pages(page), "Mostrar 1 página vazia").click();
   await pageRow(page, "Capa").click();
   await expect(pageRow(page, "Capa")).toHaveAttribute("aria-current", "page");
   await expect(layers(page)).toContainText("Esta página não tem camadas");
@@ -217,6 +249,7 @@ test("keeps the active page in view in the page list", async ({ page }) => {
 });
 
 test("opens the page of the selected layer when it is picked again after an empty page", async ({ page }) => {
+  await button(pages(page), "Mostrar 1 página vazia").click();
   await pageRow(page, "Capa").click();
   const filter = sidebar(page).getByRole("searchbox");
   await filter.fill("login");
