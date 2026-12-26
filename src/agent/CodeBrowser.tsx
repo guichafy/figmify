@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Copy,
   Crosshair,
   Globe,
   Layers2,
@@ -30,6 +31,7 @@ import { localPreviewUrl } from "./turn";
 import { canShareCodeBrowser } from "./providers";
 import { BrowserComparison, makeReference, selectionSize, type VisualCapture } from "./visualReview";
 import {
+  compactElementContext,
   elementOverlayBox,
   formatElementLabel,
   pagePoint,
@@ -39,6 +41,8 @@ import {
   type InspectedElement,
   type OpenBrowser,
 } from "./browser";
+
+import { BrowserDiagnostics } from "./BrowserDiagnostics";
 
 const FRAME_RETRY_DELAYS = [500, 1000, 2000];
 
@@ -55,6 +59,7 @@ interface Props {
   runner: RunController;
   inspectRequestNonce?: number;
   onShared: (shared: boolean) => void;
+  onPrepare: (request: string) => void;
   onInspect: (element?: InspectedElement | null) => void;
   onIssue: (issue: VisualIssue) => void;
 }
@@ -72,6 +77,7 @@ export function CodeBrowser({
   runner,
   inspectRequestNonce = 0,
   onShared,
+  onPrepare,
   onInspect,
   onIssue,
 }: Props) {
@@ -85,6 +91,7 @@ export function CodeBrowser({
   const [retrying, setRetrying] = useState(false);
   const [comparisonWarning, setComparisonWarning] = useState("");
   const [comparisonCapture, setComparisonCapture] = useState<VisualCapture | null>(null);
+  const [frozen, setFrozen] = useState(false);
   const [inspectMode, setInspectMode] = useState(false);
   const [hoveredElement, setHoveredElement] = useState<InspectedElement | null>(null);
   const [selectedElement, setSelectedElement] = useState<InspectedElement | null>(null);
@@ -222,12 +229,32 @@ export function CodeBrowser({
   const exitInspectMode = useCallback(() => {
     inspectGeneration.current++;
     pendingHoverPoint.current = null;
+    setFrozen(false);
     setInspectMode(false);
     setHoveredElement(null);
     setSelectedElement(null);
     setPickedPoint(null);
     setInspectPending(false);
   }, []);
+
+  useEffect(() => {
+    if (!active || !browser || !inspectMode || !frozen) return;
+    const id = browser.id;
+    let done = false;
+    const restore = () => api.codeBrowserAction(id, { kind: "freezePicker", enabled: false }).catch(() => {});
+    void api.codeBrowserAction(id, { kind: "freezePicker", enabled: true }).then((frame) => {
+      if (done) return;
+      setBrowser((prev) => prev?.id === id ? { ...prev, frame } : prev);
+    }).catch((err) => {
+      if (!done) { setError(String(err)); setFrozen(false); }
+    });
+    const timer = setTimeout(exitInspectMode, 59000);
+    return () => {
+      done = true;
+      clearTimeout(timer);
+      void restore();
+    };
+  }, [active, browser?.id, inspectMode, frozen, exitInspectMode]);
 
   const syncStageBox = useCallback(() => {
     const img = imageRef.current;
@@ -326,8 +353,8 @@ export function CodeBrowser({
   }, [comparing, exitInspectMode]);
 
   useEffect(() => {
-    if (busy) exitInspectMode();
-  }, [busy, exitInspectMode]);
+    if (busy || !active) exitInspectMode();
+  }, [busy, active, exitInspectMode]);
 
   useEffect(() => {
     if (!active || !inspectMode) return;
@@ -630,6 +657,10 @@ export function CodeBrowser({
             </option>
           ))}
         </select>
+        {browser?.devtools && (
+          <BrowserDiagnostics key={browser.id} entries={browser.frame.diagnostics ?? []}
+            send={send} busy={busy} prepare={onPrepare} />
+        )}
         {browser && (
           <button
             type="button"
@@ -683,6 +714,8 @@ export function CodeBrowser({
             {inspectMode && (
               <div className="agent-bar agent-inspect-bar" aria-label="Seletor de elemento na página">
                 <Crosshair className="shrink-0 text-accent" aria-hidden="true" />
+                <button type="button" aria-pressed={frozen} title="Pausar animações e rolagem por até um minuto"
+                  onClick={() => setFrozen(!frozen)}>{frozen ? "Retomar" : "Congelar"}</button>
                 {selectedElement ? (
                   <>
                     <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs" role="status">
@@ -697,6 +730,10 @@ export function CodeBrowser({
                       </span>
                     </div>
                     <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1">
+                      <button type="button" title="Copiar contexto para o agente" aria-label="Copiar contexto para o agente"
+                        onClick={() => void navigator.clipboard.writeText(compactElementContext(selectedElement)).catch(() => setError("Não foi possível copiar o contexto."))}>
+                        <Copy />
+                      </button>
                       <button
                         type="button"
                         disabled={!selectedElement.hasParent || inspectPending}
@@ -829,7 +866,7 @@ export function CodeBrowser({
                 }}
                 onWheel={(e) => {
                   // The outline and "Subir ao pai" depend on where the chosen element is.
-                  if (inspectMode && (selectedElement || inspectPending)) return;
+                  if (inspectMode && (frozen || selectedElement || inspectPending)) return;
                   if (inspectMode) setHoveredElement(null);
                   const point = pagePoint(
                     e.currentTarget.getBoundingClientRect(),

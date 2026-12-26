@@ -1704,6 +1704,9 @@ async fn send_prompt(
             }
         }
     }
+    let diagnostics = if !design && session.devtools_attached {
+        code_browser::diagnostic_cursor(&state.preview).await
+    } else { None };
     state.canvas_write.store(design, Ordering::Release);
     let access = CanvasAccess(&state.canvas_write);
     let visual_access = review
@@ -1743,6 +1746,9 @@ async fn send_prompt(
                 warnings.push(format!("Falha ao atualizar skills · {e}"));
             }
         }
+    }
+    if let Some(cursor) = diagnostics {
+        warnings.extend(code_browser::diagnostic_summary(&state.preview, cursor).await);
     }
     warnings.extend(capture.warnings);
     Ok(serde_json::json!({

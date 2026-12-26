@@ -1,4 +1,12 @@
+export interface BrowserDiagnostic {
+  id: number;
+  kind: string;
+  line?: number | null;
+  column?: number | null;
+}
+
 export interface BrowserFrame {
+  diagnostics?: BrowserDiagnostic[];
   url: string;
   image: string;
   width: number;
@@ -62,6 +70,8 @@ export interface ElementOverlayBox {
 }
 
 export type BrowserAction =
+  | { kind: "freezePicker"; enabled: boolean }
+  | { kind: "diagnostics"; include: boolean; clear: boolean }
   | { kind: "frame" | "capture" | "reload" | "back" | "forward" }
   | { kind: "navigate"; url: string }
   | { kind: "resize"; width: number; height: number }
@@ -163,6 +173,14 @@ function summarizeStyles(styles: InspectedElementStyles): string[] {
   return entries.flatMap(([key, value]) => (value ? [`${key}: ${value}`] : []));
 }
 
+export function compactElementContext(element: InspectedElement): string {
+  const classes = element.classes.slice(0, 6).join(" ").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  const tag = `<${element.tag}${classes ? ` class="${classes}"` : ""}>`;
+  const component = element.componentName ? ` em ${element.componentName}` : "";
+  const source = element.sourceLocation ? ` (${element.sourceLocation})` : "";
+  return `${tag}${component}${source} · ${element.selector}`;
+}
+
 export function buildInspectPrompt(options: {
   measure: boolean;
   element?: InspectedElement | null;
@@ -191,7 +209,7 @@ export function buildInspectPrompt(options: {
     "Verifique o console e a rede e informe o resultado antes e depois.",
   ].join(" ");
 
-  const lines: string[] = ["Contexto do elemento selecionado:"];
+  const lines: string[] = ["Contexto do elemento selecionado:", compactElementContext(element)];
   if (element.componentName) {
     const stack =
       element.componentStack.length > 1

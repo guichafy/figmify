@@ -97,8 +97,15 @@ pub(crate) fn sanitize_source_location(
         cleaned_path.replace('\\', "/")
     };
 
-    if display.is_empty() || display.contains("..") {
+    if display.is_empty()
+        || display.contains("..")
+        || display.contains(':')
+        || display.chars().any(char::is_control)
+    {
         return None;
+    }
+    if let Some(repo) = repo_root {
+        crate::acp::files::scoped_entry(repo, &display).ok()?;
     }
     Some(match suffix {
         Some(line) => format!("{display}:{line}"),
@@ -111,10 +118,9 @@ fn split_line_suffix(raw: &str) -> (&str, Option<&str>) {
         return (raw, None);
     };
     if !last.is_empty() && last.chars().all(|c| c.is_ascii_digit()) {
-        // Also handle `file:line:col` by preserving only `line` if prefix ends in `:line`.
         if let Some((file_only, maybe_line)) = prefix.rsplit_once(':') {
             if !maybe_line.is_empty() && maybe_line.chars().all(|c| c.is_ascii_digit()) {
-                return (file_only, Some(maybe_line));
+                return (file_only, Some(&raw[file_only.len() + 1..]));
             }
         }
         return (prefix, Some(last));
@@ -140,7 +146,9 @@ impl Browser {
             let url = tree["frameTree"]["frame"]["url"]
                 .as_str()
                 .ok_or_else(disconnected)?;
-            let validated_url = local_url(url, self.port)?;
+            let mut validated_url = local_url(url, self.port)?;
+            validated_url.set_query(None);
+            validated_url.set_fragment(None);
             let expression = format!("({})({x}, {y}, {depth})", include_str!("inspect.js"));
             let evaluated = self
                 .call(
@@ -170,5 +178,34 @@ impl Browser {
         })
         .await
         .map_err(|_| invalid("O Chrome demorou a inspecionar o elemento na página."))?
+    }
+}
+
+impl Browser {
+    pub(super) async fn freeze_picker(&mut self, enabled: bool) -> AppResult<()> {
+        let tree = self.call("Page.getFrameTree", json!({})).await?;
+        let frame = &tree["frameTree"]["frame"];
+        local_url(frame["url"].as_str().ok_or_else(disconnected)?, self.port)?;
+        let world = self
+            .call(
+                "Page.createIsolatedWorld",
+                json!({"frameId":frame["id"],"worldName":"figmify-picker"}),
+            )
+            .await?;
+        let expression = format!("({})({enabled})", include_str!("freeze.js"));
+        let result = self
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression":expression, "silent":true, "contextId":world["executionContextId"]
+                }),
+            )
+            .await?;
+        if result["exceptionDetails"].is_object() {
+            return Err(invalid(
+                "Não foi possível congelar as animações desta página.",
+            ));
+        }
+        Ok(())
     }
 }

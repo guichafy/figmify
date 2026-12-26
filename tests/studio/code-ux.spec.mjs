@@ -234,3 +234,20 @@ test("Inspecionar e corrigir from the chat leaves an open comparison and starts 
   await expect(browser.getByText("Modo comparação", { exact: true })).toHaveCount(0);
   await expect(browser.getByText(/Clique em um componente na página/)).toBeVisible();
 });
+
+test("freezing selection releases on escape and diagnostics prepare a Code draft", async ({ page }) => {
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Navegador").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  await page.evaluate(() => { window.previewDiagnostics = [{id: 1, kind: "TypeError", line: 12, column: 3}]; });
+  await browser.getByLabel("URL do servidor local").fill("http://localhost:5173");
+  await button(browser, "Abrir").click();
+  await button(browser, "Inspecionar e corrigir").click();
+  await button(browser, "Congelar").click();
+  await expect.poll(() => page.evaluate(() => window.pickerFrozen)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => page.evaluate(() => window.pickerFrozen)).toBe(false);
+  await button(browser, "Diagnósticos da prévia (1)").click();
+  await button(browser, "Enviar erros ao agente").click();
+  await expect(prompt(page)).toHaveValue(/TypeError · linha 12, coluna 3/);
+});
