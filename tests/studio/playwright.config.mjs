@@ -3,7 +3,8 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: ".",
   outputDir: "../../test-results/studio",
-  workers: 1,
+  workers: 3,
+  fullyParallel: true,
   reporter: "list",
   use: { browserName: "chromium", locale: "pt-BR", deviceScaleFactor: 1 },
   projects: [

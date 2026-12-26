@@ -4,7 +4,7 @@ Guia completo das suítes automatizadas, manutenção de fixtures e snapshots, S
 
 ## Suíte automatizada de CI
 
-Na raiz do repositório, use Node.js 24, `pnpm` e Rust estável. Na primeira execução, instale o Chromium usado pelo Playwright. O comando completo é o mesmo do job `checks` do [GitHub Actions](../.github/workflows/tests.yml). O job `template` roda `pnpm test:template`, que usa a internet e fica fora de `pnpm test:ci`.
+Na raiz do repositório, use Node.js 24, `pnpm` e Rust estável. Na primeira execução, instale o Chromium usado pelo Playwright. O comando completo local é `pnpm test:ci`. No [GitHub Actions](../.github/workflows/tests.yml), o job `checks` roda a parte de interface (`check:harness`, `test` e `test:studio`), enquanto o job `rust` roda `test:rust` e os testes locais da ponte MCP em paralelo. O job `template` roda `pnpm test:template`, que usa a internet e fica fora de `pnpm test:ci`.
 
 ```bash
 pnpm install --frozen-lockfile
