@@ -810,7 +810,7 @@ impl DesignIRDocument {
                 "width":node.width,"height":node.height,"layoutClasses":node.layout_classes,
                 "background":node.background,"backgroundToken":node.background_token,
                 "border":node.border,"cornerRadius":node.corner_radius,"text":node.text,
-                "typography":node.typography,"codeConnect":node.code_connect,
+                "typography":node.typography,"shape":node.shape,"codeConnect":node.code_connect,
                 "instanceResolution":node.instance_resolution,"componentKey":node.component_key,
                 "componentProps":node.component_props,
             });
@@ -826,7 +826,7 @@ impl DesignIRDocument {
         }
         let mut rows = vec![];
         flatten(&self.root, None, &mut rows);
-        let mut data = serde_json::json!({"nodes":rows,"imports":self.used_imports});
+        let mut data = serde_json::json!({"nodes":rows,"imports":self.used_imports,"fonts":self.fonts});
         super::compact::encode(&mut data, jsx);
         data.to_string()
     }
