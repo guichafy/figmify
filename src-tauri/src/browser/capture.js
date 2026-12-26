@@ -19,8 +19,12 @@
   const visible = r => r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.x < innerWidth && r.y < innerHeight;
   const box = (r, parent) => ({ x: px(r.x - parent.x), y: px(r.y - parent.y), width: px(r.width), height: px(r.height) });
   const align = { center: "CENTER", end: "MAX", "flex-end": "MAX", "space-between": "SPACE_BETWEEN" };
-  function layout(style) {
+  function layout(style, node, bounds) {
     if (!style.display.endsWith("flex")) return null;
+    // Reflowing only the visible siblings would move them back to the start of
+    // a clipped row or column. Keep the measured offsets in that container.
+    if (bounds.left < 0 || bounds.top < 0 || bounds.right > innerWidth || bounds.bottom > innerHeight ||
+        node.scrollLeft || node.scrollTop) return null;
     const column = style.flexDirection.startsWith("column");
     return {
       mode: column ? "VERTICAL" : "HORIZONTAL",
@@ -86,7 +90,7 @@
     const entry = { nodeType: "FRAME", name: node.localName, ...box(r,bounds),
       fill: color(s.backgroundColor), radius: Math.min(px(s.borderTopLeftRadius), r.width / 2, r.height / 2),
       opacity: +s.opacity, stroke: color(s.borderTopColor), strokeWeight: px(s.borderTopWidth),
-      autoLayout: layout(s), clip: s.overflow !== "visible", absolute: ["fixed","absolute"].includes(s.position), children: [] };
+      autoLayout: layout(s, node, r), clip: s.overflow !== "visible", absolute: ["fixed","absolute"].includes(s.position), children: [] };
     if (!add(parent, entry) || sensitive) return;
     if (node.localName === "svg") vector(node, r, entry);
     else descend(node.shadowRoot || node, entry, r, depth);
