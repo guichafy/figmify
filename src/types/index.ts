@@ -757,6 +757,7 @@ export interface ShadcnRegistry {
   homepage: string | null;
   items: number | null;
   unavailable: boolean;
+  featured: boolean;
 }
 
 export interface ShadcnItem {

@@ -170,7 +170,7 @@ Se faltar o `components.json`, **Inicializar** executa `shadcn init` com a base 
 
 #### Escolher os registries
 
-1. Clique em **Adicionar registry**. A lista vem do [diretório do shadcn](https://ui.shadcn.com/docs/directory), com os mais bem classificados primeiro. Filtre por nome ou descrição. **Ver itens** mostra o conteúdo antes de escolher.
+1. Clique em **Adicionar registry**. A lista vem do [diretório do shadcn](https://ui.shadcn.com/docs/directory), com uma seleção inicial do Figmify no topo e os demais em ordem alfabética. Filtre por nome ou descrição. **Ver itens** mostra o conteúdo antes de escolher.
 2. **Usar no projeto** grava a origem em `components.json`, sem instalar nada. O agente e a CLI passam a usar a mesma lista.
 3. Para uma origem fora do diretório, abra **Cadastrar outro endereço** e informe por exemplo `@equipe` e `https://exemplo.com/r/{name}.json` (ou `http://localhost:3000/r/{name}.json`, para testar um registry local; `{style}` é opcional). O Figmify preserva os campos existentes, regrava o JSON com recuo de dois espaços e não substitui nomes existentes. O cadastro não testa o endereço. Para autenticação ou parâmetros, siga a [configuração avançada de namespaces](https://ui.shadcn.com/docs/registry/namespace) no próprio projeto e mantenha credenciais fora do arquivo versionado.
 4. **Remover** tira o registry do projeto e mantém os componentes já instalados. Origens com autenticação, parâmetros ou variáveis de ambiente só podem ser removidas no próprio arquivo.
