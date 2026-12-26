@@ -227,12 +227,31 @@ fn icon_map(root: &Path, icons: BTreeMap<String, BTreeSet<String>>) -> Vec<Value
         .iter()
         .any(|k| manifest[k]["lucide-react"].is_string())
     {
-        for slug in shadcn_icon_slugs() {
-            let export: String = slug
-                .split('-')
-                .map(|s| format!("{}{}", &s[..1].to_uppercase(), &s[1..]))
-                .collect();
-            files.entry(key(slug)).or_default().push(json!({"source":"lucide-react","export":export,"color":"currentColor","import":"component","recolor":"color"}));
+        let mut exports: BTreeMap<String, String> = shadcn_icon_slugs()
+            .iter()
+            .map(|slug| {
+                let export = slug
+                    .split('-')
+                    .map(|s| format!("{}{}", &s[..1].to_uppercase(), &s[1..]))
+                    .collect();
+                (key(slug), export)
+            })
+            .collect();
+        // A regular local installation can supply the exact names beyond
+        // the kit. Linked package stores stay outside the access boundary.
+        if let Some(index) = read(root, "node_modules/lucide-react/dist/esm/icons/index.js") {
+            let names = regex::Regex::new(
+                r"(?m)^\s*export\s*\{\s*default\s+as\s+([A-Z][A-Za-z0-9]*)\s*\}\s*from\s*",
+            )
+            .unwrap();
+            for entry in names.captures_iter(&index) {
+                exports.insert(key(&entry[1]), entry[1].to_owned());
+            }
+        }
+        for (name, export) in exports {
+            if icons.contains_key(&name) {
+                files.entry(name).or_default().push(json!({"source":"lucide-react","export":export,"color":"currentColor","import":"component","recolor":"color"}));
+            }
         }
     }
     icons.into_iter().map(|(name,ids)|json!({"name":name,"nodeIds":ids,"matches":files.remove(&name).unwrap_or_default()})).collect()
@@ -423,6 +442,64 @@ mod tests {
             "@/b"
         );
     }
+    #[test]
+    fn template_variants_and_named_drawings_use_their_component_identity() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut ws = WorkspaceState::initialize_with_sample();
+        ws.target_repo_path = Some(repo.path().into());
+        let doc = &mut ws.documents[1];
+        let mut button = crate::figma::parser::find_node(doc, "2:18")
+            .unwrap()
+            .clone();
+        let reference = button.instance_ref.as_mut().unwrap();
+        reference.component_name = Some("Density=Comfortable, Status=Pending".into());
+        reference.set_name = Some("ProjectCard".into());
+        let mut icon = button.clone();
+        icon.id = "clock".into();
+        icon.width = 16.;
+        icon.height = 16.;
+        let reference = icon.instance_ref.as_mut().unwrap();
+        reference.set_name = None;
+        reference.component_name = Some("Alarm Clock Plus".into());
+        let mut path = icon.clone();
+        path.instance_ref = None;
+        path.node_type = "VECTOR".into();
+        path.name = "Vector".into();
+        path.children.clear();
+        icon.children = vec![path];
+        doc.pages[0].children = vec![button, icon];
+        fs::write(
+            repo.path().join("package.json"),
+            r#"{"dependencies":{"lucide-react":"1"}}"#,
+        )
+        .unwrap();
+        let icons = repo.path().join("node_modules/lucide-react/dist/esm/icons");
+        fs::create_dir_all(&icons).unwrap();
+        fs::write(
+            icons.join("index.js"),
+            "export { default as AlarmClockPlus } from './alarm-clock-plus.js';",
+        )
+        .unwrap();
+        let data = report(&ws).unwrap();
+        let card = data["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "ProjectCard")
+            .unwrap();
+        assert!(card["unmatchedProps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("Density")));
+        let alarm = data["icons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "alarmclockplus")
+            .unwrap();
+        assert_eq!(alarm["matches"][0]["export"], "AlarmClockPlus");
+    }
+
     #[test]
     fn icon_contracts_exclude_links_and_distinguish_urls_from_components() {
         let dir = tempfile::tempdir().unwrap();
