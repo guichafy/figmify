@@ -338,7 +338,7 @@ export function installTauri() {
       connected, sessionId: connected ? mode : null,
       agentName: agentNameFor(workspace.acpConfig), agentVersion: "1.0.0", protocolVersion: 1,
       isMock, cwd: path, designMcps: [],
-      mcpLive: connected, mcpAttached: connected && workspace.acpConfig.attachMcpServer !== false,
+      mcpLive: connected && !window.mcpDown, mcpAttached: connected && workspace.acpConfig.attachMcpServer !== false,
       devtoolsAttached: connected && mode === "code" && !isMock && !!browser?.share,
       details: {
         options: connected ? [
@@ -1344,7 +1344,16 @@ export function installTauri() {
           const replyChunks = Array.isArray(window.mockAgentReply)
             ? window.mockAgentReply
             : [typeof window.mockAgentReply === "string" ? window.mockAgentReply : tokenReply];
-          for (const chunk of replyChunks) {
+          // As in the backend, only the start of the reasoning is reported, without its text.
+          if (window.agentThinking) {
+            listeners.get("acp:" + mode)({ payload: {
+              eventType: "session_update", session_id: current.sessionId, update_type: "agent_thought_chunk", text: null, raw: {},
+            } });
+            await window.agentThinking;
+          }
+          const empty = window.emptyResponses > 0;
+          if (empty) window.emptyResponses--;
+          for (const chunk of empty ? [] : replyChunks) {
             listeners.get("acp:" + mode)({ payload: {
               eventType: "session_update", session_id: current.sessionId,
               update_type: "agent_message_chunk", text: chunk,
@@ -1355,7 +1364,8 @@ export function installTauri() {
           if (window.agentError) throw window.agentError;
           return {
             checkpoint: mode === "code" ? window.checkpoint : null,
-            model: "modelo-" + mode, appliedSkills: [], stopReason: stopped ? "cancelled" : "end_turn", warnings: [],
+            model: "modelo-" + mode, appliedSkills: [], stopReason: stopped ? "cancelled" : empty ? "empty_response" : "end_turn", warnings: [],
+            tokenBaseline: String(args.taskKind).startsWith("tokens_") ? window.mockTokenBaseline ?? null : null,
             activity: { completedTools: 0, failedTools: 0, filesWritten: [] }, screenshot: null,
             ...(current.devtoolsAttached && window.saveCapture ? {
               activity: { completedTools: 1, failedTools: 0, filesWritten: ["index.html"] },

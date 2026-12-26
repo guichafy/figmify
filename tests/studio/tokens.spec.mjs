@@ -431,3 +431,50 @@ test("starts with the tokens of the screens, links the suggested names at once a
   await button(page, "Exportar").click();
   expect(await page.evaluate(() => window.writtenGeneratedFiles.at(-1)?.content)).toContain("everything");
 });
+
+test("a token request without an answer continues as the same task and its short proposal is completed", async ({ page }) => {
+  await page.evaluate(() => {
+    // Reading the project for tokens does not need the live MCP, neither to ask nor to continue.
+    window.mcpDown = true;
+    window.emptyResponses = 1;
+    window.agentThinking = new Promise((resolve) => { window.finishThinking = resolve; });
+    const token = (figmaTokenName, codeToken) => ({
+      figmaTokenName, codeToken, figmaCollection: "Theme", tokenType: "color", differs: false,
+      modeValues: { Light: "#FFFFFF" }, usageHint: null, inferredFromLayers: false,
+    });
+    window.mockTokenBaseline = {
+      format: "tailwind-v4", targetFiles: ["src/index.css"],
+      tokens: [token("color/background", "--color-background"), token("color/success", null)],
+    };
+    window.mockTokenProposal = {
+      summary: "Só falta o verde", modeStrategy: "class-dark",
+      mappings: [{ figmaTokenName: "color/success", codeToken: "--color-success", action: "create_in_code" }],
+    };
+  });
+  await button(page, "Abrir projeto").click();
+  await button(canvasTools(page), "Tokens").click();
+  await button(page, "Analisar e sugerir").click();
+  const chat = page.getByRole("region", { name: "Chat do Canvas" });
+  await chat.getByRole("button", { name: "Enviar pedido" }).click();
+
+  // The wait says what is going on, for how long, and at which level of reasoning.
+  await expect(chat.getByRole("status").filter({ hasText: "Pensando…" })).toBeVisible();
+  await expect(chat.getByTitle("Tempo desde o envio")).toHaveText(/^\d+ s$/);
+  await expect(chat.getByTitle("Configurar agente")).toContainText("· Médio");
+  await page.evaluate(() => { window.agentThinking = null; window.finishThinking(); });
+
+  await expect(chat.getByRole("alert")).toContainText("O modelo encerrou o pedido sem escrever uma resposta.");
+  await expect(chat).not.toContainText("ACP protocol error");
+  await expect(chat.getByTitle("Tempo desde o envio")).toHaveCount(0);
+  await button(chat, "Continuar").click();
+  expect(await page.evaluate(() => window.prompts.map((prompt) => prompt.taskKind))).toEqual(["tokens_suggest", "tokens_suggest"]);
+
+  const banner = page.getByRole("region", { name: "Proposta de tokens do agente" });
+  await expect(banner).toContainText("Só falta o verde");
+  await expect(banner).toContainText("--color-success");
+  await expect(banner).toContainText("--color-background");
+  // Only the last turn can go on, and the first one can still be edited as the same task.
+  await expect(button(chat, "Continuar")).toHaveCount(0);
+  await button(chat, "Editar pedido").click();
+  await expect(chat).toContainText("Modo Tokens · Sugestão somente leitura");
+});

@@ -53,6 +53,10 @@ pub struct RepoTokensScan {
     pub repo_path: String,
     pub detected_format: String,
     pub detected_mode_strategy: String,
+    /// The strategy that the selectors in the CSS show, exports of Figmify included. The detected one
+    /// ignores exports, so the two differ when the saved configuration is out of date.
+    #[serde(skip)]
+    pub written_mode_strategy: Option<String>,
     pub target_files: Vec<String>,
     pub css_prefix: Option<String>,
     pub repo_tokens: Vec<RepoTokenEntry>,
@@ -77,6 +81,7 @@ pub fn scan_repository_tokens(
     let mut has_data_theme = false;
     let mut has_media_dark = false;
     let mut has_dtcg_json = false;
+    let (mut writes_dark_class, mut writes_data_theme, mut writes_media_dark) = (false, false, false);
 
     let shadcn = detect_shadcn_components_json(repo_dir);
     if let Some(ref cfg) = shadcn {
@@ -150,6 +155,9 @@ pub fn scan_repository_tokens(
             if parsed.has_tailwind_theme {
                 has_tailwind_theme = true;
             }
+            writes_dark_class |= parsed.has_dark_class;
+            writes_data_theme |= parsed.has_data_theme;
+            writes_media_dark |= parsed.has_media_dark;
             // An export has every mode of the Figma file, whatever the strategy of the project is.
             if !content.contains(EXPORT_HEADER) {
                 has_dark_class |= parsed.has_dark_class;
@@ -190,15 +198,9 @@ pub fn scan_repository_tokens(
         "css-vars".to_string()
     };
 
-    let detected_mode_strategy = if has_dark_class {
-        "class-dark".to_string()
-    } else if has_data_theme {
-        "data-theme".to_string()
-    } else if has_media_dark {
-        "media".to_string()
-    } else {
-        active_ds.token_config.mode_strategy.clone()
-    };
+    let detected_mode_strategy = mode_strategy(has_dark_class, has_data_theme, has_media_dark)
+        .unwrap_or_else(|| active_ds.token_config.mode_strategy.clone());
+    let written_mode_strategy = mode_strategy(writes_dark_class, writes_data_theme, writes_media_dark);
 
     let css_prefix = detect_common_css_prefix(&repo_tokens);
     let suggested_mappings = build_deterministic_suggestions(
@@ -213,12 +215,23 @@ pub fn scan_repository_tokens(
         matches: figma_tokens.iter().map(|t| super::token_join::join(t, &repo_tokens, &detected_format)).collect(),
         detected_format,
         detected_mode_strategy,
+        written_mode_strategy,
         target_files,
         css_prefix,
         repo_tokens,
         suggested_mappings,
         warnings,
     })
+}
+
+fn mode_strategy(dark_class: bool, data_theme: bool, media_dark: bool) -> Option<String> {
+    let strategy = match (dark_class, data_theme, media_dark) {
+        (true, _, _) => "class-dark",
+        (_, true, _) => "data-theme",
+        (_, _, true) => "media",
+        _ => return None,
+    };
+    Some(strategy.into())
 }
 
 fn collect_repo_token_files(

@@ -10,7 +10,7 @@ import {
   hasModelArg,
   isSkillCommand,
   launchOptions,
-  modelName,
+  modelWithLevel,
   modelOption,
   permissionModesFor,
 } from "./session";
@@ -256,7 +256,7 @@ export function SessionPanel({
         <>
           <section>
             <small>{session.agentName} {session.agentVersion} · ACP v{session.protocolVersion}</small>
-            <h3 className="session-model">{modelName(session) ?? "Modelo não informado"}</h3>
+            <h3 className="session-model">{modelWithLevel(session) ?? "Modelo não informado"}</h3>
             {model && <small>{model.current}</small>}
             <div className="session-line mt-4">
               Janela de contexto

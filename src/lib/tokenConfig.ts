@@ -1,6 +1,7 @@
 import type {
   DesignSystemTokenConfig,
   DesignToken,
+  TokenBaseline,
   TokenMappingEntry,
   TokenProposal,
   TokenProposalMapping,
@@ -77,8 +78,10 @@ function asStringRecord(value: unknown): Record<string, string> {
 /**
  * Extract and strictly validate the latest closed ```figmify-token-proposal``` JSON block
  * emitted by Devin ACP (or the local simulator). Never throws on malformed assistant text.
+ *
+ * With a baseline, the agent only wrote what differs from it, and the rest comes from there.
  */
-export function extractTokenProposal(text: string): TokenProposal | null {
+export function extractTokenProposal(text: string, baseline?: TokenBaseline | null): TokenProposal | null {
   const regex = /^`{3}figmify-token-proposal[^\n]*\n([\s\S]*?)^`{3}[ \t]*\r?$/gm;
   let lastRaw: string | null = null;
   for (const match of text.matchAll(regex)) {
@@ -86,17 +89,17 @@ export function extractTokenProposal(text: string): TokenProposal | null {
   }
   if (!lastRaw) return null;
   try {
-    return parseTokenProposalJson(JSON.parse(lastRaw));
+    return parseTokenProposalJson(JSON.parse(lastRaw), baseline);
   } catch {
     return null;
   }
 }
 
-export function parseTokenProposalJson(raw: unknown): TokenProposal | null {
+export function parseTokenProposalJson(raw: unknown, baseline?: TokenBaseline | null): TokenProposal | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
 
-  const rawFormat = asString(obj.format, 40) ?? "css-vars";
+  const rawFormat = asString(obj.format, 40) ?? baseline?.format ?? "css-vars";
   const format = ALLOWED_FORMATS.has(rawFormat) ? rawFormat : "custom";
 
   // Empty when the agent gave no valid answer. "none" would discard the saved strategy.
@@ -105,7 +108,7 @@ export function parseTokenProposalJson(raw: unknown): TokenProposal | null {
 
   const targetFiles = Array.isArray(obj.targetFiles)
     ? [...new Set(obj.targetFiles.map((f) => asString(f, 260)).filter((f): f is string => !!f && isSafeRelativeRepoPath(f)))]
-    : [];
+    : baseline?.targetFiles ?? [];
 
   const cssPrefix = asString(obj.cssPrefix, 40);
   const notes = asString(obj.notes, 600);
@@ -114,6 +117,7 @@ export function parseTokenProposalJson(raw: unknown): TokenProposal | null {
   const rawMappings = Array.isArray(obj.mappings) ? obj.mappings : [];
   const mappings: TokenProposalMapping[] = [];
   const seen = new Set<string>();
+  const known = new Map((baseline?.tokens ?? []).map((token) => [token.figmaTokenName.trim().toLowerCase(), token]));
   for (const item of rawMappings) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
@@ -124,23 +128,44 @@ export function parseTokenProposalJson(raw: unknown): TokenProposal | null {
     if (seen.has(dedup)) continue;
     seen.add(dedup);
 
-    const rawType = asString(entry.tokenType, 32) ?? "color";
+    const shown = known.get(dedup);
+    const modeValues = asStringRecord(entry.modeValues);
+    const rawType = asString(entry.tokenType, 32) ?? shown?.tokenType ?? "color";
     const tokenType = ALLOWED_TOKEN_TYPES.has(rawType) ? rawType : "color";
     const rawAction = asString(entry.action, 32) ?? "map_existing";
     const action = (ALLOWED_ACTIONS.has(rawAction) ? rawAction : "map_existing") as TokenProposalMapping["action"];
 
     mappings.push({
       figmaTokenName,
-      figmaCollection: asString(entry.figmaCollection, 120),
+      figmaCollection: asString(entry.figmaCollection, 120) ?? shown?.figmaCollection ?? null,
       tokenType,
       codeToken,
-      usageHint: asString(entry.usageHint, 120),
-      modeValues: asStringRecord(entry.modeValues),
+      // The class goes with the variable, so another variable does not inherit it.
+      usageHint: asString(entry.usageHint, 120) ?? (shown?.codeToken === codeToken ? shown.usageHint : null),
+      modeValues: Object.keys(modeValues).length ? modeValues : shown?.modeValues ?? {},
       action,
       reason: asString(entry.reason, 240),
-      inferredFromLayers: entry.inferredFromLayers === true,
+      inferredFromLayers: entry.inferredFromLayers === true || shown?.inferredFromLayers === true,
     });
     if (mappings.length >= 256) break;
+  }
+
+  for (const name of Array.isArray(obj.rejected) ? obj.rejected : []) {
+    if (typeof name === "string") seen.add(name.trim().toLowerCase());
+  }
+  for (const [name, token] of known) {
+    if (!token.codeToken || seen.has(name) || mappings.length >= 256) continue;
+    mappings.push({
+      figmaTokenName: token.figmaTokenName,
+      figmaCollection: token.figmaCollection,
+      tokenType: token.tokenType,
+      codeToken: token.codeToken,
+      usageHint: token.usageHint,
+      modeValues: token.modeValues,
+      action: token.differs ? "update_value" : "map_existing",
+      reason: token.differs ? "Vínculo do projeto com valor diferente do Figma" : "Encontrado no projeto pelo Figmify",
+      inferredFromLayers: token.inferredFromLayers,
+    });
   }
 
   const plannedCodeChanges = Array.isArray(obj.plannedCodeChanges)

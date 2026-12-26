@@ -563,6 +563,23 @@ export interface TokenProposalMapping {
   inferredFromLayers: boolean;
 }
 
+export interface TokenBaseline {
+  format: string;
+  targetFiles: string[];
+  tokens: {
+    figmaTokenName: string;
+    figmaCollection: string | null;
+    tokenType: string;
+    modeValues: Record<string, string>;
+    /** The link found in the project. Null when there is none or when a person already saved one. */
+    codeToken: string | null;
+    usageHint: string | null;
+    /** The project declares another value for the link. */
+    differs: boolean;
+    inferredFromLayers: boolean;
+  }[];
+}
+
 export interface TokenProposal {
   summary: string | null;
   format: string;
@@ -1285,6 +1302,7 @@ export interface ChatTurn {
   id: string;
   mode: AgentMode;
   request: string;
+  taskKind?: AgentTaskKind | null;
   target: ChatTarget | null;
   mock: boolean;
   response: string;
@@ -1364,6 +1382,10 @@ export interface AgentResult {
   checkpoint?: CodeCheckpoint | null;
   comparison?: VisualComparison | null;
   model: string | null;
+  /** The reasoning level, for agents that keep it apart from the model. */
+  thoughtLevel?: string | null;
+  /** Token tasks: what the agent was shown. Its proposal only has what differs from it. */
+  tokenBaseline?: TokenBaseline | null;
   appliedSkills: string[];
   inputTokens: number | null;
   outputTokens: number | null;

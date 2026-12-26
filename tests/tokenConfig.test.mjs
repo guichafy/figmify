@@ -234,3 +234,62 @@ test("suggestTokenMappings respects what is linked, already named or in use", ()
     color("Danger"), color("Colors/Error", { inUse: true })];
   assert.deepEqual(links(suggestTokenMappings(tokens, [linked])), ["Colors/Error → --destructive"]);
 });
+
+const baseline = {
+  format: "tailwind-v4",
+  targetFiles: ["src/styles/theme.css"],
+  tokens: [
+    ["color/background", "--color-background"], ["color/border", "--color-border"],
+    ["color/success", null], ["color/saved", null],
+  ].map(([figmaTokenName, codeToken]) => ({
+    figmaTokenName, codeToken, figmaCollection: "Theme", tokenType: "color",
+    modeValues: { Light: "#FFFFFF" }, usageHint: codeToken && `bg-${codeToken.slice(8)}`, inferredFromLayers: false,
+    differs: figmaTokenName === "color/border",
+  })),
+};
+const linksOf = (proposal) => proposal.mappings.map((m) => [m.figmaTokenName, m.codeToken, m.action]);
+
+test("a proposal with only the differences is completed with the links that the agent was shown", () => {
+  const proposal = parseTokenProposalJson({
+    modeStrategy: "class-dark",
+    mappings: [
+      { figmaTokenName: "Color/Border", codeToken: "--line", action: "update_value" },
+      { figmaTokenName: "color/success", codeToken: "--color-success", action: "create_in_code" },
+    ],
+  }, baseline);
+  assert.deepEqual(linksOf(proposal), [
+    ["Color/Border", "--line", "update_value"],
+    ["color/success", "--color-success", "create_in_code"],
+    ["color/background", "--color-background", "map_existing"],
+  ]);
+  assert.equal(proposal.format, "tailwind-v4");
+  assert.deepEqual(proposal.targetFiles, ["src/styles/theme.css"]);
+  // What the agent left out comes from the design, except the class of another variable.
+  assert.deepEqual(proposal.mappings[0].modeValues, { Light: "#FFFFFF" });
+  assert.equal(proposal.mappings[0].figmaCollection, "Theme");
+  assert.equal(proposal.mappings[0].usageHint, null);
+});
+
+test("accepting everything, rejecting a link and saved links survive the completion", () => {
+  const accepted = parseTokenProposalJson({ mappings: [] }, baseline);
+  // A value that differs is marked by Figmify, without the agent having to list it.
+  assert.deepEqual(linksOf(accepted), [
+    ["color/background", "--color-background", "map_existing"], ["color/border", "--color-border", "update_value"],
+  ]);
+  const rejected = parseTokenProposalJson({ mappings: [], rejected: ["Color/Background", 3] }, baseline);
+  assert.deepEqual(linksOf(rejected).map(([name]) => name), ["color/border"]);
+
+  const saved = { id: "s", figmaTokenName: "color/saved", figmaCollection: null, tokenType: "color",
+    codeToken: "--mine", usageHint: null, modeValues: {}, source: "manual", notes: null };
+  const config = { format: "css-vars", targetFiles: [], cssPrefix: null, modeStrategy: "none", mappings: [saved], notes: null };
+  const merged = mergeProposalIntoTokenConfig(config, accepted);
+  assert.deepEqual(merged.mappings.find((m) => m.figmaTokenName === "color/saved"), saved);
+  assert.equal(merged.format, "tailwind-v4");
+});
+
+test("proposals of old chats, without a baseline, stay as the agent wrote them", () => {
+  const raw = { mappings: [{ figmaTokenName: "a", codeToken: "--a" }] };
+  assert.deepEqual(parseTokenProposalJson(raw, null), parseTokenProposalJson(raw));
+  assert.equal(parseTokenProposalJson(raw).mappings.length, 1);
+  assert.equal(parseTokenProposalJson({ mappings: [] }), null);
+});

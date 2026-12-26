@@ -38,6 +38,7 @@ import {
   isSkillCommand,
   launchOptions,
   modelName,
+  modelWithLevel,
   permissionModesFor,
   permissionSettings,
   sessionEvent,
@@ -46,6 +47,7 @@ import {
   applyUpdate,
   artifacts,
   buildHistoryContext,
+  formatElapsed,
   deriveChatTitle,
   localPreviewUrl,
   outputsFor,
@@ -696,4 +698,26 @@ test("only a page of the same server counts as the app being open", () => {
   assert.equal(sameOrigin("http://127.0.0.1:5173/", app), false);
   assert.equal(sameOrigin("chrome-error://chromewebdata/", app), false);
   assert.equal(sameOrigin("", app), false);
+});
+
+test("the model shows the reasoning level in use instead of the one in the name of the family", () => {
+  const session = (name, level, levels = ["Low", "Medium", "High"]) => ({ details: { options: [
+    { id: "model", category: "model", current: "m", choices: [{ value: "m", name }] },
+    ...(level ? [{ id: "effort", category: "thought_level", current: level.toLowerCase(),
+      choices: levels.map((name) => ({ value: name.toLowerCase(), name })) }] : []),
+  ] } });
+  assert.equal(modelWithLevel(session("SWE-2.1 Medium", "High")), "SWE-2.1 · High");
+  assert.equal(modelWithLevel(session("SWE-2.1 Medium", "Medium")), "SWE-2.1 · Medium");
+  assert.equal(modelWithLevel(session("Claude Opus 5.6", "High")), "Claude Opus 5.6 · High");
+  assert.equal(modelWithLevel(session("Fusion (Opus Medium + SWE-2 Medium)", "Low")), "Fusion (Opus Medium + SWE-2 Medium) · Low");
+  assert.equal(modelWithLevel(session("SWE-2.1 Medium", null)), "SWE-2.1 Medium");
+  assert.equal(modelWithLevel({ details: { options: [] } }), null);
+});
+
+test("elapsed time is short and a turn without an answer reaches the recap of the chat", () => {
+  assert.equal(formatElapsed(-5), "0 s");
+  assert.equal(formatElapsed(59_999), "59 s");
+  assert.equal(formatElapsed(620_000), "10 min 20 s");
+  const turn = { ...base, response: "", result: { stopReason: "empty_response" } };
+  assert.match(buildHistoryContext([turn]), /sem escrever uma resposta/);
 });

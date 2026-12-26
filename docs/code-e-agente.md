@@ -152,6 +152,25 @@ Se duas capturas com intervalo de pelo menos 100 ms ainda diferirem, o Figmify s
 
 Tamanhos diferentes permitem uma sobreposição manual sem pontuação. Verifique separadamente acessibilidade, comportamento e responsividade.
 
+## Acompanhar uma resposta
+
+Durante um pedido, o chat mostra o estado (**Conectando…**, **Pensando…**, **Em execução…** ou **Aguardando permissão**) e o tempo desde o envio. **Pensando…** indica que o agente está raciocinando, sem texto nem ferramentas em uso. O conteúdo do raciocínio não é exibido.
+
+Se o agente encerrar o turno sem escrever uma resposta, o chat explica o que houve e oferece duas ações:
+
+- **Continuar** pede a conclusão na mesma sessão, com a mesma seleção e o mesmo tipo de tarefa.
+- **Editar pedido** devolve o texto ao campo de mensagem.
+
+O nome do modelo vem acompanhado do nível de raciocínio em uso, quando o agente o informa. Níveis altos demoram mais. Para trocar, abra **Sessão ACP → Opções da sessão**.
+
+### Propostas de tokens
+
+Em **Tokens**, o Figmify envia ao agente os tokens do Figma, os do projeto e os vínculos já encontrados. O agente responde só com o que falta ou precisa de correção, e o Figmify completa a proposta com os demais vínculos. Os que têm valor diferente no código aparecem como **Atualizar valor**. Vínculos salvos por você nunca são substituídos por esse preenchimento. Revise a proposta antes de salvar.
+
+O Figmify compara os valores de Light e Dark mesmo quando estão escritos de formas diferentes, como `oklch` e hexadecimal ou `rem` e `px`. Valores com `calc()` ou `color-mix()` não são comparados.
+
+Coleções com outros modos, como estilos visuais, também não são comparadas, porque o projeto não registra qual estilo segue. Para criar um token dessas coleções, a proposta usa o modo padrão do arquivo. Confira esses valores se o projeto seguir outro estilo.
+
 ## Skills e revisão
 
 O Figmify mantém verificações locais por repositório e Design System. Ao concluir uma execução real com seleção anexada, atividade de ferramentas ou escrita de arquivos e sem falhas de ferramentas reportadas, registra os sinais da auditoria da seleção. Sinais recorrentes reforçam verificações de mapeamentos, cores, tokens e layout em pedidos futuros. Isso mede recorrência e não certifica a qualidade do código.

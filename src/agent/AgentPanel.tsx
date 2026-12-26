@@ -38,9 +38,9 @@ import { ChatHistoryView } from "./ChatHistoryView";
 import { PermissionActions } from "./PermissionActions";
 import { PreviewModal, type PreviewModalPayload } from "./PreviewModal";
 import { agentDisplayName } from "./providers";
-import { contextWindow, launchOptions, modelName, permissionModesFor, permissionSettings } from "./session";
+import { contextWindow, launchOptions, modelWithLevel, permissionModesFor, permissionSettings } from "./session";
 import { SessionPanel } from "./SessionPanel";
-import { artifacts, type Turn } from "./turn";
+import { artifacts, CONTINUE_REQUEST, formatElapsed, NO_ANSWER, type Turn } from "./turn";
 import type { AgentController } from "./useAgent";
 import { api } from "../lib/tauri";
 import { extractTokenProposal } from "../lib/tokenConfig";
@@ -112,11 +112,22 @@ const designSuggestions = [
   [Box, "Ajustar a seleção", "No frame selecionado, ajuste "],
 ] as const;
 
+/** Outside the status text, so that screen readers do not announce every second. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className="tabular-nums text-muted" title="Tempo desde o envio">{formatElapsed(now - since)}</span>;
+}
+
 function TurnMessage({
   turn,
   streaming,
   name,
   edit,
+  onContinue,
   notify,
   onOpenPreview,
   onOpenTokens,
@@ -124,19 +135,26 @@ function TurnMessage({
   turn: Turn;
   streaming: boolean;
   name: string;
-  edit: (text: string) => void;
+  edit: (text: string, taskKind?: AgentTaskKind) => void;
+  /** Only when the session can still go on from this turn. */
+  onContinue?: () => void;
   notify: (message: string) => void;
   onOpenPreview: (payload: PreviewModalPayload) => void;
   onOpenTokens?: () => void;
 }) {
   const { result, error } = turn;
-  const proposal = useMemo(() => extractTokenProposal(turn.response), [turn.response]);
+  // The result has the links that complete the proposal, so there is no card before it.
+  const proposal = useMemo(
+    () => (result ? extractTokenProposal(turn.response, result.tokenBaseline) : null),
+    [result, turn.response],
+  );
+  const reuse = () => edit(turn.request, turn.taskKind ?? "general");
   const htmlPreview = useMemo(() => (turn.mock ? artifacts(turn.response).html : undefined), [turn.mock, turn.response]);
   const screenshot = result?.screenshot ?? null;
 
   return (
     <article className="agent-turn">
-      <button className="agent-question" onClick={() => edit(turn.request)} title="Reutilizar pedido">
+      <button className="agent-question" onClick={reuse} title="Reutilizar pedido">
         <small>
           {turn.mode === "design" ? <Paintbrush /> : <CodeXml />}
           {turn.mode === "design" ? "Design" : "Código"}
@@ -262,7 +280,17 @@ function TurnMessage({
       )}
       {error && (
         <div role="alert" className="text-danger">
-          {error} <button onClick={() => edit(turn.request)}>Editar pedido</button>
+          {error} <button onClick={reuse}>Editar pedido</button>
+        </div>
+      )}
+      {result?.stopReason === "empty_response" && (
+        <div role="alert" className="my-2 text-warning">
+          <p>
+            {NO_ANSWER}
+            {onContinue && " A sessão guarda o que ele já leu: continue para pedir a conclusão."}
+          </p>
+          {onContinue && <button type="button" className="primary" onClick={onContinue}>Continuar</button>}{" "}
+          <button type="button" onClick={reuse}>Editar pedido</button>
         </div>
       )}
       {turn.mode === "code" && result?.checkpoint && <CheckpointCard point={result.checkpoint} />}
@@ -274,8 +302,10 @@ function TurnMessage({
               : "Concluído"
             : result.stopReason === "cancelled"
               ? "Cancelado"
+              : result.stopReason === "empty_response"
+                ? "Sem resposta"
               : "Interrompido · " + result.stopReason}
-          {result.model && !turn.mock && <span> · Modelo ao enviar · {result.model}</span>}
+          {result.model && !turn.mock && <span> · Modelo ao enviar · {result.model}{result.thoughtLevel && ` · raciocínio ${result.thoughtLevel}`}</span>}
           {result.comparison && (
             <span className="block font-medium text-ink">
               Diferença visual{result.comparison.comparisonImage && " no início da página"} ·{" "}
@@ -339,6 +369,8 @@ export function AgentPanel({
     permissions,
     logs,
     phase,
+    thinking,
+    startedAt,
     busy,
     history,
     historyLoading,
@@ -360,7 +392,9 @@ export function AgentPanel({
   const [attach, updateAttach] = useState(true);
   const [pendingTaskKind, setPendingTaskKind] = useState<AgentTaskKind>("general");
   // Reading the repository for tokens does not edit the Canvas, so it needs no live MCP.
-  const needsMcp = design && pendingTaskKind !== "tokens_suggest" && (!mcp || (session.connected && !session.mcpLive));
+  const lacksMcp = (kind: AgentTaskKind) =>
+    design && kind !== "tokens_suggest" && (!mcp || (session.connected && !session.mcpLive));
+  const needsMcp = lacksMcp(pendingTaskKind);
   const [previewModal, setPreviewModal] = useState<PreviewModalPayload | null>(null);
   function setAttach(value: boolean) {
     updateAttach(value);
@@ -436,6 +470,8 @@ export function AgentPanel({
   }, [turns, tab, permissions, visible]);
 
   function edit(text: string, taskKind: AgentTaskKind = "general") {
+    // An update of the baseline needs a frame, which may not be selected anymore.
+    if (taskKind === "design_diff" && !target) taskKind = "general";
     setTab("chat");
     setPresets(false);
     setContext(false);
@@ -490,16 +526,34 @@ export function AgentPanel({
     }
   }
 
+  function referenceFor(kind: AgentTaskKind) {
+    const visual = kind === "general" || kind === "design_diff" || kind === "multi_pass";
+    if (design || !visual || !browserOpen || !docId || !node || !selectionSize(node)) return undefined;
+    return makeReference(docId, node, docImages);
+  }
+
+  function continueTurn(turn: Turn) {
+    const kind = turn.taskKind ?? "general";
+    if (locked || blocked || lacksMcp(kind)) return;
+    const selected = target && turn.target?.docId === target.docId && turn.target.nodeId === target.nodeId;
+    try {
+      const reference = selected ? referenceFor(kind) : undefined;
+      follow.current = true;
+      // The same kind of request, so that a token task still gets its data and completes its answer.
+      void agent.send(CONTINUE_REQUEST, turn.target, mock, reference, kind);
+    } catch (error) {
+      notify(String(error));
+    }
+  }
+
   function send() {
     if (!draft.trim() || locked || blocked || needsMcp) return;
     let reference;
-    if (!design && (pendingTaskKind === "general" || pendingTaskKind === "design_diff" || pendingTaskKind === "multi_pass") && browserOpen && attach && docId && node && selectionSize(node)) {
-      try {
-        reference = makeReference(docId, node, docImages);
-      } catch (error) {
-        notify(String(error));
-        return;
-      }
+    try {
+      reference = attach ? referenceFor(pendingTaskKind) : undefined;
+    } catch (error) {
+      notify(String(error));
+      return;
     }
     follow.current = true;
     setPresets(false);
@@ -627,7 +681,7 @@ export function AgentPanel({
 
   const requestedModel = launchOptions(config).model;
   const model = session.connected
-    ? modelName(session) ?? "Modelo não informado"
+    ? modelWithLevel(session) ?? "Modelo não informado"
     : requestedModel ? `Solicitado · ${requestedModel}` : null;
   const usage = contextWindow(session)?.percent;
   const area = design ? "Canvas & IR" : "Code";
@@ -818,9 +872,15 @@ export function AgentPanel({
                   notify={notify}
                   onOpenPreview={setPreviewModal}
                   onOpenTokens={onOpenTokens}
-                  edit={(text) => {
-                    if (!locked) edit(text);
+                  edit={(text, taskKind) => {
+                    if (!locked) edit(text, taskKind);
                   }}
+                  onContinue={
+                    index === turns.length - 1 && !locked && !blocked && !lacksMcp(turn.taskKind ?? "general") &&
+                    (session.connected || needsHistoryContext)
+                      ? () => continueTurn(turn)
+                      : undefined
+                  }
                 />
               ))
             ) : (
@@ -927,15 +987,18 @@ export function AgentPanel({
               </p>
             )}
             {busy && (
-              <div className="agent-tool" role="status">
+              <div className="agent-tool">
                 <LoaderCircle className="animate-spin" />
-                {permissions.length
+                <span role="status">{permissions.length
                   ? "Aguardando permissão"
                   : phase === "connecting"
                     ? "Conectando…"
                     : phase === "cancelling"
                       ? "Cancelando…"
-                      : "Em execução…"}
+                      : thinking
+                        ? "Pensando…"
+                        : "Em execução…"}</span>
+                {startedAt != null && <Elapsed since={startedAt} />}
               </div>
             )}
           </div>
