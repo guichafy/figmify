@@ -4,6 +4,7 @@ import {
   collectSwappableIcons,
   type SwappableSymbolOption,
 } from "../lib/shadcnAssets";
+import { api } from "../lib/tauri";
 import type {
   ComponentPropDef,
   ComponentSetInfo,
@@ -273,15 +274,29 @@ export function InstancePropsEditor({
   const propDefs = matchedSet?.propDefs ?? [];
 
   const nonVariantDefs = propDefs.filter((d) => d.propType !== "VARIANT");
+  const swaps = nonVariantDefs.filter((def) => def.propType === "INSTANCE_SWAP");
+  // Without a list of preferred components, any one of them can be chosen.
+  const preferred = swaps.every((def) => def.preferredValues?.length) ? swaps.flatMap((def) => def.preferredValues!) : [];
+  const wanted = swaps.length ? JSON.stringify([...new Set(preferred)]) : null;
+  const [library, setLibrary] = useState<FigNode[]>([]);
+  useEffect(() => {
+    if (!wanted) return;
+    let current = true;
+    api.listSwapOptions(JSON.parse(wanted)).then(
+      (options) => { if (current) setLibrary(options); },
+      () => { /* The components of the pages are still offered. */ },
+    );
+    return () => { current = false; };
+  }, [wanted]);
   const swapOptionsByProp = useMemo(() => {
     const map = new Map<string, SwappableSymbolOption[]>();
     for (const def of nonVariantDefs) {
       if (def.propType === "INSTANCE_SWAP") {
-        map.set(def.id, collectSwappableIcons(documents, def.preferredValues));
+        map.set(def.id, collectSwappableIcons(documents, def.preferredValues, library));
       }
     }
     return map;
-  }, [nonVariantDefs, documents]);
+  }, [nonVariantDefs, documents, library]);
 
   const resolveCurrentText = (def: ComponentPropDef): string => {
     const fromProp = currentCompProps[def.name];

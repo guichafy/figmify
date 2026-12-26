@@ -231,12 +231,11 @@ fn community_template_journey() {
         .clone();
     let all = nodes(&doc);
 
-    // What each command that returns the workspace costs: the clone and the JSON sent to the window.
-    let snapshot = clock.time("snapshotClone", || ws.to_snapshot());
-    let snapshot_bytes = clock.time("snapshotSerialize", || bytes(&snapshot));
+    // What a command costs: opening the project sends all of it, and an edit only what changed.
+    let first = clock.time("firstUpdate", || bytes(&ws.to_full_update()));
     // For looking into a layer, or for opening the real document in the interface.
     if let Some(path) = std::env::var_os("FIGMIFY_AUDIT_SNAPSHOT") {
-        std::fs::write(path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&ws.to_snapshot()).unwrap()).unwrap();
     }
     let image_bytes: usize = doc.images.values().map(String::len).sum();
     let used = references(&doc);
@@ -246,7 +245,6 @@ fn community_template_journey() {
         .filter(|(hash, _)| used.contains(*hash))
         .map(|(_, uri)| uri.len())
         .sum();
-    drop(snapshot);
 
     let layer = all
         .iter()
@@ -261,11 +259,15 @@ fn community_template_journey() {
     let WorkspaceState {
         documents, history, ..
     } = &mut ws;
+    let mut edit_bytes = 0;
     clock
         .time("editOneLayer", || {
             execute_in_workspace(documents, history, &edit)
         })
         .unwrap();
+    clock
+        .time("updateAfterEdit", || edit_bytes = bytes(&ws.to_update()));
+    let WorkspaceState { documents, history, .. } = &mut ws;
     clock
         .time("undo", || undo_in_workspace(documents, history, &doc.id))
         .unwrap();
@@ -277,6 +279,7 @@ fn community_template_journey() {
         })
         .unwrap();
     let agent_bytes = std::fs::metadata(&agent_snapshot).unwrap().len();
+    crate::mcp_server::remove_snapshot(&agent_snapshot);
 
     let tokens = clock.time("tokens", || ws.design_tokens());
     let suggestions = clock.time("discoverCodeConnect", || {
@@ -313,9 +316,9 @@ fn community_template_journey() {
         },
         "ms": clock.0,
         "payload": {
-            "snapshotBytes": snapshot_bytes,
+            "firstUpdateBytes": first,
+            "editUpdateBytes": edit_bytes,
             "imageBytes": image_bytes,
-            "withoutImagesBytes": snapshot_bytes - image_bytes.min(snapshot_bytes),
             "agentSnapshotBytes": agent_bytes,
             "images": doc.images.len(),
             "imagesUsed": used.len(),

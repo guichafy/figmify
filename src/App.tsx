@@ -18,6 +18,7 @@ import type { Part } from "./design-system/ComponentTemplates";
 import { ShadcnThemeDialog } from "./design-system/ShadcnThemeDialog";
 import { TokensView, type FigmaVariableEditInput } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
+import { embedImages } from "./lib/figImages";
 import { findFigmaNodeForPreview } from "./lib/figmaGeometry";
 import { readImageFile, type ImportImages } from "./editor/ImagePicker";
 import { CanvasToolbar } from "./editor/CanvasToolbar";
@@ -790,7 +791,7 @@ export default function App() {
         let pixelHeight = Math.max(Math.round(node.height * scale), 1);
 
         if (format === "svg") {
-          payload = exportNodeToSvg(node, currDoc?.images);
+          payload = exportNodeToSvg(node, await embedImages(node, currDoc?.images));
         } else if (format === "png") {
           const r = await renderNodeToDataUrl(node, currDoc?.images, scale, "image/png");
           payload = r.base64;

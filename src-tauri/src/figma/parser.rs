@@ -302,7 +302,7 @@ pub struct VariableCollection {
     pub modes: Vec<VariableMode>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentCatalogEntry {
     pub doc_id: String,
@@ -335,7 +335,7 @@ pub struct RawFigmaVariable {
     pub alias_target: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawFigmaStyle {
     pub id: String,

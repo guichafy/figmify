@@ -11,7 +11,7 @@ use crate::acp::files::scoped_entry;
 use crate::dev_server::runner::{candidate_bin_dirs, strip_ansi};
 use crate::dev_server::{chooses_packages, InstallStore, PendingInstall};
 use crate::error::{AppError, AppResult};
-use crate::workspace::WorkspaceSnapshot;
+use crate::workspace::sync::WorkspaceUpdate;
 use crate::ManagedAppState;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -70,7 +70,7 @@ pub struct AddPlan {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddOutcome {
-    pub workspace: WorkspaceSnapshot,
+    pub workspace: WorkspaceUpdate,
     pub created: Vec<String>,
     pub replaced: Vec<String>,
     pub kept: Vec<String>,
@@ -611,7 +611,7 @@ pub async fn add_shadcn_items(
 pub async fn init_shadcn_project(
     confirmed_install: Option<String>,
     state: State<'_, ManagedAppState>,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let _exclusive = exclusive(&state).await?;
     let (repo, primitives) = project(&state)?;
     Cli::system()?.init(&repo, &primitives, confirmed_install.as_deref()).await?;

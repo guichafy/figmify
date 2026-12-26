@@ -1,5 +1,6 @@
-import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { figmaBlendMode, linearGradientLine, splitAtMask, strokeCap, strokeJoin } from "../lib/figmaGeometry";
+import { embedImages, embeddedImages, type FigImages } from "../lib/figImages";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import { exportNodeToSvg, layerBounds } from "./exporter";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
@@ -405,13 +406,23 @@ function NodeSurface({
 /** Cuts the layers above a Figma mask with a picture of the mask. */
 function MaskedLayers({ mask, images, children }: { mask: FigNode; images?: Record<string, string>; children: ReactNode }) {
   const [x, y, width, height] = layerBounds(mask);
+  const ready = useMemo(() => embeddedImages(mask, images), [mask, images]);
+  const [loaded, setLoaded] = useState<FigImages>();
+  // A picture inside another picture cannot come from an address.
+  useEffect(() => {
+    if (ready) return;
+    let current = true;
+    void embedImages(mask, images).then((next) => { if (current) setLoaded(next); });
+    return () => { current = false; };
+  }, [ready, mask, images]);
+  const embedded = ready ?? loaded;
   const picture = useMemo(() => {
     const svg = exportNodeToSvg({
       ...mask, id: "mask", nodeType: "FRAME", x: 0, y: 0, width, height, rotation: 0, opacity: 1, clipsContent: false,
       fills: [], strokes: [], effects: [], blendMode: undefined, children: [{ ...mask, isMask: false, x: mask.x - x, y: mask.y - y }],
-    }, images);
+    }, embedded);
     return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
-  }, [mask, images, x, y, width, height]);
+  }, [mask, embedded, x, y, width, height]);
   return (
     // The group covers other layers, so only the layers inside it may receive the pointer.
     <div data-fig-mask={mask.id} style={{

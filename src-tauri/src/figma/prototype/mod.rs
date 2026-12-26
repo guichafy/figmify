@@ -53,7 +53,9 @@ pub struct FlowStart {
     pub position: String,
 }
 
-const EDITABLE: [&str; 3] = ["NAVIGATE", "BACK", "SWAP_STATE"];
+/// Changes the variant of an instance, instead of the screen.
+pub(crate) const SWAP: &str = "SWAP_STATE";
+const EDITABLE: [&str; 3] = ["NAVIGATE", "BACK", SWAP];
 /// Triggers that end with the gesture, so they can only show another variant for a moment.
 const TEMPORARY: [&str; 2] = ["ON_HOVER", "ON_PRESS"];
 const TRIGGERS: [&str; 6] = ["ON_CLICK", "DRAG", "MOUSE_ENTER", "MOUSE_LEAVE", "MOUSE_DOWN", "MOUSE_UP"];

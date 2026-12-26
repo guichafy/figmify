@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
 import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { imagesOf } from "../lib/figImages";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
 import { SpatialRTree } from "./spatialIndex";
@@ -102,18 +103,18 @@ export function SkiaCanvasRenderer({
     };
   }, []);
 
-  // Preload embedded `.fig` data-URI images into HTMLImageElement cache
+  // Load the images of this screen into the HTMLImageElement cache
   useEffect(() => {
     if (!images) return;
-    for (const [hash, dataUri] of Object.entries(images)) {
-      if (!imageCacheRef.current.has(hash)) {
+    for (const hash of imagesOf(rootFrame)) {
+      if (images[hash] && !imageCacheRef.current.has(hash)) {
         const img = new Image();
         img.onload = () => setImageTick((t) => t + 1);
-        img.src = dataUri;
+        img.src = images[hash];
         imageCacheRef.current.set(hash, img);
       }
     }
-  }, [images]);
+  }, [images, rootFrame]);
 
   // Build STR Spatial R-Tree once per scene mutation for frustum culling
   const { geometry, rtree } = useMemo(() => {

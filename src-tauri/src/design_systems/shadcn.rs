@@ -2,7 +2,7 @@
 use super::registry::{self, DetectedShadcnConfig};
 use crate::acp::files::write_scoped_file;
 use crate::error::{AppError, AppResult};
-use crate::workspace::WorkspaceSnapshot;
+use crate::workspace::sync::WorkspaceUpdate;
 use crate::ManagedAppState;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -275,7 +275,7 @@ pub async fn remove_shadcn_registry(
 pub(super) async fn rescan(
     state: &ManagedAppState,
     repo: std::path::PathBuf,
-) -> AppResult<WorkspaceSnapshot> {
+) -> AppResult<WorkspaceUpdate> {
     let workspace = state.workspace.clone();
     tokio::task::spawn_blocking(move || {
         let config = registry::detect_shadcn_components_json(&repo);
@@ -288,7 +288,7 @@ pub(super) async fn rescan(
         }
         ws.detected_shadcn = config;
         ws.set_repository_catalog(catalog);
-        Ok(ws.to_snapshot())
+        Ok(ws.to_update())
     })
     .await
     .map_err(|_| AppError::InvalidInput("Erro ao atualizar os componentes do projeto.".into()))?
