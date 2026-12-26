@@ -2,6 +2,13 @@
 /* Files of the apps Figmify creates, with their own styles. */
 @source not "../src-tauri/templates";
 
+@font-face {
+  font-family: "Figmify Inter";
+  src: url("../src-tauri/fonts/Inter.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 /* Figmify chrome only. Figma paints and the exported design tokens belong to the document. */
 @theme static {
   --color-workspace: #f6f7fa;

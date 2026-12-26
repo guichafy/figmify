@@ -147,6 +147,8 @@ pub struct StyledTextSegment {
     pub end: usize,
     pub font_family: Option<String>,
     pub font_weight: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub italic: Option<bool>,
     pub font_size: Option<f64>,
     pub color: Option<RgbaColor>,
 }
@@ -176,6 +178,9 @@ pub struct TextStyle {
     /// The box follows the text, so only the typed breaks start a new line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_width: bool,
+    /// Only set for boxes with explicit end truncation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_lines: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2039,55 +2044,7 @@ fn read_layer(
         None
     };
 
-    let text = if node_type == "TEXT" {
-        let chars = nc
-            .get("textData")
-            .and_then(|td| td.get("characters"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        // The layer keeps the values from before it followed the style. What Figma draws is the style.
-        let shared = shared_text_style(nc, raw_nodes);
-        let style = shared.as_ref().and_then(|(_, style)| *style);
-        let typography = |field: &str| style.and_then(|style| style.get(field)).or_else(|| nc.get(field)).unwrap_or(&Value::Null);
-        let font_family = typography("fontName")
-            .get("family")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Inter")
-            .to_string();
-        let font_style = typography("fontName")
-            .get("style")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Regular")
-            .to_string();
-        let font_size = typography("fontSize").as_f64().unwrap_or(14.0);
-        let line_height = line_height_px(typography("lineHeight"), font_size);
-        let letter_spacing = letter_spacing_px(typography("letterSpacing"), font_size);
-        let text_align = nc
-            .get("textAlignHorizontal")
-            .and_then(|v| v.as_str())
-            .unwrap_or("LEFT")
-            .to_string();
-
-        let styled_segments = parse_styled_text_segments(&chars, nc.get("textData"), raw_nodes);
-        Some(TextStyle {
-            characters: chars,
-            font_family,
-            font_weight: infer_font_weight(&font_style),
-            font_style,
-            font_size,
-            line_height,
-            line_height_ratio: line_height_ratio(typography("lineHeight")),
-            letter_spacing,
-            letter_spacing_ratio: letter_spacing_ratio(typography("letterSpacing")),
-            text_align,
-            styled_segments,
-            shared_style: shared.map(|(shared, _)| shared),
-            auto_width: nc["textAutoResize"] == "WIDTH_AND_HEIGHT",
-        })
-    } else {
-        None
-    };
+    let text = (node_type == "TEXT").then(|| text_style(nc, raw_nodes));
 
     let component_key = component_key_for_node(nc);
     let is_component_set = nc
@@ -2637,6 +2594,63 @@ fn component_key_for_node(nc: &Value) -> Option<String> {
     }).map(str::to_owned)
 }
 
+pub(super) fn text_style(nc: &Value, raw_nodes: &HashMap<String, &Value>) -> TextStyle {
+    let chars = nc
+        .get("textData")
+        .and_then(|td| td.get("characters"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    // The layer keeps the values from before it followed the style. What Figma draws is the style.
+    let shared = shared_text_style(nc, raw_nodes);
+    let style = shared.as_ref().and_then(|(_, style)| *style);
+    let typography = |field: &str| style.and_then(|style| style.get(field)).or_else(|| nc.get(field)).unwrap_or(&Value::Null);
+    let font_family = typography("fontName")
+        .get("family")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Inter")
+        .to_string();
+    let font_style = typography("fontName")
+        .get("style")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Regular")
+        .to_string();
+    let font_size = typography("fontSize").as_f64().unwrap_or(14.0);
+    let line_height = line_height_px(typography("lineHeight"), font_size);
+    let letter_spacing = letter_spacing_px(typography("letterSpacing"), font_size);
+    let text_align = nc
+        .get("textAlignHorizontal")
+        .and_then(|v| v.as_str())
+        .unwrap_or("LEFT")
+        .to_string();
+
+    let styled_segments = parse_styled_text_segments(&chars, nc.get("textData"), raw_nodes);
+    let max_lines = if nc["textTruncation"] == "ENDING" || nc["textAutoResize"] == "TRUNCATE" {
+        let row = line_height.unwrap_or(font_size * 1.21).max(1.);
+        let height = nc["size"]["y"].as_f64().unwrap_or(row);
+        Some(nc["maxLines"].as_u64().filter(|n| *n > 0)
+            .map(|n| n as usize).unwrap_or_else(|| ((height / row).floor() as usize).max(1)))
+    } else {
+        None
+    };
+    TextStyle {
+        max_lines,
+        characters: chars,
+        font_family,
+        font_weight: infer_font_weight(&font_style),
+        font_style,
+        font_size,
+        line_height,
+        line_height_ratio: line_height_ratio(typography("lineHeight")),
+        letter_spacing,
+        letter_spacing_ratio: letter_spacing_ratio(typography("letterSpacing")),
+        text_align,
+        styled_segments,
+        shared_style: shared.map(|(shared, _)| shared),
+        auto_width: nc["textAutoResize"] == "WIDTH_AND_HEIGHT",
+    }
+}
+
 fn parse_styled_text_segments(chars: &str, text_data: Option<&Value>, raw_nodes: &HashMap<String, &Value>) -> Vec<StyledTextSegment> {
     let Some(td) = text_data else {
         return Vec::new();
@@ -2701,6 +2715,7 @@ fn build_styled_segment(start: usize, end: usize, ov: &Value, raw_nodes: &HashMa
         .and_then(|p| p.get("color"))
         .and_then(parse_color);
     StyledTextSegment {
+        italic: style["fontName"]["style"].as_str().map(|name| name.to_lowercase().contains("italic")),
         start,
         end,
         font_family,

@@ -625,7 +625,7 @@ fn keep_source_details(change: &mut Value, original: &Value) {
         let spacing = |text: &Value| {
             letter_spacing_px(&text["letterSpacing"], text["fontSize"].as_f64().unwrap_or(14.0)).unwrap_or(0.0)
         };
-        let same_metrics = ["fontName", "fontSize", "size", "lineHeight", "textAlignHorizontal"]
+        let same_metrics = ["fontName", "fontSize", "size", "lineHeight", "textAlignHorizontal", "textAutoResize", "textTruncation", "maxLines"]
             .iter().all(|key| change[*key] == original[*key])
             && spacing(change) == spacing(original);
         if same_metrics && original["derivedTextData"]["glyphs"].is_array() {
@@ -1073,10 +1073,18 @@ fn write_new_details(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         let mut table = Vec::new();
         for (i, part) in text.styled_segments.iter().enumerate() {
             let mut style = json!({ "styleID": i + 1 });
-            if part.font_family.is_some() || part.font_weight.is_some() {
+            if part.font_family.is_some() || part.font_weight.is_some() || part.italic.is_some() {
                 let family = part.font_family.as_ref().unwrap_or(&text.font_family);
-                let name = part.font_weight.filter(|weight| *weight != text.font_weight).map_or(text.font_style.as_str(), |weight| font_style_of(weight));
-                style["fontName"] = json!({ "family": family, "style": name, "postscript": postscript_for_font(family, name) });
+                let italic = text.font_style.to_lowercase().contains("italic");
+                let weight = part.font_weight.unwrap_or(text.font_weight);
+                let name = if weight == text.font_weight && part.italic.unwrap_or(italic) == italic {
+                    text.font_style.clone()
+                } else if part.italic.unwrap_or(italic) {
+                    if weight == 400 { "Italic".into() } else { format!("{} Italic", font_style_of(weight)) }
+                } else {
+                    font_style_of(weight).into()
+                };
+                style["fontName"] = json!({ "family": family, "style": name, "postscript": postscript_for_font(family, &name) });
             }
             if let Some(size) = part.font_size {
                 style["fontSize"] = json!(size);
@@ -2195,6 +2203,18 @@ mod tests {
         assert_eq!(find_node(&pasted, "20:421").unwrap().rotation, -3.5);
         let number = find_node(&pasted, "20:423").unwrap().text.as_ref().unwrap();
         assert_eq!((&*number.font_family, &*number.font_style), ("Inter", "Semi Bold"));
+    }
+
+    #[test]
+    fn new_text_preserves_the_weight_and_italic_of_the_same_run() {
+        let (doc, _) = clipboard_source();
+        let mut greeting = find_node(&doc, "20:113").unwrap().clone();
+        greeting.text.as_mut().unwrap().styled_segments[0].italic = Some(true);
+        let mut change = json!({"textData":{"characters":greeting.text.as_ref().unwrap().characters}});
+        write_new_details(&mut change, &greeting, &build_figma_compatible_schema());
+        let parsed = crate::figma::parser::text_style(&change, &HashMap::new());
+        let part = &parsed.styled_segments[0];
+        assert_eq!((part.font_weight, part.italic), (Some(700), Some(true)));
     }
 
     #[test]

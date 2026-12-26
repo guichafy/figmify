@@ -50,11 +50,11 @@ test("the missing fonts are listed, reach the agent and lead to a text that uses
   await expect.poll(() => page.evaluate(() => window.missingFonts)).toEqual(["Fonte Que Não Existe", "Outra Fonte Ausente"]);
   await button(tools(page), "2 fontes ausentes").click();
   const dialog = page.getByRole("dialog", { name: "Fontes que faltam neste computador" });
-  await expect(dialog.getByRole("listitem").first()).toContainText("2 textos · no lugar: fonte do sistema");
+  await expect(dialog.getByRole("listitem").first()).toContainText("2 textos · usa Inter");
   await dialog.getByRole("button", { name: /Outra Fonte Ausente/ }).click();
   await expect(dialog).toBeHidden();
   const inspector = page.getByRole("complementary", { name: "Inspetor de propriedades" });
-  await expect(inspector).toContainText("Outra Fonte Ausente não está neste computador. O Canvas usa a fonte do sistema.");
+  await expect(inspector).toContainText("Outra Fonte Ausente não está neste computador. O Canvas usa Inter.");
   await expect(inspector.getByRole("combobox", { name: "Família tipográfica" })).toHaveValue("Outra Fonte Ausente");
 });
 

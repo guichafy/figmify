@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, Type, X } from "lucide-react";
-import type { FontUse } from "../lib/fonts";
+import { replacementOf, type FontUse } from "../lib/fonts";
 
 interface MissingFontsProps {
   fonts: FontUse[];
@@ -40,7 +40,7 @@ function MissingFontsDialog({ fonts, onInspectNode, onClose }: MissingFontsProps
         <div className="min-w-0 space-y-1.5">
           <h2 id="missing-fonts-title" className="text-base font-semibold">Fontes que faltam neste computador</h2>
           <p className="leading-relaxed text-muted">
-            O Canvas mostra estes textos com a fonte do sistema, e a largura das palavras pode mudar. O arquivo continua com a fonte original.
+            O Canvas usa as substituições abaixo. A largura das palavras pode mudar. O arquivo mantém as fontes originais.
           </p>
         </div>
         <button type="button" aria-label="Fechar" onClick={() => dialog.current?.close()}
@@ -59,8 +59,8 @@ function MissingFontsDialog({ fonts, onInspectNode, onClose }: MissingFontsProps
               className="group flex w-full items-center gap-3 px-5 py-3 text-left text-body hover:bg-surface focus-visible:-outline-offset-2">
               <span className="min-w-0">
                 <span className="block truncate font-medium">{font.family}</span>
-                <span className="mt-1 block text-[11px] text-muted">
-                  {font.layers === 1 ? "1 texto" : `${font.layers.toLocaleString("pt-BR")} textos`} · no lugar: fonte do sistema
+                <span className="mt-1 block break-words text-[11px] text-muted">
+                  {font.layers === 1 ? "1 texto" : `${font.layers.toLocaleString("pt-BR")} textos`} · usa {replacementOf(font.family, font.sources)}
                 </span>
               </span>
               <ArrowUpRight size={15} aria-hidden="true" className="ml-auto shrink-0 text-muted group-hover:text-accent" />

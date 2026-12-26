@@ -3,11 +3,13 @@ import { textRunsByLine } from "./figmaGeometry.ts";
 
 export interface TextRun {
   text: string;
+  rtl?: boolean;
   style?: StyledTextSegment;
   width: number;
 }
 
 export interface TextLine {
+  native?: boolean;
   runs: TextRun[];
   /** Without the spaces at the end, which hang outside the box as in CSS. */
   width: number;
@@ -16,11 +18,100 @@ export interface TextLine {
 /** Width of a text in a CSS font. */
 export type MeasureText = (text: string, font: string) => number;
 
-/** Font of the file, or the one of the system when it is not installed. The quotes allow names such as `Source Sans 3`. */
-export const fontStack = (family: string) => `"${family.replace(/["\\]/g, "")}", system-ui, sans-serif`;
+export interface TextBox {
+  text: TextStyle;
+  width: number;
+}
+
+interface Resolution {
+  family: string;
+  resolved: string;
+  bundled: boolean;
+  missing: boolean;
+}
+
+export interface Typography {
+  families: Resolution[];
+  layouts: {
+    width: number;
+    runs: {
+      start: number;
+      end: number;
+      width: number;
+      rtl: boolean;
+      ellipsis: boolean;
+      style: number | null;
+      fallback?: string;
+    }[];
+  }[][];
+}
+
+const resolutions = new Map<string, Resolution>();
+const glyphFallbacks = new WeakMap<TextStyle, Map<string, Set<string>>>();
+export const alternateFonts = (text: TextStyle, family: string) => glyphFallbacks.get(text)?.get(family);
+const measured = new WeakMap<TextStyle, { width: number; lines: TextLine[] }>();
+let revision = 0;
+const listeners = new Set<() => void>();
+export const typographyRevision = () => revision;
+export function listenToTypography(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export const resolvedFont = (family: string) => resolutions.get(family);
+export function nativeLayout(text: TextStyle, width: number) {
+  const stored = measured.get(text);
+  return stored?.width === width ? stored.lines : undefined;
+}
+
+/** The window retains metrics with the immutable text received in a patch.
+ * Old answers cannot replace a new text with the same layer ID. */
+export function registerTypography(boxes: TextBox[], response: Typography) {
+  for (const font of response.families) resolutions.set(font.family, font);
+  response.layouts.forEach((layout, index) => {
+    const { text, width } = boxes[index];
+    const chars = Array.from(text.characters);
+    const extra = new Map<string, Set<string>>();
+    const lines: TextLine[] = layout.map((line) => ({
+      native: true, width: line.width,
+      runs: line.runs.map((part) => {
+        const style = part.style == null ? undefined : text.styledSegments?.[part.style];
+        if (part.fallback) {
+          const family = style?.fontFamily ?? text.fontFamily;
+          if (!extra.has(family)) extra.set(family, new Set());
+          extra.get(family)!.add(part.fallback);
+        }
+        const fallback: StyledTextSegment | undefined = part.fallback ? {
+          start: part.start, end: part.end, fontWeight: null, fontSize: null, color: null,
+          ...style, fontFamily: part.fallback,
+        } : undefined;
+        return {
+          text: part.ellipsis ? "…" : chars.slice(part.start, part.end).join(""),
+          width: part.width, rtl: part.rtl, style: fallback ?? style,
+        };
+      }),
+    }));
+    if (extra.size) glyphFallbacks.set(text, extra);
+    else glyphFallbacks.delete(text);
+    measured.set(text, { width, lines });
+  });
+  forgetTextLayouts();
+  revision++;
+  listeners.forEach((notify) => notify());
+}
+
+/** Bundled Inter is addressed separately so a different installed version never wins by accident. */
+export function fontStack(family: string) {
+  const match = resolutions.get(family);
+  const name = (match?.resolved ?? family).replace(/["\\\r\n]/g, "");
+  return (match?.bundled ? '"Figmify Inter", ' : "") + `"${name}", system-ui, sans-serif`;
+}
+
+export const italicText = (text: TextStyle, style?: StyledTextSegment) =>
+  style?.italic ?? /italic|oblique/i.test(text.fontStyle);
 
 export const cssFont = (text: TextStyle, style?: StyledTextSegment) =>
-  `${style?.fontWeight ?? text.fontWeight} ${style?.fontSize ?? text.fontSize}px ${fontStack(style?.fontFamily ?? text.fontFamily)}`;
+  `${italicText(text, style) ? "italic " : ""}${style?.fontWeight ?? text.fontWeight} ${style?.fontSize ?? text.fontSize}px ${fontStack(style?.fontFamily ?? text.fontFamily)}`;
 
 const IDEOGRAPH = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const LETTER = /\p{L}/u;
@@ -43,6 +134,8 @@ const TOLERANCE = 1 / 64;
 
 /** Lines of a text in a box of `width`, with the typed breaks and the ones that the box needs. */
 export function layoutText(text: TextStyle, width: number, measure: MeasureText): TextLine[] {
+  const native = nativeLayout(text, width);
+  if (native) return native;
   const spacing = text.letterSpacing ?? 0;
   type Char = { char: string; style?: StyledTextSegment };
   const lineOf = (chars: Char[]): TextLine => {

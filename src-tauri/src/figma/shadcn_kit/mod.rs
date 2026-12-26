@@ -218,7 +218,7 @@ pub(crate) fn make_text(
             letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
-            shared_style: None, auto_width: false,
+            shared_style: None, auto_width: false, max_lines: None,
         }),
         component_key: None,
         is_component_set: false,

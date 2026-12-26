@@ -1167,7 +1167,7 @@ fn build_ds_component_instance(
                 "CENTER".into()
             },
             styled_segments: vec![],
-            shared_style: None, auto_width: false,
+            shared_style: None, auto_width: false, max_lines: None,
         }),
         component_key: None,
         is_component_set: false,
@@ -1396,7 +1396,7 @@ pub(crate) fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNode
             letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
-            shared_style: None, auto_width: false,
+            shared_style: None, auto_width: false, max_lines: None,
         }))
     } else {
         spec.text.clone()
@@ -1565,7 +1565,7 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
             letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
-            shared_style: None, auto_width: false,
+            shared_style: None, auto_width: false, max_lines: None,
         });
         let before = ts.clone();
         if let Some(ref c) = tp.characters {
