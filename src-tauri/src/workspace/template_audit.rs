@@ -166,6 +166,7 @@ fn source_features(raw: &Value) -> Value {
 
 /// Each screen as **Implementar** describes it to the agent.
 fn screens(ws: &WorkspaceState, doc: &ParsedFigDocument) -> Vec<Value> {
+    let tools = crate::mcp_server::code_tool_names();
     let mut found = Vec::new();
     for page in &doc.pages {
         for frame in &page.children {
@@ -178,9 +179,8 @@ fn screens(ws: &WorkspaceState, doc: &ParsedFigDocument) -> Vec<Value> {
                 "",
                 "",
                 Some((&doc.id, &ir)),
-                true,
+                &tools,
                 "",
-                None,
             );
             found.push(json!({
                 "page": page.name, "frame": frame.name, "type": frame.node_type,

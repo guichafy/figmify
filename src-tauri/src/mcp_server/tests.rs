@@ -1152,9 +1152,8 @@ fn design_and_code_prompts_expose_shadcn_library_guidance_and_active_modes() {
         "Crie uma tela de configurações",
         &ws.active_ds().build_acp_context_block(),
         None,
-        true,
+        &session_tool_names(true),
         "",
-        None,
     );
     assert!(design_prompt.contains("list_component_sets"));
     assert!(design_prompt.contains("list_variable_collections"));
@@ -1292,9 +1291,8 @@ fn compact_context_keeps_exact_rows_and_exports_safe_design_jsx() {
         "x",
         "",
         Some((&doc.id, &ir)),
-        true,
+        &code_tool_names(),
         "",
-        None,
     );
     assert!(prompt.contains("row-62-end") && !prompt.contains("IR parcial"));
 }
