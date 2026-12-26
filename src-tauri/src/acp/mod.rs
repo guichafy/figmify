@@ -2,6 +2,7 @@ pub mod chat_history;
 pub mod client;
 pub mod config_store;
 pub mod details;
+pub mod diagnostics;
 pub mod inventory;
 pub mod mock_agent;
 pub mod protocol;

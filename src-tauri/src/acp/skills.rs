@@ -31,6 +31,30 @@ pub struct Skill {
     pub last_seen: DateTime<Utc>,
 }
 
+// These instructions are selected by the composer for one turn only. They never enter the learned store.
+pub(crate) fn multi_pass(mode: super::turn::Mode, mcp: bool, visual: bool) -> String {
+    use super::turn::Mode;
+    let mut plan = String::from("\n### Figmify · três etapas\nExecute as etapas em ordem no mesmo pedido. Antes de avançar, confira o resultado anterior. Relate o que verificou e o que não pôde verificar. Respeite o escopo e as permissões originais.\n");
+    match mode {
+        Mode::Design => plan.push_str(
+            "1. design_skeleton · Planeje medidas, hierarquia e Auto Layout. Confira limites, espaçamento e fluxo antes de compor.\n\
+             2. design_content · Preencha textos e instâncias reais do Design System. Aplique tokens, confira o resultado com get_implementation_context e reutilize os mesmos IDs.\n\
+             3. design_refine · Rode lint_document se disponível, senão audit_ds_coverage. Corrija as pendências do pedido no Canvas e confira novamente a geometria. Nunca grave arquivos.\n"
+        ),
+        Mode::Code => {
+            plan.push_str("1. planning · Mapeie blocos, componentes disponíveis, tokens e critérios de aceite. Valide os imports no projeto.\n\
+                2. chunk · Implemente por blocos reutilizáveis. Valide tipos, estados e dimensões de cada bloco antes de montar a tela.\n\
+                3. assembly · Integre, rode as verificações do projeto e avalie a fidelidade visual em 1×. ");
+            if mcp && visual {
+                plan.push_str("Use compare_preview_to_figma com {} na seleção anexada. Corrija apenas diferenças confirmadas e valide após a atualização.\n");
+            } else {
+                plan.push_str("Sem uma referência e uma prévia compartilhada, indique a comparação visual como pendente.\n");
+            }
+        }
+    }
+    plan
+}
+
 enum Trigger {
     Feedback,
     Audit(&'static str, fn(&DesignSystemAudit) -> usize),

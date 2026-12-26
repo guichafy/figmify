@@ -1,3 +1,4 @@
+import { commands } from "../lib/commands";
 import { useRef, useState, type ReactNode } from "react";
 import logo from "../assets/figmify.svg";
 import {
@@ -11,6 +12,7 @@ import {
   Library,
   Plus,
   Settings,
+  Search,
   type LucideIcon,
 } from "lucide-react";
 import { designSystemOptions, shadcnLibrary } from "../lib/designSystems";
@@ -19,6 +21,7 @@ import type { DesignSystemProfile, StudioTab } from "../types";
 import type { AgentController } from "../agent/useAgent";
 
 interface TopBarProps {
+  onCommands: () => void;
   activeTab: StudioTab;
   onSelectTab: (tab: StudioTab) => void;
   designSystems: DesignSystemProfile[];
@@ -65,6 +68,7 @@ export function TopBar({
   code,
   runProject,
   onProjects,
+  onCommands,
   onOpenScreenFig,
   onOpenDsFig,
   onOpenClipboardModal,
@@ -88,7 +92,7 @@ export function TopBar({
           className="flex shrink-0 items-center gap-2 rounded-lg py-1 pr-1.5 text-xs font-medium text-body hover:bg-hover hover:text-ink"
           title={agentBusy ? "Aguarde o agente para trocar de projeto" : "Projetos do Figmify — abrir ou criar um projeto"}>
           <img src={logo} alt="" className="size-7 rounded-[7px]" />
-          Projetos
+          {commands.projects.label}
         </button>
         <span className="h-5 w-px shrink-0 bg-line" aria-hidden="true" />
 
@@ -230,7 +234,7 @@ export function TopBar({
       <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {runProject}
         <div className="flex items-center">
-          <button type="button" onClick={onOpenScreenFig} className={toolButton} aria-label="Abrir .fig" title="Abrir arquivo .fig de tela">
+          <button type="button" onClick={onOpenScreenFig} className={toolButton} aria-label={commands.open.label} title="Abrir arquivo .fig de tela">
             <FolderOpen size={16} aria-hidden="true" />
             <span className="hidden xl:inline">Abrir .fig</span>
           </button>
@@ -238,7 +242,7 @@ export function TopBar({
             type="button"
             onClick={onOpenDsFig}
             className={toolButton}
-            aria-label="Abrir .fig de Design System"
+            aria-label={commands.library.label}
             title="Abrir biblioteca de Design System (.fig)"
           >
             <Library size={16} aria-hidden="true" />
@@ -248,7 +252,7 @@ export function TopBar({
             type="button"
             onClick={onOpenClipboardModal}
             className={toolButton}
-            aria-label="Colar do Figma"
+            aria-label={commands.paste.label}
             title="Colar do Figma (Cmd+V)"
           >
             <ClipboardPaste size={16} aria-hidden="true" />
@@ -267,6 +271,9 @@ export function TopBar({
           <span className="max-w-20 truncate xl:max-w-28">{repoLabel}</span>
         </button>
         <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
+        <button type="button" className={toolButton} onClick={onCommands} aria-label="Paleta de comandos" title="Paleta de comandos (⌘K / Ctrl+K)">
+          <Search size={15} aria-hidden="true" />
+        </button>
         <ThemeSwitch />
         <button
           type="button"

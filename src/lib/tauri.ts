@@ -12,6 +12,7 @@ import type {
   AcpConfigOptionUpdate,
   AcpConfigUpdate,
   AcpHarnessConfig,
+  AgentDiagnosticReport,
   AgentInventory,
   AgentMode,
   AgentResult,
@@ -396,6 +397,8 @@ export const api = {
   startWorkbenchPreview: (revision: string, trust: boolean) =>
     invoke<WorkbenchPreviewSnapshot>("start_workbench_preview", { revision, trust }),
   stopWorkbenchPreview: () => invoke<WorkbenchPreviewSnapshot>("stop_workbench_preview"),
+  diagnoseAgent: (config: AcpHarnessConfig) =>
+    invoke<AgentDiagnosticReport>("diagnose_agent", { config }),
   updateAcpConfig: (config: AcpHarnessConfig) =>
     invoke<AcpConfigUpdate>("update_acp_config", { config }),
   listSkills: () => invoke<ProjectSkill[]>("list_skills"),

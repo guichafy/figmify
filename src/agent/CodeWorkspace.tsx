@@ -1,3 +1,4 @@
+import { commands } from "../lib/commands";
 import { useEffect, useState, type ReactNode } from "react";
 import { Component, Files, Globe, Link2 } from "lucide-react";
 import type { FigNode, VisualIssue, WorkspaceSnapshot } from "../types";
@@ -17,10 +18,10 @@ import type { DevServerController } from "./useDevServer";
 import type { RunController } from "./useRunProject";
 
 const pages = [
-  ["files", "Arquivos", Files],
-  ["browser", "Navegador", Globe],
-  ["components", "Componentes", Component],
-  ["connect", "Code Connect", Link2],
+  ["files", commands.files.label, Files],
+  ["browser", commands.browser.label, Globe],
+  ["components", commands.components.label, Component],
+  ["connect", commands.connect.label, Link2],
 ] as const;
 export type CodePage = (typeof pages)[number][0];
 

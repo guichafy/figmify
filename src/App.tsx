@@ -1,3 +1,5 @@
+import { CommandPalette } from "./shell/CommandPalette";
+import type { CommandHandlers } from "./lib/commands";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
 import { CodeSidebar } from "./agent/CodeSidebar";
@@ -116,6 +118,7 @@ const freshComponentState = (key: string): ComponentState =>
   ({ key, view: "figma", exploredId: null, section: null, templateName: "", parts: [], unsavedLink: null });
 
 export default function App() {
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [showProjects, setShowProjects] = useState(true);
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const [designStart, setDesignStart] = useState<{ path: string | null; plan: DesignPlan; mappings: TokenMappingEntry[] } | null>(null);
@@ -1283,6 +1286,41 @@ export default function App() {
     );
   }
 
+  const inProject = Boolean(projectPath) && !showProjects;
+  const canEdit = inProject && inCanvasEditor && Boolean(selectedDocId) && !agentBusy;
+  const canvasView = (page: CanvasPage) => {
+    if (page === "tokens") setTokenFilter("");
+    setCanvasPage(page);
+    openArea("canvas");
+  };
+  const codeView = (page: CodePage) => {
+    setTokenFilter("");
+    setCodePage(page);
+    openArea("code");
+  };
+  const commands: CommandHandlers = {
+    canvas: inProject && (() => canvasView("canvas")),
+    prototype: inProject && (() => canvasView("prototype")),
+    tokens: inProject && (() => canvasView("tokens")),
+    files: inProject && (() => codeView("files")),
+    browser: inProject && (() => codeView("browser")),
+    components: inProject && (() => codeView("components")),
+    connect: inProject && (() => codeView("connect")),
+    inspect: inProject && codeBrowserShared && handleOpenBrowserOrInspect,
+    projects: inProject && !agentBusy && (() => setShowProjects(true)),
+    resume: showProjects && Boolean(projectPath) && (() => setShowProjects(false)),
+    settings: !agentBusy && (() => setSettingsOpen(true)),
+    systems: !agentBusy && (() => setDesignSystemsOpen(true)),
+    theme: inProject && !agentBusy && activeDesignSystem?.spec === "shadcn-registry" && (() => setShadcnThemeOpen(true)),
+    play: inProject && !!selectedDoc && !!selectedNode && (() => setPlayFrom(startingScreen(selectedDoc, selectedNode.id))),
+    open: inProject && !agentBusy && (() => void handleOpenFig("screen")),
+    library: inProject && !agentBusy && (() => void handleOpenFig("design_system")),
+    paste: inProject && !agentBusy && (() => setClipboardOpen(true)),
+    save: canEdit && (() => void handleSaveFig()),
+    undo: canEdit && (() => void handleUndo()),
+    redo: canEdit && (() => void handleRedo()),
+  };
+
   const chat = {
     workspace, docId: selectedDocId, frame: rootFrame, selection: selectedNode, frameIr, notify,
     onSelectRepo: handleSelectRepo,
@@ -1297,6 +1335,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-workspace text-ink">
+      <CommandPalette open={paletteOpen} setOpen={setPaletteOpen} handlers={commands} />
       {showProjects ? (
         <ProjectHome
           workspace={workspace}
@@ -1308,6 +1347,7 @@ export default function App() {
         />
       ) : (
         <TopBar
+          onCommands={() => setPaletteOpen(true)}
           onProjects={() => setShowProjects(true)}
           activeTab={activeTab}
           onSelectTab={openArea}
@@ -1370,10 +1410,7 @@ export default function App() {
         {activeTab === "canvas" && (
           <CanvasToolbar
             page={canvasPage}
-            onPage={(page) => {
-              if (page === "tokens") setTokenFilter("");
-              setCanvasPage(page);
-            }}
+            onPage={canvasView}
             pendingPermission={code.permissions.length > 0}
             profile={activeDesignSystem}
             tokenCount={tokensBundle?.tokens.length ?? activeDesignSystem?.referenceTokens.length ?? 0}
@@ -1397,10 +1434,7 @@ export default function App() {
           visible={activeTab === "code"}
           page={codePage}
           shared={codeBrowserShared}
-          onPage={(page) => {
-            setTokenFilter("");
-            setCodePage(page);
-          }}
+          onPage={codeView}
           onLinks={() => {
             setTokenFilter("");
             openMappings();

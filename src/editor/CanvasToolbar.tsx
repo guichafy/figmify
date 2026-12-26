@@ -1,3 +1,4 @@
+import { commands } from "../lib/commands";
 import { useState } from "react";
 import { Layers, PanelRightClose, PanelRightOpen, ShieldCheck, SwatchBook, Workflow } from "lucide-react";
 import type { CanvasPage, DesignIRDocument, DesignSystemProfile } from "../types";
@@ -7,9 +8,9 @@ import { FrameAuditDialog } from "./FrameAuditDialog";
 import { MissingFontsButton } from "./MissingFontsDialog";
 
 const pages = [
-  { id: "canvas", label: "Canvas", icon: Layers },
-  { id: "prototype", label: "Protótipo", icon: Workflow },
-  { id: "tokens", label: "Tokens", icon: SwatchBook },
+  { id: "canvas", label: commands.canvas.label, icon: Layers },
+  { id: "prototype", label: commands.prototype.label, icon: Workflow },
+  { id: "tokens", label: commands.tokens.label, icon: SwatchBook },
 ] as const;
 
 interface CanvasToolbarProps {

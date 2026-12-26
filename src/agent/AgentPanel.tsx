@@ -489,7 +489,7 @@ export function AgentPanel({
   function send() {
     if (!draft.trim() || locked || blocked || needsMcp) return;
     let reference;
-    if (!design && (pendingTaskKind === "general" || pendingTaskKind === "design_diff") && browserOpen && attach && docId && node && selectionSize(node)) {
+    if (!design && (pendingTaskKind === "general" || pendingTaskKind === "design_diff" || pendingTaskKind === "multi_pass") && browserOpen && attach && docId && node && selectionSize(node)) {
       try {
         reference = makeReference(docId, node, docImages);
       } catch (error) {
@@ -500,7 +500,8 @@ export function AgentPanel({
     follow.current = true;
     setPresets(false);
     setContext(false);
-    const kind = design || (!attach && pendingTaskKind === "design_diff") ? "general" : pendingTaskKind;
+    const kind = pendingTaskKind === "multi_pass" && !tokensContext ? "multi_pass"
+      : design || pendingTaskKind === "multi_pass" || (!attach && pendingTaskKind === "design_diff") ? "general" : pendingTaskKind;
     setPendingTaskKind("general");
     void agent.send(draft.trim(), attach ? target : null, mock, reference, kind);
     setDraft("");
@@ -589,6 +590,14 @@ export function AgentPanel({
               <ArrowUpRight />
             </button>
           ))}
+      {!tokensContext && (
+        <button onClick={() => {
+          setAttach(true);
+          edit(draft.trim() || (design ? "Crie uma tela com Auto Layout e componentes do Design System para " : "Implemente a seleção em blocos reutilizáveis e confira o resultado visual."), "multi_pass");
+        }}>
+          <WandSparkles />{design ? "Criar em três etapas" : "Implementar em três etapas"}<ArrowUpRight />
+        </button>
+      )}
       {!tokensContext && onBrowse && (
         <button onClick={onBrowse}>
           <ScanEye />
@@ -973,7 +982,7 @@ export function AgentPanel({
                 Anexar
               </label>
             </div>
-            {!design && pendingTaskKind !== "general" && (
+            {!design && pendingTaskKind !== "general" && pendingTaskKind !== "multi_pass" && (
               <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-selected px-2.5 py-1 text-[11px] text-accent">
                 <span className="flex items-center gap-1.5 font-medium">
                   <SwatchBook size={13} aria-hidden="true" />
@@ -1067,6 +1076,12 @@ export function AgentPanel({
             {blocked && !busyElsewhere && <p className="mb-2 text-xs text-muted" role="status">{blocked}</p>}
             {needsMcp && (
               <button onClick={onOpenSettings}>Ative o MCP e reconecte para editar o Canvas</button>
+            )}
+            {!tokensContext && pendingTaskKind === "multi_pass" && (
+              <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted">
+                <span>{design ? "Estrutura → Conteúdo → Refinamento" : "Plano → Blocos → Verificação 1×"}</span>
+                <button type="button" className="text-accent" onClick={() => setPendingTaskKind("general")}>Remover etapas</button>
+              </div>
             )}
             <div className="agent-input">
               <textarea

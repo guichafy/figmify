@@ -700,6 +700,16 @@ export interface DetectedAgent {
   npxTrusted: boolean;
 }
 
+export interface AgentDiagnosticReport {
+  executable: boolean;
+  directories: string[];
+  login: boolean | null;
+  acp: boolean;
+  version: string | null;
+  mcpTools: number | null;
+  needsApproval: boolean;
+}
+
 export interface AcpHarnessConfig {
   provider?: AgentProvider;
   binary: string;
@@ -1224,7 +1234,7 @@ export type VisualIssue = "layout" | "color" | "typography";
 
 export type AgentMode = "design" | "code";
 
-export type AgentTaskKind = "general" | "design_diff" | "tokens_suggest" | "tokens_configure";
+export type AgentTaskKind = "general" | "design_diff" | "multi_pass" | "tokens_suggest" | "tokens_configure";
 
 export interface ChatTarget {
   docId: string;
