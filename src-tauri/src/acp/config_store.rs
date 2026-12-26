@@ -27,7 +27,7 @@ fn default_true() -> bool {
     true
 }
 
-fn data_file_path(file_name: &str) -> AppResult<PathBuf> {
+pub(crate) fn data_file_path(file_name: &str) -> AppResult<PathBuf> {
     let base = dirs::data_local_dir().ok_or_else(|| {
         AppError::InvalidInput("Pasta de dados locais indisponível neste sistema.".into())
     })?;
@@ -36,7 +36,7 @@ fn data_file_path(file_name: &str) -> AppResult<PathBuf> {
 
 /// Writes via `NamedTempFile::new_in` so Unix files are created with mode `0600`
 /// and replaced atomically even when an older file had looser permissions.
-fn write_private_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
+pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

@@ -76,7 +76,18 @@ pub fn build_single_page_jpeg_pdf(
     pixel_width: u32,
     pixel_height: u32,
 ) -> Vec<u8> {
-    let mut pdf: Vec<u8> = Vec::with_capacity(jpeg.len() + 1024);
+    single_page_pdf(jpeg, "DCTDecode", width_pt, height_pt, pixel_width, pixel_height)
+}
+
+pub(super) fn single_page_pdf(
+    image: &[u8],
+    filter: &str,
+    width_pt: f64,
+    height_pt: f64,
+    pixel_width: u32,
+    pixel_height: u32,
+) -> Vec<u8> {
+    let mut pdf: Vec<u8> = Vec::with_capacity(image.len() + 1024);
     let mut offsets: Vec<usize> = vec![0]; // index 0 = free object 0
 
     pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
@@ -99,18 +110,18 @@ pub fn build_single_page_jpeg_pdf(
         .as_bytes(),
     );
 
-    // 4: Image XObject (DCTDecode JPEG)
+    // 4: Image XObject
     offsets.push(pdf.len());
     pdf.extend_from_slice(
         format!(
-            "4 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+            "4 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /{filter} /Length {} >>\nstream\n",
             pixel_width,
             pixel_height,
-            jpeg.len()
+            image.len()
         )
         .as_bytes(),
     );
-    pdf.extend_from_slice(jpeg);
+    pdf.extend_from_slice(image);
     pdf.extend_from_slice(b"\nendstream\nendobj\n");
 
     // 5: Page Content Stream drawing the image across the full MediaBox

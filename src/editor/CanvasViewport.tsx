@@ -347,7 +347,7 @@ export function CanvasViewport({
     if (autoFit.current) fitToScreen();
   }, [fitToScreen]);
 
-  const lastReveal = useRef(reveal);
+  const lastReveal = useRef<typeof reveal>(null);
   useLayoutEffect(() => {
     if (!reveal || lastReveal.current === reveal || !selectedBounds || selectedBounds.id !== reveal.id
       || !stageSize.width || !stageSize.height) return;

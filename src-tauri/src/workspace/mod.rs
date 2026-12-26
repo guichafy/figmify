@@ -72,6 +72,7 @@ pub struct WorkspaceSnapshot {
 }
 
 pub struct WorkspaceState {
+    pub(crate) mcp: crate::mcp_server::activity::Session,
     /// True for the desktop fallback copy. Edits require the authenticated live bridge.
     pub(crate) mcp_read_only: bool,
     /// Where the desktop left the images of the read-only copy. Only the MCP process has it.
@@ -131,6 +132,7 @@ impl Repository {
 
     pub fn apply(self, ws: &mut WorkspaceState) {
         if ws.target_repo_path.as_ref() != Some(&self.path) {
+            ws.mcp = Default::default();
             if ws.target_repo_path.is_some() {
                 ws.acp_config.reset_bypass();
             }
@@ -222,6 +224,7 @@ impl WorkspaceState {
         let acp_config = select_initial_acp_config(config_store, &detected_agents);
 
         Self {
+            mcp: Default::default(),
             mcp_read_only: false,
             image_files: None,
             documents: Vec::new(),

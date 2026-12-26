@@ -164,3 +164,21 @@ test("quality presets expose advisory findings and explicit undoable pixel align
   await dialog.getByRole("button", { name: /Fundo/ }).click();
   await expect(inspector(page).getByLabel("Nome da camada")).toHaveValue("Fundo");
 });
+
+test("MCP activity can enable and revoke read access and reveal a layer", async ({ page }) => {
+  await page.evaluate(() => {
+    window.mcpCalls = [{ source: "canvas", tool: "update_node", durationMs: 13, ok: true,
+      docId: "app", nodeIds: ["box"], payload: { width: 120 } }];
+  });
+  await page.getByRole("tab", { name: /^Chat/ }).click();
+  await page.getByTitle("Configurar agente").first().click();
+  const dialog = page.getByRole("dialog", { name: "Agente e contexto do projeto" });
+  await dialog.getByText("Atividade MCP", { exact: false }).click();
+  await button(dialog, "Ativar MCP externo somente leitura").click();
+  await button(dialog, "Desligar MCP externo").click();
+  await expect.poll(() => page.evaluate(() => window.externalMcp)).toBe(false);
+  await dialog.getByText("update_node", { exact: true }).click();
+  await expect(dialog.getByLabel("Parâmetros filtrados")).toContainText("120");
+  await button(dialog, "Ver camada box").click();
+  await expect(inspector(page).getByLabel("Nome da camada")).toHaveValue("Fundo");
+});

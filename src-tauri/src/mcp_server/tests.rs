@@ -846,8 +846,8 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         .unwrap()
         .contains("example.org"));
     let mut saved = load_workspace_from_snapshot(&snapshot).unwrap();
-    assert_eq!(session_tool_names(true).len(), 32);
-    assert_eq!(code_tool_names().len(), 19);
+    assert_eq!(session_tool_names(true).len(), 35);
+    assert_eq!(code_tool_names().len(), 21);
     for state in [&mut ws, &mut saved] {
         let read = |state: &mut WorkspaceState, tool, args: Value| {
             let (text, changed) = dispatch(state, tool, &args, Access::ReadOnly).unwrap();
@@ -1414,4 +1414,26 @@ fn lint_is_read_only_and_checks_document_scope() {
         bad[key] = json!(value);
         assert!(dispatch(&mut ws, "lint_document", &bad, Access::Canvas).is_err());
     }
+}
+
+#[test]
+fn batch_rolls_back_and_commits_one_canvas_history_entry() {
+    let mut ws = WorkspaceState::initialize_with_sample();
+    let doc = &ws.documents[1];
+    let doc_id = doc.id.clone();
+    let frame = &doc.pages[0].children[0];
+    let before = frame.name.clone();
+    let mut args = json!({"docId":doc_id,"updates":[
+        {"nodeId":frame.id,"name":"New name"}, {"nodeId":"unknown","opacity":0.75}
+    ]});
+    assert!(dispatch(&mut ws, "batch", &args, Access::Canvas).is_err());
+    assert_eq!(ws.documents[1].pages[0].children[0].name, before);
+    args["updates"][1]["nodeId"] = args["updates"][0]["nodeId"].clone();
+    assert!(dispatch(&mut ws, "batch", &args, Access::ReadOnly).is_err());
+    assert!(dispatch(&mut ws, "batch", &args, Access::Canvas).unwrap().1);
+    assert_eq!(ws.documents[1].pages[0].children[0].opacity, 0.75);
+    undo_in_workspace(&mut ws.documents,&mut ws.history,&doc_id).unwrap();
+    assert_eq!(ws.documents[1].pages[0].children[0].name, before);
+    args["updates"] = json!(vec![args["updates"][0].clone();129]);
+    assert!(dispatch(&mut ws, "batch", &args, Access::Canvas).is_err());
 }

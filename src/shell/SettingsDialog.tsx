@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { McpActivity } from "./McpActivity";
 import { ShieldAlert, X } from "lucide-react";
 import {
   binaryMatchesProvider,
@@ -28,6 +29,7 @@ interface SettingsDialogProps {
   config: AcpHarnessConfig;
   session: AcpSessionInfo;
   detectedAgents: DetectedAgent[];
+  onInspect: (docId: string, id: string) => void;
   onClose: () => void;
   onSave: (config: AcpHarnessConfig) => Promise<void>;
 }
@@ -53,6 +55,7 @@ export function SettingsDialog({
   session,
   detectedAgents,
   onClose,
+  onInspect,
   onSave,
 }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -613,6 +616,8 @@ export function SettingsDialog({
             </label>
           )}
         </section>
+
+        {open && <McpActivity onInspect={onInspect} />}
 
         {providerMeta.apiKeyEnv && (
           <div>

@@ -1,4 +1,5 @@
 pub(crate) mod compact;
+pub mod cli;
 pub mod compat;
 pub(crate) mod css;
 pub mod exporter;
@@ -9,6 +10,7 @@ pub mod kiwi;
 pub mod lint;
 pub mod parser;
 pub mod prototype;
+pub mod query;
 pub mod roundtrip;
 pub mod sample;
 pub mod screens;
