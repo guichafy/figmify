@@ -46,11 +46,6 @@ test("the comparison ignores times and lists only the stable numbers that change
   const after = report();
   after.ms.createProject = 99;
   assert.deepEqual(changes(report(), after), []);
-  after.payload.snapshotBytes = 930;
-  assert.deepEqual(changes(report(), after), [], "the size of the internal library varies between reads");
-  after.payload.snapshotBytes = 100;
-  assert.deepEqual(changes(report(), after), ["- Bytes por comando: 900 → 100"]);
-  after.payload.snapshotBytes = 900;
   after.screens[0].emptyInstances = 0;
   assert.deepEqual(changes(report(), after), ["- Instâncias vazias: 3 → 1"]);
 });

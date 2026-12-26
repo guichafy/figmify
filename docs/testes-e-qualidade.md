@@ -134,7 +134,7 @@ pnpm audit:template "/caminho/para/template.fig"
 
 Aceita mais de um arquivo e mede um por vez. Funciona sem rede e não altera o original. A primeira execução compila o backend em modo `release`, porque os tempos do modo de desenvolvimento não servem de referência. O resumo sai em Markdown, e os dados completos ficam em `test-results/template-audit/`, que o Git ignora. Mantenha os arquivos `.fig` fora do repositório.
 
-Ao medir de novo o mesmo arquivo, o resumo lista o que mudou nos números que não dependem da máquina, como instâncias vazias, vínculos e bytes por comando. Os tamanhos em bytes só aparecem quando mudam mais de 5%, porque a biblioteca interna de arquivos grandes ainda varia um pouco entre leituras. Para avaliar uma correção, meça antes e depois dela.
+Ao medir de novo o mesmo arquivo, o resumo lista o que mudou nos números que não dependem da máquina, como instâncias vazias, vínculos e bytes por comando. Para avaliar uma correção, meça antes e depois dela.
 
 | Medida | O que indica |
 | --- | --- |
