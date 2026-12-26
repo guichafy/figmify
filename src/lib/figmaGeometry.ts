@@ -399,14 +399,18 @@ export function findCodeConnectEntry(
   const key = node.componentKey ?? node.instanceRef?.componentKey;
   const name = (node.instanceRef?.componentName ?? node.name).trim().toLowerCase();
   const { entries } = registry;
-  // Key, exact name, then wildcard, in the same order as CodeConnectRegistry::find_match.
-  return (
-    (key != null ? entries.find((entry) => entry.figmaComponentKey === key) : null) ??
+  const named = (name: string) =>
     entries.find((entry) => entry.figmaNamePattern.trim().toLowerCase() === name) ??
     entries.find((entry) => {
       const pattern = entry.figmaNamePattern.trim().toLowerCase();
       return pattern.endsWith("*") && name.startsWith(pattern.slice(0, -1));
-    }) ??
+    });
+  // Key, exact name, wildcard, then the set of the variant, in the same order as CodeConnectRegistry::find_component.
+  const set = node.instanceRef?.setName?.trim().toLowerCase();
+  return (
+    (key != null ? entries.find((entry) => entry.figmaComponentKey === key) : null) ??
+    named(name) ??
+    (set ? named(set) : null) ??
     null
   );
 }
@@ -438,7 +442,7 @@ export function findFigmaNodeForPreview(
   const needle = figmaNamePattern.trim().toLowerCase();
   const isWildcard = needle.endsWith("*");
   const prefix = isWildcard ? needle.slice(0, -1) : needle;
-  const names = (node: FigNode) => [node.name, node.instanceRef?.componentName ?? ""]
+  const names = (node: FigNode) => [node.name, node.instanceRef?.componentName ?? "", node.instanceRef?.setName ?? ""]
     .filter(Boolean)
     .map((name) => name.toLowerCase());
   const ordered = [

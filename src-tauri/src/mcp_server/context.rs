@@ -283,14 +283,15 @@ impl Page<'_> {
     }
 
     fn binding(&mut self, node: &FigNode) -> Option<Value> {
-        let (name, key) = component_identity(node)?;
-        if key.is_some_and(|k| k.starts_with("shadcn:icon/")) {
-            return None;
-        }
+        let identity = component_identity(node)?;
+        let (name, key) = (identity.component(), identity.key);
         let inst = node.instance_ref.as_ref();
-        let Some(entry) = self.ws.active_ds().code_connect.find_match(key, name) else {
+        let Some(entry) = self.ws.active_ds().code_connect.find_component(identity) else {
+            if identity.is_icon(node) {
+                return None;
+            }
             let mut item = json!({
-                "nodeId":node.id, "kind":"unmappedComponent", "name":name, "componentKey":key,
+                "nodeId":node.id, "kind":"unmappedComponent", "name":name, "variant":identity.variant(), "componentKey":key,
                 "sourceDocId":inst.and_then(|i|i.source_doc_id.as_ref()), "symbolId":inst.and_then(|i|i.symbol_id.as_ref())
             });
             if self.ws.active_ds().spec == "shadcn-registry" {

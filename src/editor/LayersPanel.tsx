@@ -16,7 +16,7 @@ import {
   Type,
   Unlock,
 } from "lucide-react";
-import { isComponentLike } from "../lib/figmaGeometry";
+import { findCodeConnectEntry, isComponentLike } from "../lib/figmaGeometry";
 import { pageClipboardSelection } from "../lib/figmaClipboard";
 import {
   activePage,
@@ -359,16 +359,7 @@ export function LayersPanel({
 }
 
 function isMapped(node: FigNode, registry: CodeConnectRegistry): boolean {
-  if (!node.instanceRef) return false;
-  const key = node.componentKey ?? node.instanceRef.componentKey;
-  const name = (node.instanceRef.componentName ?? node.name).toLowerCase();
-  return registry.entries.some((e) => {
-    if (key && e.figmaComponentKey === key) return true;
-    const pat = e.figmaNamePattern.toLowerCase();
-    if (pat === name) return true;
-    if (pat.endsWith("*") && name.startsWith(pat.slice(0, -1))) return true;
-    return false;
-  });
+  return !!node.instanceRef && !!findCodeConnectEntry(node, registry);
 }
 
 function NodeIcon({ node }: { node: FigNode }) {

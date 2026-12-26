@@ -100,3 +100,12 @@ test("lets the chosen variant win over the defaults of the component set", () =>
     { disabled: "true", children: "Salvar" },
   );
 });
+
+test("a variant uses the link of its set, unless the variant has its own", () => {
+  const link = (id, figmaNamePattern) => ({ id, figmaComponentKey: "", figmaNamePattern });
+  const variant = { nodeType: "INSTANCE", name: "Salvar", instanceRef: { componentName: "Style=Text, Icon=On", setName: "Button" } };
+  const registry = { entries: [link("whole", "button")] };
+  assert.equal(findCodeConnectEntry(variant, registry).id, "whole");
+  registry.entries.push(link("pinned", "Style=Text, Icon=On"));
+  assert.equal(findCodeConnectEntry(variant, registry).id, "pinned");
+});

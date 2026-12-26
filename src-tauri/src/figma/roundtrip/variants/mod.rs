@@ -1018,6 +1018,7 @@ impl Expander<'_> {
         if let Some(link) = &mut node.instance_ref {
             link.component_key.clone_from(&node.component_key);
             link.component_name = Some(master.name.clone());
+            link.set_name = crate::figma::parser::component_set_name(symbol, self.raw);
             link.overrides = texts;
         }
         let first = self.children.get(&id).filter(|list| list.len() == 1).and_then(|list| self.raw.get(&list[0].1));

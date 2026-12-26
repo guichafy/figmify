@@ -45,9 +45,51 @@ pub struct CodeConnectEntry {
     pub source: String,
 }
 
+/// How a layer names its component. A variant is called "Style=Text, Icon=On" in the file, so the
+/// set comes along: it is the name people recognize and the one the bindings use.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ComponentIdentity<'a> {
+    pub name: &'a str,
+    pub set: Option<&'a str>,
+    pub key: Option<&'a str>,
+}
+
+impl<'a> ComponentIdentity<'a> {
+    pub(crate) fn component(&self) -> &'a str {
+        self.set.unwrap_or(self.name)
+    }
+
+    pub(crate) fn variant(&self) -> Option<&'a str> {
+        self.set.map(|_| self.name)
+    }
+
+    /// Icons and logos have no React component to link. A small checkbox is also drawn with
+    /// shapes, so a variant of a component that shadcn has is never an icon.
+    pub(crate) fn is_icon(&self, node: &FigNode) -> bool {
+        let control = self.set.is_some_and(|set| shadcn_match::classify_unmapped_shadcn_instance(set).is_some());
+        self.key.is_some_and(|key| key.starts_with("shadcn:icon/"))
+            || node.instance_ref.is_some() && !control && is_drawing(node)
+    }
+}
+
+/// A small instance made only of shapes.
+fn is_drawing(node: &FigNode) -> bool {
+    const SHAPES: [&str; 7] = ["VECTOR", "BOOLEAN_OPERATION", "ELLIPSE", "RECTANGLE", "LINE", "STAR", "REGULAR_POLYGON"];
+    let (mut drawn, mut pending) = (false, node.children.iter().collect::<Vec<_>>());
+    while let Some(layer) = pending.pop() {
+        let holder = matches!(layer.node_type.as_str(), "FRAME" | "GROUP");
+        if !holder && !SHAPES.contains(&layer.node_type.as_str()) {
+            return false;
+        }
+        drawn |= matches!(layer.node_type.as_str(), "VECTOR" | "BOOLEAN_OPERATION");
+        pending.extend(&layer.children);
+    }
+    drawn && node.width.max(node.height) <= 64.0
+}
+
 /// The semantic IR and get_implementation_context must resolve the same component.
 /// Normal frames and text with coincidentally matching names are not components.
-pub(crate) fn component_identity(node: &FigNode) -> Option<(&str, Option<&str>)> {
+pub(crate) fn component_identity(node: &FigNode) -> Option<ComponentIdentity<'_>> {
     let instance = node.instance_ref.as_ref();
     if instance.is_none()
         && !node.is_component_set
@@ -62,7 +104,8 @@ pub(crate) fn component_identity(node: &FigNode) -> Option<(&str, Option<&str>)>
         .component_key
         .as_deref()
         .or_else(|| instance?.component_key.as_deref());
-    Some((name, key))
+    let set = instance.and_then(|i| i.set_name.as_deref());
+    Some(ComponentIdentity { name, set, key })
 }
 
 impl CodeConnectEntry {
@@ -295,6 +338,12 @@ impl CodeConnectRegistry {
         }
     }
 
+    /// A binding made for one variant wins over the one of its set.
+    pub(crate) fn find_component(&self, identity: ComponentIdentity<'_>) -> Option<&CodeConnectEntry> {
+        self.find_match(identity.key, identity.name)
+            .or_else(|| self.find_match(None, identity.set?))
+    }
+
     /// Match a Figma component instance by `componentKey` first, then exact name, then prefix/wildcard.
     pub fn find_match(
         &self,
@@ -479,6 +528,25 @@ impl CodeConnectRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_variant_is_linked_by_the_name_of_its_set_unless_it_has_its_own_binding() {
+        let mut registry = CodeConnectRegistry::sample_acme_registry();
+        let mut entry = registry.entries[0].clone();
+        entry.figma_component_key = None;
+        entry.figma_name_pattern = "Botão".into();
+        entry.component_name = "Whole".into();
+        let mut pinned = entry.clone();
+        pinned.figma_name_pattern = "Style=Text, Icon=On".into();
+        pinned.component_name = "Pinned".into();
+        registry.entries = vec![entry, pinned];
+        let find = |name, set| {
+            registry.find_component(ComponentIdentity { name, set, key: Some("file:key") }).map(|e| e.component_name.as_str())
+        };
+        assert_eq!(find("Style=Text, Icon=Off", Some("Botão")), Some("Whole"));
+        assert_eq!(find("Style=Text, Icon=On", Some("Botão")), Some("Pinned"));
+        assert_eq!(find("Style=Text, Icon=Off", None), None);
+    }
 
     #[test]
     fn a_figma_state_axis_turns_on_the_boolean_prop_with_the_same_name() {

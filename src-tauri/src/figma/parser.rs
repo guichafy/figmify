@@ -179,7 +179,11 @@ pub struct ComponentPropDef {
 pub struct InstanceRef {
     pub symbol_id: Option<String>,
     pub component_key: Option<String>,
+    /// The main component. In a set, this is the variant ("Style=Text, Icon=On").
     pub component_name: Option<String>,
+    /// The set of the variant, which is the name people know ("Button").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_name: Option<String>,
     /// local | cross_file_ds | code_connect_only | unresolved_external
     pub resolution: String,
     pub source_doc_id: Option<String>,
@@ -1970,9 +1974,10 @@ fn read_layer(
         let component_prop_values = parse_component_prop_assignments(nc, &master_defs);
 
         Some(InstanceRef {
-            symbol_id: sym_id,
+            symbol_id: sym_id.clone(),
             component_key: resolved_key,
             component_name: resolved_name,
+            set_name: sym_id.as_deref().and_then(|id| component_set_name(raw_nodes.get(id)?, raw_nodes)),
             resolution,
             source_doc_id: source_doc,
             overrides,
@@ -2341,6 +2346,12 @@ fn line_height_ratio(saved: &Value) -> Option<f64> {
 /// Kiwi stores f32, whose noise would show up in the panel and in the generated code.
 pub(crate) fn scaled_line_height(ratio: f64, font_size: f64) -> f64 {
     (ratio * font_size * 100.0).round() / 100.0
+}
+
+/// The name of the set a variant belongs to.
+pub(super) fn component_set_name(symbol: &Value, raw_nodes: &HashMap<String, &Value>) -> Option<String> {
+    let set = raw_nodes.get(&guid_to_string(&symbol["parentIndex"]["guid"])?)?;
+    set["name"].as_str().filter(|_| set["isStateGroup"] == true).map(str::to_owned)
 }
 
 /// Session of the layers shown inside an instance of the file. They only exist in the editor:
