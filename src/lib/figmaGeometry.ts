@@ -5,6 +5,7 @@ import type {
   FigNode,
   Paint,
   ParsedFigDocument,
+  RgbaColor,
   StyledTextSegment,
   TextStyle,
   VectorPathData,
@@ -66,6 +67,30 @@ export function figmaBlendMode(mode?: string) {
   if (!mode || !Object.hasOwn(blendModes, mode)) return undefined;
   return blendModes[mode as keyof typeof blendModes];
 }
+
+/** Paints that show something, in the order of the file: the first one is at the bottom. */
+export function visiblePaints(paints: Paint[]): Paint[] {
+  return paints.filter((paint) => paint.visible && paint.opacity > 0 && (
+    paint.paintType.startsWith("GRADIENT_") ? (paint.gradientStops?.length ?? 0) >= 2
+      : paint.paintType === "IMAGE" ? paint.imageHash
+        : paint.color
+  ));
+}
+
+/** One color for the solid paints of a layer laid over each other. `flat_color` in `parser.rs` does the same. */
+export function flattenSolids(paints: Paint[]): RgbaColor | null {
+  return visiblePaints(paints).reduce<RgbaColor | null>((below, { color, opacity }) => {
+    if (!color) return below;
+    const top = { ...color, a: color.a * opacity };
+    if (!below || top.a >= 1) return top;
+    const a = top.a + below.a * (1 - top.a);
+    const mix = (over: number, under: number) => (a ? (over * top.a + under * below.a * (1 - top.a)) / a : 0);
+    return { r: mix(top.r, below.r), g: mix(top.g, below.g), b: mix(top.b, below.b), a };
+  }, null);
+}
+
+export const isSolid = (paint: Paint) => !!paint.color && paint.paintType !== "IMAGE" && !paint.paintType.startsWith("GRADIENT_");
+export const isRadial = (paint: Paint) => paint.paintType === "GRADIENT_RADIAL" || paint.paintType === "GRADIENT_DIAMOND";
 
 /** A Figma mask cuts the later layers of its parent and is not drawn itself. */
 export function splitAtMask(children: FigNode[]): { below: FigNode[]; mask: FigNode; above: FigNode[] } | null {

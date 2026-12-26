@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
-import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { buildFrameGeometryIndex, figmaBlendMode, flattenSolids, imageDrawRect, isRadial, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine, visiblePaints } from "../lib/figmaGeometry";
 import { imagesOf } from "../lib/figImages";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
 import { SpatialRTree } from "./spatialIndex";
+
+type SkiaPaint = InstanceType<CanvasKit["Paint"]>;
+
+/** For a line without a color of its own. */
+const NEUTRAL: RgbaColor = { r: 0.58, g: 0.64, b: 0.72, a: 1 };
 
 let canvasKitPromise: Promise<CanvasKit | null> | null = null;
 
@@ -53,6 +58,14 @@ function mapSkiaBlendMode(ck: CanvasKit, mode?: string) {
       return ck.BlendMode.Difference;
     case "EXCLUSION":
       return ck.BlendMode.Exclusion;
+    case "HUE":
+      return ck.BlendMode.Hue;
+    case "SATURATION":
+      return ck.BlendMode.Saturation;
+    case "COLOR":
+      return ck.BlendMode.Color;
+    case "LUMINOSITY":
+      return ck.BlendMode.Luminosity;
     default:
       return ck.BlendMode.SrcOver;
   }
@@ -62,11 +75,11 @@ function mapSkiaBlendMode(ck: CanvasKit, mode?: string) {
  * Level-2 High-Performance Skia / CanvasKit WebGL2 Renderer (Engine 4 - M5).
  *
  * Architecture:
- * - Surface 1 (WebGL2 Skia CanvasKit): paints frames, RRects, ellipses, gradients,
+ * - Surface 1 (WebGL2 Skia CanvasKit): paints frames, RRects, ellipses, gradients, images,
  *   SVG vector paths (`Path.MakeFromSVGString`), shadows, blurs, blend modes, and clips at 60fps.
- * - Surface 2 (Synchronized HiDPI Canvas2D Text & Image Layer): paints crisp OS-native typography
- *   (including multi-style `styledSegments` & instance overrides) and decoded image assets
- *   without requiring embedded multi-megabyte font files inside WASM.
+ * - Surface 2 (Synchronized HiDPI Canvas2D Text Layer): paints crisp OS-native typography
+ *   (including multi-style `styledSegments` & instance overrides) without requiring embedded
+ *   multi-megabyte font files inside WASM. A shape that covers a text erases it from this layer.
  * - Uses STR 2D Spatial R-Tree for frustum culling (`O(log N + K)`).
  */
 export function SkiaCanvasRenderer({
@@ -85,6 +98,7 @@ export function SkiaCanvasRenderer({
   const surfaceRef = useRef<Surface | null>(null);
   const surfaceDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const skiaImagesRef = useRef<Map<string, SkiaImage>>(new Map());
   const [ck, setCk] = useState<CanvasKit | null>(null);
   const [ckReady, setCkReady] = useState(false);
   const [imageTick, setImageTick] = useState(0);
@@ -109,6 +123,8 @@ export function SkiaCanvasRenderer({
     for (const hash of imagesOf(rootFrame)) {
       if (images[hash] && !imageCacheRef.current.has(hash)) {
         const img = new Image();
+        // Skia reads the pixels, which the browser allows only for a request with CORS.
+        if (!images[hash].startsWith("data:")) img.crossOrigin = "anonymous";
         img.onload = () => setImageTick((t) => t + 1);
         img.src = images[hash];
         imageCacheRef.current.set(hash, img);
@@ -129,6 +145,8 @@ export function SkiaCanvasRenderer({
         surfaceRef.current.delete();
         surfaceRef.current = null;
       }
+      skiaImagesRef.current.forEach((image) => image.delete());
+      skiaImagesRef.current.clear();
     };
   }, []);
 
@@ -187,7 +205,18 @@ export function SkiaCanvasRenderer({
         canvas.translate(pan.x, pan.y);
         canvas.scale(zoom, zoom);
 
-        paintNodeSkia(ck, canvas, rootFrame, true, visibleSet, optimisticRect);
+        const skiaImage = (hash: string) => {
+          const cache = skiaImagesRef.current;
+          const loaded = imageCacheRef.current.get(hash);
+          if (!cache.has(hash) && loaded?.complete && loaded.naturalWidth) {
+            const full = ck.MakeImageFromCanvasImageSource(loaded);
+            // Without the smaller copies, a photo shown as an avatar flickers and loses detail.
+            cache.set(hash, full.makeCopyWithDefaultMipmaps());
+            full.delete();
+          }
+          return cache.get(hash);
+        };
+        paintNodeSkia({ ck, canvas, visibleSet, optimisticRect, skiaImage }, rootFrame, true);
 
         canvas.restore();
         surface.flush();
@@ -217,7 +246,8 @@ export function SkiaCanvasRenderer({
           optimisticRect,
           editingTextNodeId,
           imageCacheRef.current,
-          usedEngine === "canvas2d"
+          usedEngine === "canvas2d",
+          []
         );
       }
     }
@@ -261,80 +291,65 @@ export function SkiaCanvasRenderer({
   );
 }
 
-function makeSkiaPaintForFill(
-  ck: CanvasKit,
-  paints: Paint[],
-  w: number,
-  h: number,
-  nodeOpacity: number,
-  blendMode?: string
-) {
-  const visible = paints.filter((p) => p.visible);
-  const grad = visible.find(
-    (p) =>
-      p.paintType.startsWith("GRADIENT_") &&
-      p.gradientStops &&
-      p.gradientStops.length >= 2
-  );
-  const paint = new ck.Paint();
-  paint.setAntiAlias(true);
-  paint.setStyle(ck.PaintStyle.Fill);
-  paint.setBlendMode(mapSkiaBlendMode(ck, blendMode));
+type SkiaImage = ReturnType<CanvasKit["MakeImageFromCanvasImageSource"]>;
 
-  if (grad && grad.gradientStops) {
-    const colors = grad.gradientStops.map((s) =>
-      ck.Color4f(s.color.r, s.color.g, s.color.b, s.color.a * grad.opacity * nodeOpacity)
-    );
-    const positions = grad.gradientStops.map((s) => s.position);
-    let shader = null;
-    if (grad.paintType === "GRADIENT_RADIAL" || grad.paintType === "GRADIENT_DIAMOND") {
-      shader = ck.Shader.MakeRadialGradient(
-        [0.5, 0.5],
-        0.5,
-        colors,
-        positions,
-        ck.TileMode.Clamp,
-        [w, 0, 0, 0, h, 0, 0, 0, 1]
-      );
-    } else if (grad.paintType === "GRADIENT_ANGULAR") {
-      shader = ck.Shader.MakeSweepGradient(
-        w / 2,
-        h / 2,
-        colors,
-        positions,
-        ck.TileMode.Clamp
-      );
+interface SkiaScene {
+  ck: CanvasKit;
+  canvas: ReturnType<Surface["getCanvas"]>;
+  visibleSet: Set<string>;
+  optimisticRect: OptimisticRect | null;
+  skiaImage: (hash: string) => SkiaImage | undefined;
+}
+
+function skiaColor(ck: CanvasKit, color: RgbaColor, opacity = 1) {
+  return ck.Color4f(color.r, color.g, color.b, color.a * opacity);
+}
+
+function skiaShader({ ck, skiaImage }: SkiaScene, fill: Paint, w: number, h: number) {
+  if (fill.paintType === "IMAGE") {
+    const image = skiaImage(fill.imageHash!);
+    if (!image) return null;
+    const [x, y, width] = fill.imageScaleMode === "TILE"
+      ? [0, 0, image.width()]
+      : imageDrawRect(image.width(), image.height(), w, h, fill.imageScaleMode);
+    const scale = width / image.width();
+    // A photo in the FIT mode leaves the rest of the layer empty.
+    const outside = fill.imageScaleMode === "TILE" ? ck.TileMode.Repeat : fill.imageScaleMode === "FIT" ? ck.TileMode.Decal : ck.TileMode.Clamp;
+    return image.makeShaderOptions(outside, outside, ck.FilterMode.Linear, ck.MipmapMode.Linear, [scale, 0, x, 0, scale, y, 0, 0, 1]);
+  }
+  const colors = fill.gradientStops!.map((s) => skiaColor(ck, s.color));
+  const positions = fill.gradientStops!.map((s) => s.position);
+  if (isRadial(fill)) {
+    return ck.Shader.MakeRadialGradient([0.5, 0.5], 0.5, colors, positions, ck.TileMode.Clamp, [w, 0, 0, 0, h, 0, 0, 0, 1]);
+  }
+  if (fill.paintType === "GRADIENT_ANGULAR") {
+    return ck.Shader.MakeSweepGradient(w / 2, h / 2, colors, positions, ck.TileMode.Clamp);
+  }
+  const [x1, y1, x2, y2] = linearGradientLine(w, h, fill.gradientTransform);
+  return ck.Shader.MakeLinearGradient([x1, y1], [x2, y2], colors, positions, ck.TileMode.Clamp);
+}
+
+/** Calls `draw` with each visible paint of the layer, from the bottom to the top. */
+function forEachSkiaFill(scene: SkiaScene, fills: Paint[], w: number, h: number, draw: (paint: SkiaPaint) => void) {
+  const { ck } = scene;
+  for (const fill of visiblePaints(fills)) {
+    const paint = new ck.Paint();
+    paint.setAntiAlias(true);
+    paint.setStyle(ck.PaintStyle.Fill);
+    if (isSolid(fill)) {
+      paint.setColor(skiaColor(ck, fill.color!, fill.opacity));
+      draw(paint);
     } else {
-      const [x1, y1, x2, y2] = linearGradientLine(w, h, grad.gradientTransform);
-      shader = ck.Shader.MakeLinearGradient(
-        [x1, y1],
-        [x2, y2],
-        colors,
-        positions,
-        ck.TileMode.Clamp
-      );
+      const shader = skiaShader(scene, fill, w, h);
+      if (shader) {
+        paint.setShader(shader);
+        paint.setAlphaf(fill.opacity);
+        draw(paint);
+        shader.delete();
+      }
     }
-    if (shader) {
-      paint.setShader(shader);
-      return { paint, shader };
-    }
+    paint.delete();
   }
-
-  const solid = visible.find((p) => p.paintType === "SOLID" && p.color);
-  if (solid?.color) {
-    paint.setColor(
-      ck.Color4f(
-        solid.color.r,
-        solid.color.g,
-        solid.color.b,
-        solid.color.a * solid.opacity * nodeOpacity
-      )
-    );
-    return { paint, shader: null };
-  }
-
-  paint.delete();
-  return null;
 }
 
 function makeSkiaRRect(ck: CanvasKit, w: number, h: number, node: FigNode) {
@@ -350,14 +365,8 @@ function makeSkiaRRect(ck: CanvasKit, w: number, h: number, node: FigNode) {
   return ck.RRectXY(rect, r, r);
 }
 
-function paintNodeSkia(
-  ck: CanvasKit,
-  canvas: ReturnType<Surface["getCanvas"]>,
-  node: FigNode,
-  isRoot: boolean,
-  visibleSet: Set<string>,
-  optimisticRect: OptimisticRect | null
-) {
+function paintNodeSkia(scene: SkiaScene, node: FigNode, isRoot: boolean) {
+  const { ck, canvas, visibleSet, optimisticRect } = scene;
   if (!node.visible || !visibleSet.has(node.id)) return;
 
   const isOpt = optimisticRect?.nodeId === node.id;
@@ -377,6 +386,26 @@ function paintNodeSkia(
     canvas.translate(mirror[2], mirror[3]);
     canvas.scale(mirror[0], mirror[1]);
   }
+  // The paints and the children blend among themselves before the layer blends with what is below.
+  const layered = node.nodeType !== "TEXT" && (node.opacity < 0.999 || !!figmaBlendMode(node.blendMode));
+  if (layered) {
+    const group = new ck.Paint();
+    group.setAlphaf(node.opacity);
+    group.setBlendMode(mapSkiaBlendMode(ck, node.blendMode));
+    canvas.saveLayer(group);
+    group.delete();
+  }
+
+  const paths = layerPaths(node, w, h)?.flatMap((outline) => {
+    const path = ck.Path.MakeFromSVGString(outline.data);
+    path?.setFillType(outline.windingRule === "evenodd" ? ck.FillType.EvenOdd : ck.FillType.Winding);
+    return path ? [{ outline, path }] : [];
+  });
+  const rrect = makeSkiaRRect(ck, w, h, node);
+  const fillShape = (paint: SkiaPaint) => {
+    if (!paths) canvas.drawRRect(rrect, paint);
+    else for (const { outline, path } of paths) if (!outline.isStroke) canvas.drawPath(path, paint);
+  };
 
   // Drop Shadows
   for (const ef of node.effects) {
@@ -384,7 +413,7 @@ function paintNodeSkia(
       const sp = new ck.Paint();
       sp.setAntiAlias(true);
       sp.setColor(
-        ck.Color4f(ef.color.r, ef.color.g, ef.color.b, ef.color.a * node.opacity)
+        skiaColor(ck, ef.color)
       );
       const mf =
         ef.radius > 0
@@ -393,7 +422,7 @@ function paintNodeSkia(
       if (mf) sp.setMaskFilter(mf);
       canvas.save();
       canvas.translate(ef.offsetX, ef.offsetY);
-      canvas.drawRRect(makeSkiaRRect(ck, w, h, node), sp);
+      fillShape(sp);
       canvas.restore();
       mf?.delete();
       sp.delete();
@@ -401,77 +430,42 @@ function paintNodeSkia(
   }
 
   // Geometry Painting
-  const paths = layerPaths(node, w, h);
+  const strokeColor = flattenSolids(node.strokes);
   if (node.nodeType === "LINE") {
-    const strokeP =
-      node.strokes.find((p) => p.visible && p.color) ??
-      node.fills.find((p) => p.visible && p.color);
     const sp = new ck.Paint();
     sp.setAntiAlias(true);
     sp.setStyle(ck.PaintStyle.Stroke);
     sp.setStrokeWidth(Math.max(node.strokeWeight, 2));
     sp.setStrokeCap(ck.StrokeCap.Round);
-    if (strokeP?.color) {
-      sp.setColor(
-        ck.Color4f(
-          strokeP.color.r,
-          strokeP.color.g,
-          strokeP.color.b,
-          strokeP.color.a * strokeP.opacity * node.opacity
-        )
-      );
-    } else {
-      sp.setColor(ck.Color4f(0.58, 0.64, 0.72, node.opacity));
-    }
+    sp.setColor(skiaColor(ck, strokeColor ?? flattenSolids(node.fills) ?? NEUTRAL));
     canvas.drawLine(0, h / 2, w, h / 2, sp);
     sp.delete();
   } else if (paths) {
-    const fillBundle = makeSkiaPaintForFill(ck, node.fills, w, h, node.opacity, node.blendMode);
-    for (const vp of paths) {
-      const skPath = ck.Path.MakeFromSVGString(vp.data);
-      if (!skPath) continue;
-      skPath.setFillType(
-        vp.windingRule === "evenodd" ? ck.FillType.EvenOdd : ck.FillType.Winding
-      );
-      if (!vp.isStroke && fillBundle) {
-        canvas.drawPath(skPath, fillBundle.paint);
-      }
-      const strokeSolid = node.strokes.find((p) => p.visible && p.color);
-      if (vp.isStroke || strokeSolid?.color) {
-        const sp = new ck.Paint();
-        sp.setAntiAlias(true);
-        sp.setStyle(ck.PaintStyle.Stroke);
-        sp.setStrokeWidth(Math.max(node.strokeWeight, 1.5));
-        const cap = strokeCap(vp), join = strokeJoin(vp);
-        sp.setStrokeCap(cap === "round" ? ck.StrokeCap.Round : cap === "square" ? ck.StrokeCap.Square : ck.StrokeCap.Butt);
-        sp.setStrokeJoin(join === "round" ? ck.StrokeJoin.Round : join === "bevel" ? ck.StrokeJoin.Bevel : ck.StrokeJoin.Miter);
-        const sc = strokeSolid?.color ?? { r: 0.58, g: 0.64, b: 0.72, a: 1 };
-        sp.setColor(ck.Color4f(sc.r, sc.g, sc.b, sc.a * node.opacity * (strokeSolid?.opacity ?? 1)));
-        canvas.drawPath(skPath, sp);
-        sp.delete();
-      }
-      skPath.delete();
+    forEachSkiaFill(scene, node.fills, w, h, fillShape);
+    for (const { outline, path } of paths) {
+      if (!outline.isStroke && !strokeColor) continue;
+      const sp = new ck.Paint();
+      sp.setAntiAlias(true);
+      sp.setStyle(ck.PaintStyle.Stroke);
+      sp.setStrokeWidth(Math.max(node.strokeWeight, 1.5));
+      const cap = strokeCap(outline), join = strokeJoin(outline);
+      sp.setStrokeCap(cap === "round" ? ck.StrokeCap.Round : cap === "square" ? ck.StrokeCap.Square : ck.StrokeCap.Butt);
+      sp.setStrokeJoin(join === "round" ? ck.StrokeJoin.Round : join === "bevel" ? ck.StrokeJoin.Bevel : ck.StrokeJoin.Miter);
+      sp.setColor(skiaColor(ck, strokeColor ?? NEUTRAL));
+      canvas.drawPath(path, sp);
+      sp.delete();
     }
-    fillBundle?.shader?.delete();
-    fillBundle?.paint.delete();
+    paths.forEach(({ path }) => path.delete());
   } else if (node.nodeType !== "TEXT") {
-    const rrect = makeSkiaRRect(ck, w, h, node);
-    const fillBundle = makeSkiaPaintForFill(ck, node.fills, w, h, node.opacity, node.blendMode);
-    if (fillBundle) {
-      const blur = node.effects.find((e) => e.visible && e.effectType === "LAYER_BLUR");
-      const mf =
-        blur && blur.radius > 0
-          ? ck.MaskFilter.MakeBlur(ck.BlurStyle.Normal, blur.radius * 0.5, true)
-          : null;
-      if (mf) fillBundle.paint.setMaskFilter(mf);
-      canvas.drawRRect(rrect, fillBundle.paint);
-      mf?.delete();
-      fillBundle.shader?.delete();
-      fillBundle.paint.delete();
-    }
+    const blur = node.effects.find((e) => e.visible && e.effectType === "LAYER_BLUR");
+    const mf = blur && blur.radius > 0 ? ck.MaskFilter.MakeBlur(ck.BlurStyle.Normal, blur.radius * 0.5, true) : null;
+    forEachSkiaFill(scene, node.fills, w, h, (paint) => {
+      if (mf) paint.setMaskFilter(mf);
+      fillShape(paint);
+    });
+    mf?.delete();
 
     // Stroke or Purple Dashed Component Set Border
-    const strokeSolid = node.strokes.find((p) => p.visible && p.color);
     if (node.isComponentSet) {
       const sp = new ck.Paint();
       sp.setAntiAlias(true);
@@ -483,19 +477,12 @@ function paintNodeSkia(
       canvas.drawRRect(rrect, sp);
       dash.delete();
       sp.delete();
-    } else if (strokeSolid?.color && node.strokeWeight > 0) {
+    } else if (strokeColor && node.strokeWeight > 0) {
       const sp = new ck.Paint();
       sp.setAntiAlias(true);
       sp.setStyle(ck.PaintStyle.Stroke);
       sp.setStrokeWidth(Math.max(node.strokeWeight, 1));
-      sp.setColor(
-        ck.Color4f(
-          strokeSolid.color.r,
-          strokeSolid.color.g,
-          strokeSolid.color.b,
-          strokeSolid.color.a * strokeSolid.opacity * node.opacity
-        )
-      );
+      sp.setColor(skiaColor(ck, strokeColor));
       canvas.drawRRect(rrect, sp);
       sp.delete();
     }
@@ -509,7 +496,7 @@ function paintNodeSkia(
   const paintChildren = (children: FigNode[]) => {
     const split = splitAtMask(children);
     for (const child of split?.below ?? children) {
-      paintNodeSkia(ck, canvas, child, false, visibleSet, optimisticRect);
+      paintNodeSkia(scene, child, false);
     }
     if (!split) return;
     const keepInsideMask = new ck.Paint();
@@ -517,25 +504,28 @@ function paintNodeSkia(
     canvas.saveLayer();
     paintChildren(split.above);
     canvas.saveLayer(keepInsideMask);
-    paintNodeSkia(ck, canvas, opaqueImages(split.mask), false, visibleSet, optimisticRect);
+    paintNodeSkia(scene, split.mask, false);
     canvas.restore();
     canvas.restore();
     keepInsideMask.delete();
   };
   paintChildren(node.children);
 
+  if (layered) canvas.restore();
   canvas.restore();
 }
 
-/** Skia leaves the pictures to the 2D layer, so a mask made of one needs its shape here. */
-function opaqueImages(node: FigNode): FigNode {
-  const color = { r: 0, g: 0, b: 0, a: 1 };
-  return {
-    ...node,
-    fills: node.fills.map((paint) => (paint.paintType === "IMAGE" ? { ...paint, paintType: "SOLID", color } : paint)),
-    children: node.children.map(opaqueImages),
-  };
+/** Area of a layer in the pixels of the canvas: left, top, right and bottom. */
+type PixelBox = [number, number, number, number];
+
+function pixelBox(ctx: CanvasRenderingContext2D, w: number, h: number): PixelBox {
+  const { a, b, c, d, e, f } = ctx.getTransform();
+  const xs = [e, e + a * w, e + c * h, e + a * w + c * h];
+  const ys = [f, f + b * w, f + d * h, f + b * w + d * h];
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
+
+const overlaps = (a: PixelBox, b: PixelBox) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
 
 function paintNodeOverlay2D(
   ctx: CanvasRenderingContext2D,
@@ -545,7 +535,8 @@ function paintNodeOverlay2D(
   optimisticRect: OptimisticRect | null,
   editingTextNodeId: string | null,
   imageCache: Map<string, HTMLImageElement>,
-  drawFallbackShapes: boolean
+  drawFallbackShapes: boolean,
+  drawnTexts: PixelBox[]
 ) {
   if (!node.visible || !visibleSet.has(node.id)) return;
 
@@ -567,17 +558,27 @@ function paintNodeOverlay2D(
   const mirror = mirrorTransform(node, w, h);
   if (mirror) ctx.transform(mirror[0], 0, 0, mirror[1], mirror[2], mirror[3]);
 
-  // Fallback shape drawing if WebGL2 Skia was unavailable
-  if (drawFallbackShapes && node.nodeType !== "TEXT") {
-    drawShape2D(ctx, node, w, h);
+  const paintsText = (node.nodeType === "TEXT" && !!node.text && editingTextNodeId !== node.id)
+    || (node.nodeType === "INSTANCE" && node.children.length === 0);
+  if (node.nodeType !== "TEXT") {
+    // Fallback shape drawing if WebGL2 Skia was unavailable
+    if (drawFallbackShapes) drawShape2D(ctx, node, w, h, imageCache);
+    else if (drawnTexts.length && !figmaBlendMode(node.blendMode) && visiblePaints(node.fills).length) {
+      // The shape is in the Skia layer, below this one, so a text that it covers would still show.
+      const box = pixelBox(ctx, w, h);
+      if (drawnTexts.some((text) => overlaps(text, box))) {
+        ctx.save();
+        ctx.globalCompositeOperation = "destination-out";
+        paintFills2D(ctx, node, w, h, imageCache);
+        ctx.restore();
+      }
+    }
   }
-
-  // Image fills (drawn with full HiDPI scaling + clip)
-  drawImageFill2D(ctx, node, w, h, imageCache);
+  if (paintsText) drawnTexts.push(pixelBox(ctx, w, h));
 
   // Crisp OS-Native Typography (TEXT nodes)
-  if (node.nodeType === "TEXT" && node.text && editingTextNodeId !== node.id) {
-    drawText2D(ctx, node, w);
+  if (node.nodeType === "TEXT" && editingTextNodeId !== node.id) {
+    drawText2D(ctx, node, w, h, imageCache);
   }
 
   // Leaf Instance Label Previews (for `.fig` instances without expanded children)
@@ -617,7 +618,8 @@ function paintNodeOverlay2D(
       optimisticRect,
       editingTextNodeId,
       imageCache,
-      drawFallbackShapes || inMask
+      drawFallbackShapes || inMask,
+      drawnTexts
     )
   );
 
@@ -655,18 +657,56 @@ export function paintChildren2D(
   ctx.restore();
 }
 
-export function drawText2D(ctx: CanvasRenderingContext2D, node: FigNode, width: number) {
+/** Style of a paint for a shape or a text, or `null` when the canvas has no style for it. */
+function canvasStyle(
+  ctx: CanvasRenderingContext2D,
+  paint: Paint,
+  w: number,
+  h: number,
+  images?: ReadonlyMap<string, HTMLImageElement>
+): string | CanvasGradient | CanvasPattern | null {
+  if (isSolid(paint)) return rgbaToCss(paint.color!, paint.opacity);
+  if (paint.paintType === "IMAGE") {
+    const img = images?.get(paint.imageHash!);
+    if (!img?.complete || !img.naturalWidth) return null;
+    const pattern = ctx.createPattern(img, paint.imageScaleMode === "TILE" ? "repeat" : "no-repeat");
+    if (pattern && paint.imageScaleMode !== "TILE") {
+      const [x, y, width] = imageDrawRect(img.naturalWidth, img.naturalHeight, w, h, paint.imageScaleMode);
+      const scale = width / img.naturalWidth;
+      pattern.setTransform(new DOMMatrix([scale, 0, 0, scale, x, y]));
+    }
+    return pattern;
+  }
+  const gradient = isRadial(paint)
+    ? ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 2)
+    : paint.paintType === "GRADIENT_ANGULAR"
+      ? ctx.createConicGradient(0, w / 2, h / 2)
+      : ctx.createLinearGradient(...linearGradientLine(w, h, paint.gradientTransform));
+  for (const s of paint.gradientStops!) gradient.addColorStop(s.position, rgbaToCss(s.color, paint.opacity));
+  return gradient;
+}
+
+export function drawText2D(
+  ctx: CanvasRenderingContext2D,
+  node: FigNode,
+  width: number,
+  height: number,
+  images?: ReadonlyMap<string, HTMLImageElement>
+) {
   const ts = node.text;
   if (!ts) return;
-  const solid = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
-  const color = solid?.color ? rgbaToCss(solid.color, solid.opacity) : "#F1F5F9";
+  const paints = visiblePaints(node.fills);
+  const flat = paints.every(isSolid) ? flattenSolids(paints) : null;
+  const styles = flat ? [rgbaToCss(flat)]
+    : paints.length ? paints.map((paint) => canvasStyle(ctx, paint, width, height, images)).filter((style) => style !== null)
+      : ["#F1F5F9"];
   ctx.textBaseline = "alphabetic";
   ctx.textAlign = "left";
   textRunsByLine(ts).forEach((line, row) => {
     const runs = line.map(({ text, style }) => {
       const font = `${style?.fontWeight ?? ts.fontWeight} ${style?.fontSize ?? ts.fontSize}px ${style?.fontFamily ?? ts.fontFamily}, -apple-system, sans-serif`;
       ctx.font = font;
-      return { text, font, color: style?.color ? rgbaToCss(style.color) : color, width: ctx.measureText(text).width };
+      return { text, font, styles: style?.color ? [rgbaToCss(style.color)] : styles, width: ctx.measureText(text).width };
     });
     const length = runs.reduce((sum, run) => sum + run.width, 0);
     const ratio = length > width ? width / length : 1;
@@ -674,38 +714,65 @@ export function drawText2D(ctx: CanvasRenderingContext2D, node: FigNode, width: 
     let x = ts.textAlign === "CENTER" ? space / 2 : ts.textAlign === "RIGHT" ? space : 0;
     for (const run of runs) {
       ctx.font = run.font;
-      ctx.fillStyle = run.color;
-      ctx.fillText(run.text, x, textBaseline(ts, row), run.width * ratio);
+      for (const style of run.styles) {
+        ctx.fillStyle = style;
+        ctx.fillText(run.text, x, textBaseline(ts, row), run.width * ratio);
+      }
       x += run.width * ratio;
     }
   });
 }
 
-export function drawImageFill2D(
+/** Fills the outline of a layer with each of its paints, from the bottom to the top. */
+function paintFills2D(
   ctx: CanvasRenderingContext2D,
   node: FigNode,
   w: number,
   h: number,
-  images: ReadonlyMap<string, HTMLImageElement>
+  images?: ReadonlyMap<string, HTMLImageElement>
 ) {
-  const paint = node.fills.find((p) => p.visible && p.paintType === "IMAGE" && p.imageHash);
-  if (!paint?.imageHash) return;
-  const img = images.get(paint.imageHash);
-  if (!img?.complete || !img.naturalWidth || !img.naturalHeight) return;
-  ctx.save();
-  ctx.globalAlpha *= paint.opacity;
-  traceRoundedPath2D(ctx, w, h, node);
-  ctx.clip();
-  if (paint.imageScaleMode === "TILE") {
-    const pattern = ctx.createPattern(img, "repeat");
-    if (pattern) {
-      ctx.fillStyle = pattern;
-      ctx.fillRect(0, 0, w, h);
+  type Outline = [] | [Path2D, CanvasFillRule];
+  const paths = layerPaths(node, w, h)?.filter((path) => !path.isStroke)
+    .map((path): Outline => [new Path2D(path.data), path.windingRule === "evenodd" ? "evenodd" : "nonzero"]);
+  const onEach = (apply: (outline: Outline) => void) => {
+    if (paths) return paths.forEach(apply);
+    traceRoundedPath2D(ctx, w, h, node);
+    apply([]);
+  };
+  const inside = (draw: () => void) => onEach((outline) => {
+    ctx.save();
+    if (outline.length) ctx.clip(...outline);
+    else ctx.clip();
+    draw();
+    ctx.restore();
+  });
+  for (const paint of visiblePaints(node.fills)) {
+    if (paint.paintType === "IMAGE" && paint.imageScaleMode !== "TILE") {
+      const img = images?.get(paint.imageHash!);
+      if (!img?.complete || !img.naturalWidth) continue;
+      inside(() => {
+        ctx.globalAlpha *= paint.opacity;
+        ctx.drawImage(img, ...imageDrawRect(img.naturalWidth, img.naturalHeight, w, h, paint.imageScaleMode));
+      });
+      continue;
     }
-  } else {
-    ctx.drawImage(img, ...imageDrawRect(img.naturalWidth, img.naturalHeight, w, h, paint.imageScaleMode));
+    if (isRadial(paint)) {
+      inside(() => {
+        // The gradient is a circle in a square of size 1, stretched to the box of the layer.
+        ctx.scale(w, h);
+        ctx.fillStyle = canvasStyle(ctx, paint, 1, 1)!;
+        ctx.fillRect(0, 0, 1, 1);
+      });
+      continue;
+    }
+    const style = canvasStyle(ctx, paint, w, h, images);
+    if (!style) continue;
+    ctx.save();
+    if (paint.paintType === "IMAGE") ctx.globalAlpha *= paint.opacity;
+    ctx.fillStyle = style;
+    onEach((outline) => (outline.length ? ctx.fill(...outline) : ctx.fill()));
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 export function traceRoundedPath2D(
@@ -729,14 +796,13 @@ export function drawShape2D(
   ctx: CanvasRenderingContext2D,
   node: FigNode,
   w: number,
-  h: number
+  h: number,
+  images?: ReadonlyMap<string, HTMLImageElement>
 ) {
   ctx.globalCompositeOperation = figmaBlendMode(node.blendMode) ?? "source-over";
+  const strokeColor = flattenSolids(node.strokes);
   if (node.nodeType === "LINE") {
-    const sp =
-      node.strokes.find((p) => p.visible && p.color) ??
-      node.fills.find((p) => p.visible && p.color);
-    ctx.strokeStyle = sp?.color ? rgbaToCss(sp.color, sp.opacity) : "#94A3B8";
+    ctx.strokeStyle = rgbaToCss(strokeColor ?? flattenSolids(node.fills) ?? NEUTRAL);
     ctx.lineWidth = Math.max(node.strokeWeight, 2);
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -748,25 +814,14 @@ export function drawShape2D(
 
   const paths = layerPaths(node, w, h);
   if (paths) {
-    const solid = node.fills.find((p) => p.visible && p.color);
-    const stroke = node.strokes.find((p) => p.visible && p.color);
+    paintFills2D(ctx, node, w, h, images);
     for (const vp of paths) {
-      const p2d = new Path2D(vp.data);
-      if (!vp.isStroke && solid?.color) {
-        ctx.fillStyle = rgbaToCss(solid.color, solid.opacity);
-        ctx.fill(p2d, vp.windingRule === "evenodd" ? "evenodd" : "nonzero");
-      }
-      if (vp.isStroke || stroke?.color) {
-        ctx.strokeStyle = stroke?.color
-          ? rgbaToCss(stroke.color, stroke.opacity)
-          : solid?.color
-            ? rgbaToCss(solid.color, solid.opacity)
-            : "#94A3B8";
-        ctx.lineWidth = Math.max(node.strokeWeight, 1.5);
-        ctx.lineCap = strokeCap(vp);
-        ctx.lineJoin = strokeJoin(vp);
-        ctx.stroke(p2d);
-      }
+      if (!vp.isStroke && !strokeColor) continue;
+      ctx.strokeStyle = rgbaToCss(strokeColor ?? flattenSolids(node.fills) ?? NEUTRAL);
+      ctx.lineWidth = Math.max(node.strokeWeight, 1.5);
+      ctx.lineCap = strokeCap(vp);
+      ctx.lineJoin = strokeJoin(vp);
+      ctx.stroke(new Path2D(vp.data));
     }
     return;
   }
@@ -790,40 +845,10 @@ export function drawShape2D(
     ctx.fill();
     ctx.restore();
   }
-  traceRoundedPath2D(ctx, w, h, node);
-  const grad = node.fills.find(
-    (p) =>
-      p.visible &&
-      p.paintType.startsWith("GRADIENT_") &&
-      p.gradientStops &&
-      p.gradientStops.length >= 2
-  );
-  if (grad && grad.gradientStops) {
-    ctx.save();
-    let g: CanvasGradient;
-    if (grad.paintType === "GRADIENT_RADIAL") {
-      ctx.scale(w, h);
-      g = ctx.createRadialGradient(0.5, 0.5, 0, 0.5, 0.5, 0.5);
-    } else if (grad.paintType === "GRADIENT_ANGULAR") {
-      g = ctx.createConicGradient(0, w / 2, h / 2);
-    } else {
-      g = ctx.createLinearGradient(...linearGradientLine(w, h, grad.gradientTransform));
-    }
-    for (const s of grad.gradientStops) {
-      g.addColorStop(s.position, rgbaToCss(s.color, grad.opacity));
-    }
-    ctx.fillStyle = g;
-    ctx.fill();
-    ctx.restore();
-  } else {
-    const solid = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
-    if (solid?.color) {
-      ctx.fillStyle = rgbaToCss(solid.color, solid.opacity);
-      ctx.fill();
-    }
-  }
+  paintFills2D(ctx, node, w, h, images);
 
-  const stroke = node.strokes.find((p) => p.visible && p.color);
+  if (!node.isComponentSet && !(strokeColor && node.strokeWeight > 0)) return;
+  traceRoundedPath2D(ctx, w, h, node);
   if (node.isComponentSet) {
     ctx.save();
     ctx.setLineDash([6, 4]);
@@ -831,8 +856,8 @@ export function drawShape2D(
     ctx.lineWidth = 1.5;
     ctx.stroke();
     ctx.restore();
-  } else if (stroke?.color && node.strokeWeight > 0) {
-    ctx.strokeStyle = rgbaToCss(stroke.color, stroke.opacity);
+  } else {
+    ctx.strokeStyle = rgbaToCss(strokeColor!);
     ctx.lineWidth = Math.max(node.strokeWeight, 1);
     ctx.stroke();
   }

@@ -1,4 +1,4 @@
-import { test, expect, origin, serveApp } from "./app.mjs";
+import { test, expect, origin, readPixels, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
 
 const button = (container, name) => container.getByRole("button", { name, exact: true });
@@ -34,16 +34,6 @@ function installMask() {
 // Half of the color over white where the mask is, only the background where it is not.
 const EXPECTED = [[100, 50, "255,128,128"], [300, 50, "255,255,255"], [100, 150, "128,255,128"], [300, 150, "255,255,255"], [100, 250, "0,0,255"], [300, 250, "0,0,255"]];
 
-const readPixels = (page, base64, points) => page.evaluate(async ({ base64, points }) => {
-  const image = new Image();
-  image.src = `data:image/png;base64,${base64}`;
-  await image.decode();
-  const canvas = Object.assign(document.createElement("canvas"), { width: image.width, height: image.height });
-  const ctx = canvas.getContext("2d");
-  ctx.drawImage(image, 0, 0);
-  return points.map(([x, y]) => [...ctx.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data].slice(0, 3)
-    .map((value) => (Math.abs(value - 128) <= 2 ? 128 : value)).join(","));
-}, { base64, points });
 const points = EXPECTED.map(([x, y]) => [x / 400, y / 300]);
 const colors = EXPECTED.map(([, , color]) => color);
 

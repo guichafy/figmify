@@ -74,3 +74,15 @@ export async function holdAnswer(page, command) {
 export const twoFrames = (page) => page.evaluate(async () => {
   for (let i = 0; i < 2; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
 });
+
+/** Colors of a picture in base64 at `points`, given as fractions of its size. */
+export const readPixels = (page, base64, points, type = "image/png") => page.evaluate(async ({ base64, points, type }) => {
+  const image = new Image();
+  image.src = `data:${type};base64,${base64}`;
+  await image.decode();
+  const canvas = Object.assign(document.createElement("canvas"), { width: image.width, height: image.height });
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(image, 0, 0);
+  return points.map(([x, y]) => [...ctx.getImageData(Math.round(x * image.width), Math.round(y * image.height), 1, 1).data].slice(0, 3)
+    .map((value) => (Math.abs(value - 128) <= 2 ? 128 : value)).join(","));
+}, { base64, points, type });

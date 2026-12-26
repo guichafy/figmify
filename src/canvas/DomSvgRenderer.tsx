@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { figmaBlendMode, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin } from "../lib/figmaGeometry";
+import { figmaBlendMode, flattenSolids, isRadial, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, visiblePaints } from "../lib/figmaGeometry";
 import { embedImages, embeddedImages, type FigImages } from "../lib/figImages";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import { exportNodeToSvg, layerBounds } from "./exporter";
@@ -16,54 +16,79 @@ export function rgbaToCss(c: RgbaColor, opacity = 1): string {
   return `rgba(${r}, ${g}, ${b}, ${a})`;
 }
 
-export function paintToCssSolid(paints: Paint[]): string | undefined {
-  const solid = paints.find((p) => p.visible && p.paintType === "SOLID" && p.color);
-  if (!solid?.color) return undefined;
-  return rgbaToCss(solid.color, solid.opacity);
+/** Background of a layer with one color or gradient. */
+export function paintToCssBackground(paint: Paint, width = 1, height = 1): { backgroundColor?: string; backgroundImage?: string } {
+  if (isSolid(paint)) return { backgroundColor: rgbaToCss(paint.color!, paint.opacity) };
+  const stops = (start = 0, span = 1) => paint.gradientStops!
+    .map((s) => `${rgbaToCss(s.color, paint.opacity)} ${((start + span * s.position) * 100).toFixed(3)}%`)
+    .join(", ");
+  if (isRadial(paint)) return { backgroundImage: `radial-gradient(ellipse closest-side, ${stops()})` };
+  if (paint.paintType === "GRADIENT_ANGULAR") return { backgroundImage: `conic-gradient(from 90deg, ${stops()})` };
+  // CSS measures stops from the first projected corner of the box.
+  const [x1, y1, x2, y2] = linearGradientLine(width, height, paint.gradientTransform);
+  const dx = x2 - x1, dy = y2 - y1;
+  const angle = Math.atan2(dx, -dy) * 180 / Math.PI;
+  const min = Math.min(0, width * dx) + Math.min(0, height * dy);
+  const range = Math.abs(width * dx) + Math.abs(height * dy);
+  const start = (x1 * dx + y1 * dy - min) / range;
+  const span = (dx * dx + dy * dy) / range;
+  return { backgroundImage: `linear-gradient(${angle}deg, ${stops(start, span)})` };
 }
 
-export function paintToCssBackground(paints: Paint[], width = 1, height = 1): {
-  backgroundColor?: string;
-  backgroundImage?: string;
-} {
-  const visible = paints.filter((p) => p.visible);
-  const grad = visible.find(
-    (p) =>
-      p.paintType.startsWith("GRADIENT_") &&
-      p.gradientStops &&
-      p.gradientStops.length >= 2
-  );
-  if (grad && grad.gradientStops) {
-    const stops = (start = 0, span = 1) => grad.gradientStops!
-      .map((s) => `${rgbaToCss(s.color, grad.opacity)} ${((start + span * s.position) * 100).toFixed(3)}%`)
-      .join(", ");
-    if (grad.paintType === "GRADIENT_RADIAL" || grad.paintType === "GRADIENT_DIAMOND") {
-      return { backgroundImage: `radial-gradient(ellipse closest-side, ${stops()})` };
-    }
-    if (grad.paintType === "GRADIENT_ANGULAR") {
-      return { backgroundImage: `conic-gradient(from 90deg, ${stops()})` };
-    }
-    // CSS measures stops from the first projected corner of the box.
-    const [x1, y1, x2, y2] = linearGradientLine(width, height, grad.gradientTransform);
-    const dx = x2 - x1, dy = y2 - y1;
-    const angle = Math.atan2(dx, -dy) * 180 / Math.PI;
-    const min = Math.min(0, width * dx) + Math.min(0, height * dy);
-    const range = Math.abs(width * dx) + Math.abs(height * dy);
-    const start = (x1 * dx + y1 * dy - min) / range;
-    const span = (dx * dx + dy * dy) / range;
-    return { backgroundImage: `linear-gradient(${angle}deg, ${stops(start, span)})` };
-  }
-  const solid = paintToCssSolid(visible);
-  return solid ? { backgroundColor: solid } : {};
-}
-
-function findImagePaint(paints: Paint[], images?: Record<string, string>) {
-  if (!images) return null;
-  const imgPaint = paints.find((p) => p.visible && p.paintType === "IMAGE" && p.imageHash);
-  if (!imgPaint?.imageHash) return null;
-  const url = images[imgPaint.imageHash];
+function imageBackground(paint: Paint, images?: Record<string, string>): CSSProperties | null {
+  const url = images?.[paint.imageHash!];
   if (!url) return null;
-  return { url, scaleMode: imgPaint.imageScaleMode ?? "FILL", opacity: imgPaint.opacity };
+  const mode = paint.imageScaleMode;
+  return {
+    opacity: paint.opacity,
+    backgroundImage: `url(${url})`,
+    backgroundSize: mode === "FIT" ? "contain" : mode === "TILE" ? "auto" : "cover",
+    backgroundRepeat: mode === "TILE" ? "repeat" : "no-repeat",
+    backgroundPosition: mode === "TILE" ? "top left" : "center",
+  };
+}
+
+/** Color of a text, or the background that shows through its letters. */
+function textFill(paints: Paint[], width: number, height: number, images?: Record<string, string>): CSSProperties {
+  if (paints.every(isSolid)) {
+    const color = flattenSolids(paints);
+    return { color: color ? rgbaToCss(color) : "#F1F5F9" };
+  }
+  // CSS lists the top background first and takes a color only at the bottom.
+  const layers = [...paints].reverse().flatMap((paint) => {
+    if (paint.paintType === "IMAGE") return imageBackground(paint, images) ?? [];
+    const { backgroundColor, backgroundImage } = paintToCssBackground(paint, width, height);
+    return { backgroundImage: backgroundImage ?? `linear-gradient(${backgroundColor}, ${backgroundColor})` };
+  });
+  const list = (value: (layer: CSSProperties) => unknown) => layers.map(value).join(", ");
+  return {
+    color: "transparent",
+    backgroundImage: list((layer) => layer.backgroundImage),
+    backgroundSize: list((layer) => layer.backgroundSize ?? "auto"),
+    backgroundRepeat: list((layer) => layer.backgroundRepeat ?? "no-repeat"),
+    backgroundPosition: list((layer) => layer.backgroundPosition ?? "center"),
+    backgroundClip: "text",
+    WebkitBackgroundClip: "text",
+  };
+}
+
+/** Definition that an SVG shape uses to show a gradient or a picture. */
+function SvgFill({ id, paint, width, height, images }: { id: string; paint: Paint; width: number; height: number; images?: Record<string, string> }) {
+  if (paint.paintType === "IMAGE") {
+    const url = images?.[paint.imageHash!];
+    return (
+      <pattern id={id} patternUnits="userSpaceOnUse" width={width} height={height}>
+        {url && <image href={url} width={width} height={height} opacity={paint.opacity}
+          preserveAspectRatio={`xMidYMid ${paint.imageScaleMode === "FIT" ? "meet" : "slice"}`} />}
+      </pattern>
+    );
+  }
+  const stops = paint.gradientStops!.map((s, idx) => (
+    <stop key={idx} offset={`${s.position * 100}%`} stopColor={rgbaToCss(s.color, paint.opacity)} />
+  ));
+  if (isRadial(paint)) return <radialGradient id={id} cx="50%" cy="50%" r="50%">{stops}</radialGradient>;
+  const [x1, y1, x2, y2] = linearGradientLine(width, height, paint.gradientTransform);
+  return <linearGradient id={id} gradientUnits="userSpaceOnUse" x1={x1} y1={y1} x2={x2} y2={y2}>{stops}</linearGradient>;
 }
 
 /**
@@ -141,10 +166,11 @@ function NodeSurface({
   const width = Math.max(isOpt ? optimisticRect.width : node.width, 2);
   const height = Math.max(isOpt ? optimisticRect.height : node.height, 2);
 
-  const solidFill = paintToCssSolid(node.fills);
-  const bgStyle = paintToCssBackground(node.fills, width, height);
-  const imgPaint = findImagePaint(node.fills, images);
-  const borderColor = paintToCssSolid(node.strokes);
+  const fills = visiblePaints(node.fills);
+  const flatFill = flattenSolids(fills);
+  const solidFill = flatFill ? rgbaToCss(flatFill) : undefined;
+  const flatStroke = flattenSolids(node.strokes);
+  const borderColor = flatStroke ? rgbaToCss(flatStroke) : undefined;
 
   const overrides = node.instanceRef?.overrides ?? {};
   const overrideValues = Object.values(overrides).filter(
@@ -217,11 +243,7 @@ function NodeSurface({
   // Real `.fig` Vector Paths (`commandsBlob` / `vectorNetworkBlob`)
   const paths = layerPaths(node, width, height);
   if (paths) {
-    const gradPaint = node.fills.find(
-      (p) => p.visible && p.paintType.startsWith("GRADIENT_") && (p.gradientStops?.length ?? 0) >= 2
-    );
-    const gradId = `vgrad-${node.id.replace(/[^a-zA-Z0-9]/g, "_")}`;
-    const [x1, y1, x2, y2] = linearGradientLine(width, height, gradPaint?.gradientTransform);
+    const fillId = (idx: number) => `vfill-${node.id.replace(/[^a-zA-Z0-9]/g, "_")}-${idx}`;
     return (
       <svg
         {...layerProps}
@@ -240,33 +262,28 @@ function NodeSurface({
           overflow: "visible",
         }}
       >
-        {gradPaint?.gradientStops && (
+        {!fills.every(isSolid) && (
           <defs>
-            <linearGradient id={gradId} gradientUnits="userSpaceOnUse" x1={x1} y1={y1} x2={x2} y2={y2}>
-              {gradPaint.gradientStops.map((s, idx) => (
-                <stop
-                  key={idx}
-                  offset={`${s.position * 100}%`}
-                  stopColor={rgbaToCss(s.color, gradPaint.opacity)}
-                />
-              ))}
-            </linearGradient>
+            {fills.map((paint, idx) => !isSolid(paint) && (
+              <SvgFill key={idx} id={fillId(idx)} paint={paint} width={width} height={height} images={images} />
+            ))}
           </defs>
         )}
-        {paths.map((vp, idx) => (
+        {fills.map((paint, idx) => paths.map((vp, at) => !vp.isStroke && (
           <path
-            key={idx}
+            key={`${idx}-${at}`}
             d={vp.data}
             fillRule={vp.windingRule === "evenodd" ? "evenodd" : "nonzero"}
-            fill={
-              vp.isStroke
-                ? "none"
-                : gradPaint
-                  ? `url(#${gradId})`
-                  : solidFill ?? "none"
-            }
-            stroke={vp.isStroke || borderColor ? borderColor ?? solidFill ?? "#94A3B8" : "none"}
-            strokeWidth={vp.isStroke || borderColor ? Math.max(node.strokeWeight, 1.5) : 0}
+            fill={isSolid(paint) ? rgbaToCss(paint.color!, paint.opacity) : `url(#${fillId(idx)})`}
+          />
+        )))}
+        {paths.map((vp, at) => (vp.isStroke || borderColor) && (
+          <path
+            key={`stroke-${at}`}
+            d={vp.data}
+            fill="none"
+            stroke={borderColor ?? solidFill ?? "#94A3B8"}
+            strokeWidth={Math.max(node.strokeWeight, 1.5)}
             strokeLinecap={strokeCap(vp)}
             strokeLinejoin={strokeJoin(vp)}
           />
@@ -282,14 +299,17 @@ function NodeSurface({
     : borderColor
       ? `${Math.max(node.strokeWeight, 1)}px solid ${borderColor}`
       : undefined;
+  // The first color or gradient is the background of the layer. The other paints go over it.
+  const [first] = node.nodeType === "TEXT" ? [] : fills;
+  const base = first && first.paintType !== "IMAGE" ? first : undefined;
+  const above = node.nodeType === "TEXT" ? [] : fills.slice(base ? 1 : 0);
   const style: CSSProperties = {
     position: isRoot ? "relative" : "absolute",
     left: x,
     top: y,
     width,
     height,
-    backgroundColor: node.nodeType === "TEXT" ? "transparent" : bgStyle.backgroundColor,
-    backgroundImage: node.nodeType === "TEXT" ? undefined : bgStyle.backgroundImage,
+    ...(base && paintToCssBackground(base, width, height)),
     borderRadius,
     opacity: node.opacity,
     transform,
@@ -325,19 +345,16 @@ function NodeSurface({
 
   return (
     <div {...layerProps} style={style}>
-      {imgPaint && node.nodeType !== "TEXT" && (
+      {above.map((paint, idx) => (
         <div
+          key={`fill-${idx}`}
           aria-hidden="true"
           style={{
             position: "absolute", inset: 0, borderRadius: "inherit", pointerEvents: "none",
-            opacity: imgPaint.opacity,
-            backgroundImage: `url(${imgPaint.url})`,
-            backgroundSize: imgPaint.scaleMode === "FIT" ? "contain" : imgPaint.scaleMode === "TILE" ? "auto" : "cover",
-            backgroundRepeat: imgPaint.scaleMode === "TILE" ? "repeat" : "no-repeat",
-            backgroundPosition: imgPaint.scaleMode === "TILE" ? "top left" : "center",
+            ...(paint.paintType === "IMAGE" ? imageBackground(paint, images) : paintToCssBackground(paint, width, height)),
           }}
         />
-      )}
+      ))}
       {stroke && (
         <div
           aria-hidden="true"
@@ -351,7 +368,7 @@ function NodeSurface({
       {node.nodeType === "TEXT" && node.text && !isEditingThisText && (
         <div
           style={{
-            color: solidFill ?? "#F1F5F9",
+            ...textFill(fills, width, height, images),
             fontFamily: node.text.fontFamily ? `${node.text.fontFamily}, system-ui, sans-serif` : undefined,
             fontSize: node.text.fontSize,
             fontWeight: node.text.fontWeight,

@@ -2,7 +2,7 @@
 //! for Devin MCP `render_frame_svg`.
 
 use crate::error::{AppError, AppResult};
-use crate::figma::parser::{FigNode, Mirror};
+use crate::figma::parser::{flat_color, FigNode, Mirror};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -184,17 +184,8 @@ pub fn render_node_to_svg_rust(root: &FigNode) -> String {
             format!(" transform=\"{}\"", tf.join(" "))
         };
 
-        let fill_hex = node
-            .fills
-            .iter()
-            .find(|p| p.visible && p.paint_type == "SOLID" && p.color.is_some())
-            .and_then(|p| p.color.as_ref().map(|c| c.to_css()))
-            .unwrap_or_else(|| "none".into());
-        let stroke_hex = node
-            .strokes
-            .iter()
-            .find(|p| p.visible && p.color.is_some())
-            .and_then(|p| p.color.as_ref().map(|c| c.to_css()));
+        let fill_hex = flat_color(&node.fills).map_or_else(|| "none".into(), |c| c.to_css());
+        let stroke_hex = flat_color(&node.strokes).map(|c| c.to_css());
         let stroke_attr = match stroke_hex {
             Some(c) if node.stroke_weight > 0.0 => {
                 format!(" stroke=\"{}\" stroke-width=\"{:.1}\"", c, node.stroke_weight.max(1.0))

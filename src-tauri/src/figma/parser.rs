@@ -92,6 +92,25 @@ pub struct Paint {
     pub image_scale_mode: Option<String>,
 }
 
+/// The solid paints of a layer that show something, from the bottom to the top.
+pub fn visible_solids(paints: &[Paint]) -> impl DoubleEndedIterator<Item = (&Paint, &RgbaColor)> {
+    paints.iter().filter(|p| p.visible && p.opacity > 0.0 && p.paint_type == "SOLID")
+        .filter_map(|p| Some((p, p.color.as_ref()?)))
+}
+
+/// One color for the solid paints of a layer laid over each other. `flattenSolids` in
+/// `figmaGeometry.ts` does the same.
+pub fn flat_color(paints: &[Paint]) -> Option<RgbaColor> {
+    visible_solids(paints).fold(None, |below: Option<RgbaColor>, (paint, color)| {
+        let top = RgbaColor { a: color.a * paint.opacity, ..color.clone() };
+        let Some(below) = below.filter(|_| top.a < 1.0) else { return Some(top) };
+        let rest = below.a * (1.0 - top.a);
+        let a = top.a + rest;
+        let mix = |over: f64, under: f64| if a > 0.0 { (over * top.a + under * rest) / a } else { 0.0 };
+        Some(RgbaColor { r: mix(top.r, below.r), g: mix(top.g, below.g), b: mix(top.b, below.b), a })
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Effect {
