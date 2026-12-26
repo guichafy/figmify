@@ -301,6 +301,8 @@ fn prop_summaries(component: &ScannedComponent) -> Vec<PropSummary> {
 #[test]
 fn shadcn_components_are_scanned_with_the_catalog_props() {
     for ds in [builtin("shadcn-ui"), builtin("shadcn-base-ui")] {
+        assert_eq!(ds.catalog_components.len(), 20, "{}", ds.id);
+        assert_eq!(ds.code_connect.entries.len(), 20, "{}", ds.id);
         let dir = app(&ds);
         let scanned = scan_repository_components(dir.path()).unwrap();
         for expected in &ds.catalog_components {
@@ -1131,19 +1133,55 @@ const RENDER: &str = r#"<Button nativeButton={false} render={<a href="/" />}>x</
 #[cfg(feature = "integration-inputs")]
 const SHADCN_USAGE: &str = r#"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Progress } from "@/components/ui/progress";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Sidebar, SidebarNavItem } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export const usage = (
   <form>
-    <Input name="email" type="email" value="" onChange={(e) => e.target.value} required />
+    <Label htmlFor="email" required>E-mail</Label>
+    <Input id="email" name="email" type="email" value="" onChange={(e) => e.target.value} required />
+    <Textarea placeholder="Notas" />
+    <Checkbox aria-label="Receber avisos" />
+    <Switch aria-label="Ativar alertas" />
+    <Select defaultValue="a">
+      <SelectTrigger aria-label="Escolha"><SelectValue placeholder="Escolha" /></SelectTrigger>
+      <SelectContent><SelectItem value="a">Opção A</SelectItem><SelectItem value="b">Opção B</SelectItem></SelectContent>
+    </Select>
     <Button type="submit" className="w-full" onClick={(e) => e.preventDefault()}>Enviar</Button>
     COMPOSED
     <Badge title="Plano">Ativo</Badge>
-    <Card id="orders" label="Pedidos" value="10"><CardContent>Hoje</CardContent></Card>
+    <Avatar size="sm"><AvatarFallback>AB</AvatarFallback></Avatar>
+    <Card id="orders" label="Pedidos" value="10"><CardContent>Hoje</CardContent><CardFooter>Fim</CardFooter></Card>
     <Card><CardHeader><CardTitle>Pedidos</CardTitle><CardDescription>Hoje</CardDescription></CardHeader></Card>
+    <Tabs defaultValue="first">
+      <TabsList><TabsTrigger value="first">Visão</TabsTrigger><TabsTrigger value="second">Detalhes</TabsTrigger></TabsList>
+      <TabsContent value="first">Resumo</TabsContent><TabsContent value="second">Mais informações</TabsContent>
+    </Tabs>
+    <Separator orientation="horizontal" />
+    <Sidebar><SidebarNavItem active>Painel</SidebarNavItem></Sidebar>
+    <Table density="compact"><TableHeader><TableRow><TableHead>Item</TableHead></TableRow></TableHeader><TableBody><TableRow><TableCell>A</TableCell></TableRow></TableBody></Table>
+    <Skeleton variant="line" />
+    <Progress value={50} />
+    <Dialog>DIALOG_TRIGGER<DialogContent><DialogHeader><DialogTitle>Título</DialogTitle><DialogDescription>Texto</DialogDescription></DialogHeader><DialogFooter>OK</DialogFooter></DialogContent></Dialog>
+    <DropdownMenu>DROPDOWNMENU_TRIGGER<DropdownMenuContent><DropdownMenuItem>Item</DropdownMenuItem></DropdownMenuContent></DropdownMenu>
+    <Tooltip>TOOLTIP_TRIGGER<TooltipContent>Texto</TooltipContent></Tooltip>
     <Alert id="notice"><AlertTitle>Aviso</AlertTitle><AlertDescription>Texto</AlertDescription></Alert>
   </form>
 );
@@ -1161,6 +1199,12 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
     fn value(prop_type: &str, value: &str) -> serde_json::Value {
         match prop_type {
             "boolean" => serde_json::Value::Bool(value == "true"),
+            "number" => value
+                .parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map(serde_json::Value::Number)
+                .unwrap_or_else(|| value.into()),
             _ => value.into(),
         }
     }
@@ -1239,13 +1283,15 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
     };
     format!(
         r#"import {{ createRoot }} from "react-dom/client";
+import {{ usage as controls }} from "./native.check";
+import "./styles/index.css";
 {imports}
 export const usage = (
   <div id="catalog">
 {usages}    {probe}
   </div>
 );
-export const mount = () => createRoot(document.body).render(usage);
+createRoot(document.getElementById("root")!).render(location.search === "?controls" ? controls : usage);
 "#
     )
 }
@@ -1334,15 +1380,32 @@ fn generated_apps_install_build_and_run() {
             if !format.is_empty() {
                 export(&root, &ds, format);
             }
-            let usage = match ds.id.as_str() {
-                "shadcn-ui" => SHADCN_USAGE.replace("COMPOSED", AS_CHILD).replace("OTHER", RENDER),
-                "shadcn-base-ui" => SHADCN_USAGE.replace("COMPOSED", RENDER).replace("OTHER", AS_CHILD),
-                _ => "export {};".into(),
+            let usage = if stack_for(&ds) == Stack::Shadcn {
+                let base = ds.primitives == "base-ui";
+                let trigger = |name: &str, label: &str| {
+                    if base {
+                        format!("<{name}Trigger render={{<Button />}}>{label}</{name}Trigger>")
+                    } else {
+                        format!("<{name}Trigger asChild><Button>{label}</Button></{name}Trigger>")
+                    }
+                };
+                SHADCN_USAGE
+                    .replace("COMPOSED", if base { RENDER } else { AS_CHILD })
+                    .replace("OTHER", if base { AS_CHILD } else { RENDER })
+                    .replace("DIALOG_TRIGGER", &trigger("Dialog", "Abrir"))
+                    .replace("DROPDOWNMENU_TRIGGER", &trigger("DropdownMenu", "Menu"))
+                    .replace("TOOLTIP_TRIGGER", &trigger("Tooltip", "Dica"))
+            } else {
+                "export const usage = null;".into()
             };
             // Tailwind only writes the queries of the classes that it finds, also in comments.
             let usage = format!("{usage}\n// sm:flex @md:flex\n");
             std::fs::write(root.join("src/native.check.tsx"), usage).unwrap();
             std::fs::write(root.join("src/catalog.check.tsx"), catalog_check(&ds)).unwrap();
+            // Let Vite discover all primitive imports up front. Late optimization reloads the page.
+            let index = std::fs::read_to_string(root.join("index.html")).unwrap();
+            let catalog = index.replace("/src/main.tsx", "/src/catalog.check.tsx");
+            std::fs::write(root.join("catalog.html"), catalog).unwrap();
             let brand = match name.contains("outra marca") {
                 true => "#FDE047".into(),
                 false => ds.brand_color.clone(),

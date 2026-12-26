@@ -110,6 +110,16 @@ pub struct NodePatch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VariableUpdate {
+    pub collection_name: String,
+    pub variable_name: String,
+    /// "COLOR" | "FLOAT" | "STRING"
+    pub value_type: String,
+    pub mode_values: HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum EditorOp {
     CreateNode {
@@ -228,6 +238,26 @@ pub enum EditorOp {
         node_id: String,
         #[serde(rename = "modeId")]
         mode_id: String,
+    },
+    SetCollectionMode {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        #[serde(rename = "collectionId")]
+        collection_id: String,
+        #[serde(rename = "modeId")]
+        mode_id: String,
+    },
+    UpdateDocumentVariables {
+        updates: Vec<VariableUpdate>,
+        #[serde(default, rename = "createMissing")]
+        create_missing: bool,
+    },
+    SetInstanceProperty {
+        #[serde(rename = "nodeId")]
+        node_id: String,
+        #[serde(rename = "propName")]
+        prop_name: String,
+        value: Value,
     },
 }
 
@@ -543,7 +573,10 @@ pub fn apply_ops_to_document(
                     vector_paths: vec![],
                     vector_network: None,
                     active_mode_id: None,
+                    active_modes: HashMap::new(),
                     variant_properties: HashMap::new(),
+                    component_prop_defs: vec![],
+                    component_prop_refs: HashMap::new(),
                     interactions: vec![],
                     flow_start: None,
                     children: members,
@@ -756,7 +789,10 @@ pub fn apply_ops_to_document(
                     vector_paths: vec![],
                     vector_network: None,
                     active_mode_id: None,
+                    active_modes: HashMap::new(),
                     variant_properties: HashMap::new(),
+                    component_prop_defs: vec![],
+                    component_prop_refs: HashMap::new(),
                     interactions: vec![],
                     flow_start: None,
                     children: vec![],
@@ -831,6 +867,53 @@ pub fn apply_ops_to_document(
                     mode_id,
                     None,
                 )?;
+                outcome.mutated_node_ids.extend(mutated);
+                outcome.primary_selected_id = Some(node_id.clone());
+            }
+
+            EditorOp::SetCollectionMode {
+                node_id,
+                collection_id,
+                mode_id,
+            } => {
+                let doc_snapshot = vec![doc.clone()];
+                let mutated = crate::editor::modes::apply_collection_mode_to_node(
+                    &doc_snapshot,
+                    doc,
+                    node_id,
+                    collection_id,
+                    mode_id,
+                    None,
+                )?;
+                outcome.mutated_node_ids.extend(mutated);
+                outcome.primary_selected_id = Some(node_id.clone());
+            }
+
+            EditorOp::UpdateDocumentVariables {
+                updates,
+                create_missing,
+            } => {
+                let var_ids = apply_document_variable_updates(doc, updates, *create_missing);
+                outcome.mutated_node_ids.extend(var_ids);
+                let snap = vec![doc.clone()];
+                let refreshed = crate::editor::modes::refresh_document_for_variables(&snap, doc, None);
+                outcome.mutated_node_ids.extend(refreshed);
+            }
+
+            EditorOp::SetInstanceProperty {
+                node_id,
+                prop_name,
+                value,
+            } => {
+                let mut single = vec![doc.clone()];
+                let mutated = crate::editor::components::set_instance_property(
+                    &mut single,
+                    0,
+                    node_id,
+                    prop_name,
+                    value.clone(),
+                )?;
+                *doc = single.into_iter().next().unwrap();
                 outcome.mutated_node_ids.extend(mutated);
                 outcome.primary_selected_id = Some(node_id.clone());
             }
@@ -1012,7 +1095,10 @@ fn build_ds_component_instance(
         vector_paths: vec![],
         vector_network: None,
         active_mode_id: None,
+        active_modes: HashMap::new(),
         variant_properties: HashMap::new(),
+        component_prop_defs: vec![],
+        component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
         children: vec![],
@@ -1097,12 +1183,16 @@ fn build_ds_component_instance(
             resolution: "code_connect_only".into(),
             source_doc_id: None,
             overrides,
+            component_prop_values: HashMap::new(),
         }),
         bound_variables,
         vector_paths: vec![],
         vector_network: None,
         active_mode_id: None,
+        active_modes: HashMap::new(),
         variant_properties: HashMap::new(),
+        component_prop_defs: vec![],
+        component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
         children: vec![child_text],
@@ -1269,7 +1359,10 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
         vector_paths: vec![],
         vector_network: None,
         active_mode_id: None,
+        active_modes: HashMap::new(),
         variant_properties: HashMap::new(),
+        component_prop_defs: vec![],
+        component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
         children: vec![],
@@ -1595,6 +1688,170 @@ fn renumber(node: &mut FigNode, next_local: &mut u64, ids: &mut HashMap<String, 
     for child in &mut node.children {
         renumber(child, next_local, ids);
     }
+}
+
+fn apply_document_variable_updates(
+    doc: &mut ParsedFigDocument,
+    updates: &[VariableUpdate],
+    create_missing: bool,
+) -> Vec<String> {
+    use crate::figma::parser::{RawFigmaVariable, VariableCollection, VariableMode};
+
+    let mut mutated = Vec::new();
+    let mut next_local = next_local_counter(doc).max(500);
+    for col in &doc.variable_collections {
+        if let Some((_, local)) = col.id.split_once(':') {
+            if let Ok(n) = local.parse::<u64>() {
+                next_local = next_local.max(n + 1);
+            }
+        }
+    }
+    for var in &doc.variables {
+        if let Some((_, local)) = var.id.split_once(':') {
+            if let Ok(n) = local.parse::<u64>() {
+                next_local = next_local.max(n + 1);
+            }
+        }
+    }
+
+    for update in updates {
+        let col_idx = doc.variable_collections.iter().position(|c| {
+            c.name.eq_ignore_ascii_case(&update.collection_name)
+                || c.id == update.collection_name
+        });
+        let col_idx = match col_idx {
+            Some(idx) => idx,
+            None if create_missing => {
+                let col_id = format!("10:{}", next_local);
+                next_local += 1;
+                let mut mode_keys: Vec<String> = update.mode_values.keys().cloned().collect();
+                mode_keys.sort();
+                let modes: Vec<VariableMode> = if mode_keys.is_empty() {
+                    vec![VariableMode {
+                        mode_id: "default".into(),
+                        name: "Default".into(),
+                    }]
+                } else {
+                    mode_keys
+                        .iter()
+                        .map(|m| {
+                            let mut chars = m.chars();
+                            let label = match chars.next() {
+                                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                                None => "Default".into(),
+                            };
+                            VariableMode {
+                                mode_id: m.to_lowercase(),
+                                name: label,
+                            }
+                        })
+                        .collect()
+                };
+                let default_mode_id = modes
+                    .iter()
+                    .find(|m| m.mode_id == "dark" || m.mode_id == "vega")
+                    .or_else(|| modes.first())
+                    .map(|m| m.mode_id.clone())
+                    .unwrap_or_else(|| "default".into());
+                doc.variable_collections.push(VariableCollection {
+                    id: col_id.clone(),
+                    name: update.collection_name.clone(),
+                    default_mode_id,
+                    modes,
+                });
+                mutated.push(col_id);
+                doc.variable_collections.len() - 1
+            }
+            None => continue,
+        };
+
+        // Ensure every incoming mode key maps onto an existing mode_id (by id or normalized name).
+        let collection_id = doc.variable_collections[col_idx].id.clone();
+        let collection_name = doc.variable_collections[col_idx].name.clone();
+        let mut resolved_modes: HashMap<String, Value> = HashMap::new();
+        for (raw_mode, raw_val) in &update.mode_values {
+            let norm = raw_mode.trim().to_lowercase().replace(' ', "-");
+            let target_mode_id = doc.variable_collections[col_idx]
+                .modes
+                .iter()
+                .find(|m| {
+                    m.mode_id.eq_ignore_ascii_case(raw_mode)
+                        || m.name.trim().to_lowercase().replace(' ', "-") == norm
+                })
+                .map(|m| m.mode_id.clone());
+            let mode_id = match target_mode_id {
+                Some(mid) => mid,
+                None if create_missing => {
+                    let mid = norm.clone();
+                    doc.variable_collections[col_idx].modes.push(VariableMode {
+                        mode_id: mid.clone(),
+                        name: raw_mode.clone(),
+                    });
+                    if !mutated.contains(&collection_id) {
+                        mutated.push(collection_id.clone());
+                    }
+                    mid
+                }
+                None => raw_mode.clone(),
+            };
+            resolved_modes.insert(mode_id, raw_val.clone());
+        }
+
+        let target_norm = update.variable_name.trim().to_lowercase();
+        let target_short = target_norm.trim_start_matches("color/").trim_start_matches("--");
+        let existing_idx = doc.variables.iter().position(|v| {
+            let vnorm = v.name.trim().to_lowercase();
+            let vshort = vnorm.trim_start_matches("color/").trim_start_matches("--");
+            (v.collection_id == collection_id
+                || v.collection_name.eq_ignore_ascii_case(&collection_name))
+                && (vnorm == target_norm || vshort == target_short)
+        });
+
+        let default_mode_id = doc.variable_collections[col_idx].default_mode_id.clone();
+        if let Some(idx) = existing_idx {
+            let var = &mut doc.variables[idx];
+            if var.collection_id.is_empty() {
+                var.collection_id = collection_id;
+            }
+            for (mid, val) in resolved_modes {
+                var.mode_values.insert(mid, val);
+            }
+            if let Some(primary) = var
+                .mode_values
+                .get(&default_mode_id)
+                .or_else(|| var.mode_values.values().next())
+                .cloned()
+            {
+                var.value = primary;
+            }
+            // Converting an aliased semantic variable to direct mode values clears its alias.
+            var.alias_target = None;
+            if !mutated.contains(&var.id) {
+                mutated.push(var.id.clone());
+            }
+        } else if create_missing {
+            let var_id = format!("10:{}", next_local);
+            next_local += 1;
+            let primary = resolved_modes
+                .get(&default_mode_id)
+                .or_else(|| resolved_modes.values().next())
+                .cloned()
+                .unwrap_or(Value::Null);
+            doc.variables.push(RawFigmaVariable {
+                id: var_id.clone(),
+                doc_id: doc.id.clone(),
+                name: update.variable_name.clone(),
+                collection_id,
+                collection_name,
+                value_type: update.value_type.clone(),
+                value: primary,
+                mode_values: resolved_modes,
+                alias_target: None,
+            });
+            mutated.push(var_id);
+        }
+    }
+    mutated
 }
 
 pub fn count_all_nodes(doc: &ParsedFigDocument) -> usize {

@@ -87,6 +87,8 @@ interface CatalogRowItem {
   figmaName: string;
   componentKey: string | null;
   entry?: CodeConnectEntry;
+  suggestedKind?: string | null;
+  suggestedItem?: string | null;
 }
 
 type BindingHealth =
@@ -173,6 +175,8 @@ export function CodeConnectView({
         kind: "unmapped",
         figmaName: u.figmaName,
         componentKey: u.componentKey,
+        suggestedKind: u.suggestedKind ?? null,
+        suggestedItem: u.suggestedItem ?? null,
       });
     }
 
@@ -567,6 +571,14 @@ export function CodeConnectView({
                     {item.entry ? (
                       <span className="truncate text-muted">
                         &lt;{item.entry.componentName} /&gt;
+                      </span>
+                    ) : item.suggestedKind === "obra_custom" ? (
+                      <span className="truncate rounded bg-surface px-1.5 py-0.5 text-muted">
+                        Obra Custom (local)
+                      </span>
+                    ) : item.suggestedKind === "shadcn_registry_item" && item.suggestedItem ? (
+                      <span className="truncate rounded bg-accent/10 px-1.5 py-0.5 text-accent">
+                        Disponível em {item.suggestedItem}
                       </span>
                     ) : (
                       <span className="text-warning">

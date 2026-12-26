@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 /// Linear light sRGB, from 0 to 1, and opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Color {
+pub(crate) struct Color {
     rgb: [f64; 3],
     alpha: f64,
 }
@@ -12,7 +12,7 @@ pub(super) struct Color {
 impl Color {
     /// Hexadecimal with 3, 4, 6 or 8 digits, `rgb()`, `hsl()` and `oklch()`. An accepted value is safe
     /// to write in a stylesheet: it cannot end a declaration or a comment.
-    pub(super) fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         if !is_plain(value) {
             return None;
         }
@@ -73,12 +73,12 @@ impl Color {
         })
     }
 
-    pub(super) fn opaque(self) -> Self {
+    pub(crate) fn opaque(self) -> Self {
         Self { alpha: 1.0, ..self }
     }
 
     /// The color that appears when this one covers another. Browsers mix the encoded values.
-    pub(super) fn over(self, below: Self) -> Self {
+    pub(crate) fn over(self, below: Self) -> Self {
         let mix = |i: usize| {
             let (top, below) = (encoded(self.rgb[i]), encoded(below.rgb[i]));
             linear(top * self.alpha + below * (1.0 - self.alpha))
@@ -90,14 +90,27 @@ impl Color {
     }
 
     /// WCAG contrast between two opaque colors, from 1 to 21.
-    pub(super) fn contrast(self, other: Self) -> f64 {
+    pub(crate) fn contrast(self, other: Self) -> f64 {
         let (a, b) = (self.luminance() + 0.05, other.luminance() + 0.05);
         a.max(b) / a.min(b)
     }
 
     /// Whether black is easier to read than white on this color.
-    pub(super) fn is_light(self) -> bool {
+    pub(crate) fn is_light(self) -> bool {
         self.contrast(BLACK) > self.contrast(WHITE)
+    }
+
+    pub(crate) fn to_rgba(self) -> crate::figma::parser::RgbaColor {
+        crate::figma::parser::RgbaColor {
+            r: encoded(self.rgb[0]).clamp(0.0, 1.0),
+            g: encoded(self.rgb[1]).clamp(0.0, 1.0),
+            b: encoded(self.rgb[2]).clamp(0.0, 1.0),
+            a: self.alpha.clamp(0.0, 1.0),
+        }
+    }
+
+    pub(crate) fn to_hex(self) -> String {
+        self.to_rgba().to_hex()
     }
 
     fn luminance(self) -> f64 {
@@ -106,16 +119,16 @@ impl Color {
 }
 
 /// Whether the value cannot end a declaration, a rule or a comment.
-pub(super) fn is_plain(value: &str) -> bool {
+pub(crate) fn is_plain(value: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "#(),./%- ".contains(c);
     value.chars().all(plain)
 }
 
-pub(super) const BLACK: Color = Color {
+pub(crate) const BLACK: Color = Color {
     rgb: [0.0; 3],
     alpha: 1.0,
 };
-pub(super) const WHITE: Color = Color {
+pub(crate) const WHITE: Color = Color {
     rgb: [1.0; 3],
     alpha: 1.0,
 };

@@ -9,6 +9,7 @@ import {
   ChevronDown,
   CircleAlert,
   CodeXml,
+  Cpu,
   Eye,
   FileCheck2,
   FolderGit2,
@@ -36,8 +37,8 @@ import { ChatHistoryView } from "./ChatHistoryView";
 import { PermissionActions } from "./PermissionActions";
 import { PreviewModal, type PreviewModalPayload } from "./PreviewModal";
 import { agentDisplayName } from "./providers";
-import { permissionModesFor, permissionSettings } from "./session";
-import { SessionBar, SessionPanel } from "./SessionPanel";
+import { contextWindow, launchOptions, modelName, permissionModesFor, permissionSettings } from "./session";
+import { SessionPanel } from "./SessionPanel";
 import { artifacts, type Turn } from "./turn";
 import type { AgentController } from "./useAgent";
 import { api } from "../lib/tauri";
@@ -367,6 +368,7 @@ export function AgentPanel({
   const input = useRef<HTMLTextAreaElement>(null);
   const stream = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
+  const scrollTop = useRef(0);
   const node = selection ?? frame;
   const docImages = useMemo(
     () => documents.find((doc) => doc.id === docId)?.images,
@@ -418,7 +420,10 @@ export function AgentPanel({
   }, [last?.result, tab, targetRepoPath, workspace.activeDesignSystemId, visible]);
 
   useEffect(() => {
-    if (follow.current && stream.current) stream.current.scrollTop = stream.current.scrollHeight;
+    if (visible && stream.current) {
+      const log = stream.current;
+      log.scrollTop = !turns.length ? 0 : follow.current ? log.scrollHeight : scrollTop.current;
+    }
   }, [turns, tab, permissions, visible]);
 
   function edit(text: string, taskKind: AgentTaskKind = "general") {
@@ -459,11 +464,11 @@ export function AgentPanel({
     if (turns.length || activeChatId) {
       await agent.startNewChat();
     }
+    follow.current = true;
     setPendingTaskKind("general");
     setPresets(false);
     setContext(false);
-    setTab("chat");
-    requestAnimationFrame(() => input.current?.focus());
+    returnToChat();
   }
 
   async function handleSelectChat(chatId: string) {
@@ -589,30 +594,66 @@ export function AgentPanel({
     </div>
   );
 
+  function returnToChat() {
+    setTab("chat");
+    requestAnimationFrame(() => input.current?.focus());
+  }
+
+  const requestedModel = launchOptions(config).model;
+  const model = session.connected
+    ? modelName(session) ?? "Modelo não informado"
+    : requestedModel ? `Solicitado · ${requestedModel}` : null;
+  const usage = contextWindow(session)?.percent;
+  const area = design ? "Canvas & IR" : "Code";
   const frameKey = (doc: string, node: string) => JSON.stringify([doc, node]);
   return (
-    <section className="agent-root agent-chat" aria-label={design ? "Chat do Canvas" : "Chat de Code"}>
-      <div className="agent-bar">
-        <button title="Configurar agente" onClick={onOpenSettings} disabled={locked}>
-          <span className={session.connected ? "agent-dot online" : "agent-dot"} />
-          <strong className="max-w-28 truncate">{agentName}</strong>
-          {permission && (
-            <span
-              className={permission === "bypass" ? "text-warning font-semibold" : "text-muted"}
-              title={permissionsMeta[permission].description}
-            >
-              {permissionsMeta[permission].label}
-            </span>
-          )}
-          <Settings2 />
+    <section
+      className="agent-root agent-chat"
+      aria-label={design ? "Chat do Canvas" : "Chat de Code"}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || tab === "chat" || event.defaultPrevented) return;
+        event.stopPropagation();
+        returnToChat();
+      }}
+    >
+      <header className="agent-header" aria-label={`Conversas de ${area}`}>
+        <button
+          className="chat-history-toggle"
+          aria-pressed={tab === "history"}
+          title={`Histórico de chats de ${area}`}
+          aria-label={`Histórico de chats de ${area}${activeChatTitle ? ", " + activeChatTitle : ""}`}
+          onClick={() => setTab(tab === "history" ? "chat" : "history")}
+        >
+          <History />
+          <span className="truncate" title={activeChatTitle || undefined}>{activeChatTitle || "Histórico"}</span>
+          <ChevronDown />
         </button>
         <button
-          className="ml-auto"
+          className="chat-new-btn"
+          disabled={locked || (!turns.length && !activeChatId && tab === "chat")}
+          title="Novo chat"
+          aria-label="Novo chat"
+          onClick={() => void handleNewChat()}
+        >
+          <MessageSquarePlus />
+          <span>Novo chat</span>
+        </button>
+        <span className="mx-1 h-4 w-px bg-line" />
+        <button
           title={session.connected ? "Desconectar agente" : "Conectar agente"}
           disabled={locked}
           onClick={agent.toggleConnection}
         >
-          {session.connected ? <Unplug /> : <Plug />}
+          {session.connected ? <Unplug className="text-success" /> : <Plug />}
+        </button>
+        <button
+          title="Ver detalhes da sessão ACP"
+          aria-label="Sessão ACP"
+          aria-pressed={tab === "session"}
+          onClick={() => setTab(tab === "session" ? "chat" : "session")}
+        >
+          <Cpu />
+          {usage != null && <span title="Contexto utilizado">{usage}%</span>}
         </button>
         <button
           title="Eventos ACP"
@@ -622,70 +663,18 @@ export function AgentPanel({
           <Terminal />
         </button>
         <button
+          title={`Skills do projeto · ${skills.filter((s) => s.enabled).length} ativas`}
           aria-pressed={tab === "skills"}
           onClick={() => setTab(tab === "skills" ? "chat" : "skills")}
         >
           <BookOpen />
-          Skills {skills.filter((s) => s.enabled).length || ""}
         </button>
         {onClosePanel && (
-          <button
-            type="button"
-            title="Ocultar painel do agente"
-            aria-label="Ocultar painel do agente"
-            onClick={onClosePanel}
-          >
+          <button title="Ocultar painel do agente" onClick={onClosePanel}>
             <X />
           </button>
         )}
-      </div>
-      <SessionBar
-        session={session}
-        config={config}
-        open={tab === "session"}
-        toggle={() => setTab(tab === "session" ? "chat" : "session")}
-      />
-      <div
-        className="chat-history-bar"
-        aria-label={design ? "Conversas de Canvas & IR" : "Conversas de Code"}
-      >
-        <button
-          type="button"
-          className="chat-history-toggle"
-          aria-expanded={tab === "history"}
-          title={
-            design
-              ? "Histórico de chats de Canvas & IR"
-              : "Histórico de chats de Code"
-          }
-          onClick={() => setTab(tab === "history" ? "chat" : "history")}
-        >
-          <History size={14} aria-hidden="true" />
-          <span className="min-w-0 truncate">
-            {activeChatTitle || "Histórico"}
-          </span>
-          {history.length > 0 && (
-            <span className="chat-history-count" aria-label={`${history.length} conversas salvas`}>
-              {history.length}
-            </span>
-          )}
-          <ChevronDown
-            size={13}
-            className={tab === "history" ? "shrink-0 rotate-180" : "shrink-0"}
-            aria-hidden="true"
-          />
-        </button>
-        <button
-          type="button"
-          className="chat-new-btn"
-          disabled={locked || (!turns.length && !activeChatId && tab !== "history")}
-          title={design ? "Iniciar novo chat em Canvas & IR" : "Iniciar novo chat em Code"}
-          onClick={() => void handleNewChat()}
-        >
-          <MessageSquarePlus size={14} aria-hidden="true" />
-          Novo chat
-        </button>
-      </div>
+      </header>
       {tab === "history" ? (
         <ChatHistoryView
           mode={mode}
@@ -694,10 +683,9 @@ export function AgentPanel({
           activeChatId={activeChatId}
           locked={locked}
           onSelect={(id) => void handleSelectChat(id)}
-          onNewChat={() => void handleNewChat()}
           onRename={agent.renameChat}
           onDelete={agent.deleteChat}
-          onClose={() => setTab("chat")}
+          onClose={returnToChat}
         />
       ) : tab !== "chat" ? (
         <div className="figmify-scroll flex-1 overflow-auto p-5">
@@ -705,7 +693,7 @@ export function AgentPanel({
             <h2>
               {tab === "skills" ? "Skills do projeto" : tab === "session" ? "Sessão ACP" : "Eventos ACP"}
             </h2>
-            <button onClick={() => setTab("chat")} title="Voltar à conversa">
+            <button onClick={returnToChat} title="Voltar à conversa">
               <X />
             </button>
           </div>
@@ -781,6 +769,8 @@ export function AgentPanel({
             role="log"
             onScroll={(e) => {
               const el = e.currentTarget;
+              if (!turns.length) return;
+              scrollTop.current = el.scrollTop;
               follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 50;
             }}
           >
@@ -884,7 +874,7 @@ export function AgentPanel({
                           onClick={() => void handleSelectChat(item.id)}
                         >
                           <History size={13} className="shrink-0 text-muted" aria-hidden="true" />
-                          <span className="min-w-0 flex-1 truncate">{item.title}</span>
+                          <span className="min-w-0 flex-1 truncate text-left">{item.title}</span>
                           <span className="shrink-0 text-[10px] text-muted">
                             {item.turnCount} {item.turnCount === 1 ? "turno" : "turnos"}
                           </span>
@@ -1017,13 +1007,13 @@ export function AgentPanel({
               >
                 <span>
                   <Layers />
-                  {audit.totalNodes} camadas
+                  {audit.totalNodes} {audit.totalNodes === 1 ? "camada" : "camadas"}
                 </span>
                 <span title="Instâncias mapeadas no Code Connect">
                   <Link2 />
-                  {audit.mappedInstances}/{audit.totalInstances} mapeadas
+                  {audit.mappedInstances}/{audit.totalInstances} {audit.totalInstances === 1 ? "mapeada" : "mapeadas"}
                 </span>
-                <span>{audit.boundTokensCount} tokens</span>
+                <span>{audit.boundTokensCount} {audit.boundTokensCount === 1 ? "token" : "tokens"}</span>
                 <ChevronDown />
               </button>
             )}
@@ -1061,7 +1051,7 @@ export function AgentPanel({
             )}
             <div className="agent-input">
               <textarea
-                rows={3}
+                rows={2}
                 aria-label="Pedido ao agente"
                 ref={input}
                 value={draft}
@@ -1082,7 +1072,23 @@ export function AgentPanel({
                   }
                 }}
               />
-              <div className="flex items-center gap-1">
+              <div className="agent-input-tools">
+                <button className="agent-provider" title="Configurar agente" onClick={onOpenSettings} disabled={locked}>
+                  <span className={session.connected ? "agent-dot online" : "agent-dot"} />
+                  <span className="min-w-0 text-left">
+                    <strong className="block truncate">{agentName}</strong>
+                    {model && <small className="truncate" title={model}>{model}</small>}
+                  </span>
+                  {permission && (
+                    <span
+                      className={permission === "bypass" ? "text-warning font-semibold" : "text-muted"}
+                      title={permissionsMeta[permission].description}
+                    >
+                      {permissionsMeta[permission].label}
+                    </span>
+                  )}
+                  <Settings2 />
+                </button>
                 <button
                   title="Sugestões de pedido"
                   aria-pressed={presets}
@@ -1090,24 +1096,26 @@ export function AgentPanel({
                 >
                   <WandSparkles />
                 </button>
-                <span
-                  title="Servidor de contexto do Figmify"
-                  className={mcp ? "text-accent" : "text-muted"}
-                >
-                  {design ? "MCP" : "Figma"}{" "}
-                  {mcp
-                    ? session.connected && !session.mcpLive
-                      ? "só leitura"
-                      : session.connected
-                        ? "conectado"
-                        : "configurado"
-                    : "desativado"}
-                </span>
-                {session.devtoolsAttached && (
-                  <span title="Chrome DevTools MCP enviado à sessão ACP" className="text-accent">
-                    · DevTools
+                <div className="agent-connections">
+                  <span
+                    title="Servidor de contexto do Figmify"
+                    className={mcp ? "text-accent" : "text-muted"}
+                  >
+                    {design ? "MCP" : "Figma"}{" "}
+                    {mcp
+                      ? session.connected && !session.mcpLive
+                        ? "só leitura"
+                        : session.connected
+                          ? "conectado"
+                          : "configurado"
+                      : "desativado"}
                   </span>
-                )}
+                  {session.devtoolsAttached && (
+                    <span title="Chrome DevTools MCP enviado à sessão ACP" className="text-accent">
+                      DevTools
+                    </span>
+                  )}
+                </div>
                 {busy ? (
                   <button
                     className="primary ml-auto"

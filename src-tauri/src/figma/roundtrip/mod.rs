@@ -180,11 +180,26 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                             change_type(&mut nc, fig_node, &raw.schema);
                             patch_node_change(&mut nc, fig_node, &raw.schema);
                         }
+                    } else if nc.get("type").and_then(|t| t.as_str()) == Some("VARIABLE")
+                        && mutated_ids.contains(gid)
+                    {
+                        if let Some(var) = doc.variables.iter().find(|v| v.id == *gid) {
+                            patch_variable_node_change(&mut nc, var);
+                        }
+                    } else if nc.get("type").and_then(|t| t.as_str()) == Some("VARIABLE_SET")
+                        && mutated_ids.contains(gid)
+                    {
+                        if let Some(col) = doc.variable_collections.iter().find(|c| c.id == *gid) {
+                            patch_variable_set_node_change(&mut nc, col);
+                        }
                     }
                     // Preserve untouched nodes (DOCUMENT, Internal Only Canvas, SYMBOLs, STYLEs, VARIABLEs, etc.)!
                 }
                 out_changes.push(nc);
             }
+
+            // Append newly created variable collections & variables (attached to Internal Only Canvas)
+            append_missing_variable_nodes(doc, &seen_guids, &mut out_changes);
 
             // Append newly created nodes that weren't in the original archive
             for (fig_node, parent_opt, pos) in &flat_nodes {
@@ -290,6 +305,7 @@ pub fn serialize_document_to_fig_bytes_with_thumbnail(
                     &local_symbols,
                 ));
             }
+            append_missing_variable_nodes(doc, &HashSet::new(), &mut out_changes);
             let mut blobs = Vec::new();
             place_blobs(&mut out_changes, &mut blobs);
             let mut normalized = normalize_node_changes_for_real_figma(&out_changes);
@@ -1012,7 +1028,10 @@ fn write_new_details(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     let encode = |bytes: Vec<u8>| base64::engine::general_purpose::STANDARD.encode(bytes);
     let supports = |field: &str| schema_message_has_field(schema, "NodeChange", field);
     // Figma derives the outline of the other layers from their size and corners.
-    let drawn = matches!(node.node_type.as_str(), "VECTOR" | "BOOLEAN_OPERATION" | "STAR" | "REGULAR_POLYGON");
+    let drawn = matches!(
+        node.node_type.as_str(),
+        "VECTOR" | "BOOLEAN_OPERATION" | "STAR" | "REGULAR_POLYGON"
+    ) || (matches!(node.node_type.as_str(), "SYMBOL" | "INSTANCE") && node.children.is_empty());
     if drawn && !node.vector_paths.is_empty() && supports("vectorData") {
         // Paths read from the network are read from it again. Saved as an outline, an open line
         // would be filled, and a scaled drawing would keep its old size.
@@ -1234,8 +1253,21 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
 
     // Reconcile bindings on saved frames as well as on newly copied instances.
     if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
-        entries.retain(|e| e["pluginID"] != "figmify" ||
-            !matches!(e["key"].as_str(), Some("fillToken" | "strokeToken")));
+        entries.retain(|e| {
+            e["pluginID"] != "figmify"
+                || !matches!(
+                    e["key"].as_str(),
+                    Some(
+                        "fillToken"
+                            | "strokeToken"
+                            | "boundVariables"
+                            | "activeModes"
+                            | "componentPropDefs"
+                            | "componentPropRefs"
+                            | "componentPropValues"
+                    )
+                )
+        });
     }
     if curr_type == "FRAME" && node.node_type == "INSTANCE"
         && schema_message_has_field(schema, "NodeChange", "pluginData")
@@ -1253,7 +1285,36 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
             }
         }
     }
-    // Persist fill/stroke token bindings inside real Figma's official `pluginData`
+    if let Some(link) = &node.instance_ref {
+        if !link.component_prop_values.is_empty()
+            && schema_message_has_field(schema, "NodeChange", "pluginData")
+        {
+            set_figmify_plugin_data(
+                obj,
+                "componentPropValues",
+                &json!(link.component_prop_values).to_string(),
+            );
+        }
+    }
+    if !node.component_prop_defs.is_empty()
+        && schema_message_has_field(schema, "NodeChange", "pluginData")
+    {
+        set_figmify_plugin_data(
+            obj,
+            "componentPropDefs",
+            &json!(node.component_prop_defs).to_string(),
+        );
+    }
+    if !node.component_prop_refs.is_empty()
+        && schema_message_has_field(schema, "NodeChange", "pluginData")
+    {
+        set_figmify_plugin_data(
+            obj,
+            "componentPropRefs",
+            &json!(node.component_prop_refs).to_string(),
+        );
+    }
+    // Persist fill/stroke/dimension/font token bindings and active modes inside real Figma's official `pluginData`
     if let Some(tok) = node.fills.first().and_then(|f| f.bound_variable.as_deref()) {
         if !tok.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
             set_figmify_plugin_data(obj, "fillToken", tok);
@@ -1263,6 +1324,12 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         if !tok.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
             set_figmify_plugin_data(obj, "strokeToken", tok);
         }
+    }
+    if !node.bound_variables.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
+        set_figmify_plugin_data(obj, "boundVariables", &json!(node.bound_variables).to_string());
+    }
+    if !node.active_modes.is_empty() && schema_message_has_field(schema, "NodeChange", "pluginData") {
+        set_figmify_plugin_data(obj, "activeModes", &json!(node.active_modes).to_string());
     }
 
     for (key, paints) in [("fillPaints", &node.fills), ("strokePaints", &node.strokes)] {
@@ -1357,6 +1424,182 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         {
             obj.insert("textAutoResize".into(), Value::String("NONE".into()));
         }
+    }
+}
+
+fn variable_value_to_kiwi(value_type: &str, val: &Value) -> Value {
+    if let Some(alias_id) = crate::figma::parser::extract_variable_alias_guid(val) {
+        return json!({
+            "dataType": "ALIAS",
+            "resolvedDataType": value_type,
+            "value": { "alias": { "guid": parse_guid_to_value(&alias_id) } }
+        });
+    }
+    match value_type {
+        "COLOR" => {
+            if let Some(c) = val.as_str().and_then(crate::editor::ops::parse_hex_color) {
+                json!({
+                    "dataType": "COLOR",
+                    "resolvedDataType": "COLOR",
+                    "value": { "colorValue": { "r": c.r, "g": c.g, "b": c.b, "a": c.a } }
+                })
+            } else {
+                json!({
+                    "dataType": "COLOR",
+                    "resolvedDataType": "COLOR",
+                    "value": { "colorValue": { "r": 0.0, "g": 0.0, "b": 0.0, "a": 1.0 } }
+                })
+            }
+        }
+        "FLOAT" => json!({
+            "dataType": "FLOAT",
+            "resolvedDataType": "FLOAT",
+            "value": { "floatValue": val.as_f64().unwrap_or(0.0) }
+        }),
+        "BOOLEAN" => json!({
+            "dataType": "BOOLEAN",
+            "resolvedDataType": "BOOLEAN",
+            "value": { "boolValue": val.as_bool().unwrap_or(false) }
+        }),
+        _ => json!({
+            "dataType": "STRING",
+            "resolvedDataType": "STRING",
+            "value": { "textValue": val.as_str().unwrap_or("") }
+        }),
+    }
+}
+
+fn patch_variable_set_node_change(nc: &mut Value, col: &crate::figma::parser::VariableCollection) {
+    let Some(obj) = nc.as_object_mut() else { return };
+    obj.insert("name".into(), json!(col.name));
+    let modes: Vec<Value> = col
+        .modes
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            json!({
+                "id": parse_guid_to_value(&m.mode_id),
+                "name": m.name,
+                "sortPosition": format!("!{:03}", i)
+            })
+        })
+        .collect();
+    obj.insert("variableSetModes".into(), Value::Array(modes));
+    if !col.default_mode_id.is_empty() {
+        obj.insert(
+            "defaultModeID".into(),
+            parse_guid_to_value(&col.default_mode_id),
+        );
+    }
+}
+
+fn patch_variable_node_change(nc: &mut Value, var: &crate::figma::parser::RawFigmaVariable) {
+    let Some(obj) = nc.as_object_mut() else { return };
+    obj.insert("name".into(), json!(var.name));
+    obj.insert("variableResolvedType".into(), json!(var.value_type));
+    let mut keys: Vec<&String> = var.mode_values.keys().collect();
+    keys.sort();
+    if !keys.is_empty() {
+        let entries: Vec<Value> = keys
+            .into_iter()
+            .map(|mid| {
+                let raw_val = &var.mode_values[mid];
+                json!({
+                    "modeID": parse_guid_to_value(mid),
+                    "variableData": variable_value_to_kiwi(&var.value_type, raw_val)
+                })
+            })
+            .collect();
+        obj.insert("variableDataValues".into(), json!({ "entries": entries }));
+    }
+    obj.insert("variableData".into(), variable_value_to_kiwi(&var.value_type, &var.value));
+}
+
+fn append_missing_variable_nodes(
+    doc: &ParsedFigDocument,
+    seen_guids: &HashSet<String>,
+    out_changes: &mut Vec<Value>,
+) {
+    let missing_cols: Vec<_> = doc
+        .variable_collections
+        .iter()
+        .filter(|c| !seen_guids.contains(&c.id))
+        .collect();
+    let missing_vars: Vec<_> = doc
+        .variables
+        .iter()
+        .filter(|v| !seen_guids.contains(&v.id))
+        .collect();
+    if missing_cols.is_empty() && missing_vars.is_empty() {
+        return;
+    }
+
+    // Ensure variables & sets live inside an Internal Only Canvas (never colliding with user page GUIDs)
+    let internal_canvas_guid = out_changes
+        .iter()
+        .find(|nc| {
+            nc.get("type").and_then(Value::as_str) == Some("CANVAS")
+                && nc.get("internalOnly").and_then(Value::as_bool) == Some(true)
+        })
+        .and_then(|nc| nc.get("guid").cloned())
+        .unwrap_or_else(|| {
+            let used_zero_locals: HashSet<u64> = out_changes
+                .iter()
+                .filter_map(|nc| nc.get("guid"))
+                .filter(|g| g.get("sessionID").and_then(Value::as_u64) == Some(0))
+                .filter_map(|g| g.get("localID").and_then(Value::as_u64))
+                .collect();
+            let free_local = (2u64..).find(|l| !used_zero_locals.contains(l)).unwrap_or(99);
+            let guid = json!({ "sessionID": 0, "localID": free_local });
+            out_changes.push(json!({
+                "guid": guid,
+                "parentIndex": { "guid": { "sessionID": 0, "localID": 0 }, "position": "!" },
+                "phase": "CREATED",
+                "type": "CANVAS",
+                "name": "Internal Only Canvas",
+                "internalOnly": true,
+                "visible": false
+            }));
+            guid
+        });
+
+    let mut pos_idx = 0usize;
+    for col in missing_cols {
+        let mut nc = json!({
+            "guid": parse_guid_to_value(&col.id),
+            "parentIndex": { "guid": internal_canvas_guid, "position": fractional_position(pos_idx) },
+            "phase": "CREATED",
+            "type": "VARIABLE_SET",
+            "name": col.name,
+            "visible": true
+        });
+        patch_variable_set_node_change(&mut nc, col);
+        out_changes.push(nc);
+        pos_idx += 1;
+    }
+    for var in missing_vars {
+        let set_guid = if !var.collection_id.is_empty() {
+            parse_guid_to_value(&var.collection_id)
+        } else {
+            doc.variable_collections
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(&var.collection_name))
+                .map(|c| parse_guid_to_value(&c.id))
+                .unwrap_or_else(|| json!({ "sessionID": 10, "localID": 1 }))
+        };
+        let mut nc = json!({
+            "guid": parse_guid_to_value(&var.id),
+            "parentIndex": { "guid": internal_canvas_guid, "position": fractional_position(pos_idx) },
+            "phase": "CREATED",
+            "type": "VARIABLE",
+            "name": var.name,
+            "visible": true,
+            "variableSetID": { "guid": set_guid },
+            "variableResolvedType": var.value_type
+        });
+        patch_variable_node_change(&mut nc, var);
+        out_changes.push(nc);
+        pos_idx += 1;
     }
 }
 
@@ -2613,5 +2856,102 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ws_reparsed.pages.len(), 3);
+    }
+
+    #[test]
+    fn roundtrip_preserves_new_and_mutated_variables_and_consumption_map() {
+        use crate::editor::create_blank_document;
+        use crate::figma::parser::{RawFigmaVariable, VariableCollection, VariableMode};
+
+        // 1. Brand-new document (no archive) with 2 collections + bound_variables + active_modes
+        let mut doc = create_blank_document("Vars.fig".into(), DocumentRole::DesignSystem, Some("desktop"));
+        doc.variable_collections = vec![
+            VariableCollection {
+                id: "10:1".into(),
+                name: "Theme".into(),
+                default_mode_id: "10:11".into(),
+                modes: vec![
+                    VariableMode { mode_id: "10:11".into(), name: "Light".into() },
+                    VariableMode { mode_id: "10:12".into(), name: "Dark".into() },
+                ],
+            },
+            VariableCollection {
+                id: "10:2".into(),
+                name: "Style".into(),
+                default_mode_id: "10:21".into(),
+                modes: vec![
+                    VariableMode { mode_id: "10:21".into(), name: "Vega".into() },
+                    VariableMode { mode_id: "10:22".into(), name: "Lyra".into() },
+                ],
+            },
+        ];
+        doc.variables = vec![
+            RawFigmaVariable {
+                id: "10:101".into(),
+                doc_id: doc.id.clone(),
+                name: "color/background".into(),
+                collection_id: "10:1".into(),
+                collection_name: "Theme".into(),
+                value_type: "COLOR".into(),
+                value: json!("#FFFFFF"),
+                mode_values: HashMap::from([
+                    ("10:11".into(), json!("#FFFFFF")),
+                    ("10:12".into(), json!("#09090B")),
+                ]),
+                alias_target: None,
+            },
+            RawFigmaVariable {
+                id: "10:201".into(),
+                doc_id: doc.id.clone(),
+                name: "radius/control".into(),
+                collection_id: "10:2".into(),
+                collection_name: "Style".into(),
+                value_type: "FLOAT".into(),
+                value: json!(8.0),
+                mode_values: HashMap::from([
+                    ("10:21".into(), json!(8.0)),
+                    ("10:22".into(), json!(0.0)),
+                ]),
+                alias_target: None,
+            },
+        ];
+        let frame = &mut doc.pages[0].children[0];
+        frame.bound_variables.insert("cornerRadius".into(), "radius/control".into());
+        frame.active_modes.insert("10:1".into(), "10:12".into());
+        frame.active_modes.insert("10:2".into(), "10:22".into());
+
+        let bytes = serialize_document_to_fig_bytes(&doc, None, &HashSet::new(), &HashSet::new()).unwrap();
+        let (mut parsed, archive) =
+            parse_fig_bytes_with_archive(&bytes, None, "Vars.fig".into(), DocumentRole::DesignSystem).unwrap();
+
+        assert_eq!(parsed.variable_collections.len(), 2);
+        assert_eq!(parsed.variables.len(), 2);
+        let parsed_frame = &parsed.pages[0].children[0];
+        assert_eq!(parsed_frame.bound_variables.get("cornerRadius").map(String::as_str), Some("radius/control"));
+        assert_eq!(parsed_frame.active_modes.len(), 2);
+
+        // 2. Archived document: mutate one variable color & save losslessly
+        let var_id = parsed.variables.iter().find(|v| v.name == "color/background").unwrap().id.clone();
+        let bg = parsed.variables.iter_mut().find(|v| v.id == var_id).unwrap();
+        bg.value = json!("#F4F4F5");
+        for val in bg.mode_values.values_mut() {
+            *val = json!("#F4F4F5");
+        }
+        let mutated = HashSet::from([var_id]);
+        let resaved = serialize_document_to_fig_bytes(&parsed, Some(&archive), &mutated, &HashSet::new()).unwrap();
+        let (reparsed, _) =
+            parse_fig_bytes_with_archive(&resaved, None, "Vars.fig".into(), DocumentRole::DesignSystem).unwrap();
+        let reparsed_bg = reparsed.variables.iter().find(|v| v.name == "color/background").unwrap();
+        assert_eq!(reparsed_bg.value.as_str(), Some("#F4F4F5"));
+    }
+
+    #[test]
+    fn variable_value_to_kiwi_preserves_variable_alias_instead_of_black() {
+        let alias = json!({ "alias": { "guid": { "sessionID": 10, "localID": 200 } } });
+        let encoded = variable_value_to_kiwi("COLOR", &alias);
+        assert_eq!(encoded["dataType"], "ALIAS");
+        assert_eq!(encoded["resolvedDataType"], "COLOR");
+        assert_eq!(encoded["value"]["alias"]["guid"]["sessionID"], 10);
+        assert_eq!(encoded["value"]["alias"]["guid"]["localID"], 200);
     }
 }

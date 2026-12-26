@@ -43,6 +43,9 @@ import type {
   RepoTokensScan,
   SaveFigResponse,
   ScannedComponent,
+  ApplyShadcnThemeResult,
+  ShadcnThemeInput,
+  ShadcnThemePreview,
   TokenExportBundle,
   TransactionRequest,
   UpdateDesignSystemInput,
@@ -189,8 +192,17 @@ export const api = {
     }),
   switchVariant: (docId: string, nodeId: string, variantProps: Record<string, string>) =>
     invoke<WorkspaceSnapshot>("switch_variant", { docId, nodeId, variantProps }),
+  setInstanceProperty: (docId: string, nodeId: string, propName: string, value: unknown) =>
+    invoke<WorkspaceSnapshot>("set_instance_property", { docId, nodeId, propName, value }),
+  attachShadcnLibrary: () => invoke<WorkspaceSnapshot>("attach_shadcn_library"),
+  previewShadcnTheme: (input: ShadcnThemeInput) =>
+    invoke<ShadcnThemePreview>("preview_shadcn_theme", { input }),
+  applyShadcnTheme: (input: ShadcnThemeInput) =>
+    invoke<ApplyShadcnThemeResult>("apply_shadcn_theme", { input }),
   applyVariableMode: (docId: string, nodeId: string, modeId: string) =>
     invoke<WorkspaceSnapshot>("apply_variable_mode", { docId, nodeId, modeId }),
+  applyCollectionMode: (docId: string, nodeId: string, collectionId: string, modeId: string) =>
+    invoke<WorkspaceSnapshot>("apply_collection_mode", { docId, nodeId, collectionId, modeId }),
   exportAssetFile: (params: {
     path: string;
     format: "png" | "svg" | "pdf";

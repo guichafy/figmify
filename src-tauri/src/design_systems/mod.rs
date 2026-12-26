@@ -12,6 +12,7 @@ pub(crate) mod own_registry;
 pub mod registry;
 pub mod shadcn;
 pub mod shadcn_cli;
+pub mod shadcn_theme;
 pub mod token_agent;
 pub mod toolkit;
 pub mod tokens_scanner;
@@ -697,7 +698,35 @@ impl DesignSystemStore {
         loaded.profiles.retain(|p| !p.is_retired_preset());
         let defaults = Self::with_builtin_presets();
         for builtin in defaults.profiles {
-            if !loaded.profiles.iter().any(|p| p.id == builtin.id) {
+            if let Some(existing) = loaded.profiles.iter_mut().find(|p| p.id == builtin.id) {
+                // Upgrade untouched legacy 5-component shadcn-ui profiles to the full 20-component kit.
+                if existing.is_builtin
+                    && existing.id == "shadcn-ui"
+                    && existing.catalog_components.len() <= 5
+                    && existing
+                        .catalog_components
+                        .iter()
+                        .all(|c| c.id.starts_with("shadcn-comp-"))
+                {
+                    existing.catalog_components = builtin.catalog_components;
+                    if existing
+                        .code_connect
+                        .entries
+                        .iter()
+                        .all(|e| e.id.starts_with("shadcn-"))
+                    {
+                        existing.code_connect = builtin.code_connect;
+                    }
+                    if existing.reference_tokens.len() <= 6
+                        && existing
+                            .reference_tokens
+                            .iter()
+                            .all(|t| t.source_doc == "Preset: shadcn/ui")
+                    {
+                        existing.reference_tokens = builtin.reference_tokens;
+                    }
+                }
+            } else {
                 loaded.profiles.push(builtin);
             }
         }
@@ -710,279 +739,616 @@ impl DesignSystemStore {
 
 /// `shadcn/ui Default` — Spec: `shadcn-registry` + Primitives: `radix-ui`
 fn preset_shadcn_ui() -> DesignSystemProfile {
+    let mapping = |figma_prop: &str,
+                   code_prop: &str,
+                   prop_type: &str,
+                   fixed_value: Option<&str>,
+                   default_value: Option<&str>| PropMapping {
+        figma_prop: figma_prop.into(),
+        code_prop: code_prop.into(),
+        prop_type: prop_type.into(),
+        fixed_value: fixed_value.map(str::to_owned),
+        default_value: default_value.map(str::to_owned),
+    };
+    let entry = |id: &str,
+                 key: &str,
+                 pattern: &str,
+                 comp: &str,
+                 import_path: &str,
+                 prop_mappings: Vec<PropMapping>,
+                 slots: &[&str],
+                 notes: &str| CodeConnectEntry {
+        id: id.into(),
+        figma_component_key: Some(key.into()),
+        figma_name_pattern: pattern.into(),
+        component_name: comp.into(),
+        import_path: import_path.into(),
+        export_type: "named".into(),
+        storybook_id: None,
+        prop_mappings,
+        slots: slots.iter().map(|s| (*s).into()).collect(),
+        notes: Some(notes.into()),
+        source: "manual".into(),
+    };
+
     let entries = vec![
-        CodeConnectEntry {
-            id: "shadcn-btn-primary".into(),
-            figma_component_key: Some("shadcn-ui:button-primary".into()),
-            figma_name_pattern: "Button/Primary".into(),
-            component_name: "Button".into(),
-            import_path: "@/components/ui/button".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping {
-                    figma_prop: "variant".into(),
-                    code_prop: "variant".into(),
-                    prop_type: "enum".into(),
-                    fixed_value: Some("default".into()),
-                    default_value: Some("default".into()),
-                },
-                PropMapping {
-                    figma_prop: "label".into(),
-                    code_prop: "children".into(),
-                    prop_type: "string".into(),
-                    fixed_value: None,
-                    default_value: Some("Continue".into()),
-                },
+        entry(
+            "shadcn-button",
+            "shadcn:button",
+            "Button*",
+            "Button",
+            "@/components/ui/button",
+            vec![
+                mapping("variant", "variant", "enum", None, Some("default")),
+                mapping("size", "size", "enum", None, Some("default")),
+                mapping("disabled", "disabled", "boolean", None, Some("false")),
+                mapping("label", "children", "string", None, Some("Continuar")),
             ],
-            slots: vec![],
-            notes: Some("shadcn/ui primary button (variant='default')".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "shadcn-btn-secondary".into(),
-            figma_component_key: Some("shadcn-ui:button-secondary".into()),
-            figma_name_pattern: "Button/Secondary".into(),
-            component_name: "Button".into(),
-            import_path: "@/components/ui/button".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping {
-                    figma_prop: "variant".into(),
-                    code_prop: "variant".into(),
-                    prop_type: "enum".into(),
-                    fixed_value: Some("outline".into()),
-                    default_value: Some("outline".into()),
-                },
-                PropMapping {
-                    figma_prop: "label".into(),
-                    code_prop: "children".into(),
-                    prop_type: "string".into(),
-                    fixed_value: None,
-                    default_value: Some("Export PDF".into()),
-                },
+            &[],
+            "shadcn/ui Button with cva variants",
+        ),
+        entry(
+            "shadcn-badge",
+            "shadcn:badge",
+            "Badge*",
+            "Badge",
+            "@/components/ui/badge",
+            vec![
+                mapping("variant", "variant", "enum", None, Some("secondary")),
+                mapping("label", "children", "string", None, Some("Ativo")),
             ],
-            slots: vec![],
-            notes: Some("shadcn/ui outline button".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "shadcn-badge".into(),
-            figma_component_key: Some("shadcn-ui:badge-status".into()),
-            figma_name_pattern: "Badge/Status".into(),
-            component_name: "Badge".into(),
-            import_path: "@/components/ui/badge".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping {
-                    figma_prop: "tone".into(),
-                    code_prop: "variant".into(),
-                    prop_type: "enum".into(),
-                    fixed_value: Some("secondary".into()),
-                    default_value: Some("secondary".into()),
-                },
-                PropMapping {
-                    figma_prop: "label".into(),
-                    code_prop: "children".into(),
-                    prop_type: "string".into(),
-                    fixed_value: None,
-                    default_value: Some("Pro Active".into()),
-                },
+            &[],
+            "shadcn/ui Badge primitive",
+        ),
+        entry(
+            "shadcn-avatar",
+            "shadcn:avatar",
+            "Avatar*",
+            "Avatar",
+            "@/components/ui/avatar",
+            vec![mapping("size", "size", "enum", None, Some("default"))],
+            &["AvatarImage", "AvatarFallback"],
+            "Compose with AvatarImage and AvatarFallback",
+        ),
+        entry(
+            "shadcn-input",
+            "shadcn:input",
+            "Input*",
+            "Input",
+            "@/components/ui/input",
+            vec![mapping(
+                "placeholder",
+                "placeholder",
+                "string",
+                None,
+                Some("nome@exemplo.com"),
+            )],
+            &[],
+            "Pair with <Label htmlFor=...> from @/components/ui/label",
+        ),
+        entry(
+            "shadcn-textarea",
+            "shadcn:textarea",
+            "Textarea*",
+            "Textarea",
+            "@/components/ui/textarea",
+            vec![mapping(
+                "placeholder",
+                "placeholder",
+                "string",
+                None,
+                Some("Escreva sua mensagem..."),
+            )],
+            &[],
+            "shadcn/ui multiline Textarea",
+        ),
+        entry(
+            "shadcn-label",
+            "shadcn:label",
+            "Label*",
+            "Label",
+            "@/components/ui/label",
+            vec![
+                mapping("required", "required", "boolean", None, Some("false")),
+                mapping("text", "children", "string", None, Some("Rótulo")),
             ],
-            slots: vec![],
-            notes: Some("shadcn/ui Badge primitive".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "shadcn-input".into(),
-            figma_component_key: Some("shadcn-ui:input-textfield".into()),
-            figma_name_pattern: "Input/TextField".into(),
-            component_name: "Input".into(),
-            import_path: "@/components/ui/input".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![PropMapping {
-                figma_prop: "placeholder".into(),
-                code_prop: "placeholder".into(),
-                prop_type: "string".into(),
-                fixed_value: None,
-                default_value: Some("billing@acme.dev".into()),
-            }],
-            slots: vec![],
-            notes: Some("Pair with <Label htmlFor=...> from @/components/ui/label".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "shadcn-card".into(),
-            figma_component_key: Some("shadcn-ui:card-metric".into()),
-            figma_name_pattern: "Card/Metric".into(),
-            component_name: "Card".into(),
-            import_path: "@/components/ui/card".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping {
-                    figma_prop: "title".into(),
-                    code_prop: "label".into(),
-                    prop_type: "string".into(),
-                    fixed_value: None,
-                    default_value: Some("Monthly Spend".into()),
-                },
-                PropMapping {
-                    figma_prop: "value".into(),
-                    code_prop: "value".into(),
-                    prop_type: "string".into(),
-                    fixed_value: None,
-                    default_value: Some("$2,480".into()),
-                },
+            &[],
+            "Accessible Label for form controls",
+        ),
+        entry(
+            "shadcn-checkbox",
+            "shadcn:checkbox",
+            "Checkbox*",
+            "Checkbox",
+            "@/components/ui/checkbox",
+            vec![
+                mapping("checked", "checked", "boolean", None, Some("false")),
+                mapping("disabled", "disabled", "boolean", None, Some("false")),
             ],
-            slots: vec!["CardHeader".into(), "CardTitle".into(), "CardContent".into()],
-            notes: Some("Compose with CardHeader, CardDescription, CardContent".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "shadcn-alert".into(),
-            figma_component_key: Some("external:unmapped-promo-banner".into()),
-            figma_name_pattern: "PromoBanner/*".into(),
-            component_name: "Alert".into(),
-            import_path: "@/components/ui/alert".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping {
-                    figma_prop: "variant".into(),
-                    code_prop: "variant".into(),
-                    prop_type: "enum".into(),
-                    fixed_value: Some("default".into()),
-                    default_value: Some("default".into()),
-                },
-                PropMapping {
-                    figma_prop: "message".into(),
-                    code_prop: "children".into(),
-                    prop_type: "string".into(),
-                    fixed_value: None,
-                    default_value: Some("Save 20% by switching to annual billing.".into()),
-                },
+            &[],
+            "Checkbox primitive; pair with Label",
+        ),
+        entry(
+            "shadcn-switch",
+            "shadcn:switch",
+            "Switch*",
+            "Switch",
+            "@/components/ui/switch",
+            vec![
+                mapping("checked", "checked", "boolean", None, Some("false")),
+                mapping("disabled", "disabled", "boolean", None, Some("false")),
             ],
-            slots: vec!["AlertTitle".into(), "AlertDescription".into()],
-            notes: Some("shadcn/ui Alert with AlertTitle & AlertDescription".into()),
-            source: "manual".into(),
-        },
+            &[],
+            "Switch toggle; pair with Label",
+        ),
+        entry(
+            "shadcn-select",
+            "shadcn:select",
+            "Select*",
+            "Select",
+            "@/components/ui/select",
+            vec![mapping("disabled", "disabled", "boolean", None, Some("false"))],
+            &["SelectTrigger", "SelectValue", "SelectContent", "SelectItem"],
+            "Compose with SelectTrigger, SelectValue, SelectContent, SelectItem",
+        ),
+        entry(
+            "shadcn-card",
+            "shadcn:card",
+            "Card*",
+            "Card",
+            "@/components/ui/card",
+            vec![
+                mapping("title", "label", "string", None, Some("Receita mensal")),
+                mapping("value", "value", "string", None, Some("R$ 24.890,50")),
+            ],
+            &[
+                "CardHeader",
+                "CardTitle",
+                "CardDescription",
+                "CardContent",
+                "CardFooter",
+            ],
+            "Compose with CardHeader, CardTitle, CardDescription, CardContent, CardFooter",
+        ),
+        entry(
+            "shadcn-tabs",
+            "shadcn:tabs",
+            "Tabs*",
+            "Tabs",
+            "@/components/ui/tabs",
+            vec![mapping("activeTab", "defaultValue", "string", None, Some("first"))],
+            &["TabsList", "TabsTrigger", "TabsContent"],
+            "Compose with TabsList, TabsTrigger and TabsContent",
+        ),
+        entry(
+            "shadcn-separator",
+            "shadcn:separator",
+            "Separator*",
+            "Separator",
+            "@/components/ui/separator",
+            vec![mapping(
+                "orientation",
+                "orientation",
+                "enum",
+                None,
+                Some("horizontal"),
+            )],
+            &[],
+            "Separator divider",
+        ),
+        entry(
+            "shadcn-sidebar-nav-item",
+            "shadcn:sidebar-nav-item",
+            "SidebarNavItem*",
+            "SidebarNavItem",
+            "@/components/ui/sidebar",
+            vec![
+                mapping("active", "active", "boolean", None, Some("false")),
+                mapping("label", "children", "string", None, Some("Dashboard")),
+            ],
+            &["Sidebar"],
+            "Use inside Sidebar from @/components/ui/sidebar",
+        ),
+        entry(
+            "shadcn-table",
+            "shadcn:table",
+            "Table*",
+            "Table",
+            "@/components/ui/table",
+            vec![mapping("density", "density", "enum", None, Some("default"))],
+            &["TableHeader", "TableBody", "TableRow", "TableHead", "TableCell"],
+            "Compose with TableHeader, TableBody, TableRow, TableHead, TableCell",
+        ),
+        entry(
+            "shadcn-skeleton",
+            "shadcn:skeleton",
+            "Skeleton*",
+            "Skeleton",
+            "@/components/ui/skeleton",
+            vec![mapping("variant", "variant", "enum", None, Some("line"))],
+            &[],
+            "Loading placeholder shimmer",
+        ),
+        entry(
+            "shadcn-alert",
+            "shadcn:alert",
+            "Alert*",
+            "Alert",
+            "@/components/ui/alert",
+            vec![
+                mapping("variant", "variant", "enum", None, Some("default")),
+                mapping(
+                    "description",
+                    "children",
+                    "string",
+                    None,
+                    Some("Revise os detalhes antes de continuar."),
+                ),
+            ],
+            &["AlertTitle", "AlertDescription"],
+            "shadcn/ui Alert with AlertTitle & AlertDescription",
+        ),
+        entry(
+            "shadcn-progress",
+            "shadcn:progress",
+            "Progress*",
+            "Progress",
+            "@/components/ui/progress",
+            vec![mapping("value", "value", "number", None, Some("50"))],
+            &[],
+            "Progress indicator (0..100)",
+        ),
+        entry(
+            "shadcn-dialog",
+            "shadcn:dialog",
+            "Dialog*",
+            "Dialog",
+            "@/components/ui/dialog",
+            vec![mapping("open", "open", "boolean", None, Some("false"))],
+            &[
+                "DialogTrigger",
+                "DialogContent",
+                "DialogHeader",
+                "DialogTitle",
+                "DialogDescription",
+                "DialogFooter",
+            ],
+            "Compose with DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter",
+        ),
+        entry(
+            "shadcn-dropdown-menu",
+            "shadcn:dropdown-menu",
+            "DropdownMenu*",
+            "DropdownMenu",
+            "@/components/ui/dropdown-menu",
+            vec![mapping("open", "open", "boolean", None, Some("false"))],
+            &[
+                "DropdownMenuTrigger",
+                "DropdownMenuContent",
+                "DropdownMenuItem",
+                "DropdownMenuSeparator",
+            ],
+            "Compose with DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem",
+        ),
+        entry(
+            "shadcn-tooltip",
+            "shadcn:tooltip",
+            "Tooltip*",
+            "Tooltip",
+            "@/components/ui/tooltip",
+            vec![mapping("open", "open", "boolean", None, Some("false"))],
+            &["TooltipProvider", "TooltipTrigger", "TooltipContent"],
+            "Compose with TooltipTrigger and TooltipContent",
+        ),
     ];
+
+    let prop = |name: &str,
+                prop_type: &str,
+                required: bool,
+                options: &[&str],
+                default_value: &str| ComponentPropSpec {
+        name: name.into(),
+        prop_type: prop_type.into(),
+        required,
+        options: options.iter().map(|o| (*o).into()).collect(),
+        default_value: Some(default_value.into()),
+    };
+    let comp = |id: &str,
+                name: &str,
+                file: &str,
+                desc: &str,
+                props: Vec<ComponentPropSpec>,
+                preview: &str| ScannedComponent {
+        id: id.into(),
+        name: name.into(),
+        file_path: format!("src/components/ui/{file}.tsx"),
+        import_path: format!("@/components/ui/{file}"),
+        export_type: "named".into(),
+        description: Some(desc.into()),
+        props,
+        source_preview: preview.into(),
+    };
 
     let catalog_components = vec![
-        ScannedComponent {
-            id: "shadcn-comp-button".into(),
-            name: "Button".into(),
-            file_path: "src/components/ui/button.tsx".into(),
-            import_path: "@/components/ui/button".into(),
-            export_type: "named".into(),
-            description: Some("shadcn/ui Button (cva variants + Radix Slot asChild).".into()),
-            props: vec![
-                ComponentPropSpec {
-                    name: "variant".into(),
-                    prop_type: "'default' | 'destructive' | 'outline' | 'secondary' | 'ghost' | 'link'".into(),
-                    required: false,
-                    options: vec!["default".into(), "destructive".into(), "outline".into(), "secondary".into(), "ghost".into(), "link".into()],
-                    default_value: Some("default".into()),
-                },
-                ComponentPropSpec {
-                    name: "size".into(),
-                    prop_type: "'default' | 'xs' | 'sm' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg'".into(),
-                    required: false,
-                    options: ["default", "xs", "sm", "lg", "icon", "icon-xs", "icon-sm", "icon-lg"].map(Into::into).into(),
-                    default_value: Some("default".into()),
-                },
-                ComponentPropSpec {
-                    name: "children".into(),
-                    prop_type: "ReactNode".into(),
-                    required: false,
-                    options: vec![],
-                    default_value: Some("Upgrade Plan".into()),
-                },
+        comp(
+            "shadcn-comp-button",
+            "Button",
+            "button",
+            "shadcn/ui Button (cva variants + Radix Slot asChild).",
+            vec![
+                prop(
+                    "variant",
+                    "'default' | 'destructive' | 'outline' | 'secondary' | 'ghost' | 'link'",
+                    false,
+                    &["default", "destructive", "outline", "secondary", "ghost", "link"],
+                    "default",
+                ),
+                prop(
+                    "size",
+                    "'default' | 'xs' | 'sm' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg'",
+                    false,
+                    &["default", "xs", "sm", "lg", "icon", "icon-xs", "icon-sm", "icon-lg"],
+                    "default",
+                ),
+                prop("children", "ReactNode", false, &[], "Continuar"),
             ],
-            source_preview: "import { Button } from '@/components/ui/button';\n\n<Button variant=\"default\">Upgrade Plan</Button>".into(),
-        },
-        ScannedComponent {
-            id: "shadcn-comp-badge".into(),
-            name: "Badge".into(),
-            file_path: "src/components/ui/badge.tsx".into(),
-            import_path: "@/components/ui/badge".into(),
-            export_type: "named".into(),
-            description: Some("shadcn/ui Badge component.".into()),
-            props: vec![
-                ComponentPropSpec {
-                    name: "variant".into(),
-                    prop_type: "'default' | 'secondary' | 'destructive' | 'outline'".into(),
-                    required: false,
-                    options: vec!["default".into(), "secondary".into(), "destructive".into(), "outline".into()],
-                    default_value: Some("secondary".into()),
-                },
-                ComponentPropSpec {
-                    name: "children".into(),
-                    prop_type: "ReactNode".into(),
-                    required: false,
-                    options: vec![],
-                    default_value: Some("Pro Active".into()),
-                },
+            "import { Button } from '@/components/ui/button';\n\n<Button variant=\"default\">Continuar</Button>",
+        ),
+        comp(
+            "shadcn-comp-badge",
+            "Badge",
+            "badge",
+            "shadcn/ui Badge component.",
+            vec![
+                prop(
+                    "variant",
+                    "'default' | 'secondary' | 'destructive' | 'outline'",
+                    false,
+                    &["default", "secondary", "destructive", "outline"],
+                    "secondary",
+                ),
+                prop("children", "ReactNode", false, &[], "Ativo"),
             ],
-            source_preview: "import { Badge } from '@/components/ui/badge';".into(),
-        },
-        ScannedComponent {
-            id: "shadcn-comp-card".into(),
-            name: "Card".into(),
-            file_path: "src/components/ui/card.tsx".into(),
-            import_path: "@/components/ui/card".into(),
-            export_type: "named".into(),
-            description: Some("shadcn/ui composable Card (CardHeader, CardTitle, CardDescription, CardContent).".into()),
-            props: vec![
-                ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Monthly Spend".into()) },
-                ComponentPropSpec { name: "value".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("$2,480".into()) },
+            "import { Badge } from '@/components/ui/badge';",
+        ),
+        comp(
+            "shadcn-comp-avatar",
+            "Avatar",
+            "avatar",
+            "shadcn/ui Avatar (AvatarImage + AvatarFallback).",
+            vec![prop(
+                "size",
+                "'sm' | 'default' | 'lg'",
+                false,
+                &["sm", "default", "lg"],
+                "default",
+            )],
+            "import { Avatar, AvatarImage, AvatarFallback } from '@/components/ui/avatar';",
+        ),
+        comp(
+            "shadcn-comp-input",
+            "Input",
+            "input",
+            "shadcn/ui Input (pair with Label).",
+            vec![prop("placeholder", "string", false, &[], "nome@exemplo.com")],
+            "import { Input } from '@/components/ui/input';",
+        ),
+        comp(
+            "shadcn-comp-textarea",
+            "Textarea",
+            "textarea",
+            "shadcn/ui multiline Textarea.",
+            vec![
+                prop("placeholder", "string", false, &[], "Escreva sua mensagem..."),
+                prop("disabled", "boolean", false, &[], "false"),
             ],
-            source_preview: "import { Card, CardHeader, CardDescription, CardContent } from '@/components/ui/card';".into(),
-        },
-        ScannedComponent {
-            id: "shadcn-comp-input".into(),
-            name: "Input".into(),
-            file_path: "src/components/ui/input.tsx".into(),
-            import_path: "@/components/ui/input".into(),
-            export_type: "named".into(),
-            description: Some("shadcn/ui Input (pair with Label).".into()),
-            props: vec![
-                ComponentPropSpec { name: "placeholder".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("billing@acme.dev".into()) },
+            "import { Textarea } from '@/components/ui/textarea';",
+        ),
+        comp(
+            "shadcn-comp-label",
+            "Label",
+            "label",
+            "shadcn/ui Label.",
+            vec![
+                prop("required", "boolean", false, &[], "false"),
+                prop("children", "ReactNode", false, &[], "Rótulo"),
             ],
-            source_preview: "import { Input } from '@/components/ui/input';".into(),
-        },
-        ScannedComponent {
-            id: "shadcn-comp-alert".into(),
-            name: "Alert".into(),
-            file_path: "src/components/ui/alert.tsx".into(),
-            import_path: "@/components/ui/alert".into(),
-            export_type: "named".into(),
-            description: Some("shadcn/ui Alert callout (AlertTitle + AlertDescription).".into()),
-            props: vec![
-                ComponentPropSpec { name: "variant".into(), prop_type: "'default' | 'destructive'".into(), required: false, options: vec!["default".into(), "destructive".into()], default_value: Some("default".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Save 20% by switching to annual enterprise billing.".into()) },
+            "import { Label } from '@/components/ui/label';",
+        ),
+        comp(
+            "shadcn-comp-checkbox",
+            "Checkbox",
+            "checkbox",
+            "shadcn/ui Checkbox.",
+            vec![
+                prop("checked", "boolean", false, &[], "false"),
+                prop("disabled", "boolean", false, &[], "false"),
             ],
-            source_preview: "import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';".into(),
-        },
+            "import { Checkbox } from '@/components/ui/checkbox';",
+        ),
+        comp(
+            "shadcn-comp-switch",
+            "Switch",
+            "switch",
+            "shadcn/ui Switch.",
+            vec![
+                prop("checked", "boolean", false, &[], "false"),
+                prop("disabled", "boolean", false, &[], "false"),
+            ],
+            "import { Switch } from '@/components/ui/switch';",
+        ),
+        comp(
+            "shadcn-comp-select",
+            "Select",
+            "select",
+            "shadcn/ui Select (SelectTrigger, SelectValue, SelectContent, SelectItem).",
+            vec![prop("disabled", "boolean", false, &[], "false")],
+            "import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select';",
+        ),
+        comp(
+            "shadcn-comp-card",
+            "Card",
+            "card",
+            "shadcn/ui composable Card (CardHeader, CardTitle, CardDescription, CardContent, CardFooter).",
+            vec![
+                prop("label", "string", false, &[], "Receita mensal"),
+                prop("value", "string", false, &[], "R$ 24.890,50"),
+            ],
+            "import { Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '@/components/ui/card';",
+        ),
+        comp(
+            "shadcn-comp-tabs",
+            "Tabs",
+            "tabs",
+            "shadcn/ui Tabs (TabsList, TabsTrigger, TabsContent).",
+            vec![prop("defaultValue", "string", false, &[], "first")],
+            "import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';",
+        ),
+        comp(
+            "shadcn-comp-separator",
+            "Separator",
+            "separator",
+            "shadcn/ui Separator.",
+            vec![prop(
+                "orientation",
+                "'horizontal' | 'vertical'",
+                false,
+                &["horizontal", "vertical"],
+                "horizontal",
+            )],
+            "import { Separator } from '@/components/ui/separator';",
+        ),
+        comp(
+            "shadcn-comp-sidebar-nav-item",
+            "SidebarNavItem",
+            "sidebar",
+            "shadcn/ui Sidebar navigation item (use inside Sidebar).",
+            vec![
+                prop("active", "boolean", false, &[], "false"),
+                prop("children", "ReactNode", false, &[], "Dashboard"),
+            ],
+            "import { Sidebar, SidebarNavItem } from '@/components/ui/sidebar';",
+        ),
+        comp(
+            "shadcn-comp-table",
+            "Table",
+            "table",
+            "shadcn/ui Table (TableHeader, TableBody, TableRow, TableHead, TableCell).",
+            vec![prop(
+                "density",
+                "'default' | 'compact'",
+                false,
+                &["default", "compact"],
+                "default",
+            )],
+            "import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';",
+        ),
+        comp(
+            "shadcn-comp-skeleton",
+            "Skeleton",
+            "skeleton",
+            "shadcn/ui Skeleton loading placeholder.",
+            vec![prop(
+                "variant",
+                "'line' | 'card' | 'avatar'",
+                false,
+                &["line", "card", "avatar"],
+                "line",
+            )],
+            "import { Skeleton } from '@/components/ui/skeleton';",
+        ),
+        comp(
+            "shadcn-comp-alert",
+            "Alert",
+            "alert",
+            "shadcn/ui Alert callout (AlertTitle + AlertDescription).",
+            vec![
+                prop(
+                    "variant",
+                    "'default' | 'destructive'",
+                    false,
+                    &["default", "destructive"],
+                    "default",
+                ),
+                prop(
+                    "children",
+                    "ReactNode",
+                    false,
+                    &[],
+                    "Revise os detalhes antes de continuar.",
+                ),
+            ],
+            "import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';",
+        ),
+        comp(
+            "shadcn-comp-progress",
+            "Progress",
+            "progress",
+            "shadcn/ui Progress bar.",
+            vec![prop("value", "number", false, &[], "50")],
+            "import { Progress } from '@/components/ui/progress';",
+        ),
+        comp(
+            "shadcn-comp-dialog",
+            "Dialog",
+            "dialog",
+            "shadcn/ui modal Dialog.",
+            vec![prop("open", "boolean", false, &[], "false")],
+            "import { Dialog, DialogTrigger, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';",
+        ),
+        comp(
+            "shadcn-comp-dropdown-menu",
+            "DropdownMenu",
+            "dropdown-menu",
+            "shadcn/ui DropdownMenu.",
+            vec![prop("open", "boolean", false, &[], "false")],
+            "import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu';",
+        ),
+        comp(
+            "shadcn-comp-tooltip",
+            "Tooltip",
+            "tooltip",
+            "shadcn/ui Tooltip.",
+            vec![prop("open", "boolean", false, &[], "false")],
+            "import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';",
+        ),
     ];
 
-    let reference_tokens = vec![
-        DesignToken::profile_token("shadcn-tok-bg", "color/background", "--background", "shadcn/ui", "color", "#09090B", "Preset: shadcn/ui"),
-        DesignToken::profile_token("shadcn-tok-card", "color/card", "--card", "shadcn/ui", "color", "#18181B", "Preset: shadcn/ui"),
-        DesignToken::profile_token("shadcn-tok-primary", "color/primary", "--primary", "shadcn/ui", "color", "#FAFAFA", "Preset: shadcn/ui"),
-        DesignToken::profile_token("shadcn-tok-muted", "color/muted-foreground", "--muted-foreground", "shadcn/ui", "color", "#A1A1AA", "Preset: shadcn/ui"),
-        DesignToken::profile_token("shadcn-tok-border", "color/border", "--border", "shadcn/ui", "color", "#27272A", "Preset: shadcn/ui"),
-        DesignToken::profile_token("shadcn-tok-radius", "radius/default", "--radius", "shadcn/ui", "dimension", "8px", "Preset: shadcn/ui"),
-    ];
+    let mut reference_tokens: Vec<DesignToken> =
+        crate::workspace::web_app::scheme::SHADCN_SEMANTIC_DEFAULTS
+            .iter()
+            .map(|(css_var, light_hex, dark_hex)| {
+                let slug = css_var.trim_start_matches("--");
+                let mut tok = DesignToken::profile_token(
+                    format!("shadcn-tok-{slug}"),
+                    format!("color/{slug}"),
+                    *css_var,
+                    "Theme",
+                    "color",
+                    dark_hex.to_uppercase(),
+                    "Preset: shadcn/ui",
+                );
+                tok.mode_values
+                    .insert("Light".into(), light_hex.to_uppercase());
+                tok.mode_values
+                    .insert("Dark".into(), dark_hex.to_uppercase());
+                tok
+            })
+            .collect();
+    reference_tokens.push(DesignToken::profile_token(
+        "shadcn-tok-radius",
+        "radius/control",
+        "--radius",
+        "Style",
+        "dimension",
+        "8px",
+        "Preset: shadcn/ui",
+    ));
 
     DesignSystemProfile {
         id: "shadcn-ui".into(),
         name: "shadcn/ui (Default)".into(),
-        description: "Design System padrão New York/Default construído na spec shadcn Registry com Radix UI + Tailwind v4.".into(),
+        description: "Design System padrão shadcn/ui construído na spec shadcn Registry com Radix UI + Tailwind v4, 20 componentes, 32 tokens semânticos e 8 estilos.".into(),
         brand_color: "#E4E4E7".into(),
         spec: "shadcn-registry".into(),
         registry_url: Some(registry::DEFAULT_INDEX.into()),
@@ -991,9 +1357,14 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         primitives: "radix-ui".into(),
         framework: "react".into(),
         styling: "tailwind".into(),
-        prompt_guidelines: "- Prefira tokens semânticos shadcn (`bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`).\n- Em `Card`, sempre decomponha com `CardHeader`, `CardTitle`/`CardDescription` e `CardContent`.\n- Em `Input`, associe sempre um `<Label htmlFor=\"...\">` de `@/components/ui/label`.\n- Em `Alert`, use `AlertTitle` e `AlertDescription`.".into(),
+        prompt_guidelines: "- Prefira tokens semânticos shadcn (`bg-background`, `bg-card`, `text-foreground`, `text-muted-foreground`, `border-border`, `bg-primary`).\n- Em `Card`, sempre decomponha com `CardHeader`, `CardTitle`/`CardDescription`, `CardContent` e `CardFooter`.\n- Em `Input`/`Textarea`/`Checkbox`/`Switch`, associe sempre um `<Label htmlFor=\"...\">` de `@/components/ui/label`.\n- Em `Alert`, use `AlertTitle` e `AlertDescription`; em `Dialog`/`Tabs`/`Select`/`Table`/`DropdownMenu`/`Tooltip`, use as subpeças canônicas.".into(),
         is_builtin: true,
-        code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tailwind".into(), entries },
+        code_connect: CodeConnectRegistry {
+            version: "1.0".into(),
+            framework: "react".into(),
+            styling: "tailwind".into(),
+            entries,
+        },
         reference_tokens,
         token_config: DesignSystemTokenConfig::default_for_stack("shadcn-registry", "tailwind"),
         catalog_components,
@@ -1307,5 +1678,21 @@ mod tests {
         let reloaded = DesignSystemStore::load_from_path(repo.path()).unwrap().unwrap();
         assert_eq!(reloaded.active().token_config.target_files, vec!["src/index.css"]);
         assert_eq!(reloaded.active().token_config.mappings[0].code_token, "--primary");
+    }
+
+    #[test]
+    fn shadcn_profile_ships_20_components_and_32_semantic_tokens_with_light_dark_modes() {
+        let mut store = DesignSystemStore::with_builtin_presets();
+        let ds = store.set_active("shadcn-ui").unwrap().clone();
+        assert_eq!(ds.catalog_components.len(), 20);
+        assert!(ds.code_connect.entries.len() >= 20);
+        assert!(ds.reference_tokens.len() >= 33);
+        let primary = ds
+            .reference_tokens
+            .iter()
+            .find(|t| t.css_var == "--primary")
+            .unwrap();
+        assert!(primary.mode_values.contains_key("Light"));
+        assert!(primary.mode_values.contains_key("Dark"));
     }
 }

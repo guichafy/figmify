@@ -22,8 +22,10 @@ import {
 } from "lucide-react";
 import { isComponentLike } from "../lib/figmaGeometry";
 import { pageClipboardSelection } from "../lib/figmaClipboard";
+import { groupLibraryComponentSets, hasLibraryDocument } from "../lib/shadcnAssets";
 import type {
   CodeConnectRegistry,
+  ComponentSetInfo,
   DesignSystemProfile,
   EditorOp,
   FigNode,
@@ -38,6 +40,7 @@ interface LayerTreeProps {
   codeConnect: CodeConnectRegistry;
   activeDesignSystem: DesignSystemProfile | null;
   componentCatalog: ComponentCatalog;
+  componentSets?: ComponentSetInfo[];
   selectedDocId: string | null;
   selectedFrameId: string | null;
   selectedNodeId: string | null;
@@ -47,6 +50,8 @@ interface LayerTreeProps {
   onRemoveDocument: (docId: string) => void;
   onCopyPage: (selection: { docId: string; nodeIds: string[] }) => void;
   onCreateNewDocument: (preset: "desktop" | "mobile") => void;
+  onInstantiateComponent?: (symbolDocId: string, symbolNodeId: string) => void;
+  onAttachShadcnLibrary?: () => void;
   onDispatchOps: (
     label: string,
     ops: EditorOp[],
@@ -94,6 +99,7 @@ export function LayerTree({
   codeConnect,
   activeDesignSystem,
   componentCatalog,
+  componentSets = [],
   selectedDocId,
   selectedFrameId,
   selectedNodeId,
@@ -103,6 +109,8 @@ export function LayerTree({
   onRemoveDocument,
   onCopyPage,
   onCreateNewDocument,
+  onInstantiateComponent,
+  onAttachShadcnLibrary,
   onDispatchOps,
 }: LayerTreeProps) {
   const [sidebarTab, setSidebarTab] = useState<"layers" | "assets">("layers");
@@ -116,7 +124,14 @@ export function LayerTree({
   const toggle = (id: string) =>
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
 
-  // Build unified draggable DS Assets catalog from active DS Code Connect + catalog components
+  const libraryGroups = groupLibraryComponentSets(componentSets, query);
+  const libraryNames = new Set(componentSets.map((cs) => cs.setName.toLowerCase()));
+  const showAttachShadcnCard =
+    (activeDesignSystem?.id === "shadcn-ui" || activeDesignSystem?.id === "shadcn-base-ui") &&
+    !hasLibraryDocument(documents) &&
+    Boolean(onAttachShadcnLibrary);
+
+  // Build fallback draggable DS Assets suggestions for components not already in the open .ds.fig library
   const dsAssets = (() => {
     const items: {
       id: string;
@@ -126,9 +141,10 @@ export function LayerTree({
       componentKey: string | null;
       connected: boolean;
     }[] = [];
-    const seen = new Set<string>();
+    const seen = new Set<string>(libraryNames);
 
     for (const entry of codeConnect.entries) {
+      if (seen.has(entry.componentName.toLowerCase())) continue;
       seen.add(entry.componentName.toLowerCase());
       items.push({
         id: `cc-${entry.id}`,
@@ -296,7 +312,7 @@ export function LayerTree({
       </div>
 
       {sidebarTab === "assets" ? (
-        <div className="figmify-scroll flex flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+        <div className="figmify-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-2.5">
           <div className="flex items-center justify-between rounded-lg border border-line bg-workspace px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-2">
               <span
@@ -314,55 +330,145 @@ export function LayerTree({
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            {dsAssets.map((asset) => {
-              const primaryToken = activeDesignSystem?.referenceTokens.find(
-                (t) => t.tokenType === "color"
-              );
-              return (
-                <div
-                  key={asset.id}
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData(
-                      "application/x-figmify-ds-component",
-                      JSON.stringify({
-                        componentName: asset.componentName,
-                        figmaName: asset.figmaName,
-                        componentKey: asset.componentKey,
-                        primaryHex: activeDesignSystem?.brandColor ?? "#6366F1",
-                        tokenName: primaryToken?.name ?? null,
-                      })
-                    );
-                    e.dataTransfer.effectAllowed = "copy";
-                  }}
-                  className="group flex cursor-grab items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2 py-2 transition-colors hover:border-accent/60 active:cursor-grabbing"
-                >
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-ink" />
-                    <Component className="h-3.5 w-3.5 shrink-0 text-component" />
-                    <div className="min-w-0">
-                      <div className="truncate text-[11px] font-semibold text-ink">
-                        &lt;{asset.componentName} /&gt;
+          {showAttachShadcnCard && (
+            <div className="space-y-1.5 rounded-lg border border-accent/40 bg-selected p-2.5">
+              <div className="text-[11px] font-semibold text-ink">
+                Biblioteca shadcn/ui offline
+              </div>
+              <p className="text-[10px] leading-relaxed text-muted">
+                Anexe 20 componentes com variantes, 32 ícones Lucide e coleções Theme/Style nativas.
+              </p>
+              <button
+                type="button"
+                onClick={onAttachShadcnLibrary}
+                className="flex w-full items-center justify-center gap-1.5 rounded-md bg-action px-2.5 py-1.5 text-[10px] font-semibold text-white hover:bg-action-hover"
+              >
+                <Library className="h-3 w-3" aria-hidden="true" />
+                Adicionar biblioteca shadcn/ui
+              </button>
+            </div>
+          )}
+
+          {libraryGroups.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="px-1 text-[9px] font-semibold tracking-wider text-muted uppercase">
+                Biblioteca do Projeto (.ds.fig)
+              </div>
+              {libraryGroups.map((group) => (
+                <div key={group.id} className="space-y-1">
+                  <div className="flex items-center justify-between px-1 text-[10px] font-semibold text-body">
+                    <span>{group.label}</span>
+                    <span className="font-mono text-[9px] text-muted">
+                      {group.items.length}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {group.items.map((item) => (
+                      <div
+                        key={item.setId}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(
+                            "application/x-figmify-library-symbol",
+                            JSON.stringify({
+                              symbolDocId: item.docId,
+                              symbolNodeId: item.defaultSymbolId,
+                              setName: item.setName,
+                            })
+                          );
+                          e.dataTransfer.effectAllowed = "copy";
+                        }}
+                        className="group flex cursor-grab items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2 py-1.5 transition-colors hover:border-component/60 active:cursor-grabbing"
+                      >
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-ink" />
+                          <Component className="h-3.5 w-3.5 shrink-0 text-component" />
+                          <div className="min-w-0">
+                            <div className="truncate text-[11px] font-semibold text-ink">
+                              {item.setName}
+                            </div>
+                            <div className="truncate font-mono text-[9px] text-muted">
+                              {item.variantCount}{" "}
+                              {item.variantCount === 1 ? "variante" : "variantes"}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onInstantiateComponent?.(item.docId, item.defaultSymbolId)
+                          }
+                          disabled={!selectedFrameId || !onInstantiateComponent}
+                          aria-label={`Inserir ${item.setName}`}
+                          title={`Instanciar ${item.setName} no frame atual`}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-component/40 bg-component/10 text-component hover:bg-component/20 disabled:opacity-40"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                      <div className="truncate font-mono text-[9px] text-muted">
-                        {asset.figmaName}
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {dsAssets.length > 0 && (
+            <div className="space-y-1.5">
+              {libraryGroups.length > 0 && (
+                <div className="px-1 pt-1 text-[9px] font-semibold tracking-wider text-muted uppercase">
+                  Sugestões do Perfil
+                </div>
+              )}
+              {dsAssets.map((asset) => {
+                const primaryToken = activeDesignSystem?.referenceTokens.find(
+                  (t) => t.tokenType === "color"
+                );
+                return (
+                  <div
+                    key={asset.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData(
+                        "application/x-figmify-ds-component",
+                        JSON.stringify({
+                          componentName: asset.componentName,
+                          figmaName: asset.figmaName,
+                          componentKey: asset.componentKey,
+                          primaryHex: activeDesignSystem?.brandColor ?? "#6366F1",
+                          tokenName: primaryToken?.name ?? null,
+                        })
+                      );
+                      e.dataTransfer.effectAllowed = "copy";
+                    }}
+                    className="group flex cursor-grab items-center justify-between gap-2 rounded-lg border border-line bg-workspace px-2 py-2 transition-colors hover:border-accent/60 active:cursor-grabbing"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted group-hover:text-ink" />
+                      <Component className="h-3.5 w-3.5 shrink-0 text-component" />
+                      <div className="min-w-0">
+                        <div className="truncate text-[11px] font-semibold text-ink">
+                          &lt;{asset.componentName} /&gt;
+                        </div>
+                        <div className="truncate font-mono text-[9px] text-muted">
+                          {asset.figmaName}
+                        </div>
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickInsertAsset(asset)}
+                      disabled={!selectedFrameId}
+                      title={`Inserir ${asset.componentName} no frame atual`}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-accent/40 bg-selected text-accent hover:bg-accent/15 disabled:opacity-40"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickInsertAsset(asset)}
-                    disabled={!selectedFrameId}
-                    title={`Inserir ${asset.componentName} no frame atual`}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-accent/40 bg-selected text-accent hover:bg-accent/15 disabled:opacity-40"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       ) : (
         <div className="figmify-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-2">

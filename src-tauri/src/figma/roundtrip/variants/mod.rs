@@ -366,10 +366,69 @@ fn definitions(
         }
         if n.is_component_set {
             change["isPublishable"] = json!(false);
-            change["componentPropDefs"]=json!(props.iter().enumerate().map(|(i,(name,(id,_)))| json!({
-                "id":id, "type":"VARIANT", "name":name, "sortPosition":fractional_position(i),
-                "initialValue":{}, "varValue":{"dataType":"STRING","resolvedDataType":"STRING","value":{"textValue":""}}
-            })).collect::<Vec<_>>());
+            let mut prop_defs_out: Vec<Value> = props
+                .iter()
+                .enumerate()
+                .map(|(i, (name, (id, _)))| {
+                    json!({
+                        "id": id,
+                        "type": "VARIANT",
+                        "name": name,
+                        "sortPosition": fractional_position(i),
+                        "initialValue": {},
+                        "varValue": {
+                            "dataType": "STRING",
+                            "resolvedDataType": "STRING",
+                            "value": { "textValue": "" }
+                        }
+                    })
+                })
+                .collect();
+            let base_idx = prop_defs_out.len();
+            for (offset, def) in n
+                .component_prop_defs
+                .iter()
+                .filter(|d| d.prop_type != "VARIANT")
+                .enumerate()
+            {
+                let kiwi_type = match def.prop_type.as_str() {
+                    "BOOLEAN" => "BOOL",
+                    other => other,
+                };
+                let initial_value = match def.prop_type.as_str() {
+                    "BOOLEAN" => json!({ "boolValue": def.default_value.as_bool().unwrap_or(false) }),
+                    "TEXT" => json!({ "textValue": def.default_value.as_str().unwrap_or("") }),
+                    "INSTANCE_SWAP" => {
+                        if let Some(g) = def.default_value.as_str().filter(|s| s.contains(':')) {
+                            json!({ "guidValue": parse_guid_to_value(g) })
+                        } else {
+                            json!({})
+                        }
+                    }
+                    _ => json!({}),
+                };
+                let def_id = if def.id.contains(':') {
+                    parse_guid_to_value(&def.id)
+                } else {
+                    next()
+                };
+                let mut def_obj = json!({
+                    "id": def_id,
+                    "type": kiwi_type,
+                    "name": def.name,
+                    "sortPosition": fractional_position(base_idx + offset),
+                    "initialValue": initial_value,
+                });
+                if !def.preferred_values.is_empty() {
+                    def_obj["preferredValues"] = json!(def
+                        .preferred_values
+                        .iter()
+                        .map(|key| json!({ "type": "COMPONENT", "key": key }))
+                        .collect::<Vec<_>>());
+                }
+                prop_defs_out.push(def_obj);
+            }
+            change["componentPropDefs"] = Value::Array(prop_defs_out);
             change["stateGroupPropertyValueOrders"] = json!(props
                 .iter()
                 .map(|(name, (_, values))| json!({"property":name,"values":values}))
@@ -549,6 +608,17 @@ fn bind<'a>(
     }
     change["type"] = json!("INSTANCE");
     prototype::write_links(change.as_object_mut().unwrap(), &instance.interactions);
+    if let Some(link) = &instance.instance_ref {
+        if !link.component_prop_values.is_empty()
+            && schema_message_has_field(schema, "NodeChange", "pluginData")
+        {
+            set_figmify_plugin_data(
+                change.as_object_mut().unwrap(),
+                "componentPropValues",
+                &json!(link.component_prop_values).to_string(),
+            );
+        }
+    }
     change["symbolData"] =
         json!({"symbolID":symbol,"symbolOverrides":edits,"uniformScaleFactor":1.0});
     change["derivedSymbolData"] = json!(derived);
@@ -909,6 +979,9 @@ impl Expander<'_> {
         }
         if change.get("stackMode").is_none() {
             node.auto_layout = master.auto_layout.clone();
+        }
+        if node.vector_paths.is_empty() && !master.vector_paths.is_empty() {
+            node.vector_paths = master.vector_paths.clone();
         }
         let own = edits_of(change);
         let edits: Vec<(&Edits, String)> = std::iter::once((&own, String::new())).chain(outer.iter().cloned()).collect();

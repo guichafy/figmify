@@ -2,7 +2,7 @@
 //! Never resolve file names supplied in assistant text or a prior turn.
 use crate::error::{AppError, AppResult};
 use crate::figma::{
-    ir::{build_design_ir, DesignIRDocument},
+    ir::{build_design_ir_with_spec, DesignIRDocument},
     parser::find_node,
     tokens::extract_design_tokens_with_config,
 };
@@ -25,7 +25,12 @@ pub fn selection(ws: &WorkspaceState, doc_id: &str, node_id: &str) -> AppResult<
     let ds = ws.active_ds();
     let tokens =
         extract_design_tokens_with_config(&ws.documents, &ds.reference_tokens, Some(&ds.token_config));
-    Ok(build_design_ir(node, &ds.code_connect, &tokens.tokens))
+    Ok(build_design_ir_with_spec(
+        node,
+        &ds.code_connect,
+        &tokens.tokens,
+        &ds.spec,
+    ))
 }
 
 pub struct Preview {
@@ -190,6 +195,9 @@ pub fn prompt(
     if mode == Mode::Design {
         out.insert_str(0, crate::acp::DESIGN_PREFIX);
         out.push_str("Trabalhe exclusivamente no Canvas local do Figmify via MCP. Não escreva código ou arquivos, nem use terminal. Consulte list_frames, get_active_design_system e get_design_tokens. Use a seleção como referência. Para nova tela, preserve o original e use compose_frame com docId e parentId da página de telas, nome, dimensões em px e elements de componentes do DS e camadas editáveis. Se faltar uma página de telas, use create_document. Para ajustes solicitados na seleção, use as ferramentas de edição e preserve as demais camadas. Confira o resultado com get_implementation_context e informe o nome e ID do frame, alterações e pendências.\n");
+        if mcp && ds_header.contains("shadcn-registry") {
+            out.push_str("Para shadcn/ui, consulte list_component_sets, list_variable_collections e get_shadcn_context antes de compor. Prefira compor telas com compose_frame aninhado usando Auto Layout, tokens semânticos (fillToken/strokeToken/radiusToken/textToken como color/background, color/card, color/border, radius/card) e instâncias reais da biblioteca via componentName + variantProps/componentProps (ou instantiate_component). Ajuste propriedades com set_instance_properties, variantes com switch_instance_variant, modos Theme/Style com set_collection_mode e paletas do Canvas com apply_shadcn_theme (nunca modifica arquivos no repositório).\n");
+        }
     } else {
         out.push_str("Modo Code. Trabalhe no repositório selecionado. Use o MCP do Figmify apenas para leitura.\n");
         // Applies to detached prompts too. A preset is not evidence

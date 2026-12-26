@@ -3,6 +3,7 @@
 
 use crate::editor::components::{components_of, ComponentChange};
 use crate::editor::history::{EditorHistoryStore, HistoryStatus};
+use crate::editor::modes::VariableChange;
 use crate::editor::{execute_transaction, redo_document, undo_document, TransactionRequest, TransactionResponse};
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{resolve_cross_file_references, ParsedFigDocument};
@@ -23,11 +24,20 @@ fn follow_in_others<T>(
 ) -> AppResult<T> {
     let at = index_of(documents, doc_id)?;
     let before = (documents.len() > 1).then(|| components_of(&documents[at].pages));
+    let before_vars = (documents.len() > 1)
+        .then(|| (documents[at].variables.clone(), documents[at].variable_collections.clone()));
     let result = change(&mut documents[at], history)?;
     let open = documents.iter().map(|d| d.id.clone()).collect();
     if let Some(components) = before.and_then(|before| ComponentChange::between(before, &documents[at], open)) {
         for (_, doc) in documents.iter_mut().enumerate().filter(|(i, _)| *i != at) {
             history.follow_library(&components, doc);
+        }
+    }
+    if let Some(var_change) = before_vars
+        .and_then(|(bv, bc)| VariableChange::between(&bv, &bc, &documents[at]))
+    {
+        for (_, doc) in documents.iter_mut().enumerate().filter(|(i, _)| *i != at) {
+            history.follow_variables(&var_change, doc);
         }
     }
     resolve_cross_file_references(documents);
@@ -291,5 +301,55 @@ mod tests {
         ws.patch(LIBRARY, &label, json!({ "opacity": 0.5 }));
         assert_eq!(ws.node(SCREEN, USE).children[0].opacity, 0.5);
         assert_eq!(find_node(&ws.saved_screen(), USE).unwrap().children[0].opacity, 0.5);
+    }
+
+    #[test]
+    fn update_document_variables_propagates_to_screens_and_reverts_on_library_undo() {
+        let mut ws = Workspace::open();
+        let original_hex = ws
+            .node(SCREEN, USE)
+            .fills
+            .first()
+            .and_then(|p| p.color.as_ref())
+            .unwrap()
+            .to_hex();
+        let bound_name = ws
+            .node(SCREEN, USE)
+            .fills
+            .first()
+            .and_then(|p| p.bound_variable.clone())
+            .expect("showcase button uses a bound fill variable");
+        let collection_name = ws.documents[LIBRARY]
+            .variables
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case(&bound_name))
+            .map(|v| v.collection_name.clone())
+            .unwrap_or_else(|| "Theme".into());
+
+        ws.run(
+            LIBRARY,
+            json!({
+                "op": "update_document_variables",
+                "createMissing": false,
+                "updates": [{
+                    "collectionName": collection_name,
+                    "variableName": bound_name,
+                    "valueType": "COLOR",
+                    "modeValues": { "dark": "#22C55E", "light": "#16A34A" }
+                }]
+            }),
+        );
+        let updated_hex = ws.node(SCREEN, USE).fills[0].color.as_ref().unwrap().to_hex();
+        assert_eq!(updated_hex, "#22C55E");
+        assert!(ws.dirty(SCREEN));
+
+        // Undo on library reverts BOTH library variable and screen fill
+        ws.undo(LIBRARY);
+        let reverted_hex = ws.node(SCREEN, USE).fills[0].color.as_ref().unwrap().to_hex();
+        assert_eq!(reverted_hex, original_hex);
+
+        // Redo on library re-applies to screen
+        ws.redo(LIBRARY);
+        assert_eq!(ws.node(SCREEN, USE).fills[0].color.as_ref().unwrap().to_hex(), "#22C55E");
     }
 }

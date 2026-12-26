@@ -1,7 +1,8 @@
 //! Per-document Undo/Redo `HistoryStack` with gesture coalescing and AI batch labeling.
 
 use crate::editor::components::ComponentChange;
-use crate::figma::parser::{FigNode, ParsedFigDocument};
+use crate::editor::modes::VariableChange;
+use crate::figma::parser::{FigNode, ParsedFigDocument, RawFigmaVariable, VariableCollection};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -24,10 +25,15 @@ pub struct HistoryEntry {
     pub timestamp_ms: i64,
     pub before_pages: Vec<FigNode>,
     pub after_pages: Vec<FigNode>,
+    pub before_variables: Option<Vec<RawFigmaVariable>>,
+    pub after_variables: Option<Vec<RawFigmaVariable>>,
+    pub before_collections: Option<Vec<VariableCollection>>,
+    pub after_collections: Option<Vec<VariableCollection>>,
     pub before_ids: ChangedIds,
     pub after_ids: ChangedIds,
     /// How many library changes the snapshots already include.
     seen_library_changes: usize,
+    seen_variable_changes: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -56,6 +62,8 @@ pub struct DocumentEditState {
     pub last_ai_node_ids: Vec<String>,
     /// Component changes received from other documents. Undo here does not revert them.
     library_changes: Vec<ComponentChange>,
+    /// Variable changes received from library documents. Undo here does not revert them.
+    variable_changes: Vec<VariableChange>,
 }
 
 impl DocumentEditState {
@@ -66,6 +74,66 @@ impl DocumentEditState {
         coalesce_key: Option<String>,
         before_pages: Vec<FigNode>,
         after_pages: Vec<FigNode>,
+        mutated: &[String],
+        deleted: &[String],
+    ) {
+        self.record_inner(
+            label,
+            source,
+            coalesce_key,
+            before_pages,
+            after_pages,
+            None,
+            None,
+            None,
+            None,
+            mutated,
+            deleted,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_with_variables(
+        &mut self,
+        label: String,
+        source: String,
+        coalesce_key: Option<String>,
+        before_pages: Vec<FigNode>,
+        after_pages: Vec<FigNode>,
+        before_variables: Vec<RawFigmaVariable>,
+        after_variables: Vec<RawFigmaVariable>,
+        before_collections: Vec<VariableCollection>,
+        after_collections: Vec<VariableCollection>,
+        mutated: &[String],
+        deleted: &[String],
+    ) {
+        self.record_inner(
+            label,
+            source,
+            coalesce_key,
+            before_pages,
+            after_pages,
+            Some(before_variables),
+            Some(after_variables),
+            Some(before_collections),
+            Some(after_collections),
+            mutated,
+            deleted,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_inner(
+        &mut self,
+        label: String,
+        source: String,
+        coalesce_key: Option<String>,
+        before_pages: Vec<FigNode>,
+        after_pages: Vec<FigNode>,
+        before_variables: Option<Vec<RawFigmaVariable>>,
+        after_variables: Option<Vec<RawFigmaVariable>>,
+        before_collections: Option<Vec<VariableCollection>>,
+        after_collections: Option<Vec<VariableCollection>>,
         mutated: &[String],
         deleted: &[String],
     ) {
@@ -80,16 +148,19 @@ impl DocumentEditState {
         let after_ids = self.changed_ids();
 
         // Coalesce rapid updates (e.g., inspector number scrubbing or color dragging)
-        if let (Some(key), Some(last)) = (coalesce_key.as_ref(), self.undo_stack.last_mut()) {
-            if last.coalesce_key.as_deref() == Some(key.as_str())
-                && last.seen_library_changes == self.library_changes.len()
-                && now - last.timestamp_ms <= COALESCE_WINDOW_MS
-            {
-                last.after_pages = after_pages;
-                last.after_ids = after_ids;
-                last.timestamp_ms = now;
-                last.label = label;
-                return;
+        if before_variables.is_none() {
+            if let (Some(key), Some(last)) = (coalesce_key.as_ref(), self.undo_stack.last_mut()) {
+                if last.coalesce_key.as_deref() == Some(key.as_str())
+                    && last.seen_library_changes == self.library_changes.len()
+                    && last.seen_variable_changes == self.variable_changes.len()
+                    && now - last.timestamp_ms <= COALESCE_WINDOW_MS
+                {
+                    last.after_pages = after_pages;
+                    last.after_ids = after_ids;
+                    last.timestamp_ms = now;
+                    last.label = label;
+                    return;
+                }
             }
         }
 
@@ -100,9 +171,14 @@ impl DocumentEditState {
             timestamp_ms: now,
             before_pages,
             after_pages,
+            before_variables,
+            after_variables,
+            before_collections,
+            after_collections,
             before_ids,
             after_ids,
             seen_library_changes: self.library_changes.len(),
+            seen_variable_changes: self.variable_changes.len(),
         });
 
         if self.undo_stack.len() > MAX_HISTORY_ENTRIES {
@@ -114,27 +190,45 @@ impl DocumentEditState {
     pub fn undo(&mut self, doc: &mut ParsedFigDocument) -> bool {
         let Some(entry) = self.undo_stack.pop() else { return false };
         doc.pages = entry.before_pages.clone();
+        if let Some(vars) = &entry.before_variables {
+            doc.variables = vars.clone();
+        }
+        if let Some(cols) = &entry.before_collections {
+            doc.variable_collections = cols.clone();
+        }
         self.restore_ids(entry.before_ids.clone());
         let seen = entry.seen_library_changes;
+        let seen_vars = entry.seen_variable_changes;
         self.redo_stack.push(entry);
-        self.replay_library_changes(doc, seen);
+        self.replay_library_changes(doc, seen, seen_vars);
         true
     }
 
     pub fn redo(&mut self, doc: &mut ParsedFigDocument) -> bool {
         let Some(entry) = self.redo_stack.pop() else { return false };
         doc.pages = entry.after_pages.clone();
+        if let Some(vars) = &entry.after_variables {
+            doc.variables = vars.clone();
+        }
+        if let Some(cols) = &entry.after_collections {
+            doc.variable_collections = cols.clone();
+        }
         self.restore_ids(entry.after_ids.clone());
         let seen = entry.seen_library_changes;
+        let seen_vars = entry.seen_variable_changes;
         self.undo_stack.push(entry);
-        self.replay_library_changes(doc, seen);
+        self.replay_library_changes(doc, seen, seen_vars);
         true
     }
 
-    fn replay_library_changes(&mut self, doc: &mut ParsedFigDocument, seen: usize) {
+    fn replay_library_changes(&mut self, doc: &mut ParsedFigDocument, seen: usize, seen_vars: usize) {
         for at in seen..self.library_changes.len() {
             let (mutated, deleted) = self.library_changes[at].apply(doc);
             self.mark_changed(&mutated, &deleted);
+        }
+        for at in seen_vars..self.variable_changes.len() {
+            let mutated = self.variable_changes[at].apply(doc);
+            self.mark_changed(&mutated, &[]);
         }
         self.dirty = true;
     }
@@ -163,6 +257,19 @@ impl DocumentEditState {
         match self.library_changes.last_mut() {
             Some(last) if nothing_between && last.same_library(change) => last.absorb(change),
             _ => self.library_changes.push(change.clone()),
+        }
+    }
+
+    fn keep_variable_change(&mut self, change: &VariableChange) {
+        let len = self.variable_changes.len();
+        let mut entries = self.undo_stack.iter().chain(&self.redo_stack).peekable();
+        if entries.peek().is_none() {
+            return;
+        }
+        let nothing_between = entries.all(|entry| entry.seen_variable_changes < len);
+        match self.variable_changes.last_mut() {
+            Some(last) if nothing_between && last.same_library(change) => last.absorb(change),
+            _ => self.variable_changes.push(change.clone()),
         }
     }
 
@@ -211,6 +318,17 @@ impl EditorHistoryStore {
         // Even with nothing to change now, undo may bring back an instance that predates it.
         if let Some(state) = self.by_doc.get_mut(&doc.id) {
             state.keep_library_change(change);
+        }
+    }
+
+    /// Apply another document's variable change to `doc`, marking it dirty when any bound node updates.
+    pub(crate) fn follow_variables(&mut self, change: &VariableChange, doc: &mut ParsedFigDocument) {
+        let mutated = change.apply(doc);
+        if !mutated.is_empty() {
+            self.get_or_create(&doc.id).mark_changed(&mutated, &[]);
+        }
+        if let Some(state) = self.by_doc.get_mut(&doc.id) {
+            state.keep_variable_change(change);
         }
     }
 

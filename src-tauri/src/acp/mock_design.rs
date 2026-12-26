@@ -88,6 +88,17 @@ pub(super) fn prepare(prompt: &str, endpoint: Bridge<'_>) -> Result<Draft, Strin
         .find(|d| d["docId"] == target["docId"] && d["role"] != "design_system")
         .or_else(|| docs.iter().find(|d| d["role"] == "screen"));
     let mut draft = compose(request, &ds);
+    if ds["spec"] == "shadcn-registry" {
+        if let Ok(sets) = call(endpoint, "list_component_sets", &json!({})) {
+            if sets["componentSets"]
+                .as_array()
+                .is_some_and(|arr| !arr.is_empty())
+            {
+                draft.args["fillToken"] = json!("color/background");
+                draft.args["modes"] = json!({ "Theme": "Dark", "Style": "Vega" });
+            }
+        }
+    }
     if let Some(doc) = doc {
         let frames = doc["frames"]
             .as_array()

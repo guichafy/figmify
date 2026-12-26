@@ -15,6 +15,11 @@ const MAX_THEME_BYTES: u64 = 8 * 1024 * 1024;
 
 const START: &str = "\n\n/* What the app needs from this file besides the tokens. */\n";
 
+/// True only when `root` matches the concrete layout of an app created by Figmify.
+pub(crate) fn is_figmify_app(root: &Path) -> bool {
+    App::read(root).is_some()
+}
+
 /// Adds what the app in `root` needs to an export, which may already have it from an earlier call.
 /// Other repositories and other contents stay the same.
 pub(crate) fn complete_export(root: &Path, content: &str, tokens: &[DesignToken]) -> String {

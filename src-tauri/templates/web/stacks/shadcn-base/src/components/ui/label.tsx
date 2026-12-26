@@ -1,12 +1,22 @@
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-/** Base UI has no label of its own: the native one already works with its fields. */
-export function Label({ className, ...props }: ComponentProps<"label">) {
+export interface LabelProps extends ComponentProps<"label"> {
+  required?: boolean;
+  children?: ReactNode;
+}
+
+export function Label({ required = false, className, children, ...props }: LabelProps) {
   return (
     <label
       {...props}
-      className={cn("text-sm leading-none font-medium select-none", className)}
-    />
+      className={cn(
+        "flex items-center gap-1 text-sm leading-none font-medium text-foreground select-none peer-disabled:cursor-not-allowed peer-disabled:opacity-50",
+        className,
+      )}
+    >
+      {children}
+      {required && <span className="text-destructive">*</span>}
+    </label>
   );
 }

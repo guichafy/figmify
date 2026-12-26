@@ -294,12 +294,44 @@ async function checkBackground(page) {
   }
 }
 
+// Exercise composition and portals in both implementations of the same catalog.
+async function checkShadcnControls(page) {
+  await page.goto(new URL("?controls", page.url()).href);
+  const form = page.locator("form");
+  for (const role of ["checkbox", "switch"]) {
+    const control = form.getByRole(role);
+    await control.click();
+    assert.equal(await control.getAttribute("aria-checked"), "true");
+  }
+  await form.getByRole("tab", { name: "Detalhes" }).click();
+  await form.getByText("Mais informações").waitFor();
+  const select = form.getByRole("combobox");
+  await select.click();
+  await page.getByRole("option", { name: "Opção B" }).click();
+  await page.getByRole("listbox").waitFor({ state: "hidden" });
+  await select.click();
+  await page.getByRole("option", { name: "Opção B", selected: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await form.getByRole("button", { name: "Abrir" }).click();
+  const dialog = page.getByRole("dialog", { name: "Título" });
+  await dialog.waitFor();
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await form.getByRole("button", { name: "Menu" }).click();
+  await page.getByRole("menuitem", { name: "Item" }).click();
+  await page.getByRole("menu").waitFor({ state: "hidden" });
+  const trigger = form.getByRole("button", { name: "Dica" });
+  await trigger.hover();
+  const tooltip = page.getByRole("tooltip", { name: "Texto" });
+  await tooltip.waitFor();
+  const id = await tooltip.getAttribute("id");
+  assert(id && (await trigger.getAttribute("aria-describedby")) === id);
+}
+
 // Rendering finds what the types do not, such as a component that throws or warns in the console.
 async function checkCatalog(url) {
   const page = await openApp(url);
-  await page.goto(url.href);
-  await page.getByRole("listitem").nth(2).waitFor();
-  await page.evaluate(async () => (await import("/src/catalog.check.tsx")).mount());
+  await page.goto(new URL("/catalog.html", url).href);
   await page.locator("#catalog").waitFor({ state: "attached" });
   await page.waitForTimeout(500); // Effects run after the first paint and can also report errors.
   await checkContrast(page);
@@ -316,6 +348,7 @@ async function checkCatalog(url) {
     });
     assert.notEqual(background, "rgba(0, 0, 0, 0)", "bg-popover não gerou estilo.");
     assert.equal(underline, expected, "dark: não segue a página.");
+    await checkShadcnControls(page);
   }
   assert.deepEqual(page.errors, []);
   await page.close();

@@ -464,6 +464,156 @@ export function installTauri() {
           window.removedDocuments.push(args.docId);
           workspace.documents = workspace.documents.filter((doc) => doc.id !== args.docId);
           return { ...workspace, targetRepoPath: repoPath };
+        case "instantiate_component": {
+          (window.instantiateComponentRequests ??= []).push(args);
+          const targetDoc = workspace.documents.find((d) => d.id === args.targetDocId);
+          const find = (nodes, id) =>
+            nodes.reduce((hit, n) => hit ?? (n.id === id ? n : find(n.children ?? [], id)), null);
+          const parent = targetDoc ? find(targetDoc.pages ?? [], args.parentId) : null;
+          const setInfo = (workspace.componentSets ?? []).find(
+            (cs) =>
+              cs.docId === args.symbolDocId &&
+              (cs.setId === args.symbolNodeId ||
+                cs.variants.some((v) => v.symbolId === args.symbolNodeId))
+          );
+          const variant =
+            setInfo?.variants.find((v) => v.symbolId === args.symbolNodeId) ??
+            setInfo?.variants[0];
+          if (parent && setInfo && variant) {
+            const newId = `inst:${(parent.children ?? []).length + 1}`;
+            const defaults = Object.fromEntries(
+              (setInfo.propDefs ?? [])
+                .filter((d) => d.propType !== "VARIANT")
+                .map((d) => [d.name, d.defaultValue])
+            );
+            parent.children.push({
+              id: newId,
+              docId: targetDoc.id,
+              name: setInfo.setName,
+              nodeType: "INSTANCE",
+              visible: true,
+              opacity: 1,
+              x: args.x ?? 48,
+              y: args.y ?? 48,
+              width: 120,
+              height: 36,
+              cornerRadius: 8,
+              cornerRadii: null,
+              fills: [{ paintType: "SOLID", visible: true, opacity: 1, color: { r: 0.98, g: 0.98, b: 0.98, a: 1 }, imageHash: null, boundVariable: "color/primary" }],
+              strokes: [],
+              strokeWeight: 0,
+              effects: [],
+              autoLayout: null,
+              text: null,
+              componentKey: variant.componentKey,
+              isComponentSet: false,
+              instanceRef: {
+                symbolId: variant.symbolId,
+                componentKey: variant.componentKey,
+                componentName: setInfo.setName,
+                resolution: "cross_file_ds",
+                sourceDocId: setInfo.docId,
+                overrides: {},
+                componentPropValues: defaults,
+              },
+              boundVariables: { fill: "color/primary" },
+              variantProperties: { ...variant.properties },
+              children: [],
+            });
+          }
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
+        }
+        case "switch_variant": {
+          (window.switchVariantRequests ??= []).push(args);
+          const doc = workspace.documents.find((d) => d.id === args.docId);
+          const visit = (node) => {
+            if (node.id === args.nodeId) {
+              node.variantProperties = { ...(node.variantProperties ?? {}), ...args.variantProps };
+              return true;
+            }
+            return (node.children ?? []).some(visit);
+          };
+          for (const page of doc?.pages ?? []) visit(page);
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
+        }
+        case "apply_collection_mode": {
+          (window.collectionModeRequests ??= []).push(args);
+          const visit = (node) => {
+            if (node.id === args.nodeId) {
+              node.activeModes = { ...(node.activeModes ?? {}), [args.collectionId]: args.modeId };
+              node.activeModeId = args.modeId;
+              return true;
+            }
+            return (node.children ?? []).some(visit);
+          };
+          const doc = workspace.documents.find((d) => d.id === args.docId);
+          for (const page of doc?.pages ?? []) visit(page);
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
+        }
+        case "set_instance_property": {
+          (window.instancePropertyRequests ??= []).push(args);
+          const visit = (node) => {
+            if (node.id === args.nodeId) {
+              if (node.instanceRef) {
+                node.instanceRef.componentPropValues = {
+                  ...(node.instanceRef.componentPropValues ?? {}),
+                  [args.propName]: args.value,
+                };
+              }
+              return true;
+            }
+            return (node.children ?? []).some(visit);
+          };
+          const doc = workspace.documents.find((d) => d.id === args.docId);
+          for (const page of doc?.pages ?? []) visit(page);
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
+        }
+        case "attach_shadcn_library": {
+          (window.attachShadcnLibraryCalls ??= []).push(true);
+          if (window.attachedShadcnLibrary) Object.assign(workspace, window.attachedShadcnLibrary);
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
+        }
+        case "preview_shadcn_theme": {
+          (window.previewShadcnThemeRequests ??= []).push(args.input);
+          if (typeof window.mockThemePreview === "function") {
+            return window.mockThemePreview(args.input);
+          }
+          const hasLowContrast = Boolean(args.input?.css?.includes("#777777"));
+          return {
+            style: args.input?.style ?? "Vega",
+            iconLibrary: args.input?.iconLibrary ?? "lucide",
+            base: args.input?.base ?? "radix",
+            radius: args.input?.style?.toLowerCase() === "lyra" ? "0rem" : (args.input?.radius ?? "0.5rem"),
+            lightTokens: { "--background": "#FFFFFF", "--foreground": "#09090B", "--primary": "#18181B", "--primary-foreground": "#FAFAFA", "--card": "#FFFFFF", "--border": "#E4E4E7" },
+            darkTokens: { "--background": "#09090B", "--foreground": "#FAFAFA", "--primary": "#FAFAFA", "--primary-foreground": "#18181B", "--card": "#18181B", "--border": "#27272A" },
+            contrastWarnings: hasLowContrast
+              ? ["Modo Light: contraste insuficiente entre --foreground e --background (1.9:1, recomendado >= 4.5:1)."]
+              : [],
+            baseMismatchWarning: args.input?.base === "base" && workspace.detectedShadcn?.base === "radix"
+              ? "O projeto usa Radix UI (`radix-ui`), mas o preset selecionado usa Base UI (`base`)."
+              : null,
+            ignoredTokens: [],
+          };
+        }
+        case "apply_shadcn_theme": {
+          (window.applyShadcnThemeRequests ??= []).push(args.input);
+          const preview = {
+            style: args.input?.style ?? "Vega",
+            iconLibrary: args.input?.iconLibrary ?? "lucide",
+            base: args.input?.base ?? "radix",
+            radius: args.input?.radius ?? "0.5rem",
+            lightTokens: { "--background": "#FFFFFF", "--foreground": "#09090B", "--primary": "#18181B", "--primary-foreground": "#FAFAFA" },
+            darkTokens: { "--background": "#09090B", "--foreground": "#FAFAFA", "--primary": "#FAFAFA", "--primary-foreground": "#18181B" },
+            contrastWarnings: [],
+            baseMismatchWarning: null,
+            ignoredTokens: [],
+          };
+          return {
+            workspace: structuredClone({ ...workspace, targetRepoPath: repoPath }),
+            preview,
+            syncedFiles: args.input?.syncToCode ? ["src/styles/theme.css", "index.html", "components.json"] : [],
+          };
+        }
         case "open_fig_file":
           window.openedFiles.push(args.path);
           return { ...workspace, targetRepoPath: repoPath };
@@ -608,7 +758,7 @@ export function installTauri() {
           const active = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
           const mappings = active?.tokenConfig?.mappings ?? [];
           const base = window.mockTokensBundle ?? {
-            tokens: [], observedTokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "",
+            tokens: [], observedTokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "", shadcnCss: ":root {\n  --background: #FFFFFF;\n}\n\n.dark {\n  --background: #09090B;\n}\n\n@theme inline {\n  --color-background: var(--background);\n}\n",
           };
           const enrichedTokens = (base.tokens ?? []).map((tok) => {
             const match = mappings.find(
@@ -618,7 +768,7 @@ export function installTauri() {
               ? { ...tok, mappedCodeToken: match.codeToken, usageHint: match.usageHint }
               : { ...tok, mappedCodeToken: null, usageHint: null };
           });
-          return { ...base, tokens: enrichedTokens };
+          return { shadcnCss: "", ...base, tokens: enrichedTokens };
         }
         case "plan_linked_styles":
           return Object.fromEntries(args.componentIds.flatMap((id) =>

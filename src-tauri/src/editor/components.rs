@@ -14,7 +14,8 @@ use crate::editor::ops::{
 use crate::error::{AppError, AppResult};
 use crate::figma::prototype;
 use crate::figma::parser::{
-    AutoLayout, ComponentCatalogEntry, FigNode, InstanceRef, Paint, ParsedFigDocument, RgbaColor,
+    AutoLayout, ComponentCatalogEntry, ComponentPropDef, FigNode, InstanceRef, Paint,
+    ParsedFigDocument, RgbaColor,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,6 +28,8 @@ pub struct ComponentSetInfo {
     pub set_name: String,
     pub doc_id: String,
     pub properties: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub prop_defs: Vec<ComponentPropDef>,
     pub variants: Vec<VariantOptionSummary>,
 }
 
@@ -192,7 +195,10 @@ pub fn create_component_set_from_node(
         vector_paths: vec![],
         vector_network: None,
         active_mode_id: None,
+        active_modes: HashMap::new(),
         variant_properties: HashMap::new(),
+        component_prop_defs: vec![],
+        component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
         children: vec![base_node.clone(), variant2.clone()],
@@ -283,7 +289,8 @@ pub fn instantiate_symbol_in_doc(
     let mut inst = actual_sym.clone();
     prototype::set_inherited(&mut inst, true);
     reassign_guids_recursive_pub(&mut inst, &mut next_local);
-    inst.doc_id = doc.id.clone();
+    assign_document(&mut inst, &doc.id);
+    retarget_nested_instances(&mut inst, &doc.id, source_doc_id);
     inst.node_type = "INSTANCE".into();
     inst.x = x;
     inst.y = y;
@@ -299,6 +306,7 @@ pub fn instantiate_symbol_in_doc(
         },
         source_doc_id: Some(source_doc_id.to_string()),
         overrides: extract_text_overrides(&inst),
+        component_prop_values: HashMap::new(),
     });
 
     let inst_id = inst.id.clone();
@@ -309,15 +317,16 @@ pub fn instantiate_symbol_in_doc(
 }
 
 /// Switch an `INSTANCE` to another variant `SYMBOL` from the same Component Set,
-/// preserving user overrides (such as custom button label text) and canvas coordinates!
+/// preserving user overrides (such as custom button label text) and native component
+/// properties (`BOOLEAN`, `TEXT`, `INSTANCE_SWAP`) and canvas coordinates!
 pub fn switch_instance_variant(
     documents: &mut [ParsedFigDocument],
     doc_idx: usize,
     node_id: &str,
     target_props: &HashMap<String, String>,
 ) -> AppResult<()> {
-    // 1. Inspect current instance's overrides, geometry, and linked symbol
-    let (saved_x, saved_y, saved_lp, saved_overrides, current_sym_id, current_key) = {
+    // 1. Inspect current instance's overrides, component properties, geometry, and linked symbol
+    let (saved_x, saved_y, saved_lp, saved_overrides, saved_comp_props, current_sym_id, current_key) = {
         let doc = &documents[doc_idx];
         let inst = crate::figma::parser::find_node(doc, node_id)
             .ok_or_else(|| AppError::NotFound(format!("Instance '{}' not found", node_id)))?;
@@ -330,11 +339,17 @@ pub fn switch_instance_variant(
         for (k, v) in extract_text_overrides(inst) {
             overrides.insert(k, v);
         }
+        let comp_props = inst
+            .instance_ref
+            .as_ref()
+            .map(|r| r.component_prop_values.clone())
+            .unwrap_or_default();
         (
             inst.x,
             inst.y,
             inst.layout_positioning.clone(),
             overrides,
+            comp_props,
             inst.instance_ref.as_ref().and_then(|r| r.symbol_id.clone()),
             inst.component_key
                 .clone()
@@ -370,6 +385,7 @@ pub fn switch_instance_variant(
     reassign_guids_recursive_pub(&mut swapped, &mut next_local);
     swapped.id = node_id.to_string();
     assign_document(&mut swapped, &doc.id);
+    retarget_nested_instances(&mut swapped, &doc.id, &source_doc_id);
     swapped.node_type = "INSTANCE".into();
     swapped.x = saved_x;
     swapped.y = saved_y;
@@ -390,6 +406,7 @@ pub fn switch_instance_variant(
         },
         source_doc_id: Some(source_doc_id),
         overrides: saved_overrides,
+        component_prop_values: HashMap::new(),
     });
 
     if let Some(target) = find_node_mut(doc, node_id) {
@@ -420,13 +437,485 @@ pub fn switch_instance_variant(
         }
         *target = swapped;
     }
+
+    // Re-apply preserved BOOLEAN, TEXT and INSTANCE_SWAP properties on the new variant
+    if !saved_comp_props.is_empty() {
+        let mut ordered: Vec<(String, Value)> = saved_comp_props.into_iter().collect();
+        ordered.sort_by(|a, b| a.0.cmp(&b.0));
+        for (prop_name, prop_val) in ordered {
+            let _ = set_instance_property(documents, doc_idx, node_id, &prop_name, prop_val);
+        }
+    }
     Ok(())
+}
+
+/// Apply a native Figma component property (`BOOLEAN`, `TEXT`, `INSTANCE_SWAP`, or `VARIANT`)
+/// to an `INSTANCE`, updating bound descendants, recording `component_prop_values`, and
+/// recomputing Auto Layout (`taffy`).
+pub fn set_instance_property(
+    documents: &mut [ParsedFigDocument],
+    doc_idx: usize,
+    node_id: &str,
+    prop_name: &str,
+    value: Value,
+) -> AppResult<Vec<String>> {
+    let (current_sym_id, current_key, current_variant_props) = {
+        let doc = &documents[doc_idx];
+        let inst = crate::figma::parser::find_node(doc, node_id)
+            .ok_or_else(|| AppError::NotFound(format!("Instance '{}' not found", node_id)))?;
+        if inst.node_type != "INSTANCE" && inst.instance_ref.is_none() {
+            return Err(AppError::InvalidInput(format!(
+                "Node '{}' is not a component instance",
+                node_id
+            )));
+        }
+        (
+            inst.instance_ref.as_ref().and_then(|r| r.symbol_id.clone()),
+            inst.component_key
+                .clone()
+                .or_else(|| inst.instance_ref.as_ref().and_then(|r| r.component_key.clone())),
+            inst.variant_properties.clone(),
+        )
+    };
+
+    let prop_defs = find_component_prop_defs_across_docs(
+        documents,
+        doc_idx,
+        current_sym_id.as_deref(),
+        current_key.as_deref(),
+    );
+    let matched_def = prop_defs
+        .iter()
+        .find(|d| d.name == prop_name || d.id == prop_name)
+        .or_else(|| {
+            prop_defs
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(prop_name))
+        })
+        .cloned();
+
+    let canonical_name = matched_def
+        .as_ref()
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| prop_name.to_string());
+    let def_id = matched_def.as_ref().map(|d| d.id.clone());
+
+    let prop_type = matched_def
+        .as_ref()
+        .map(|d| d.prop_type.as_str())
+        .unwrap_or_else(|| {
+            if value.is_boolean() {
+                "BOOLEAN"
+            } else if current_variant_props.contains_key(prop_name) {
+                "VARIANT"
+            } else {
+                "TEXT"
+            }
+        });
+
+    if prop_type == "VARIANT" {
+        let mut next_variant = current_variant_props;
+        let val_str = value
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| value.to_string());
+        next_variant.insert(canonical_name, val_str);
+        switch_instance_variant(documents, doc_idx, node_id, &next_variant)?;
+        crate::editor::layout::recompute_document_layouts(&mut documents[doc_idx]);
+        return Ok(vec![node_id.to_string()]);
+    }
+
+    // For INSTANCE_SWAP, resolve the target symbol before taking mutable borrows of documents[doc_idx]
+    let swap_target: Option<(String, FigNode)> = if prop_type == "INSTANCE_SWAP" {
+        let target_ref = value.as_str().ok_or_else(|| {
+            AppError::InvalidInput(format!(
+                "INSTANCE_SWAP property '{}' expects a symbol key or id string",
+                canonical_name
+            ))
+        })?;
+        Some(
+            find_symbol_by_ref_across_docs(documents, doc_idx, target_ref).ok_or_else(|| {
+                AppError::NotFound(format!(
+                    "Target symbol '{}' not found for INSTANCE_SWAP '{}'",
+                    target_ref, canonical_name
+                ))
+            })?,
+        )
+    } else {
+        None
+    };
+
+    let doc = &mut documents[doc_idx];
+    let mut next_local = next_local_counter_pub(doc);
+    let doc_id = doc.id.clone();
+    let mut mutated = vec![node_id.to_string()];
+
+    let inst = find_node_mut(doc, node_id)
+        .ok_or_else(|| AppError::NotFound(format!("Instance '{}' not found", node_id)))?;
+
+    let mut text_overrides_to_sync: Vec<(String, String)> = Vec::new();
+    match prop_type {
+        "BOOLEAN" => {
+            let visible = value.as_bool().ok_or_else(|| {
+                AppError::InvalidInput(format!(
+                    "BOOLEAN property '{}' expects a boolean value",
+                    canonical_name
+                ))
+            })?;
+            fn apply_bool(
+                node: &mut FigNode,
+                def_id: Option<&str>,
+                prop_name: &str,
+                visible: bool,
+                mutated: &mut Vec<String>,
+            ) {
+                for child in &mut node.children {
+                    if matches_prop_ref(child, "visible", def_id, prop_name) {
+                        child.visible = visible;
+                        mutated.push(child.id.clone());
+                    }
+                    apply_bool(child, def_id, prop_name, visible, mutated);
+                }
+            }
+            apply_bool(inst, def_id.as_deref(), &canonical_name, visible, &mut mutated);
+        }
+        "TEXT" => {
+            let text_str = value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string());
+            fn apply_text(
+                node: &mut FigNode,
+                def_id: Option<&str>,
+                prop_name: &str,
+                text_str: &str,
+                mutated: &mut Vec<String>,
+                synced: &mut Vec<(String, String)>,
+            ) -> bool {
+                let mut hit = false;
+                for child in &mut node.children {
+                    if matches_prop_ref(child, "characters", def_id, prop_name) {
+                        if let Some(ref mut ts) = child.text {
+                            ts.characters = text_str.to_string();
+                            synced.push((child.name.clone(), text_str.to_string()));
+                            mutated.push(child.id.clone());
+                            hit = true;
+                        }
+                    }
+                    if apply_text(child, def_id, prop_name, text_str, mutated, synced) {
+                        hit = true;
+                    }
+                }
+                hit
+            }
+            let hit = apply_text(
+                inst,
+                def_id.as_deref(),
+                &canonical_name,
+                &text_str,
+                &mut mutated,
+                &mut text_overrides_to_sync,
+            );
+            if !hit {
+                fn apply_text_by_name(
+                    node: &mut FigNode,
+                    prop_name: &str,
+                    text_str: &str,
+                    mutated: &mut Vec<String>,
+                    synced: &mut Vec<(String, String)>,
+                ) {
+                    for child in &mut node.children {
+                        if child.node_type == "TEXT" && child.name.eq_ignore_ascii_case(prop_name) {
+                            if let Some(ref mut ts) = child.text {
+                                ts.characters = text_str.to_string();
+                                synced.push((child.name.clone(), text_str.to_string()));
+                                mutated.push(child.id.clone());
+                            }
+                        }
+                        apply_text_by_name(child, prop_name, text_str, mutated, synced);
+                    }
+                }
+                apply_text_by_name(
+                    inst,
+                    &canonical_name,
+                    &text_str,
+                    &mut mutated,
+                    &mut text_overrides_to_sync,
+                );
+            }
+        }
+        "INSTANCE_SWAP" => {
+            if let Some((source_doc_id, target_sym)) = swap_target {
+                #[allow(clippy::too_many_arguments)]
+                fn apply_swap(
+                    node: &mut FigNode,
+                    doc_id: &str,
+                    def_id: Option<&str>,
+                    prop_name: &str,
+                    source_doc_id: &str,
+                    target_sym: &FigNode,
+                    next_local: &mut u64,
+                    mutated: &mut Vec<String>,
+                ) {
+                    for child in &mut node.children {
+                        if matches_prop_ref(child, "mainComponent", def_id, prop_name) {
+                            let saved_id = child.id.clone();
+                            let saved_x = child.x;
+                            let saved_y = child.y;
+                            let saved_w = child.width;
+                            let saved_h = child.height;
+                            let saved_visible = child.visible;
+                            let saved_lp = child.layout_positioning.clone();
+                            let saved_refs = child.component_prop_refs.clone();
+                            let saved_strokes = inherited_icon_strokes(child);
+                            let saved_stroke_weight = child.stroke_weight;
+
+                            let mut swapped = target_sym.clone();
+                            prototype::set_inherited(&mut swapped, true);
+                            reassign_guids_recursive_pub(&mut swapped, next_local);
+                            swapped.id = saved_id.clone();
+                            assign_document(&mut swapped, doc_id);
+                            swapped.node_type = "INSTANCE".into();
+                            swapped.is_component_set = false;
+                            swapped.x = saved_x;
+                            swapped.y = saved_y;
+                            swapped.width = saved_w;
+                            swapped.height = saved_h;
+                            swapped.visible = saved_visible;
+                            swapped.layout_positioning = saved_lp;
+                            swapped.component_prop_refs = saved_refs;
+
+                            if !saved_strokes.is_empty() {
+                                apply_inherited_icon_strokes(&mut swapped, &saved_strokes, saved_stroke_weight);
+                            }
+
+                            swapped.instance_ref = Some(InstanceRef {
+                                symbol_id: Some(target_sym.id.clone()),
+                                component_key: target_sym.component_key.clone(),
+                                component_name: Some(target_sym.name.clone()),
+                                resolution: if source_doc_id == doc_id {
+                                    "local".into()
+                                } else {
+                                    "cross_file_ds".into()
+                                },
+                                source_doc_id: Some(source_doc_id.to_string()),
+                                overrides: HashMap::new(),
+                                component_prop_values: HashMap::new(),
+                            });
+                            *child = swapped;
+                            mutated.push(saved_id);
+                        } else {
+                            apply_swap(
+                                child,
+                                doc_id,
+                                def_id,
+                                prop_name,
+                                source_doc_id,
+                                target_sym,
+                                next_local,
+                                mutated,
+                            );
+                        }
+                    }
+                }
+                apply_swap(
+                    inst,
+                    &doc_id,
+                    def_id.as_deref(),
+                    &canonical_name,
+                    &source_doc_id,
+                    &target_sym,
+                    &mut next_local,
+                    &mut mutated,
+                );
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(ref mut iref) = inst.instance_ref {
+        iref.component_prop_values
+            .insert(canonical_name, value);
+        for (layer_name, text_val) in text_overrides_to_sync {
+            iref.overrides.insert(layer_name, Value::String(text_val));
+        }
+    }
+
+    crate::editor::layout::recompute_document_layouts(doc);
+    Ok(mutated)
+}
+
+fn matches_prop_ref(node: &FigNode, field: &str, def_id: Option<&str>, prop_name: &str) -> bool {
+    let Some(bound) = node.component_prop_refs.get(field) else {
+        return false;
+    };
+    if let Some(id) = def_id {
+        if bound == id {
+            return true;
+        }
+    }
+    let stripped = bound.split('#').next().unwrap_or(bound).trim();
+    bound.eq_ignore_ascii_case(prop_name) || stripped.eq_ignore_ascii_case(prop_name)
+}
+
+fn inherited_icon_strokes(node: &FigNode) -> Vec<Paint> {
+    if !node.strokes.is_empty() {
+        return node.strokes.clone();
+    }
+    for child in &node.children {
+        let s = inherited_icon_strokes(child);
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    Vec::new()
+}
+
+fn apply_inherited_icon_strokes(node: &mut FigNode, strokes: &[Paint], stroke_weight: f64) {
+    if !node.strokes.is_empty() || !node.vector_paths.is_empty() {
+        node.strokes = strokes.to_vec();
+        if stroke_weight > 0.0 && node.stroke_weight <= 0.0 {
+            node.stroke_weight = stroke_weight;
+        }
+    }
+    for child in &mut node.children {
+        apply_inherited_icon_strokes(child, strokes, stroke_weight);
+    }
+}
+
+fn find_component_prop_defs_across_docs(
+    documents: &[ParsedFigDocument],
+    doc_idx: usize,
+    current_sym_id: Option<&str>,
+    current_key: Option<&str>,
+) -> Vec<ComponentPropDef> {
+    fn search_node(
+        node: &FigNode,
+        current_sym_id: Option<&str>,
+        current_key: Option<&str>,
+    ) -> Option<Vec<ComponentPropDef>> {
+        if node.is_component_set {
+            let contains = node.children.iter().any(|c| {
+                current_key.map_or_else(
+                    || current_sym_id == Some(c.id.as_str()),
+                    |key| Some(key) == c.component_key.as_deref(),
+                )
+            });
+            if contains {
+                return Some(node.component_prop_defs.clone());
+            }
+        }
+        if node.node_type == "SYMBOL" {
+            let matches = current_key.map_or_else(
+                || current_sym_id == Some(node.id.as_str()),
+                |key| Some(key) == node.component_key.as_deref(),
+            );
+            if matches && !node.component_prop_defs.is_empty() {
+                return Some(node.component_prop_defs.clone());
+            }
+        }
+        for c in &node.children {
+            if let Some(found) = search_node(c, current_sym_id, current_key) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    for doc in std::iter::once(&documents[doc_idx])
+        .chain(documents.iter().filter(|d| d.id != documents[doc_idx].id))
+    {
+        for p in doc.pages.iter().chain(&doc.internal_sets) {
+            if let Some(defs) = search_node(p, current_sym_id, current_key) {
+                return defs;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn find_symbol_by_ref_across_docs(
+    documents: &[ParsedFigDocument],
+    doc_idx: usize,
+    target_ref: &str,
+) -> Option<(String, FigNode)> {
+    fn search_node(node: &FigNode, doc_id: &str, target_ref: &str) -> Option<(String, FigNode)> {
+        if node.node_type == "SYMBOL" {
+            if node.component_key.as_deref() == Some(target_ref) || node.id == target_ref {
+                return Some((doc_id.to_string(), node.clone()));
+            }
+        }
+        if node.is_component_set
+            && (node.component_key.as_deref() == Some(target_ref) || node.id == target_ref)
+        {
+            if let Some(first) = node.children.iter().find(|c| c.node_type == "SYMBOL") {
+                return Some((doc_id.to_string(), first.clone()));
+            }
+        }
+        for c in &node.children {
+            if let Some(found) = search_node(c, doc_id, target_ref) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    // Pass 1: exact match by component_key or symbol id
+    for doc in std::iter::once(&documents[doc_idx])
+        .chain(documents.iter().filter(|d| d.id != documents[doc_idx].id))
+    {
+        for p in doc.pages.iter().chain(&doc.internal_sets) {
+            if let Some(found) = search_node(p, &doc.id, target_ref) {
+                return Some(found);
+            }
+        }
+    }
+    // Pass 2: case-insensitive match by symbol name (e.g. "plus" for icon slug)
+    fn search_by_name(node: &FigNode, doc_id: &str, target_ref: &str) -> Option<(String, FigNode)> {
+        if node.node_type == "SYMBOL" && node.name.eq_ignore_ascii_case(target_ref) {
+            return Some((doc_id.to_string(), node.clone()));
+        }
+        for c in &node.children {
+            if let Some(found) = search_by_name(c, doc_id, target_ref) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for doc in std::iter::once(&documents[doc_idx])
+        .chain(documents.iter().filter(|d| d.id != documents[doc_idx].id))
+    {
+        for p in doc.pages.iter().chain(&doc.internal_sets) {
+            if let Some(found) = search_by_name(p, &doc.id, target_ref) {
+                return Some(found);
+            }
+        }
+    }
+    None
 }
 
 fn assign_document(node: &mut FigNode, doc_id: &str) {
     node.doc_id = doc_id.to_owned();
     for child in &mut node.children {
         assign_document(child, doc_id);
+    }
+}
+
+/// Update nested sub-instances (e.g. Lucide icon slots inside a Button/Checkbox)
+/// when a master from a library document is instantiated into another screen document.
+fn retarget_nested_instances(node: &mut FigNode, target_doc_id: &str, source_doc_id: &str) {
+    for child in &mut node.children {
+        if child.node_type == "INSTANCE" {
+            if let Some(ref mut iref) = child.instance_ref {
+                if source_doc_id != target_doc_id {
+                    iref.resolution = "cross_file_ds".into();
+                    if iref.source_doc_id.is_none() || iref.source_doc_id.as_deref() == Some(source_doc_id) {
+                        iref.source_doc_id = Some(source_doc_id.to_string());
+                    }
+                }
+            }
+        }
+        retarget_nested_instances(child, target_doc_id, source_doc_id);
     }
 }
 
@@ -714,6 +1203,7 @@ pub fn list_component_sets(documents: &[ParsedFigDocument]) -> Vec<ComponentSetI
                 set_name: node.name.clone(),
                 doc_id: doc_id.to_string(),
                 properties: props,
+                prop_defs: node.component_prop_defs.clone(),
                 variants,
             });
         }
@@ -948,4 +1438,360 @@ fn slugify(s: &str) -> String {
         .collect::<String>()
         .trim_matches('-')
         .to_string()
+}
+
+#[cfg(test)]
+mod prop_tests {
+    use super::*;
+    use crate::editor::create_blank_document;
+    use crate::figma::parser::{
+        parse_fig_bytes_with_archive, ComponentPropDef, DocumentRole, TextStyle,
+    };
+    use crate::figma::roundtrip::serialize_document_to_fig_bytes;
+    use serde_json::json;
+
+    #[test]
+    fn variant_switch_preserves_boolean_text_and_icon_instance_swap_through_roundtrip() {
+        let mut doc = create_blank_document("Props.fig".into(), DocumentRole::DesignSystem, Some("desktop"));
+        let page_id = doc.pages[0].id.clone();
+
+        // Two icons as SYMBOLs
+        let make_icon = |id: &str, name: &str, key: &str, path: &str| FigNode {
+            id: id.into(),
+            doc_id: doc.id.clone(),
+            name: name.into(),
+            node_type: "SYMBOL".into(),
+            visible: true,
+            locked: false,
+            clips_content: false,
+            layout_positioning: "AUTO".into(),
+            opacity: 1.0,
+            rotation: 0.0,
+            blend_mode: "NORMAL".into(),
+            is_mask: false,
+            constraints: None,
+            x: 0.0,
+            y: 0.0,
+            width: 16.0,
+            height: 16.0,
+            corner_radius: 0.0,
+            corner_radii: None,
+            fills: vec![],
+            strokes: vec![Paint {
+                paint_type: "SOLID".into(),
+                visible: true,
+                opacity: 1.0,
+                color: parse_hex_color("#FAFAFA"),
+                image_hash: None,
+                bound_variable: Some("color/foreground".into()),
+                gradient_stops: vec![],
+                gradient_transform: None,
+                image_scale_mode: None,
+            }],
+            stroke_weight: 1.75,
+            effects: vec![],
+            auto_layout: None,
+            text: None,
+            component_key: Some(key.into()),
+            is_component_set: false,
+            instance_ref: None,
+            bound_variables: HashMap::new(),
+            vector_paths: vec![crate::figma::vectors::VectorPathData {
+                data: path.into(),
+                winding_rule: "nonzero".into(),
+                is_stroke: true,
+                stroke_cap: Some("ROUND".into()),
+                stroke_join: Some("ROUND".into()),
+            }],
+            vector_network: None,
+            active_mode_id: None,
+            active_modes: HashMap::new(),
+            variant_properties: HashMap::new(),
+            component_prop_defs: vec![],
+            component_prop_refs: HashMap::new(),
+            interactions: vec![],
+            flow_start: None,
+            children: vec![],
+        };
+
+        let icon_search = make_icon("1:300", "search", "shadcn:icon/search", "M 2 2 L 10 10");
+        let icon_plus = make_icon("1:301", "plus", "shadcn:icon/plus", "M 8 2 L 8 14 M 2 8 L 14 8");
+        doc.pages[0].children.push(icon_search.clone());
+        doc.pages[0].children.push(icon_plus.clone());
+
+        let make_variant = |id: &str, variant: &str, fill_hex: &str, text_hex: &str| {
+            let mut icon_slot = icon_search.clone();
+            icon_slot.id = format!("{id}1");
+            icon_slot.node_type = "INSTANCE".into();
+            icon_slot.visible = false;
+            icon_slot.strokes[0].color = parse_hex_color(text_hex);
+            icon_slot.instance_ref = Some(InstanceRef {
+                symbol_id: Some("1:300".into()),
+                component_key: Some("shadcn:icon/search".into()),
+                component_name: Some("search".into()),
+                resolution: "local".into(),
+                source_doc_id: Some(doc.id.clone()),
+                overrides: HashMap::new(),
+                component_prop_values: HashMap::new(),
+            });
+            icon_slot.component_prop_refs = HashMap::from([
+                ("visible".into(), "p:showLeftIcon".into()),
+                ("mainComponent".into(), "p:leftIcon".into()),
+            ]);
+
+            let label_node = FigNode {
+                id: format!("{id}2"),
+                doc_id: doc.id.clone(),
+                name: "Label".into(),
+                node_type: "TEXT".into(),
+                visible: true,
+                locked: false,
+                clips_content: false,
+                layout_positioning: "AUTO".into(),
+                opacity: 1.0,
+                rotation: 0.0,
+                blend_mode: "NORMAL".into(),
+                is_mask: false,
+                constraints: None,
+                x: 0.0,
+                y: 0.0,
+                width: 60.0,
+                height: 20.0,
+                corner_radius: 0.0,
+                corner_radii: None,
+                fills: vec![Paint {
+                    paint_type: "SOLID".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    color: parse_hex_color(text_hex),
+                    image_hash: None,
+                    bound_variable: None,
+                    gradient_stops: vec![],
+                    gradient_transform: None,
+                    image_scale_mode: None,
+                }],
+                strokes: vec![],
+                stroke_weight: 0.0,
+                effects: vec![],
+                auto_layout: None,
+                text: Some(TextStyle {
+                    characters: "Button".into(),
+                    font_family: "Inter".into(),
+                    font_style: "Medium".into(),
+                    font_weight: 500,
+                    font_size: 14.0,
+                    line_height: Some(20.0),
+                    line_height_ratio: None,
+                    letter_spacing: Some(0.0),
+                    letter_spacing_ratio: None,
+                    text_align: "CENTER".into(),
+                    styled_segments: vec![],
+                }),
+                component_key: None,
+                is_component_set: false,
+                instance_ref: None,
+                bound_variables: HashMap::new(),
+                vector_paths: vec![],
+                vector_network: None,
+                active_mode_id: None,
+                active_modes: HashMap::new(),
+                variant_properties: HashMap::new(),
+                component_prop_defs: vec![],
+                component_prop_refs: HashMap::from([("characters".into(), "p:label".into())]),
+                interactions: vec![],
+                flow_start: None,
+                children: vec![],
+            };
+
+            FigNode {
+                id: id.into(),
+                doc_id: doc.id.clone(),
+                name: format!("variant={variant}, size=default"),
+                node_type: "SYMBOL".into(),
+                visible: true,
+                locked: false,
+                clips_content: true,
+                layout_positioning: "AUTO".into(),
+                opacity: 1.0,
+                rotation: 0.0,
+                blend_mode: "NORMAL".into(),
+                is_mask: false,
+                constraints: None,
+                x: 0.0,
+                y: 0.0,
+                width: 120.0,
+                height: 36.0,
+                corner_radius: 8.0,
+                corner_radii: None,
+                fills: vec![Paint {
+                    paint_type: "SOLID".into(),
+                    visible: true,
+                    opacity: 1.0,
+                    color: parse_hex_color(fill_hex),
+                    image_hash: None,
+                    bound_variable: None,
+                    gradient_stops: vec![],
+                    gradient_transform: None,
+                    image_scale_mode: None,
+                }],
+                strokes: vec![],
+                stroke_weight: 0.0,
+                effects: vec![],
+                auto_layout: Some(AutoLayout {
+                    mode: "HORIZONTAL".into(),
+                    spacing: 8.0,
+                    padding_top: 8.0,
+                    padding_right: 16.0,
+                    padding_bottom: 8.0,
+                    padding_left: 16.0,
+                    primary_align: "CENTER".into(),
+                    counter_align: "CENTER".into(),
+                    primary_sizing: "AUTO".into(),
+                    counter_sizing: "FIXED".into(),
+                    wrap: false,
+                }),
+                text: None,
+                component_key: Some(format!("shadcn:button/{variant}/default")),
+                is_component_set: false,
+                instance_ref: None,
+                bound_variables: HashMap::new(),
+                vector_paths: vec![],
+                vector_network: None,
+                active_mode_id: None,
+                active_modes: HashMap::new(),
+                variant_properties: HashMap::from([
+                    ("variant".into(), variant.into()),
+                    ("size".into(), "default".into()),
+                ]),
+                component_prop_defs: vec![],
+                component_prop_refs: HashMap::new(),
+                interactions: vec![],
+                flow_start: None,
+                children: vec![icon_slot, label_node],
+            }
+        };
+
+        let set = FigNode {
+            id: "1:400".into(),
+            doc_id: doc.id.clone(),
+            name: "Button".into(),
+            node_type: "FRAME".into(),
+            visible: true,
+            locked: false,
+            clips_content: false,
+            layout_positioning: "AUTO".into(),
+            opacity: 1.0,
+            rotation: 0.0,
+            blend_mode: "NORMAL".into(),
+            is_mask: false,
+            constraints: None,
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 80.0,
+            corner_radius: 12.0,
+            corner_radii: None,
+            fills: vec![],
+            strokes: vec![],
+            stroke_weight: 0.0,
+            effects: vec![],
+            auto_layout: None,
+            text: None,
+            component_key: Some("shadcn:button".into()),
+            is_component_set: true,
+            instance_ref: None,
+            bound_variables: HashMap::new(),
+            vector_paths: vec![],
+            vector_network: None,
+            active_mode_id: None,
+            active_modes: HashMap::new(),
+            variant_properties: HashMap::new(),
+            component_prop_defs: vec![
+                ComponentPropDef {
+                    id: "p:showLeftIcon".into(),
+                    name: "showLeftIcon".into(),
+                    prop_type: "BOOLEAN".into(),
+                    default_value: json!(false),
+                    preferred_values: vec![],
+                },
+                ComponentPropDef {
+                    id: "p:leftIcon".into(),
+                    name: "leftIcon".into(),
+                    prop_type: "INSTANCE_SWAP".into(),
+                    default_value: json!("shadcn:icon/search"),
+                    preferred_values: vec!["shadcn:icon/search".into(), "shadcn:icon/plus".into()],
+                },
+                ComponentPropDef {
+                    id: "p:label".into(),
+                    name: "label".into(),
+                    prop_type: "TEXT".into(),
+                    default_value: json!("Button"),
+                    preferred_values: vec![],
+                },
+            ],
+            component_prop_refs: HashMap::new(),
+            interactions: vec![],
+            flow_start: None,
+            children: vec![
+                make_variant("1:41", "default", "#FAFAFA", "#18181B"),
+                make_variant("1:42", "outline", "#09090B", "#FAFAFA"),
+                make_variant("1:43", "destructive", "#B91C1C", "#FAFAFA"),
+            ],
+        };
+        doc.pages[0].children.push(set.clone());
+
+        let doc_id = doc.id.clone();
+        let inst_id = instantiate_symbol_in_doc(&mut doc, &page_id, &set, &doc_id, 40.0, 200.0).unwrap();
+        let mut docs = vec![doc];
+
+        set_instance_property(&mut docs, 0, &inst_id, "showLeftIcon", json!(true)).unwrap();
+        set_instance_property(&mut docs, 0, &inst_id, "leftIcon", json!("shadcn:icon/plus")).unwrap();
+        set_instance_property(&mut docs, 0, &inst_id, "label", json!("Save")).unwrap();
+
+        // Switch variant twice: default -> outline -> destructive
+        switch_instance_variant(
+            &mut docs,
+            0,
+            &inst_id,
+            &HashMap::from([("variant".into(), "outline".into()), ("size".into(), "default".into())]),
+        )
+        .unwrap();
+        switch_instance_variant(
+            &mut docs,
+            0,
+            &inst_id,
+            &HashMap::from([("variant".into(), "destructive".into()), ("size".into(), "default".into())]),
+        )
+        .unwrap();
+
+        let inst = crate::figma::parser::find_node(&docs[0], &inst_id).unwrap();
+        assert_eq!(inst.children[0].visible, true);
+        assert_eq!(inst.children[0].width, 16.0);
+        assert_eq!(inst.children[0].height, 16.0);
+        assert_eq!(
+            inst.children[0].instance_ref.as_ref().and_then(|r| r.component_key.as_deref()),
+            Some("shadcn:icon/plus")
+        );
+        // Inherited stroke color of destructive variant (#FAFAFA) preserved on swapped icon!
+        assert_eq!(inst.children[0].strokes[0].color.as_ref().unwrap().to_hex(), "#FAFAFA");
+        assert_eq!(inst.children[1].text.as_ref().unwrap().characters, "Save");
+
+        // Round-trip save & reparse preserves all 3 overrides
+        let bytes = serialize_document_to_fig_bytes(&docs[0], None, &HashSet::new(), &HashSet::new()).unwrap();
+        let (reparsed, _) =
+            parse_fig_bytes_with_archive(&bytes, None, "Props.fig".into(), DocumentRole::DesignSystem).unwrap();
+        let reloaded = crate::figma::parser::find_node(&reparsed, &inst_id).unwrap();
+        assert_eq!(
+            reloaded.instance_ref.as_ref().unwrap().component_prop_values.get("showLeftIcon"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            reloaded.instance_ref.as_ref().unwrap().component_prop_values.get("leftIcon"),
+            Some(&json!("shadcn:icon/plus"))
+        );
+        assert_eq!(
+            reloaded.instance_ref.as_ref().unwrap().component_prop_values.get("label"),
+            Some(&json!("Save"))
+        );
+    }
 }

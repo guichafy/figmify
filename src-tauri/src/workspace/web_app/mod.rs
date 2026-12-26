@@ -1,10 +1,10 @@
 //! Renders the runnable React app written next to the design of a new project.
 //! The files come from `templates/web`, embedded in the binary. Later layers
 //! replace earlier ones: common, shared by some stacks, stack.
-mod color;
+pub(crate) mod color;
 mod export;
 mod imports;
-mod scheme;
+pub(crate) mod scheme;
 mod theme;
 
 #[cfg(test)]
@@ -18,7 +18,7 @@ use std::path::Path;
 use theme::{brand, package_name, readable_on, theme_css};
 
 pub(crate) use imports::unresolved_imports;
-pub(crate) use export::complete_export;
+pub(crate) use export::{complete_export, is_figmify_app};
 pub(crate) use theme::THEME_FILE;
 
 static TEMPLATES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/web");

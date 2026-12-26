@@ -16,8 +16,15 @@ use crate::editor::{
 use crate::error::{AppError, AppResult};
 use crate::figma::{
     image_recovery::supply_from_opened_fig,
-    parser::{parse_fig_file_with_archive, resolve_cross_file_references, DocumentRole},
+    parser::{
+        parse_fig_bytes_with_archive, parse_fig_file_with_archive, resolve_cross_file_references,
+        DocumentRole,
+    },
     roundtrip::serialize_document_to_fig_bytes,
+    shadcn_kit::{
+        generate_shadcn_design_system_fig, generate_shadcn_template_screen,
+        SHADCN_STYLE_COLLECTION_ID, SHADCN_THEME_COLLECTION_ID, SHADCN_THEME_DARK_MODE_ID,
+    },
 };
 use serde::Deserialize;
 use std::fs;
@@ -171,7 +178,7 @@ fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<Workspace
         ));
     }
     let parent = directory(parent)?;
-    let ProjectFiles { mut ds, screen } = files;
+    let ProjectFiles { mut ds, screen, library } = files;
     let app = web_app::render(name, &ds)?;
     ds.token_config.target_files = vec![web_app::THEME_FILE.into()];
     let mut profiles = DesignSystemStore::with_builtin_presets();
@@ -180,6 +187,7 @@ fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<Workspace
     profiles.profiles.push(ds);
 
     let mut contents = vec![("Telas.fig".to_owned(), screen)];
+    contents.extend(library.map(|bytes| ("Biblioteca.ds.fig".to_owned(), bytes)));
     contents.push((
         ".figmify/design-systems.json".into(),
         serde_json::to_vec_pretty(&profiles)?,
@@ -269,6 +277,7 @@ pub(crate) fn read_fig(path: &Path) -> AppResult<Vec<u8>> {
 struct ProjectFiles {
     ds: DesignSystemProfile,
     screen: Vec<u8>,
+    library: Option<Vec<u8>>,
 }
 
 impl Source {
@@ -284,6 +293,7 @@ impl Source {
                 return Ok(ProjectFiles {
                     ds: configured()?,
                     screen: read_fig(&path)?,
+                    library: None,
                 })
             }
             Self::Blank { preset } => {
@@ -292,22 +302,72 @@ impl Source {
                     Preset::Mobile => "mobile",
                     Preset::Tablet => "tablet",
                 };
-                (
-                    configured()?,
-                    create_blank_document("Telas.fig".into(), DocumentRole::Screen, Some(size)),
-                )
+                let ds = configured()?;
+                let mut doc =
+                    create_blank_document("Telas.fig".into(), DocumentRole::Screen, Some(size));
+                if matches!(ds.id.as_str(), "shadcn-ui" | "shadcn-base-ui") {
+                    if let Some(frame) = doc.pages.get_mut(0).and_then(|p| p.children.get_mut(0)) {
+                        frame
+                            .bound_variables
+                            .insert("fill".into(), "color/background".into());
+                        if let Some(fill) = frame.fills.first_mut() {
+                            fill.color = crate::editor::ops::parse_hex_color("#09090B");
+                            fill.bound_variable = Some("color/background".into());
+                        }
+                        frame.active_modes.insert(
+                            SHADCN_THEME_COLLECTION_ID.into(),
+                            SHADCN_THEME_DARK_MODE_ID.into(),
+                        );
+                        frame
+                            .active_modes
+                            .insert(SHADCN_STYLE_COLLECTION_ID.into(), "10:21".into());
+                    }
+                    let screen = serialize_document_to_fig_bytes(
+                        &doc,
+                        None,
+                        &Default::default(),
+                        &Default::default(),
+                    )?;
+                    return Ok(ProjectFiles {
+                        ds,
+                        screen,
+                        library: Some(generate_shadcn_design_system_fig()?),
+                    });
+                }
+                (ds, doc)
             }
             Self::Template { template } => {
                 let (label, layout) = match template {
                     Template::Custom(id) => {
                         let (ds, screen) = library()?.load(&id, profile_id)?;
-                        return Ok(ProjectFiles { ds, screen });
+                        return Ok(ProjectFiles { ds, screen, library: None });
                     }
                     Template::Login => ("Login", Layout::Login),
                     Template::Dashboard => ("Painel", Layout::Dashboard),
                     Template::Checkout => ("Checkout", Layout::Checkout),
                 };
                 let ds = configured()?;
+                if matches!(ds.id.as_str(), "shadcn-ui" | "shadcn-base-ui") {
+                    let lib_bytes = generate_shadcn_design_system_fig()?;
+                    let (lib_doc, _) = parse_fig_bytes_with_archive(
+                        &lib_bytes,
+                        None,
+                        "Biblioteca.ds.fig".into(),
+                        DocumentRole::DesignSystem,
+                    )?;
+                    let screen_doc = generate_shadcn_template_screen(layout, &lib_doc, &ds.name)?;
+                    let screen = serialize_document_to_fig_bytes(
+                        &screen_doc,
+                        None,
+                        &Default::default(),
+                        &Default::default(),
+                    )?;
+                    return Ok(ProjectFiles {
+                        ds,
+                        screen,
+                        library: Some(lib_bytes),
+                    });
+                }
                 let mut doc = create_blank_document("Telas.fig".into(), DocumentRole::Screen, None);
                 let spec = frame_spec(
                     label,
@@ -332,6 +392,7 @@ impl Source {
                 &Default::default(),
                 &Default::default(),
             )?,
+            library: None,
         })
     }
 }
@@ -380,8 +441,9 @@ mod tests {
             let created = request.load(&current.design_systems).unwrap();
             let ws = open(created.target_repo_path.as_deref().unwrap()).unwrap();
             assert_eq!(ws.active_ds().id, "shadcn-ui");
-            assert_eq!(ws.documents.len(), 1);
-            let frame = &ws.documents[0].pages[0].children[0];
+            assert_eq!(ws.documents.len(), 2);
+            let screen = ws.documents.iter().find(|d| d.role == DocumentRole::Screen).unwrap();
+            let frame = &screen.pages[0].children[0];
             assert_eq!((frame.width, frame.height), size);
             assert!(frame.children.is_empty());
             assert!(ws.history.by_doc.is_empty());
@@ -402,8 +464,12 @@ mod tests {
             .load(&store)
             .unwrap();
             assert_eq!(ws.active_ds().id, profile.id);
-            let frame = &ws.documents[0].pages[0].children[0];
-            assert!(frame.children.iter().any(|node| node.instance_ref.is_some()), "{}", profile.id);
+            assert!(ws.documents.iter().any(|d| d.role == DocumentRole::DesignSystem));
+            let screen = ws.documents.iter().find(|d| d.role == DocumentRole::Screen).unwrap();
+            let frame = &screen.pages[0].children[0];
+            let ir = crate::figma::ir::build_design_ir(frame, &ws.active_ds().code_connect, &[]);
+            assert!(ir.audit.total_instances > 0, "{}", profile.id);
+            assert_eq!(ir.audit.unmapped_instances, 0, "{}", profile.id);
         }
     }
 
@@ -446,8 +512,14 @@ mod tests {
 
     #[test]
     fn light_brand_colors_produce_legible_button_labels() {
-        let ds = profile(&DesignSystemStore::default(), "shadcn-ui").unwrap();
-        let frame = preview(&DesignSystemStore::default(), &ds.id, Template::Login)
+        // Generic frame_spec path with a light brand color picks dark text (#000000)
+        let mut store = DesignSystemStore::default();
+        let mut light_brand = store.active().clone();
+        light_brand.id = "light-brand-test".into();
+        light_brand.brand_color = "#E4E4E7".into();
+        light_brand.is_builtin = false;
+        store.profiles.push(light_brand);
+        let frame = preview(&store, "light-brand-test", Template::Login)
             .unwrap()
             .frame;
         let label = frame
@@ -457,6 +529,22 @@ mod tests {
             .find(|n| n.text.as_ref().is_some_and(|t| t.characters == "Entrar"))
             .unwrap();
         assert_eq!(label.fills[0].color.as_ref().unwrap().to_hex(), "#000000");
+
+        // Real-instance shadcn-ui Login template uses dark foreground (#18181B) on light primary (#FAFAFA)
+        let shadcn_frame = preview(&store, "shadcn-ui", Template::Login)
+            .unwrap()
+            .frame;
+        fn find_text<'a>(n: &'a crate::figma::parser::FigNode, text: &str) -> Option<&'a crate::figma::parser::FigNode> {
+            if n.text.as_ref().is_some_and(|t| t.characters == text) {
+                return Some(n);
+            }
+            n.children.iter().find_map(|c| find_text(c, text))
+        }
+        let shadcn_label = find_text(&shadcn_frame, "Entrar").unwrap();
+        assert_eq!(
+            shadcn_label.fills[0].color.as_ref().unwrap().to_hex(),
+            "#18181B"
+        );
     }
 
     #[test]
@@ -593,8 +681,47 @@ mod tests {
         let files = ProjectFiles {
             ds: profile(&DesignSystemStore::default(), "shadcn-ui").unwrap(),
             screen: b"broken".to_vec(),
+            library: Some(generate_sample_design_system_fig().unwrap()),
         };
         assert!(create(parent.path(), "Projeto", files).is_err());
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn creating_a_shadcn_project_writes_biblioteca_ds_fig_and_resolves_template_instances() {
+        let parent = tempfile::tempdir().unwrap();
+        let store = DesignSystemStore::with_builtin_presets();
+
+        // Blank project
+        let blank_req: ProjectRequest = serde_json::from_value(json!({
+            "kind": "create",
+            "parent": parent.path(),
+            "name": "ShadcnBlank",
+            "profileId": "shadcn-ui",
+            "source": { "mode": "blank", "preset": "desktop" }
+        }))
+        .unwrap();
+        let blank_ws = blank_req.load(&store).unwrap();
+        assert_eq!(blank_ws.documents.len(), 2);
+        assert!(blank_ws.documents.iter().any(|d| d.name == "Biblioteca.ds.fig" && d.role == DocumentRole::DesignSystem));
+        assert!(blank_ws.documents.iter().any(|d| d.name == "Telas.fig" && d.role == DocumentRole::Screen));
+
+        // Login template project
+        let login_req: ProjectRequest = serde_json::from_value(json!({
+            "kind": "create",
+            "parent": parent.path(),
+            "name": "ShadcnLogin",
+            "profileId": "shadcn-ui",
+            "source": { "mode": "template", "template": "login" }
+        }))
+        .unwrap();
+        let login_ws = login_req.load(&store).unwrap();
+        assert_eq!(login_ws.documents.len(), 2);
+        let screen = login_ws.documents.iter().find(|d| d.name == "Telas.fig").unwrap();
+        let root = &screen.pages[0].children[0];
+        let ir = crate::figma::ir::build_design_ir(root, &login_ws.active_ds().code_connect, &[]);
+        assert!(ir.audit.total_instances >= 5);
+        assert_eq!(ir.audit.unmapped_instances, 0, "unmapped: {:?}", ir.audit.unmapped_components);
+        assert_eq!(ir.audit.coverage_percent, 100.0);
     }
 }
