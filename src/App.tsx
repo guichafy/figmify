@@ -10,11 +10,12 @@ import { useDevServer } from "./agent/useDevServer";
 import { useRunProject } from "./agent/useRunProject";
 import { selectionSize } from "./agent/visualReview";
 import { exportNodeToSvg, renderNodeToDataUrl } from "./canvas/exporter";
-import { CodeConnectView } from "./design-system/CodeConnectView";
+import { CodeConnectView, type CodeConnectViewMode } from "./design-system/CodeConnectView";
 import { DesignSystemsDialog, type ProfileSwitch } from "./design-system/DesignSystemsDialog";
 import { AgentToolkit } from "./design-system/AgentToolkit";
 import { ShadcnRegistries } from "./design-system/ShadcnRegistries";
 import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
+import type { Part } from "./design-system/ComponentTemplates";
 import { ShadcnThemeDialog } from "./design-system/ShadcnThemeDialog";
 import { TokensView, type FigmaVariableEditInput } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
@@ -107,6 +108,19 @@ function pickInitialSelection(docs: ParsedFigDocument[]): {
   };
 }
 
+interface ComponentState {
+  key: string;
+  view: CodeConnectViewMode;
+  exploredId: string | null;
+  section: string | null;
+  templateName: string;
+  parts: Part[];
+  unsavedLink: CodeConnectEntry | null;
+}
+
+const freshComponentState = (key: string): ComponentState =>
+  ({ key, view: "figma", exploredId: null, section: null, templateName: "", parts: [], unsavedLink: null });
+
 export default function App() {
   const [showProjects, setShowProjects] = useState(true);
   const [projectPath, setProjectPath] = useState<string | null>(null);
@@ -155,6 +169,14 @@ export default function App() {
   }, []);
 
   const catalogKey = JSON.stringify([workspace?.targetRepoPath, workspace?.activeDesignSystemId]);
+  // Code Connect and Componentes share this, and each repository and profile starts over.
+  const [componentState, setComponentState] = useState(() => freshComponentState(""));
+  const components = componentState.key === catalogKey ? componentState : freshComponentState(catalogKey);
+  const patchComponents = (patch: (current: ComponentState) => Partial<ComponentState>) =>
+    setComponentState((previous) => {
+      const current = previous.key === catalogKey ? previous : freshComponentState(catalogKey);
+      return { ...current, ...patch(current) };
+    });
   const projectScope = JSON.stringify([projectRevision, projectPath, workspace?.targetRepoPath]);
   const sessionScope = JSON.stringify([
     workspace?.acpConfig.provider,
@@ -970,12 +992,14 @@ export default function App() {
   };
 
   const openMappings = () => {
+    patchComponents(() => ({ view: "figma" }));
     setCodePage("connect");
     setActiveTab("code");
   };
 
   const handleCreateMappingForNode = (node: FigNode) => {
     const name = node.instanceRef?.componentName ?? node.name;
+    patchComponents(() => ({ unsavedLink: null }));
     setSelectedCodeConnectId(null);
     setDraftCodeConnect({
       id: "",
@@ -1309,6 +1333,10 @@ export default function App() {
             setTokenFilter("");
             setCodePage(page);
           }}
+          onLinks={() => {
+            setTokenFilter("");
+            openMappings();
+          }}
         />
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <LayerTree
@@ -1443,6 +1471,8 @@ export default function App() {
               onCreateMappingForNode={handleCreateMappingForNode}
               onGenerateWithDevin={handleGenerateFromInspector}
               onJumpToCodeConnect={(entryId) => {
+                if (entryId) patchComponents(({ unsavedLink }) =>
+                  ({ unsavedLink: unsavedLink?.id === entryId ? unsavedLink : null }));
                 setDraftCodeConnect(null);
                 setSelectedCodeConnectId(entryId ?? null);
                 openMappings();
@@ -1579,15 +1609,34 @@ export default function App() {
                   }}
                   onAutoDiscover={() => api.autoDiscoverCodeConnect()}
                   onAskDevinToCreateComponent={handleAskDevinToCreateComponent}
+                  unsavedEntry={components.unsavedLink}
+                  onUnsavedEntry={(unsavedLink) => patchComponents(() => ({ unsavedLink }))}
+                  view={components.view}
+                  onView={(view) => patchComponents(() => ({ view }))}
+                  exploredId={components.exploredId}
+                  onExplore={(exploredId) => patchComponents(() => ({ exploredId }))}
+                  onUseInAgent={requestImplementation}
+                  onAddToTemplate={(part: Part) => {
+                    patchComponents((current) => ({ parts: [...current.parts, part], section: "Templates" }));
+                    notify(`${part.name} adicionado ao template. Abra Componentes para montá-lo.`);
+                  }}
                 />
               </div>
             )}
             {activeTab === "code" && codePage === "components" && (
               <ComponentCatalogView
                 key={catalogKey}
-                onSelectRepo={handleSelectRepo}
                 onUseInAgent={requestImplementation}
-                onOpenComponentCode={handleOpenComponentCode}
+                section={components.section}
+                onSection={(section) => patchComponents(() => ({ section }))}
+                templateName={components.templateName}
+                onTemplateName={(templateName) => patchComponents(() => ({ templateName }))}
+                parts={components.parts}
+                onParts={(parts) => patchComponents(() => ({ parts }))}
+                onBrowseComponents={() => {
+                  patchComponents(() => ({ view: "react" }));
+                  setCodePage("connect");
+                }}
                 activeDesignSystem={activeDesignSystem}
                 catalog={workspace.componentCatalog}
                 registries={activeDesignSystem?.spec === "shadcn-registry" && (

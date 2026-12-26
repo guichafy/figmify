@@ -30,6 +30,7 @@ interface CodeToolbarProps {
   page: CodePage;
   shared: boolean;
   onPage: (page: CodePage) => void;
+  onLinks: () => void;
 }
 
 export function CodeToolbar({
@@ -39,6 +40,7 @@ export function CodeToolbar({
   page,
   shared,
   onPage,
+  onLinks,
 }: CodeToolbarProps) {
   const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
   return (
@@ -69,7 +71,7 @@ export function CodeToolbar({
         <button
           className="hidden @min-[970px]:flex max-w-60 min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
           title="Revisar os vínculos do Design System"
-          onClick={() => onPage("connect")}
+          onClick={onLinks}
         >
           <span className="size-2 shrink-0 rounded-full" style={{ background: profile?.brandColor }} />
           <span className="truncate">

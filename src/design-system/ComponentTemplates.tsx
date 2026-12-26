@@ -20,17 +20,18 @@ function loadTemplates(key: string): Template[] {
 
 const action = "inline-flex items-center gap-1.5 rounded-lg border border-line bg-panel px-3 py-2 text-xs font-medium text-body hover:border-accent disabled:opacity-50";
 
-export function ComponentTemplates({ storageKey, components, profile, onUseInAgent, onAdd, parts, setParts }: {
+export function ComponentTemplates({ storageKey, components, profile, onUseInAgent, onAdd, name, setName, parts, setParts }: {
   storageKey: string;
   components: ScannedComponent[];
   profile: DesignSystemProfile | null;
   onUseInAgent: (text: string) => void;
   onAdd: () => void;
+  name: string;
+  setName: (name: string) => void;
   parts: Part[];
   setParts: (parts: Part[]) => void;
 }) {
   const [saved, setSaved] = useState(() => loadTemplates(storageKey));
-  const [name, setName] = useState("");
   const [message, setMessage] = useState("");
   const [chosen, setChosen] = useState("");
   const resolved = parts.map((part) => components.find((c) => c.name === part.name &&
@@ -109,7 +110,7 @@ export function ComponentTemplates({ storageKey, components, profile, onUseInAge
         {conflict && <p role="alert">Escolha uma única origem para cada nome de componente.</p>}
         <div className="figmify-canvas-grid space-y-3 rounded-xl border border-line p-4">
           <p className="text-muted">Prévia simulada · {parts.length} {parts.length === 1 ? "componente" : "componentes"}</p>
-          {!parts.length && <p className="py-16 text-center">Adicione componentes do catálogo para montar um conjunto reutilizável.</p>}
+          {!parts.length && <p className="py-16 text-center">Adicione componentes para montar um conjunto reutilizável.</p>}
           {parts.map((part, i) => (
             <div key={i} className="grid grid-cols-2 items-center gap-4 rounded-xl border border-line bg-panel p-4">
               <div className="min-w-0 space-y-2">
