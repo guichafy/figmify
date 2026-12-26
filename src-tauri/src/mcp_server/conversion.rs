@@ -14,7 +14,6 @@ use crate::{
     workspace::WorkspaceState,
 };
 use serde_json::{json, Value};
-use std::path::Path;
 
 pub(super) fn input(tokens: bool) -> Value {
     let mut schema = if tokens {
@@ -60,13 +59,9 @@ fn orphan(doc: &ParsedFigDocument, record: &Conversion) -> bool {
 }
 
 fn checked_path(ws: &WorkspaceState, path: &str) -> bool {
-    !Path::new(path).is_absolute()
-        && !path.contains(['\\', '?', '#', ':'])
-        && !path.split('/').any(|s| s.is_empty() || s.starts_with('.'))
-        && ws
-            .target_repo_path
-            .as_deref()
-            .is_some_and(|repo| files::scoped_entry(repo, path).is_ok_and(|f| f.is_file()))
+    ws.target_repo_path
+        .as_deref()
+        .is_some_and(|repo| files::scoped_entry(repo, path).is_ok_and(|f| f.is_file()))
 }
 
 fn suggest(ws: &mut WorkspaceState, doc: usize, id: &str, path: &str, export: &str) -> bool {
@@ -135,36 +130,15 @@ pub(super) fn execute(
     let path = field(args, "sourcePath")?;
     let hash = field(args, "sourceHash")?;
     let page_id = field(args, "parentId")?;
-    if !checked_path(ws, path)
-        || !hash
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':'))
-    {
-        return Err("Use a regular project source file and a compact source hash".into());
+    let export = Conversion::validate_source(tool, key, path, hash)?;
+    if !checked_path(ws, path) {
+        return Err("Use a regular project source file".into());
     }
     let page = doc
         .pages
         .iter()
         .find(|p| p.id == page_id && !p.locked)
         .ok_or("Select an unlocked page")?;
-    let export = match tool {
-        "upsert_screen"
-            if key.starts_with("route:/") && !key.contains(['?', '#']) && !key.contains("://") =>
-        {
-            None
-        }
-        "upsert_variables" if key == format!("tokens:{path}") => None,
-        "upsert_component" if path.ends_with(".tsx") || path.ends_with(".jsx") => Some(
-            key.strip_prefix(path)
-                .and_then(|s| s.strip_prefix('#'))
-                .filter(|s| {
-                    s.starts_with(|c: char| c.is_ascii_uppercase())
-                        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                })
-                .ok_or("Expected sourcePath#ExportName")?,
-        ),
-        _ => return Err("Use route:/path, tokens:sourcePath or sourcePath#ExportName".into()),
-    };
     let old = records().find(|(_, k, _)| *k == key);
     let mut replace_id = None;
     if let Some((owner, _, record)) = old {
@@ -356,6 +330,11 @@ mod tests {
         assert!(run(&mut ws, "upsert_variables", &args).1);
         assert!(!run(&mut ws, "upsert_variables", &args).1);
         assert_eq!(ws.documents[0].variables.len(), 1);
+        // Plugin data may have originated in an unrelated or hand-edited file.
+        let records = ws.documents[0].pages[0].conversions.as_mut().unwrap();
+        let mut malformed = records["route:/checkout"].clone();
+        malformed.source_path = "../moved.tsx".into();
+        records.insert("route:/skip".into(), malformed);
         let bytes = serialize_document_to_fig_bytes(
             &ws.documents[0],
             None,
@@ -378,6 +357,12 @@ mod tests {
                 .all(|row| row["orphan"] == false),
             "{status}"
         );
+        args["parentId"] = json!(ws.documents[0].pages[0].id);
+        assert!(!run(&mut ws, "upsert_variables", &args).1);
+        args["key"] = json!("route:/checkout");
+        assert!(!run(&mut ws, "upsert_screen", &args).1);
+        args["key"] = json!("src/Buy.tsx#Buy");
+        assert!(!run(&mut ws, "upsert_component", &args).1);
         args["sourcePath"] = json!("../Buy.tsx");
         assert!(dispatch(&mut ws, "upsert_component", &args, Access::Canvas).is_err());
     }

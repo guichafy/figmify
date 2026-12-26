@@ -2,7 +2,7 @@
 //! We own its bare repository and index. The source's .git file, config, hooks,
 //! attributes, remotes, refs and object store are never consulted by Git.
 use super::*;
-use crate::workspace::{Repository, WorkspaceSnapshot};
+use crate::workspace::{Repository, sync::WorkspaceUpdate};
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -291,7 +291,7 @@ pub(crate) enum Action {
 
 #[derive(Serialize)]
 pub(crate) struct SwitchResult {
-    workspace: WorkspaceSnapshot,
+    workspace: WorkspaceUpdate,
     warning: Option<String>,
 }
 
@@ -358,7 +358,7 @@ pub(crate) async fn switch_code_experiment(
         let mut ws = state.workspace.lock();
         repo.apply(&mut ws);
         crate::storybook::monitor::replace(&app, ws.target_repo_path.clone());
-        ws.to_snapshot()
+        ws.to_update()
     };
     if let Some(work) = cleanup {
         if blocking(move || work.cleanup()).await.is_err() {

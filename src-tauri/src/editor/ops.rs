@@ -310,6 +310,9 @@ pub fn allocate_next_guid(doc: &ParsedFigDocument) -> String {
 /// Parse a `#RRGGBB` or `#RRGGBBAA` hex string into `RgbaColor`.
 pub fn parse_hex_color(hex: &str) -> Option<RgbaColor> {
     let clean = hex.trim().trim_start_matches('#');
+    if !clean.is_ascii() {
+        return None;
+    }
     if clean.len() == 6 {
         let r = u8::from_str_radix(&clean[0..2], 16).ok()? as f64 / 255.0;
         let g = u8::from_str_radix(&clean[2..4], 16).ok()? as f64 / 255.0;
@@ -393,7 +396,7 @@ pub fn apply_ops_to_document(
                     page.children.push(root);
                 }
                 let id = replace_id.as_ref().unwrap_or(&frame.id);
-                if outcome.created_node_ids.len() > 128 {
+                if outcome.created_node_ids.len() + usize::from(replace_id.is_some()) > 128 {
                     return Err(AppError::InvalidInput("A importação excede 128 camadas.".into()));
                 }
                 outcome.mutated_node_ids.extend(outcome.created_node_ids.iter().cloned());
