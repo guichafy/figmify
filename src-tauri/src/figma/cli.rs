@@ -7,12 +7,12 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const HELP: &str = "figmify-cli <comando> <arquivo.fig> --root <pasta> [--json]
-  info | tree | tokens
+  info | tree | tokens [--all-tokens]
   query <expressão> [--offset N] [--limit 1..500]
   find <nome exato>
   diff <revisão.fig> --node ID
   lint [--node ID] [--preset recommended|strict|accessibility]
-  export --out <arquivo.svg|png|pdf|json|css> [--node ID] [--force]
+  export --out <arquivo.svg|png|pdf|json|css> [--node ID | --all-tokens] [--force]
   mcp   Conectar por stdio à sessão externa habilitada no aplicativo.";
 
 fn tree(node: &FigNode) -> Value {
@@ -28,7 +28,7 @@ pub fn run(args: &[String]) -> Result<Value, String> {
     while let Some(arg) = iter.next() {
         if arg.starts_with("--") {
             let value = match arg {
-                "--force" | "--json" => "",
+                "--force" | "--json" | "--all-tokens" => "",
                 "--root" | "--node" | "--preset" | "--out" | "--offset" | "--limit" => iter
                     .next()
                     .filter(|v| !v.starts_with("--"))
@@ -46,11 +46,12 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         return Err(HELP.into());
     };
     let allowed: &[&str] = match *command {
-        "info" | "tree" | "tokens" if rest.is_empty() => &[],
+        "info" | "tree" if rest.is_empty() => &[],
+        "tokens" if rest.is_empty() => &["--all-tokens"],
         "diff" if rest.len() == 1 => &["--node"],
         "lint" if rest.is_empty() => &["--node", "--preset"],
         "query" | "find" if rest.len() == 1 => &["--offset", "--limit"],
-        "export" if rest.is_empty() => &["--node", "--out", "--force"],
+        "export" if rest.is_empty() => &["--node", "--out", "--force", "--all-tokens"],
         _ => return Err(HELP.into()),
     };
     if options
@@ -70,7 +71,15 @@ pub fn run(args: &[String]) -> Result<Value, String> {
     }
     let doc = parse_fig_file(&path, DocumentRole::Screen).map_err(|e| e.to_string())?;
     let node_id = options.get("--node").copied();
-    let tokens = || tokens::extract_design_tokens(std::slice::from_ref(&doc));
+    let tokens = || {
+        let docs = std::slice::from_ref(&doc);
+        let mut bundle = tokens::extract_design_tokens(docs);
+        let exported = bundle.mark_in_use(&super::screens::tokens_in_use(docs), &[]);
+        if !options.contains_key("--all-tokens") {
+            bundle.export_only(&exported, None);
+        }
+        bundle
+    };
     match *command {
         "info" => Ok(
             json!({"name":doc.name,"version":doc.figma_version,"pages":doc.pages.len(),"nodeCount":doc.node_count,"components":doc.components.len(),"variables":doc.variables.len()}),
@@ -130,11 +139,14 @@ pub fn run(args: &[String]) -> Result<Value, String> {
                 .unwrap_or_default();
             let bytes = match format {
                 "json" | "css" if node_id.is_some() => {
-                    return Err("A exportação de tokens usa o arquivo inteiro.".into())
+                    return Err("A exportação de tokens não aceita --node.".into())
                 }
                 "json" => tokens().dtcg_json.into_bytes(),
                 "css" => tokens().css_variables.into_bytes(),
                 "svg" | "png" | "pdf" => {
+                    if options.contains_key("--all-tokens") {
+                        return Err("Use --all-tokens apenas para tokens CSS ou JSON.".into());
+                    }
                     let node = match node_id {
                         Some(id) => find_node(&doc, id),
                         None => doc

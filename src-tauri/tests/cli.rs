@@ -33,6 +33,18 @@ fn cli_reads_scoped_designs_and_exports_without_overwriting_by_default() {
     assert!(result(&["tree", input])[0]["children"].is_array());
     assert!(result(&["lint", input, "--preset", "strict"])["findings"].is_array());
     assert!(result(&["tokens", input])["tokens"].is_array());
+    let full = result(&["tokens", input, "--all-tokens"]);
+    assert!(full["tokens"].is_array());
+    assert!(
+        !run(&["export", input, "--out", "screen.png", "--all-tokens"])
+            .status
+            .success()
+    );
+    result(&["export", input, "--out", "all.css", "--all-tokens"]);
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("all.css")).unwrap(),
+        full["cssVariables"]
+    );
     let frames = result(&["query", input, "//FRAME[@width > 0]", "--limit", "1"]);
     let frame = frames["nodes"][0]["nodeId"].as_str().unwrap();
     assert_eq!(
