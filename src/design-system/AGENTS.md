@@ -21,6 +21,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [StyleBatchReview.tsx](StyleBatchReview.tsx) — revisão das alterações do componente ativo, seleção parcial, bloqueio de prévia desatualizada e confirmação do lote.
 - [ConnectColor.tsx](ConnectColor.tsx) — comparação de fundo, texto e borda com a instância React e vínculo do fundo com tokens do código.
 - [TokensView.tsx](TokensView.tsx) — hub de gerenciamento de Design Tokens em **Canvas & IR → Tokens** (extração em 3 níveis: Variables com aliases/modes → Styles locais → valores observados das camadas), edição ao vivo de variáveis do `.fig` por modo (`COLOR`/`FLOAT`/`STRING`/`BOOLEAN`) com Undo/Redo, aviso de conversão de alias e indicador de reflexo pendente para o código, detecção estática do repositório, fluxo assistido pelo agente ACP de Code lado a lado (sugestão somente leitura com diff revisável e configuração no projeto), edição de vínculos Figma → DS, gatilho **Tema shadcn**, exportação **shadcn / tweakcn (`@theme inline`)**, Tailwind v4 `@theme`, CSS e W3C DTCG e detector de drift.
+- [FormulaEditor.tsx](FormulaEditor.tsx) e [ThemeStudio.tsx](ThemeStudio.tsx) — fórmulas de cor, OKLCH, importação de CSS e contraste do tema.
 - [TokenSuggestions.tsx](TokenSuggestions.tsx) — revisão em lote dos vínculos que `suggestTokenMappings` propõe com os nomes do shadcn/ui. A lista de Tokens começa pelos usados nas telas (`inUse`, calculado no Rust) e sempre traz todos; só os formatos exportados mudam com `getDesignTokens(everything)`.
 
 ## Invariantes críticos

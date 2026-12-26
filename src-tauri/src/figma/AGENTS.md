@@ -22,6 +22,7 @@ Domínio responsável por decodificar, inspecionar, exportar e gravar arquivos `
 - [ir.rs](ir.rs), [tokens.rs](tokens.rs), [exporter.rs](exporter.rs) — IR semântica + auditoria de cobertura DS (com propriedades nativas `component_props` e classificação de não mapeados), extração de tokens em 3 níveis (Variables com `VARIABLE_ALIAS` e Modes → Styles `FILL`/`TEXT` → valores observados das camadas) com exportação W3C DTCG/CSS/Tailwind v4/`shadcn_css` (`@theme inline`) e exportação PNG/SVG/PDF.
 - [shadcn_kit/mod.rs](shadcn_kit/mod.rs) — gerador 100% offline de `Biblioteca.ds.fig` (`variables.rs`, `icons.rs`, `components.rs`, `templates.rs`): coleções `Theme` (Light/Dark, 32 tokens) e `Style` (8 estilos `Vega`..`Rhea`), 32 ícones vetoriais Lucide, 20 `ComponentSet`s com propriedades `VARIANT`/`BOOLEAN`/`TEXT`/`INSTANCE_SWAP` e telas de exemplo com instâncias reais.
 - [sample.rs](sample.rs), [showcase.rs](showcase.rs) — geradores sintéticos de demonstração e testes.
+- [grid.rs](grid.rs) — leitura e gravação das trilhas de Grid e das posições das células.
 
 ## Invariantes críticos
 

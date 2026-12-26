@@ -13,6 +13,7 @@ Motor de edição visual do Figmify: garante que toda alteração (Canvas, inspe
 - [modes.rs](modes.rs) — Variable Modes ortogonais (`dark`, `light`, `high-contrast`) e resolução multi-coleção independente (`active_modes`, `apply_collection_mode_to_node`, aliases e propriedades `COLOR`/`FLOAT`/`STRING`).
 - [compose.rs](compose.rs) e [templates.rs](templates.rs) — composição em lote (`compose_frame` recursivo até profundidade 6 e 128 elementos, instanciação real de biblioteca, tokens semânticos e modos) e layouts compartilhados entre criação de projetos e simulador.
 - [images.rs](images.rs) — importação e substituição de preenchimentos de imagem com suporte a undo/redo.
+- [color_formulas.rs](color_formulas.rs) — resolução de cores por modo, dependências de Alpha e Mix e prevenção de ciclos.
 
 ## Invariantes críticos
 

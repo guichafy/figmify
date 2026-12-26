@@ -7,6 +7,10 @@
 - [README.md](../README.md) — visão geral compacta do produto, fluxo principal e comandos essenciais.
 - [guia-de-uso.md](guia-de-uso.md) — comportamento detalhado de projetos, templates, Canvas & IR, protótipos, copiar/colar com o Figma, Design Systems, Code Connect e Componentes.
 - [code-e-agente.md](code-e-agente.md) — fluxo em Code, navegador Chrome compartilhado, Fast Refresh, comparação visual 1×, skills, sessão ACP, agentes multi-provedor (**Devin CLI**, **Claude Code**, **Codex**), permissões e limites.
+- [Contexto compacto](contexto-compacto.md), [correspondências no projeto](correspondencias-do-projeto.md) e [comparação de alterações](comparar-alteracoes.md) — implementação de telas e atualizações por frame.
+- [Temas e fórmulas](temas-e-formulas.md) — importação de CSS, contraste e variáveis calculadas.
+- [Comandos e diagnóstico](comandos-e-diagnostico.md) — atalhos, provedores e pedidos em etapas.
+- [Grid e protótipos](grid-e-prototipos.md) — trilhas, controles interativos e ações condicionais.
 - [cli-e-mcp.md](cli-e-mcp.md) — inspeção, auditoria e exportação de arquivos locais sem janela, acesso externo e histórico MCP.
 - [Da prévia local ao Canvas](codigo-para-canvas.md) — captura editável e sincronização por MCP no chat de Design.
 - [Inspeção e diagnósticos do Chrome](inspecao-e-diagnosticos.md) — seletor de elementos, congelamento e resumo de erros.
@@ -18,6 +22,8 @@
 - [analise-tecnica-2026-12-21.md](analise-tecnica-2026-12-21.md) — análise técnica de dívidas, riscos e lacunas de teste priorizadas.
 
 ## Especificações e planos
+
+- [RFC de colaboração P2P](colaboracao-p2p.md) — proposta de sincronização de operações entre editores.
 
 - [Seleção de contexto no chat do agente](superpowers/specs/2026-12-25-selecao-contexto-agente-design.md) — busca e navegação por categorias na `Biblioteca.ds.fig` e nos demais arquivos abertos.
 - [superpowers/specs/2026-12-25-catalogo-registries-design.md](superpowers/specs/2026-12-25-catalogo-registries-design.md) — especificação, já implementada, do foco em shadcn/ui, navegação de registries e apps em Base UI.
