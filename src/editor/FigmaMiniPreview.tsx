@@ -1,4 +1,4 @@
-import type { FigNode, Paint, ParsedFigDocument } from "../types";
+import type { FigNode, Paint } from "../types";
 
 function paintToCss(paints: Paint[]): string | undefined {
   const solid = paints.find(
@@ -10,79 +10,6 @@ function paintToCss(paints: Paint[]): string | undefined {
   const b = Math.round(solid.color.b * 255);
   const a = +(solid.color.a * solid.opacity).toFixed(3);
   return `rgba(${r}, ${g}, ${b}, ${a})`;
-}
-
-export interface ResolvedFigmaTarget {
-  node: FigNode;
-  docName: string;
-  docRole: ParsedFigDocument["role"];
-}
-
-/**
- * Find the best visual `FigNode` (preferring master `SYMBOL` from a DesignSystem `.fig`,
- * then matching `INSTANCE` from loaded screens) for a given `componentKey` or Figma name.
- */
-export function findFigmaNodeForPreview(
-  documents: ParsedFigDocument[],
-  componentKey: string | null | undefined,
-  figmaNamePattern: string
-): ResolvedFigmaTarget | null {
-  const needle = figmaNamePattern.trim().toLowerCase();
-  const isWildcard = needle.endsWith("*");
-  const prefix = isWildcard ? needle.slice(0, -1) : needle;
-
-  const matches = (node: FigNode): boolean => {
-    const key = node.componentKey ?? node.instanceRef?.componentKey;
-    if (componentKey && key && key === componentKey) return true;
-    const candidates = [node.name, node.instanceRef?.componentName ?? ""]
-      .filter(Boolean)
-      .map((s) => s.toLowerCase());
-    return candidates.some((c) =>
-      isWildcard ? c.startsWith(prefix) : c === needle
-    );
-  };
-
-  let fallbackInstance: ResolvedFigmaTarget | null = null;
-
-  const searchNode = (
-    node: FigNode,
-    doc: ParsedFigDocument
-  ): ResolvedFigmaTarget | null => {
-    if (
-      (node.nodeType === "SYMBOL" || node.isComponentSet) &&
-      matches(node)
-    ) {
-      return { node, docName: doc.name, docRole: doc.role };
-    }
-    if (!fallbackInstance && node.nodeType === "INSTANCE" && matches(node)) {
-      fallbackInstance = { node, docName: doc.name, docRole: doc.role };
-    }
-    for (const child of node.children) {
-      const found = searchNode(child, doc);
-      if (found) return found;
-    }
-    return null;
-  };
-
-  // Pass 1: Search DesignSystem documents first for master SYMBOLs
-  for (const doc of documents) {
-    if (doc.role !== "design_system") continue;
-    for (const page of doc.pages) {
-      const hit = searchNode(page, doc);
-      if (hit) return hit;
-    }
-  }
-
-  // Pass 2: Search all remaining documents
-  for (const doc of documents) {
-    if (doc.role === "design_system") continue;
-    for (const page of doc.pages) {
-      const hit = searchNode(page, doc);
-      if (hit) return hit;
-    }
-  }
-
-  return fallbackInstance;
 }
 
 interface FigmaMiniPreviewProps {

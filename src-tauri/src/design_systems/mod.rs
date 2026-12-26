@@ -697,6 +697,11 @@ impl DesignSystemStore {
         }
         loaded.profiles.retain(|p| !p.is_retired_preset());
         let defaults = Self::with_builtin_presets();
+        for builtin in &defaults.profiles {
+            if let Some(existing) = loaded.profiles.iter_mut().find(|p| p.id == builtin.id) {
+                add_disabled_links(existing, builtin);
+            }
+        }
         for builtin in defaults.profiles {
             if let Some(existing) = loaded.profiles.iter_mut().find(|p| p.id == builtin.id) {
                 // Upgrade untouched legacy 5-component shadcn-ui profiles to the full 20-component kit.
@@ -734,6 +739,23 @@ impl DesignSystemStore {
             loaded.active_id = defaults.active_id;
         }
         Ok(Some(loaded))
+    }
+}
+
+/// Input and Textarea were first linked without `disabled`, so the library's disabled state reached
+/// React as enabled. Links that the person changed are left alone.
+fn add_disabled_links(profile: &mut DesignSystemProfile, builtin: &DesignSystemProfile) {
+    for entry in &mut profile.code_connect.entries {
+        if !["shadcn-input", "shadcn-textarea"].contains(&entry.id.as_str()) {
+            continue;
+        }
+        let Some(current) = builtin.code_connect.entries.iter().find(|e| e.id == entry.id) else {
+            continue;
+        };
+        let first: Vec<_> = current.prop_mappings.iter().filter(|m| m.code_prop != "disabled").collect();
+        if serde_json::to_value(&entry.prop_mappings).ok() == serde_json::to_value(first).ok() {
+            entry.prop_mappings = current.prop_mappings.clone();
+        }
     }
 }
 
@@ -816,13 +838,10 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             "Input*",
             "Input",
             "@/components/ui/input",
-            vec![mapping(
-                "placeholder",
-                "placeholder",
-                "string",
-                None,
-                Some("nome@exemplo.com"),
-            )],
+            vec![
+                mapping("placeholder", "placeholder", "string", None, Some("nome@exemplo.com")),
+                mapping("disabled", "disabled", "boolean", None, Some("false")),
+            ],
             &[],
             "Pair with <Label htmlFor=...> from @/components/ui/label",
         ),
@@ -832,13 +851,10 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             "Textarea*",
             "Textarea",
             "@/components/ui/textarea",
-            vec![mapping(
-                "placeholder",
-                "placeholder",
-                "string",
-                None,
-                Some("Escreva sua mensagem..."),
-            )],
+            vec![
+                mapping("placeholder", "placeholder", "string", None, Some("Escreva sua mensagem...")),
+                mapping("disabled", "disabled", "boolean", None, Some("false")),
+            ],
             &[],
             "shadcn/ui multiline Textarea",
         ),
@@ -1607,6 +1623,39 @@ mod tests {
                 .unwrap();
             assert_eq!(std::fs::read(backup).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn saved_builtin_input_links_gain_the_disabled_state_unless_edited() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut old = DesignSystemStore::default();
+        for profile in &mut old.profiles {
+            for entry in &mut profile.code_connect.entries {
+                if ["shadcn-input", "shadcn-textarea"].contains(&entry.id.as_str()) {
+                    entry.prop_mappings.retain(|m| m.code_prop == "placeholder");
+                }
+            }
+        }
+        let edited = |store: &DesignSystemStore| {
+            store.profiles[1].code_connect.entries.iter()
+                .find(|e| e.id == "shadcn-textarea").unwrap().prop_mappings.clone()
+        };
+        old.profiles[1].code_connect.entries.iter_mut()
+            .find(|e| e.id == "shadcn-textarea").unwrap()
+            .prop_mappings[0].default_value = Some("Conte o que aconteceu".into());
+        old.save_to_path(repo.path()).unwrap();
+
+        let loaded = DesignSystemStore::load_from_path(repo.path()).unwrap().unwrap();
+        let props = |profile: usize, id: &str| {
+            loaded.profiles[profile].code_connect.entries.iter()
+                .find(|e| e.id == id).unwrap().prop_mappings.iter()
+                .map(|m| m.code_prop.as_str()).collect::<Vec<_>>()
+        };
+        for id in ["shadcn-input", "shadcn-textarea"] {
+            assert_eq!(props(0, id), ["placeholder", "disabled"], "{id}");
+        }
+        assert_eq!(props(1, "shadcn-input"), ["placeholder", "disabled"]);
+        assert_eq!(edited(&loaded).len(), 1);
     }
 
     #[test]

@@ -579,6 +579,169 @@ test("measures the exact Vite export, tracks theme changes and invalidates stale
   });
 });
 
+// A component set whose React export the app never renders.
+async function setupSelectProject(page) {
+  await setupColorProject(page);
+  const catalog = sampleCatalog();
+  catalog.localComponents.push({ id: "repo-Select", name: "Select", filePath: "Select.tsx", importPath: "@/Select",
+    exportType: "named", props: [], description: null, sourcePreview: "" });
+  await page.evaluate(({ catalog, plan }) => {
+    window.workbenchPreviewPlan = plan;
+    const project = window.projectDocuments;
+    project.componentCatalog = catalog;
+    const layers = project.documents[0].pages[0].children;
+    const variant = (state) => ({ ...layers[0], id: "select-" + state, name: "state=" + state, width: 240, height: 36,
+      variantProperties: { state }, children: [] });
+    layers[0] = { ...layers[0], id: "select", name: "Select", nodeType: "FRAME", isComponentSet: true,
+      componentKey: "shadcn:select", width: 560, height: 36, fills: [],
+      componentPropDefs: [{ id: "p", name: "placeholder", propType: "TEXT", defaultValue: "Escolha um estado", preferredValues: [] }],
+      children: [variant("default"), variant("disabled")] };
+    project.codeConnect.entries = [{ ...project.codeConnect.entries[0], id: "select", figmaNamePattern: "Select",
+      componentName: "Select", importPath: "@/Select",
+      propMappings: [{ figmaProp: "disabled", codeProp: "disabled", propType: "boolean", defaultValue: "false" }] }];
+  }, { catalog, plan: samplePreviewPlan() });
+  return catalog;
+}
+
+async function startPreview(page) {
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Code Connect").click();
+  await button(page, "Iniciar prévia real").click();
+  await button(page.getByRole("dialog"), "Confiar e iniciar").click();
+}
+
+const isolatedDocument = (page, name) => page.frameLocator(`iframe[title="Prévia real do app: ${name}"]`)
+  // A preview that mounts again keeps the old drawing until the new one, appended last, is ready.
+  .locator("#__figmify-inspector-host iframe").last().contentFrame();
+
+test("previews the Figma variant of a component the app never renders", async ({ page }) => {
+  const catalog = await setupSelectProject(page);
+  await withReactPreview(page, catalog, async () => {
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    await button(page, "Iniciar prévia real").click();
+    await button(page.getByRole("dialog"), "Confiar e iniciar").click();
+
+    const trigger = page.frameLocator('iframe[title="Prévia real do app: Select"]')
+      .locator("#__figmify-inspector-host iframe").last().contentFrame().getByRole("button");
+    await expect(trigger).toHaveText("Escolha um estado", { timeout: 12000 });
+    await expect(trigger).toBeEnabled();
+    await expect(page.getByText("Isolado via Vite")).toBeVisible();
+    await expect(page.getByText(/não está montado/)).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "Cores medidas no React" })).toContainText("#123456");
+
+    const variants = page.getByLabel("Variante do Figma");
+    await expect(variants.locator("option")).toHaveText(["state: default", "state: disabled"]);
+    await variants.selectOption({ label: "state: disabled" });
+    await expect(trigger).toBeDisabled();
+    // A preview that mounts again never takes the focus away from Figmify.
+    await variants.focus();
+    await variants.selectOption({ label: "state: default" });
+    await expect(trigger).toBeEnabled();
+    await expect(variants).toBeFocused();
+    await variants.selectOption({ label: "state: disabled" });
+
+    // The report compares a variant too: the frame of the set has no colors of its own.
+    await button(page, "Analisar todos (1)").click();
+    const row = page.getByRole("dialog").getByRole("region", { name: "Select", exact: true });
+    await expect(row).toContainText("Isolado via Vite", { timeout: 12000 });
+    await expect(row).toContainText("#123456");
+    await expect(row).toContainText("#CC0000");
+  });
+});
+
+test("gives an isolated inline element the size that a flex parent would", async ({ page }) => {
+  await setupColorProject(page);
+  const catalog = sampleCatalog();
+  catalog.localComponents.push({ id: "repo-Checkbox", name: "Checkbox", filePath: "Checkbox.tsx",
+    importPath: "@/Checkbox", exportType: "named", props: [], description: null, sourcePreview: "" });
+  await page.evaluate(({ catalog, plan }) => {
+    window.workbenchPreviewPlan = plan;
+    window.projectDocuments.componentCatalog = catalog;
+    Object.assign(window.projectDocuments.codeConnect.entries[0], { componentName: "Checkbox", importPath: "@/Checkbox" });
+  }, { catalog, plan: samplePreviewPlan() });
+  await withReactPreview(page, catalog, async () => {
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    await button(page, "Iniciar prévia real").click();
+    await button(page.getByRole("dialog"), "Confiar e iniciar").click();
+    const box = page.frameLocator('iframe[title="Prévia real do app: Checkbox"]')
+      .locator("#__figmify-inspector-host iframe").contentFrame().getByRole("checkbox");
+    await expect(box).toBeAttached({ timeout: 12000 });
+    await expect.poll(() => box.evaluate((el) => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]))
+      .toEqual([16, 16]);
+  });
+});
+
+test("finds an instance that leaves the default variant unwritten", async ({ page }) => {
+  await setupColorProject(page);
+  await page.evaluate((plan) => {
+    window.workbenchPreviewPlan = plan;
+    window.projectDocuments.codeConnect.entries[0].propMappings = [
+      { figmaProp: "label", codeProp: "children", propType: "string", defaultValue: "Continuar" },
+      { figmaProp: "variant", codeProp: "variant", propType: "enum", defaultValue: "default" },
+      { figmaProp: "checked", codeProp: "checked", propType: "boolean", defaultValue: "false" },
+    ];
+  }, samplePreviewPlan());
+  await withReactPreview(page, sampleCatalog(), async () => {
+    await button(page, "Abrir projeto").click();
+    await button(areas(page), "Code").click();
+    await button(tools(page), "Code Connect").click();
+    await button(page, "Iniciar prévia real").click();
+    await button(page.getByRole("dialog"), "Confiar e iniciar").click();
+    const app = page.frameLocator('iframe[title="Prévia real do app: Button"]');
+    await expect(page.getByText("Isolado via Vite")).toBeVisible({ timeout: 12000 });
+    await app.locator("html").evaluate(() => window.renderDefaultButton());
+    await expect(page.getByLabel("Instância React").locator("option:checked")).toHaveText("Auto · 1/1");
+    await expect(page.getByText("Isolado via Vite")).toHaveCount(0);
+    await expect(app.locator("#__figmify-inspector-host iframe")).toHaveCount(0);
+  });
+});
+
+test("opens the link of the component chosen in the chat context picker", async ({ page }) => {
+  await setupColorProject(page);
+  await page.evaluate(() => {
+    const project = window.projectDocuments;
+    const layers = project.documents[0].pages[0].children;
+    for (const [id, name, componentName] of [["card", "Card/Metric", "MetricCard"], ["badge", "Badge/New", "Badge"]]) {
+      layers.push({ ...layers[0], id, name });
+      project.codeConnect.entries.push({ ...project.codeConnect.entries[0], id, figmaNamePattern: name, componentName });
+    }
+  });
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Code Connect").click();
+  const name = page.getByRole("textbox", { name: "Nome ou padrão no Figma" });
+  const pick = async (layer) => {
+    await page.getByRole("button", { name: /Seleção enviada ao agente/ }).click();
+    await page.getByRole("combobox", { name: "Buscar em todos os arquivos" }).fill(layer);
+    await page.keyboard.press("Enter");
+  };
+  // Code Connect stays mounted while the person chooses a layer in Canvas & IR.
+  await button(areas(page), "Canvas & IR").click();
+  await page.getByRole("tab", { name: "Chat" }).click();
+  await pick("Card/Metric");
+  await button(areas(page), "Code").click();
+  await expect(name).toHaveValue("Card/Metric");
+  // An unsaved edit is never replaced.
+  const notes = page.getByRole("textbox", { name: "Notas de uso para o agente" });
+  await notes.fill("Em edição");
+  await button(areas(page), "Canvas & IR").click();
+  await pick("Button/Primary");
+  await button(areas(page), "Code").click();
+  await expect(name).toHaveValue("Card/Metric");
+  await expect(notes).toHaveValue("Em edição");
+  // A saved link does not pin the screen once another layer is chosen.
+  await button(page, "Atualizar vínculo").click();
+  await button(areas(page), "Canvas & IR").click();
+  await pick("Badge/New");
+  await button(areas(page), "Code").click();
+  await expect(name).toHaveValue("Badge/New");
+});
+
 test("applies a suggested DS token to the real Vite component and undoes the change", async ({ page }) => {
   await setupColorProject(page);
   await page.evaluate((plan) => {
@@ -1429,4 +1592,120 @@ test("only shadcn profiles have registries, even before the project is configure
   await page.reload();
   await open("shadcn-registry");
   await expect(button(page, "Registries")).toBeVisible();
+});
+
+test("follows a code change while the preview is isolated", async ({ page }) => {
+  const catalog = await setupSelectProject(page);
+  await withReactPreview(page, catalog, async (_button, _other, _lazy, selectPath) => {
+    await startPreview(page);
+    const trigger = isolatedDocument(page, "Select").getByRole("button");
+    const readings = page.getByRole("region", { name: "Cores medidas no React" });
+    await expect(readings).toContainText("#123456", { timeout: 12000 });
+    const original = await readFile(selectPath, "utf8");
+    await writeFile(selectPath, original.replace("#123456", "#654321"));
+    await expect(trigger).toHaveCSS("background-color", "rgb(101, 67, 33)", { timeout: 12000 });
+    await expect(readings).toContainText("#654321");
+    await writeFile(selectPath, original);
+    await expect(trigger).toHaveCSS("background-color", "rgb(18, 52, 86)", { timeout: 12000 });
+    await expect(readings).toContainText("#123456");
+  });
+});
+
+test("keeps clicks away from the app under the isolated preview, which the person can leave", async ({ page }) => {
+  const catalog = await setupSelectProject(page);
+  await withReactPreview(page, catalog, async () => {
+    await startPreview(page);
+    const app = page.frameLocator('iframe[title="Prévia real do app: Select"]');
+    await expect(isolatedDocument(page, "Select").getByRole("button")).toBeAttached({ timeout: 12000 });
+    const hitOverAppButton = () => app.getByRole("button", { name: "Other module" }).evaluate((el) => {
+      const { left, top, width, height } = el.getBoundingClientRect();
+      return document.elementFromPoint(left + width / 2, top + height / 2)?.id;
+    });
+    await expect.poll(hitOverAppButton).toBe("__figmify-inspector-host");
+
+    await button(page, "Na página").click();
+    await expect(app.locator("#__figmify-inspector-host iframe")).toHaveCount(0);
+    await expect(page.getByText(/não está montado/)).toBeVisible();
+    await expect.poll(hitOverAppButton).not.toBe("__figmify-inspector-host");
+
+    await button(page, "Focar").click();
+    await expect(page.getByText("Isolado via Vite")).toBeVisible();
+  });
+});
+
+for (const { title, variant, mounted } of [
+  { title: "reads an unwritten prop as the default that the link declares",
+    variant: { defaultValue: "secondary" }, mounted: true },
+  { title: "does not take an unwritten prop for a value that is not the declared default",
+    variant: { defaultValue: "secondary", fixedValue: "default" }, mounted: false },
+]) {
+  test(title, async ({ page }) => {
+    await setupColorProject(page);
+    await page.evaluate(({ plan, variant }) => {
+      window.workbenchPreviewPlan = plan;
+      window.projectDocuments.codeConnect.entries[0].propMappings = [
+        { figmaProp: "label", codeProp: "children", propType: "string", defaultValue: "Continuar" },
+        { figmaProp: "variant", codeProp: "variant", propType: "enum", ...variant },
+      ];
+    }, { plan: samplePreviewPlan(), variant });
+    await withReactPreview(page, sampleCatalog(), async () => {
+      await startPreview(page);
+      const app = page.frameLocator('iframe[title="Prévia real do app: Button"]');
+      await expect(app.getByRole("button", { name: "Other module" })).toBeAttached({ timeout: 12000 });
+      await app.locator("html").evaluate(() => window.renderDefaultButton());
+      await expect(page.getByLabel("Instância React").locator("option:checked"))
+        .toHaveText(mounted ? "Auto · 1/1" : "Auto · isolado", { timeout: 12000 });
+    });
+  });
+}
+
+test("gives an isolated vertical separator the height of the Figma layer", async ({ page }) => {
+  await setupColorProject(page);
+  const catalog = sampleCatalog();
+  catalog.localComponents.push({ id: "repo-Separator", name: "Separator", filePath: "Separator.tsx",
+    importPath: "@/Separator", exportType: "named", description: null, sourcePreview: "",
+    props: [{ name: "orientation", propType: '"horizontal" | "vertical"', options: ["horizontal", "vertical"], required: false }] });
+  await page.evaluate(({ catalog, plan }) => {
+    window.workbenchPreviewPlan = plan;
+    const project = window.projectDocuments;
+    project.componentCatalog = catalog;
+    Object.assign(project.documents[0].pages[0].children[0], { name: "Separator", width: 1, height: 48,
+      variantProperties: { orientation: "vertical" } });
+    Object.assign(project.codeConnect.entries[0], { figmaNamePattern: "Separator", componentName: "Separator",
+      importPath: "@/Separator",
+      propMappings: [{ figmaProp: "orientation", codeProp: "orientation", propType: "enum", defaultValue: "horizontal" }] });
+  }, { catalog, plan: samplePreviewPlan() });
+  await withReactPreview(page, catalog, async () => {
+    await startPreview(page);
+    const line = isolatedDocument(page, "Separator").getByRole("separator");
+    await expect(line).toBeAttached({ timeout: 12000 });
+    await expect.poll(() => line.evaluate((el) => [el.getBoundingClientRect().width, el.getBoundingClientRect().height]))
+      .toEqual([1, 48]);
+  });
+});
+
+test("reads the state a control is drawn in when the code leaves checked out", async ({ page }) => {
+  await setupColorProject(page);
+  const catalog = sampleCatalog();
+  catalog.localComponents.push({ id: "repo-Checkbox", name: "Checkbox", filePath: "Checkbox.tsx",
+    importPath: "@/Checkbox", exportType: "named", props: [], description: null, sourcePreview: "" });
+  await page.evaluate(({ catalog, plan }) => {
+    window.workbenchPreviewPlan = plan;
+    const project = window.projectDocuments;
+    project.componentCatalog = catalog;
+    project.documents[0].pages[0].children[0].variantProperties = { checked: "false" };
+    Object.assign(project.codeConnect.entries[0], { componentName: "Checkbox", importPath: "@/Checkbox",
+      propMappings: [{ figmaProp: "checked", codeProp: "checked", propType: "boolean", defaultValue: "false" }] });
+  }, { catalog, plan: samplePreviewPlan() });
+  await withReactPreview(page, catalog, async () => {
+    await startPreview(page);
+    const app = page.frameLocator('iframe[title="Prévia real do app: Checkbox"]');
+    const chosen = page.getByLabel("Instância React").locator("option:checked");
+    await expect(page.getByText("Isolado via Vite")).toBeVisible({ timeout: 12000 });
+    // As `<Checkbox defaultChecked />`: there is no `checked` prop, yet the control is on.
+    await app.locator("html").evaluate(() => window.renderCheckbox(true));
+    await expect(chosen).toHaveText("Auto · isolado");
+    await app.locator("html").evaluate(() => window.renderCheckbox(false));
+    await expect(chosen).toHaveText("Auto · 1/1");
+  });
 });

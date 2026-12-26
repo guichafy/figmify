@@ -76,3 +76,27 @@ test("a linked layer follows Code Connect key, exact name and wildcard prioritie
   assert.equal(findCodeConnectEntry({ ...symbol, nodeType: "FRAME" }, registry), null);
   assert.equal(findCodeConnectEntry({ ...symbol, nodeType: "FRAME", isComponentSet: true }, registry), exact);
 });
+
+test("a Figma state axis turns on the boolean prop with the same name", () => {
+  const mappings = [{ figmaProp: "disabled", codeProp: "disabled", propType: "boolean", defaultValue: "false" }];
+  assert.deepEqual(mappedProps(mappings, {}, { state: "Disabled" }), { disabled: "true" });
+  assert.deepEqual(mappedProps(mappings, {}, { State: "disabled" }), { disabled: "true" });
+  assert.deepEqual(mappedProps(mappings, {}, { state: "default" }), { disabled: "false" });
+  // An explicit value still wins over the state axis.
+  assert.deepEqual(mappedProps(mappings, { disabled: false }, { state: "disabled" }), { disabled: "false" });
+  assert.deepEqual(mappedProps(mappings, {}, { disabled: "false", state: "disabled" }), { disabled: "false" });
+  // Only booleans read the state axis.
+  const text = [{ figmaProp: "error", codeProp: "message", propType: "string", defaultValue: null }];
+  assert.deepEqual(mappedProps(text, {}, { state: "error" }), {});
+});
+
+test("lets the chosen variant win over the defaults of the component set", () => {
+  const mappings = [
+    { codeProp: "disabled", figmaProp: "disabled", propType: "boolean", defaultValue: "false" },
+    { codeProp: "children", figmaProp: "label", propType: "string", defaultValue: "Continuar" },
+  ];
+  assert.deepEqual(
+    mappedProps(mappings, {}, { state: "disabled" }, {}, { disabled: false, label: "Salvar" }),
+    { disabled: "true", children: "Salvar" },
+  );
+});

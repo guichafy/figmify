@@ -11,7 +11,7 @@ Mapeia `componentKey` e nomes canônicos do Figma para componentes reais do repo
 
 ## Invariantes críticos
 
-- **Mesma prioridade em toda a stack:** a resolução de propriedades de instância deve manter a ordem idêntica na IR, no servidor MCP e no frontend (`src/lib/componentSnippet.ts`): **valor fixo > override > variante > valor padrão**.
+- **Mesma prioridade em toda a stack:** a resolução de propriedades de instância deve manter a ordem idêntica na IR, no servidor MCP e no frontend (`src/lib/componentSnippet.ts`): **valor fixo > override > variante > valor padrão**. Na camada de variante, um mapeamento booleano também é ligado pelo eixo `state` com o mesmo nome (`state=disabled` → `disabled`). Os padrões declarados por um conjunto de variantes ficam abaixo da variante, logo antes do padrão do vínculo.
 - **Segurança de arquivo no repositório:** toda leitura e gravação de `figmify.connect.json` no repositório alvo deve respeitar as proteções de `crate::acp::files` (`scoped_entry` / `write_scoped_file`) para bloquear links simbólicos e gravações não atômicas.
 - **Exportação explícita:** `figmify.connect.json` é exportação de compatibilidade do perfil ativo; a fonte primária multi-perfil do projeto continua sendo `.figmify/design-systems.json`.
 - **Identificador estável:** não altere o nome `figmify.connect.json` sem pedido explícito.

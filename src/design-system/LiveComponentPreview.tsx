@@ -4,6 +4,7 @@ import {
   computeInspectorTransform,
   VIEWPORT_WIDTH_BY_PRESET,
   type InspectorStateSnapshot,
+  type IsolatedExample,
   type MeasureLinks,
   type WorkbenchInspectViewMode,
   type WorkbenchViewportPreset,
@@ -24,6 +25,10 @@ interface LiveComponentPreviewProps {
   rescanNonce: number;
   measureRef?: Ref<MeasureLinks>;
   comparison?: Record<string, string>;
+  /** What a prop of `comparison` means on an instance that leaves it out. */
+  unwritten?: Record<string, string>;
+  /** Draws the variant on its own when the app has no instance that looks like it. */
+  isolate?: IsolatedExample | null;
   stylePlan?: ComponentStylePlan | null;
   onReset?: () => void;
   inspectorState: InspectorStateSnapshot | null;
@@ -42,6 +47,8 @@ export function LiveComponentPreview({
   pickMode,
   rescanNonce,
   comparison,
+  unwritten,
+  isolate,
   measureRef,
   stylePlan,
   onReset,
@@ -76,6 +83,8 @@ export function LiveComponentPreview({
   latestCmdRef.current = {
     componentId: component.id,
     comparison,
+    unwritten,
+    isolate,
     stylePlan,
     instanceIndex,
     highlight,
@@ -190,6 +199,8 @@ export function LiveComponentPreview({
           metrics: readMetrics(data.metrics),
           evidence: readEvidence(data.evidence),
           propsMatch: data.propsMatch === true,
+          isolated: data.isolated === true,
+          issue: typeof data.issue === "string" ? data.issue : undefined,
           componentId: String(data.componentId ?? ""),
           instanceIndex: Number(data.instanceIndex ?? 0),
           instanceCount: Number(data.instanceCount ?? 0),
@@ -222,7 +233,7 @@ export function LiveComponentPreview({
     if (!readyRef.current) return;
     sendUpdate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison, stylePlan]);
+  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison, unwritten, isolate, stylePlan]);
 
   useEffect(() => {
     if (rescanNonce === 0) return;
@@ -231,18 +242,16 @@ export function LiveComponentPreview({
     win.postMessage({ type: "figmify:inspector-rescan", token }, targetOrigin);
   }, [rescanNonce, targetOrigin, token]);
 
-  const activeRect =
-    inspectorState && inspectorState.componentId === component.id ? inspectorState.rect : null;
-  const activeCount =
-    inspectorState && inspectorState.componentId === component.id
-      ? inspectorState.instanceCount
-      : null;
+  const activeState = inspectorState && inspectorState.componentId === component.id ? inspectorState : null;
+  const activeRect = activeState?.rect ?? null;
+  const isolated = activeState?.isolated === true;
+  const missing = !isolated && activeState?.instanceCount === 0;
 
   const transform = computeInspectorTransform({
     stageWidth: stageSize.width,
     stageHeight: stageSize.height,
     viewportWidth,
-    viewMode: activeCount === 0 ? "context" : viewMode,
+    viewMode: missing ? "context" : viewMode,
     rect: activeRect,
   });
 
@@ -256,7 +265,12 @@ export function LiveComponentPreview({
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      {activeCount === 0 && (
+      {isolated && (
+        <div role="status" className="shrink-0 border-b border-accent/30 bg-selected px-4 py-1.5 text-xs text-accent">
+          <strong>Isolado via Vite</strong> · o app não mostra <code>&lt;{component.name} /&gt;</code> com esta aparência agora.
+        </div>
+      )}
+      {missing && (
         <div
           role="status"
           className="shrink-0 border-b border-warning/30 bg-warning/10 px-4 py-2 text-xs text-warning"

@@ -490,6 +490,13 @@ export function installTauri() {
         case "plugin:window|destroy":
           window.windowDestroyed = true;
           return;
+        case "upsert_code_connect": {
+          const { entries } = workspace.codeConnect;
+          const saved = { ...structuredClone(args.entry), id: args.entry.id || `entry-${entries.length + 1}` };
+          const index = entries.findIndex((entry) => entry.id === saved.id);
+          entries.splice(index < 0 ? entries.length : index, index < 0 ? 0 : 1, saved);
+          return [{ ...structuredClone(workspace), targetRepoPath: repoPath }, saved];
+        }
         case "remove_fig_document":
           window.removedDocuments.push(args.docId);
           workspace.documents = workspace.documents.filter((doc) => doc.id !== args.docId);

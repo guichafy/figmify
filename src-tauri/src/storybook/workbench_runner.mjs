@@ -480,8 +480,55 @@ function readLinkedStyles(root, plan) {
   return { ...result, inherited, insets };
 }
 
+// A compound component draws nothing useful by itself. Compose the shadcn ones from the exports of
+// the project's own module, and return the part that the Figma component represents.
+function composeExample(React, job, parts, ref) {
+  const h = React.createElement;
+  const { name, props, content = {} } = job;
+  const Root = parts[job.exportName];
+  const text = (key, fallback) => typeof content[key] === "string" && content[key] ? content[key] : fallback;
+  const has = (...suffixes) => suffixes.every((suffix) => parts[name + suffix]);
+  const part = (suffix, attrs, ...children) => h(parts[name + suffix], attrs, ...children);
+  if (name === "Select" && has("Trigger", "Value")) {
+    return h(Root, props, part("Trigger", { ref },
+      part("Value", { placeholder: text("placeholder", "Selecione uma opção") })));
+  }
+  if (name === "Tabs" && has("List", "Trigger")) {
+    return h(Root, { defaultValue: "first", ...props, ref }, part("List", null,
+      ["first", "second", "third"].map((value, i) =>
+        part("Trigger", { key: value, value }, text("tab" + (i + 1), "Aba " + (i + 1))))));
+  }
+  if (name === "Avatar" && has("Fallback")) {
+    return h(Root, { ...props, ref }, part("Fallback", null, text("fallback", "AB")));
+  }
+  if (name === "Alert" && has("Title", "Description")) {
+    return h(Root, { variant: props.variant, ref }, part("Title", null, text("title", "Atenção")),
+      part("Description", null, text("description", props.children || "Revise os detalhes.")));
+  }
+  if (name === "Table" && has("Header", "Body", "Row", "Head", "Cell")) {
+    const columns = [1, 2, 3].map((i) => text("header" + i, "Coluna " + i));
+    return h(Root, { ...props, ref },
+      part("Header", null, part("Row", null, columns.map((label, i) => part("Head", { key: i }, label)))),
+      part("Body", null, part("Row", null, columns.map((_, i) => part("Cell", { key: i }, "Item")))));
+  }
+  // Overlays exist only while open, which is also how the Figma component draws them.
+  if (name === "Dialog" && has("Content", "Title", "Description")) {
+    return h(Root, { ...props, open: true }, part("Content", { ref },
+      part("Title", null, text("title", "Título")), part("Description", null, text("description", "Descrição"))));
+  }
+  if (name === "DropdownMenu" && has("Trigger", "Content", "Item")) {
+    return h(Root, { ...props, open: true }, part("Trigger", null, "Menu"), part("Content", { ref },
+      [1, 2, 3].map((i) => part("Item", { key: i }, text("item" + i, "Item " + i)))));
+  }
+  if (name === "Tooltip" && has("Provider", "Trigger", "Content")) {
+    return part("Provider", null, h(Root, { ...props, open: true }, part("Trigger", null, "Passe o mouse"),
+      part("Content", { ref, side: content.side }, text("text", "Dica"))));
+  }
+  return null;
+}
+
 async function renderIsolated(job, React, createRoot) {
-  let mount, Component;
+  let mount, Component, parts;
   const providers = [];
   async function load(entry) {
     const module = await import(/* @vite-ignore */ entry.path);
@@ -489,9 +536,24 @@ async function renderIsolated(job, React, createRoot) {
     if (!value) throw new Error();
     return value;
   }
+  // Dialogs and menus focus themselves. This disposable document must never take the focus of Figmify.
+  HTMLElement.prototype.focus = () => {};
   try {
     mount = await copyProjectTheme();
-    Component = await load(job);
+    parts = await import(/* @vite-ignore */ job.path);
+    Component = parts[job.exportName];
+    if (!Component) throw new Error();
+    if (job.keep) {
+      // Draw it at the width that the Figma layer has, away from the edges of the document.
+      const box = document.createElement("div");
+      box.style.margin = "48px";
+      if (job.width > 0) box.style.width = job.width + "px";
+      // A vertical line takes its height from the parent, as `h-full` and `self-stretch` do.
+      if (job.props.orientation === "vertical" && job.height > 0) {
+        Object.assign(box.style, { display: "flex", height: job.height + "px" });
+      }
+      mount = mount.appendChild(box);
+    }
   } catch {
     return { issue: "load" };
   }
@@ -511,11 +573,17 @@ async function renderIsolated(job, React, createRoot) {
     // A provider can render wrappers, siblings or a loading state. Locate the
     // target in the committed tree without inserting a DOM node around it.
     class Target extends React.Component {
+      part = React.createRef();
       componentDidMount() {
         setTimeout(async () => {
           try {
             mount.getBoundingClientRect();
             await document.fonts.ready;
+            // An inline element ignores its width and height. Pages usually place such a component in
+            // a flex parent, so give it one before measuring.
+            if (Array.from(mount.children).some((child) => getComputedStyle(child).display === "inline")) {
+              Object.assign(mount.style, { display: "flex", alignItems: "flex-start" });
+            }
             const stack = [root._internalRoot?.current];
             const targets = [];
             while (stack.length) {
@@ -525,15 +593,26 @@ async function renderIsolated(job, React, createRoot) {
               else if (fiber.child) stack.push(fiber.child);
               if (fiber.sibling) stack.push(fiber.sibling);
             }
-            const host = targets.length === 1 && collectHostMetrics(targets[0]);
-            if (!host?.singleRoot || !host.primaryEl || !host.rect) resolve({ issue: "root" });
-            else resolve(readLinkedStyles(host.primaryEl, job.plan));
+            let element = this.part.current;
+            if (!(element instanceof Element)) {
+              const host = targets.length === 1 && collectHostMetrics(targets[0]);
+              element = host?.singleRoot && host.rect ? host.primaryEl : null;
+            }
+            if (!element) resolve({ issue: "root" });
+            else if (!job.keep) resolve(readLinkedStyles(element, job.plan));
+            else resolve({ read(plan) {
+              const { left, top, width, height } = element.getBoundingClientRect();
+              return { ...readComponentStyles(element, plan), rect: { left: Math.round(left),
+                top: Math.round(top), width: Math.round(width), height: Math.round(height) } };
+            } });
           } catch {
             fail();
           }
         }, 50);
       }
-      render() { return React.createElement(Component, job.props); }
+      render() {
+        return composeExample(React, job, parts, this.part) ?? React.createElement(Component, job.props);
+      }
     }
     const root = createRoot(mount, { onCaughtError: fail, onUncaughtError: fail });
     job.unmount = () => root.unmount();
@@ -553,6 +632,7 @@ ${readComponentStyles.toString()}
 ${readLinkedStyles.toString()}
 ${collectHostMetrics.toString()}
 ${copyProjectTheme.toString()}
+${composeExample.toString()}
 ${renderIsolated.toString()}
 const job = window.frameElement?.figmifyJob;
 if (job) renderIsolated(job, React, createRoot).then(job.finish, () => job.finish({ issue: "render" }));
@@ -563,7 +643,7 @@ if (job) renderIsolated(job, React, createRoot).then(job.finish, () => job.finis
 // paths. No props or project paths are interpolated into the HTML or JS source.
 function moduleEntry(component) {
   const path = CONFIG.basePrefix + component.modulePath.split("/").map(encodeURIComponent).join("/").replace("/%40fs/", "/@fs/");
-  return { path, exportName: component.exportType === "default" ? "default" : component.name };
+  return { path, name: component.name, exportName: component.exportType === "default" ? "default" : component.name };
 }
 
 function measureIsolated(shell, component, query, plan, providers, signal) {
@@ -596,6 +676,104 @@ function measureIsolated(shell, component, query, plan, providers, signal) {
   });
 }
 
+function resolveProviders(components, context) {
+  return (context?.providers ?? []).map(({ componentId, key, props }) => {
+    const item = components.get(componentId);
+    if (!item?.modulePath?.endsWith(".tsx") || JSON.stringify([item.filePath, item.name, item.exportType]) !== key) return null;
+    return { ...moduleEntry(item), props };
+  });
+}
+
+// The variant shown in Code Connect, when the app has no instance that looks like it. The document
+// stays mounted until the selection or the theme of the app changes.
+let preview = null;
+let sourceRevision = 0;
+let sourceTimer = 0;
+
+// The box of a preview also keeps clicks away from the app underneath.
+function dropPreviewBox(box) {
+  try { box?.firstChild?.figmifyJob?.unmount?.(); } catch { /* The document is discarded anyway. */ }
+  box?.remove();
+}
+
+function clearPreview() {
+  if (!preview) return;
+  const { box, previous, timer } = preview;
+  preview = null;
+  clearTimeout(timer);
+  dropPreviewBox(previous);
+  dropPreviewBox(box);
+}
+
+function themeSignature() {
+  return JSON.stringify([
+    [document.documentElement, document.body].map((el) =>
+      Array.from(el.attributes, (attr) => attr.name + "=" + attr.value).filter((value) => !value.startsWith("style=cursor"))),
+    document.styleSheets.length, document.adoptedStyleSheets?.length,
+  ]);
+}
+
+function syncPreview(component) {
+  const selection = JSON.stringify([component.id, state.isolate]);
+  const key = JSON.stringify([selection, themeSignature(), sourceRevision]);
+  if (preview?.key === key) return preview;
+  // While the same variant mounts again, the drawing it already has stays visible.
+  let previous = null;
+  if (preview?.selection === selection) {
+    previous = preview.previous ?? (preview.result ? preview.box : null);
+    if (previous === preview.box) preview.box = null;
+    else preview.previous = null;
+  }
+  clearPreview();
+  const current = preview = { key, selection, box: null, previous, result: null, timer: 0 };
+  const done = (result) => {
+    if (preview !== current || current.result) return;
+    clearTimeout(current.timer);
+    current.result = result;
+    dropPreviewBox(current.previous);
+    current.previous = null;
+    if (current.box) current.box.style.opacity = "";
+    renderOverlayAndNotify(false);
+  };
+  const components = new Map(state.components.map((item) => [item.id, item]));
+  const providers = resolveProviders(components, state.isolate.context);
+  if (providers.includes(null)) {
+    current.result = { issue: "provider" };
+    return current;
+  }
+  void (async () => {
+    try {
+      const response = await fetch(CONFIG.basePrefix + CONFIG.isolatedHtml, {
+        headers: { "X-Figmify-Token": TOKEN }, cache: "no-store", redirect: "error",
+      });
+      if (!response.ok) throw new Error();
+      const shell = await response.text();
+      if (preview !== current) return;
+      const box = current.box = document.createElement("div");
+      box.style.cssText = "position:absolute;inset:0;pointer-events:auto";
+      if (current.previous) box.style.opacity = "0";
+      const frame = document.createElement("iframe");
+      frame.title = "Prévia isolada";
+      frame.tabIndex = -1;
+      frame.inert = true;
+      const background = getComputedStyle(document.body).backgroundColor;
+      frame.style.cssText = "position:absolute;inset:0;width:100%;height:100%;border:0;pointer-events:none";
+      frame.style.background = background && background !== "rgba(0, 0, 0, 0)" ? background : "#fff";
+      frame.figmifyJob = {
+        ...moduleEntry(component), providers, keep: true,
+        props: state.isolate.props, content: state.isolate.content, width: state.isolate.width, height: state.isolate.height, finish: done,
+      };
+      current.timer = setTimeout(() => done({ issue: providers.length ? "providerTimeout" : "timeout" }), 8000);
+      frame.srcdoc = shell;
+      box.append(frame);
+      overlayShadow.append(box);
+    } catch {
+      done({ issue: "load" });
+    }
+  })();
+  return current;
+}
+
 async function measureLinks(data) {
   activeScan?.controller.abort();
   const controller = new AbortController();
@@ -603,18 +781,14 @@ async function measureLinks(data) {
   activeScan = { controller, requestId: data.requestId };
   scanMountedComponents();
   const components = new Map(state.components.map((item) => [item.id, item]));
-  const providers = (data.context?.providers ?? []).map(({ componentId, key, props }) => {
-    const item = components.get(componentId);
-    if (!item?.modulePath?.endsWith(".tsx") || JSON.stringify([item.filePath, item.name, item.exportType]) !== key) return null;
-    return { ...moduleEntry(item), props };
-  });
+  const providers = resolveProviders(components, data.context);
   const queue = [];
   // Read mounted instances in one React commit before starting any imports.
-  const results = data.queries.map(({ componentId, comparison }, index) => {
+  const results = data.queries.map(({ componentId, comparison, unwritten }, index) => {
     const instances = data.context?.isolated ? [] : state.instancesByCompId.get(componentId) || [];
     const candidates = [];
     for (const item of instances) {
-      if (!matchesAppearance(item, comparison)) continue;
+      if (!matchesAppearance(item, comparison, unwritten)) continue;
       const host = collectHostMetrics(item.fiber);
       if (!host.rect) continue;
       if (!host.singleRoot || !host.primaryEl) return { issue: "root" };
@@ -937,6 +1111,7 @@ const state = {
   selectedComponentId: "",
   selectedInstanceIndex: 0,
   comparison: null,
+  isolate: null,
   requestId: 0,
   highlight: true,
   spotlight: true,
@@ -1051,15 +1226,34 @@ function placeTag(rect, text, extra, isHover) {
   return tag;
 }
 
-function matchesAppearance(instance, props) {
+function matchesAppearance(instance, props, unwritten) {
   return Object.entries(props || {}).every(([name, value]) => {
     const prop = instance.fiber.memoizedProps?.[name];
-    return prop == null ? value === "false" && name === "disabled" : String(prop) === value;
+    if (prop != null) return String(prop) === value;
+    // defaultChecked, or a click in the app, turns a control on without a checked prop.
+    if (name === "checked") {
+      const element = collectHostMetrics(instance.fiber).primaryEl;
+      const drawn = element?.getAttribute("aria-checked")
+        ?? (element?.type === "checkbox" || element?.type === "radio" ? String(element.checked) : null);
+      if (drawn != null) return drawn === value;
+    }
+    // Code usually leaves the default look unwritten. The link says which value that is.
+    const declared = unwritten?.[name];
+    return declared != null ? value === declared
+      : value === "false" || value === "default" || name === "orientation" && value === "horizontal";
   });
 }
 
 ${moduleEntry.toString()}
 ${measureIsolated.toString()}
+${resolveProviders.toString()}
+let preview = null;
+let sourceRevision = 0;
+let sourceTimer = 0;
+${dropPreviewBox.toString()}
+${clearPreview.toString()}
+${themeSignature.toString()}
+${syncPreview.toString()}
 let activeScan;
 ${measureLinks.toString()}
 
@@ -1072,7 +1266,37 @@ function renderOverlayAndNotify(shouldScroll) {
   const compId = state.selectedComponentId;
   const instances = compId ? state.instancesByCompId.get(compId) || [] : [];
   const count = instances.length;
-  const matches = (instance) => matchesAppearance(instance, state.comparison);
+  const matches = (instance) => matchesAppearance(instance, state.comparison, state.unwritten);
+  const component = state.components.find((item) => item.id === compId);
+  // An instance picked by the person wins. Otherwise a mounted instance that looks like the variant.
+  if (state.comparison && state.isolate && state.selectedInstanceIndex < 0 && component?.modulePath?.endsWith(".tsx") &&
+      !instances.some((item) => matches(item) && collectHostMetrics(item.fiber).rect)) {
+    const { result, previous } = syncPreview(component);
+    // Keep the last reading until the new drawing can be measured.
+    if (!result && previous) return;
+    const reading = result?.read?.(state.stylePlan);
+    notifyParent({
+      type: "figmify:inspector-state",
+      componentId: compId,
+      instanceIndex: 0,
+      instanceCount: count,
+      isolated: true,
+      issue: result?.issue,
+      rect: reading?.rect || null,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+      requestId: state.requestId,
+      propsMatch: !!reading,
+      colors: reading?.colors,
+      metrics: reading?.metrics,
+      evidence: reading?.evidence,
+      runtimeProps: [],
+      mountedCounts: state.mountedCounts,
+      currentPath: window.location.pathname + window.location.search + window.location.hash,
+    });
+    return;
+  }
+  clearPreview();
   let requested = state.selectedInstanceIndex;
   if (requested < 0) {
     requested = instances.findIndex((item) => matches(item) && collectHostMetrics(item.fiber).rect);
@@ -1283,6 +1507,8 @@ window.addEventListener("message", (event) => {
     activeScan?.controller.abort();
   } else if (data.type === "figmify:inspector-update") {
     state.comparison = data.comparison || null;
+    state.unwritten = data.unwritten || null;
+    state.isolate = data.isolate || null;
     state.stylePlan = data.stylePlan || null;
     state.requestId = data.requestId;
     const changedSelection =
@@ -1302,8 +1528,18 @@ window.addEventListener("message", (event) => {
     renderOverlayAndNotify(changedSelection);
   } else if (data.type === "figmify:inspector-rescan") {
     lastScrolledKey = "";
+    clearPreview();
     void fetchManifest();
   }
+});
+
+// A hot update reaches the app but not the document of the isolated preview.
+import.meta.hot?.on("figmify:source-changed", () => {
+  clearTimeout(sourceTimer);
+  sourceTimer = setTimeout(() => {
+    sourceRevision++;
+    scheduleOverlayOnly();
+  }, 150);
 });
 
 window.addEventListener("scroll", scheduleOverlayOnly, true);
@@ -1331,12 +1567,18 @@ function boot() {
         return;
       }
     }
-    const instances = state.instancesByCompId.get(state.selectedComponentId);
-    if (!instances?.length) return;
-    const entry = instances[lastActiveIndex];
-    const metrics = entry && collectHostMetrics(entry.fiber);
-    const styles = metrics?.singleRoot ? readComponentStyles(metrics.primaryEl, state.stylePlan) : null;
-    const signature = JSON.stringify([styles, metrics?.rect]);
+    let signature;
+    if (preview) {
+      // Hot updates and theme switches reach the isolated document without touching the page.
+      signature = JSON.stringify([preview.result?.read?.(state.stylePlan), themeSignature()]);
+    } else {
+      const instances = state.instancesByCompId.get(state.selectedComponentId);
+      if (!instances?.length) return;
+      const entry = instances[lastActiveIndex];
+      const metrics = entry && collectHostMetrics(entry.fiber);
+      const styles = metrics?.singleRoot ? readComponentStyles(metrics.primaryEl, state.stylePlan) : null;
+      signature = JSON.stringify([styles, metrics?.rect]);
+    }
     if (signature !== lastStyles) {
       lastStyles = signature;
       scheduleOverlayOnly();
@@ -1425,6 +1667,11 @@ function figmifyInspectorPlugin() {
       ];
     },
     configureServer(server) {
+      server.watcher.on("change", (file) => {
+        if (/\.(?:[cm]?[jt]sx?|css|json)$/.test(file)) {
+          server.ws.send({ type: "custom", event: "figmify:source-changed" });
+        }
+      });
       server.middlewares.use(async (req, res, next) => {
         try {
           const url = new URL(req.url || "/", "http://127.0.0.1");
@@ -1507,8 +1754,40 @@ const serverConfig = {
 if (repoRoot !== projectRoot) {
   serverConfig.fs = { allow: [projectRoot, repoRoot] };
 }
+// Code Connect and the report mount components that the app may not import yet. Vite must prepare
+// their packages at startup: optimizing one in the middle of the session leaves two copies of React.
+// Only installed, declared packages are listed, so one broken component cannot stop the others.
+function componentPackages() {
+  let declared = {};
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, "package.json"), "utf8"));
+    declared = { ...pkg.devDependencies, ...pkg.peerDependencies, ...pkg.dependencies };
+  } catch {
+    return [];
+  }
+  const found = new Set();
+  for (const { modulePath = "" } of readManifest().components || []) {
+    let source;
+    try {
+      source = fs.readFileSync(path.join(projectRoot, modulePath), "utf8");
+    } catch {
+      continue;
+    }
+    for (const [, typeOnly, specifier] of source.matchAll(/^\s*(?:import|export)\s+(type\s)?[^"';]*?\bfrom\s*["']([^"']+)["']/gm)) {
+      const name = specifier.split("/").slice(0, specifier.startsWith("@") ? 2 : 1).join("/");
+      if (!typeOnly && Object.hasOwn(declared, name) && !/^(workspace|file|link):/.test(declared[name]) &&
+          !/\.(css|scss|sass|less|svg|png|jpe?g|webp)$/.test(specifier) &&
+          [projectRoot, repoRoot].some((root) => fs.existsSync(path.join(root, "node_modules", name)))) {
+        found.add(specifier);
+      }
+    }
+  }
+  return [...found];
+}
+
 server = await vite.createServer({
   root: projectRoot,
+  optimizeDeps: { include: componentPackages() },
   clearScreen: false,
   server: serverConfig,
   plugins: [figmifyInspectorPlugin()],

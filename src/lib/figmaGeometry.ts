@@ -3,6 +3,7 @@ import type {
   CodeConnectRegistry,
   FigNode,
   Paint,
+  ParsedFigDocument,
   StyledTextSegment,
   TextStyle,
   VectorPathData,
@@ -416,5 +417,61 @@ export function isComponentLike(node: FigNode): boolean {
     node.nodeType === "SYMBOL" ||
     node.nodeType === "COMPONENT" ||
     node.isComponentSet
+  );
+}
+
+export interface ResolvedFigmaTarget {
+  node: FigNode;
+  docName: string;
+  docRole: ParsedFigDocument["role"];
+}
+
+/**
+ * Find the best visual `FigNode` (preferring master `SYMBOL` from a DesignSystem `.fig`,
+ * then matching `INSTANCE` from loaded screens) for a given `componentKey` or Figma name.
+ */
+export function findFigmaNodeForPreview(
+  documents: ParsedFigDocument[],
+  componentKey: string | null | undefined,
+  figmaNamePattern: string
+): ResolvedFigmaTarget | null {
+  const needle = figmaNamePattern.trim().toLowerCase();
+  const isWildcard = needle.endsWith("*");
+  const prefix = isWildcard ? needle.slice(0, -1) : needle;
+  const names = (node: FigNode) => [node.name, node.instanceRef?.componentName ?? ""]
+    .filter(Boolean)
+    .map((name) => name.toLowerCase());
+  const ordered = [
+    ...documents.filter((doc) => doc.role === "design_system"),
+    ...documents.filter((doc) => doc.role !== "design_system"),
+  ];
+
+  const search = (matches: (node: FigNode) => boolean): ResolvedFigmaTarget | null => {
+    let fallbackInstance: ResolvedFigmaTarget | null = null;
+    const visit = (node: FigNode, doc: ParsedFigDocument): ResolvedFigmaTarget | null => {
+      const target = { node, docName: doc.name, docRole: doc.role };
+      if ((node.nodeType === "SYMBOL" || node.isComponentSet) && matches(node)) return target;
+      if (!fallbackInstance && node.nodeType === "INSTANCE" && matches(node)) fallbackInstance = target;
+      for (const child of node.children) {
+        const found = visit(child, doc);
+        if (found) return found;
+      }
+      return null;
+    };
+    for (const doc of ordered) {
+      for (const page of doc.pages) {
+        const hit = visit(page, doc);
+        if (hit) return hit;
+      }
+    }
+    return fallbackInstance;
+  };
+
+  // Key, exact name, then wildcard, like findCodeConnectEntry: a looser match found earlier
+  // in the document (the "alert-circle" icon for "Alert*") must not win.
+  return (
+    (componentKey ? search((node) => (node.componentKey ?? node.instanceRef?.componentKey) === componentKey) : null) ??
+    search((node) => names(node).includes(prefix)) ??
+    (isWildcard ? search((node) => names(node).some((name) => name.startsWith(prefix))) : null)
   );
 }
