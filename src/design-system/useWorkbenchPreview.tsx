@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle, ShieldAlert } from "lucide-react";
 import { api, isTauriRuntime } from "../lib/tauri";
 import { plainError } from "../agent/runProject";
@@ -12,6 +12,8 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
   const [logsOpen, setLogsOpen] = useState(false);
 
   const trustDialogRef = useRef<HTMLDialogElement>(null);
+  // The comparison and the component explorer can both be mounted.
+  const titleId = useId();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   useEffect(() => {
     if (!enabled || !isTauriRuntime()) {
@@ -126,7 +128,7 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
     <dialog
       ref={trustDialogRef}
       className="figmify-dialog"
-      aria-labelledby="workbench-preview-trust-title"
+      aria-labelledby={titleId}
       onCancel={(event) => {
         if (liveActionPending) {
           event.preventDefault();
@@ -141,7 +143,7 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
           <div className="figmify-scroll space-y-4 overflow-y-auto p-6 text-[13px] leading-relaxed text-body">
             <div>
               <h2
-                id="workbench-preview-trust-title"
+                id={titleId}
                 className="text-base font-semibold text-ink"
               >
                 Iniciar prévia real com inspetor React ({livePreview.plan.frameworkLabel})

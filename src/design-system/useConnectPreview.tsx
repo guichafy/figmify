@@ -40,6 +40,12 @@ export function useConnectPreview(
   const { livePreview, liveBusy, requestStartLivePreview, handleStopLivePreview, trustDialog, errorMsg } =
     useWorkbenchPreview(visited && !!host);
   const running = isLivePreviewRunning(livePreview) ? livePreview : null;
+  // A preview started elsewhere opens no frame here until the comparison is on screen.
+  const [framed, setFramed] = useState(false);
+  useEffect(() => {
+    if (!running) setFramed(false);
+    else if (active) setFramed(true);
+  }, [active, running?.token]);
   const [snapshot, setSnapshot] = useState<InspectorStateSnapshot | null>(null);
   const [index, setIndex] = useState(-1);
   const [context, setContext] = useState(false);
@@ -98,7 +104,7 @@ export function useConnectPreview(
     </div>
   );
 
-  const frame = host && running ? (
+  const frame = host && running && (active || framed) ? (
     <LiveComponentPreview
       key={running.baseUrl}
       baseUrl={running.baseUrl}

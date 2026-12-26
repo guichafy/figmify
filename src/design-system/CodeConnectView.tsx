@@ -27,6 +27,8 @@ import { LinkedStylesReport } from "./LinkedStylesReport";
 import { isolatedProps, isRepoScannedComponent, unwrittenDefaults, type IsolatedExample } from "../lib/componentWorkbench";
 import { StyleChangeStatus } from "./ComponentStyleFix";
 import { useConnectPreview } from "./useConnectPreview";
+import { ComponentExplorer } from "./ComponentExplorer";
+import type { Part } from "./ComponentTemplates";
 import { FigmaMiniPreview } from "../editor/FigmaMiniPreview";
 import type {
   CodeConnectEntry,
@@ -64,7 +66,19 @@ interface CodeConnectViewProps extends ColorActions {
   onOpenLibrary: () => void;
   onSelectRepo: () => void;
   onCodeChanged: () => void;
+  view: CodeConnectViewMode;
+  onView: (view: CodeConnectViewMode) => void;
+  exploredId: string | null;
+  onExplore: (componentId: string) => void;
+  onAddToTemplate: (part: Part) => void;
+  onUseInAgent: (text: string) => void;
+  /** The link being edited, kept by the parent while this view is closed. */
+  unsavedEntry: CodeConnectEntry | null;
+  onUnsavedEntry: (entry: CodeConnectEntry | null) => void;
 }
+
+/** Links follow the Figma layers; the explorer follows the React components. */
+export type CodeConnectViewMode = "figma" | "react";
 
 const EMPTY_ENTRY: CodeConnectEntry = {
   id: "",
@@ -118,8 +132,17 @@ export function CodeConnectView({
   onOpenLibrary,
   onSelectRepo,
   onCodeChanged,
+  view,
+  onView,
+  exploredId,
+  onExplore,
+  onAddToTemplate,
+  onUseInAgent,
+  unsavedEntry,
+  onUnsavedEntry,
   ...colorActions
 }: CodeConnectViewProps) {
+  const comparing = colorActions.active && view === "figma";
   const [filterMode, setFilterMode] = useState<"all" | "mapped" | "unmapped">("all");
   const [searchText, setSearchText] = useState("");
   const [compareMode, setCompareMode] = useState<"split" | "overlay">("split");
@@ -132,7 +155,7 @@ export function CodeConnectView({
   // Opening from the inspector selects a draft or a saved entry. Workspace
   // refreshes must not overwrite in-progress edits. The parent keys by repo and DS.
   const [editing, setEditing] = useState<CodeConnectEntry>(() =>
-    draftEntry ?? registry.entries.find((entry) => entry.id === selectedEntryId)
+    unsavedEntry ?? draftEntry ?? registry.entries.find((entry) => entry.id === selectedEntryId)
       ?? selectedMapping ?? registry.entries[0] ?? EMPTY_ENTRY
   );
   const [activeCatalogKey, setActiveCatalogKey] = useState(() =>
@@ -307,10 +330,8 @@ export function CodeConnectView({
     }
   };
 
-  const applyScannedComponent = (compId: string) => {
-    const comp = componentCatalog.localComponents.find((c) => c.id === compId);
-    if (!comp) return;
-    const figmaVariantHint = editing.figmaNamePattern
+  const bindComponent = (entry: CodeConnectEntry, comp: ScannedComponent): CodeConnectEntry => {
+    const figmaVariantHint = entry.figmaNamePattern
       .split("/")[1]
       ?.trim()
       .toLowerCase();
@@ -328,14 +349,53 @@ export function CodeConnectView({
       };
     });
 
-    setEditing((prev) => ({
-      ...prev,
+    return {
+      ...entry,
       componentName: comp.name,
       importPath: comp.importPath,
       exportType: comp.exportType,
       storybookId: null,
       propMappings: nextMappings,
-    }));
+    };
+  };
+
+  const applyScannedComponent = (compId: string) => {
+    const comp = componentCatalog.localComponents.find((c) => c.id === compId);
+    if (comp) setEditing((prev) => bindComponent(prev, comp));
+  };
+
+  const savedEntry = registry.entries.find((entry) => entry.id === editing.id);
+  const hasUnsavedEdits = savedEntry
+    ? JSON.stringify(savedEntry) !== JSON.stringify(editing)
+    : !!(editing.componentName.trim() || editing.notes?.trim() || editing.propMappings.length || editing.slots.length);
+  const discardEdits = () => !hasUnsavedEdits ||
+    window.confirm(`Descartar as alterações não salvas de “${editing.figmaNamePattern || "novo vínculo"}”?`);
+  // A layer picked in the list that still has no component.
+  const linkTarget = !savedEntry && !editing.componentName.trim() && editing.figmaNamePattern.trim() || null;
+
+  // Leaving the page closes this view: an edit, or a layer waiting for its component, comes back.
+  useEffect(() => {
+    const keep = hasUnsavedEdits || !savedEntry && editing.figmaNamePattern.trim() ? editing : null;
+    if (JSON.stringify(keep) !== JSON.stringify(unsavedEntry)) onUnsavedEntry(keep);
+  });
+
+  const linkComponent = (component: ScannedComponent) => {
+    if (!linkTarget) {
+      if (!discardEdits()) return;
+      onClearDraft();
+      setActiveCatalogKey("new");
+    }
+    setEditing((prev) => bindComponent(linkTarget ? prev : EMPTY_ENTRY, component));
+    onView("figma");
+  };
+
+  const openLink = (entryId: string) => {
+    if (entryId !== editing.id) {
+      const item = catalogItems.find((item) => item.kind === "mapped" && item.entry?.id === entryId);
+      if (!item || !discardEdits()) return;
+      selectCatalogItem(item);
+    }
+    onView("figma");
   };
 
   // Choosing a layer elsewhere, as in the chat's context picker, opens its link. An edit in
@@ -346,8 +406,7 @@ export function CodeConnectView({
     if (id === followed.current) return;
     followed.current = id;
     if (!selectedMapping || selectedMapping.id === editing.id) return;
-    const saved = registry.entries.find((entry) => entry.id === editing.id);
-    if (saved ? JSON.stringify(saved) !== JSON.stringify(editing) : editing.componentName.trim()) return;
+    if (hasUnsavedEdits) return;
     const item = catalogItems.find((item) => item.kind === "mapped" && item.entry?.id === selectedMapping.id);
     if (item) selectCatalogItem(item);
   }, [selection]);
@@ -462,7 +521,7 @@ export function CodeConnectView({
     content: { ...setDefaults, ...figmaNode!.instanceRef?.componentPropValues, ...figmaNode!.instanceRef?.overrides, ...figmaNode!.variantProperties } });
   const isolate = useMemo<IsolatedExample | null>(() => exampleKey ? JSON.parse(exampleKey) : null, [exampleKey]);
   const unwritten = useMemo(() => unwrittenDefaults(editing.propMappings), [editing.propMappings]);
-  const live = useConnectPreview(colorActions.active, matchedScannedComp, previewProps, compareMode === "overlay", onCodeChanged,
+  const live = useConnectPreview(comparing, matchedScannedComp, previewProps, compareMode === "overlay", onCodeChanged,
     registry.entries.length ? componentCatalog.localComponents.find(isRepoScannedComponent) : undefined, isolate, unwritten);
   const panel = useConnectColor({
     measured: live.colors, metrics: live.metrics, changes: live.changes, evidence: live.evidence,
@@ -474,10 +533,23 @@ export function CodeConnectView({
     if (!canCompare || !live.canMeasure) setCompareMode("split");
   }, [canCompare, live.canMeasure]);
 
+  const viewSwitch = (
+    <div role="group" aria-label="Visão do Code Connect" className="mt-2.5 flex rounded-lg bg-workspace p-1 text-[11px]">
+      {([["figma", "Vínculos Figma"], ["react", "Componentes React"]] as const).map(([id, label]) => (
+        <button key={id} type="button" aria-pressed={view === id} onClick={() => onView(id)}
+          className="flex-1 rounded-md py-1 text-center font-medium text-muted aria-pressed:bg-selected aria-pressed:text-accent">
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
   return (
+    <div className="flex min-h-0 min-w-0 flex-1">
+    {/* The comparison stays mounted so that the app keeps its route and theme. */}
     <section
       aria-label="Estúdio visual de Code Connect — Figma vs Design System"
-      className="flex flex-1 overflow-hidden"
+      className={view === "figma" ? "flex min-w-0 flex-1 overflow-hidden" : "hidden"}
       aria-busy={pending}
       inert={pending}
     >
@@ -502,6 +574,8 @@ export function CodeConnectView({
             </button>
           </div>
 
+          {viewSwitch}
+
           {colorActions.active && registry.entries.length > 0 && (
             <LinkedStylesReport entries={registry.entries} documents={documents} catalog={componentCatalog.localComponents}
               storageKey={contextKey} onOpenComponentCode={onOpenComponentCode}
@@ -510,7 +584,7 @@ export function CodeConnectView({
                 const item = catalogItems.find((item) => item.kind === "mapped" && item.entry?.id === id);
                 if (item) selectCatalogItem(item);
               }}
-              hasDraft={JSON.stringify(editing) !== JSON.stringify(registry.entries.find((item) => item.id === editing.id))}
+              hasDraft={JSON.stringify(editing) !== JSON.stringify(savedEntry)}
               selection={selection} selectionId={selectedMapping?.id} tokens={colorActions.tokens} profile={activeDesignSystem}
               live={live} />
           )}
@@ -665,6 +739,13 @@ export function CodeConnectView({
                       ? "Fora do catálogo"
                       : "Sem vínculo"}
             </span>
+            {matchedScannedComp && (
+              <button type="button"
+                onClick={() => { onExplore(matchedScannedComp.id); onView("react"); }}
+                className="shrink-0 rounded-md border border-line bg-panel px-2 py-1 text-[11px] font-medium text-accent hover:border-accent">
+                Ver componente
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -834,7 +915,6 @@ export function CodeConnectView({
                       </select>
                     </>
                   )}
-
                 </div>
               </div>
 
@@ -1171,5 +1251,26 @@ export function CodeConnectView({
         </div>
       </div>
     </section>
+    {colorActions.active && view === "react" && (
+      <ComponentExplorer
+        catalog={componentCatalog}
+        activeDesignSystem={activeDesignSystem}
+        links={registry.entries}
+        linkTarget={linkTarget}
+        selectedId={exploredId}
+        onSelect={onExplore}
+        onLink={linkComponent}
+        onOpenLink={openLink}
+        onAddToTemplate={onAddToTemplate}
+        onUseInAgent={onUseInAgent}
+        onOpenComponentCode={onOpenComponentCode}
+        onSelectRepo={onSelectRepo}
+        sidebarHeader={<>
+          <h1 className="text-xs font-semibold text-body">Code Connect</h1>
+          {viewSwitch}
+        </>}
+      />
+    )}
+    </div>
   );
 }
