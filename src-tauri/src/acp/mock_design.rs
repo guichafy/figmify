@@ -23,7 +23,13 @@ impl Draft {
             "tamanho":format!("{} × {} px", self.args["width"],self.args["height"])})
     }
 
-    pub fn apply(&self, endpoint: Bridge<'_>) -> Result<String, String> {
+    pub fn verified(&self, endpoint: Bridge<'_>, frame: &str) -> bool {
+        let target=json!({"docId":self.args["docId"],"nodeId":frame});
+        call(endpoint, "get_implementation_context", &target)
+            .is_ok_and(|v| v["nodes"].as_array().is_some_and(|nodes| !nodes.is_empty()))
+    }
+
+    pub fn apply(&mut self, endpoint: Bridge<'_>) -> Result<String, String> {
         let mut args = self.args.clone();
         if args["docId"].is_null() {
             let doc = call(
@@ -35,6 +41,7 @@ impl Draft {
             args["parentId"] = doc["pageId"].clone();
         }
         let created = call(endpoint, "compose_frame", &args)?;
+        self.args["docId"] = args["docId"].clone();
         created["frameId"]
             .as_str()
             .map(str::to_owned)

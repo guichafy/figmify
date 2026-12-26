@@ -445,21 +445,6 @@ export function CanvasViewport({
       const lower = e.key.toLowerCase();
 
       if (mod) {
-        if (lower === "z" && !e.shiftKey) {
-          e.preventDefault();
-          onUndo();
-          return;
-        }
-        if ((lower === "z" && e.shiftKey) || lower === "y") {
-          e.preventDefault();
-          onRedo();
-          return;
-        }
-        if (lower === "s") {
-          e.preventDefault();
-          onSaveFig();
-          return;
-        }
         if (lower === "d" && selectedNodeId && rootFrame && selectedNodeId !== rootFrame.id) {
           e.preventDefault();
           void onDispatchOps("Duplicar camada", [
@@ -622,10 +607,7 @@ export function CanvasViewport({
     geometry.boundsById,
     onCopyAsFigma,
     onDispatchOps,
-    onRedo,
-    onSaveFig,
     onSelectNode,
-    onUndo,
     rootFrame,
     selectedNodeId,
     tool,

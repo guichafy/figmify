@@ -547,6 +547,56 @@ pub fn resolve_launch(
     resolve_launch_with_probe(config, area, current_exe, &EnvProbe::from_system(), trust)
 }
 
+pub(super) fn diagnostic_paths(
+    config: &AcpHarnessConfig,
+    exe: &Path,
+    trust: &AdapterTrustStore,
+) -> (super::diagnostics::Diagnostic, Option<PathBuf>) {
+    let mut report = super::diagnostics::Diagnostic::default();
+    if config.use_mock_agent {
+        report.executable = is_executable_file(exe);
+        return (report, None);
+    }
+    let probe = EnvProbe::from_system();
+    // Only public install locations can appear verbatim. Never serialize arbitrary PATH entries.
+    let mut hidden = 0;
+    for path in &probe.search_dirs {
+        let known = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+        if let Some(item) = known.iter().find(|name| path == Path::new(name)) {
+            report.directories.push(item.to_string());
+        } else if let Some(local) = dirs::home_dir().and_then(|home| {
+            [".local/bin", ".devin/bin", ".claude/local", ".npm-global/bin"]
+                .into_iter().find(|name| path == &home.join(name))
+        }) {
+            report.directories.push(format!("~/{local}"));
+        } else {
+            hidden += 1;
+        }
+    }
+    if hidden > 0 {
+        report.directories.push(format!("{hidden} pastas privadas omitidas"));
+    }
+    let provider = config.effective_provider();
+    let cli = match provider {
+        AgentProvider::Devin => probe.find_binary(&["devin"]),
+        AgentProvider::ClaudeCode => probe.find_binary(&["claude"]),
+        AgentProvider::Codex => probe.find_binary(&["codex"]),
+        AgentProvider::Custom => None,
+    };
+    if let Ok(launch) = resolve_launch_with_probe(config, Mode::Design, exe, &probe, trust) {
+        let path = Path::new(&launch.program);
+        report.executable = if path.is_absolute() {
+            is_executable_file(path)
+        } else {
+            path.components().count() == 1 && probe.find_binary(&[&launch.program]).is_some()
+        };
+    } else if config.binary.trim().is_empty() {
+        report.needs_approval = detect_agents_with_probe(&probe,trust).iter()
+            .any(|item| item.provider == provider && item.uses_npx_fallback && !item.npx_trusted);
+    }
+    (report, cli)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

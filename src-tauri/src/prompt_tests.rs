@@ -191,3 +191,21 @@ async fn code_prompt_records_changes_before_returning_and_design_has_no_checkpoi
     assert!(response["checkpoint"].is_null());
     design.design.disconnect().await;
 }
+
+#[test]
+fn multi_pass_guidance_is_ordered_and_scoped_to_area_and_visual_authority() {
+    let design = skills::multi_pass(Mode::Design, true, false);
+    assert!(design.find("design_skeleton").unwrap() < design.find("design_content").unwrap());
+    assert!(design.find("design_content").unwrap() < design.find("design_refine").unwrap());
+    assert!(design.contains("lint_document") && design.contains("Nunca grave arquivos"));
+    assert!(!design.contains("compare_preview_to_figma"));
+    let code = skills::multi_pass(Mode::Code, true, true);
+    assert!(code.find("planning").unwrap() < code.find("chunk").unwrap());
+    assert!(code.find("chunk").unwrap() < code.find("assembly").unwrap());
+    assert!(code.contains("compare_preview_to_figma") && code.contains("1×"));
+    for (mcp, visual) in [(false, true), (true, false)] {
+        let detached = skills::multi_pass(Mode::Code, mcp, visual);
+        assert!(!detached.contains("compare_preview_to_figma"));
+        assert!(!detached.contains("design_refine"));
+    }
+}

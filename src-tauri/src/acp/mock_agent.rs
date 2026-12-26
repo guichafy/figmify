@@ -194,7 +194,7 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
         self.update(json!({"sessionUpdate":"tool_call","kind":"read","title":"Ler páginas e Design System","toolCallId":id,"status":"in_progress"}))?;
         let draft = mock_design::prepare(prompt, endpoint);
         self.update(json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":if draft.is_ok() {"completed"} else {"failed"}}))?;
-        let Ok(draft) = draft else {
+        let Ok(mut draft) = draft else {
             self.stream("Não consegui consultar o Canvas ou o Design System. Reconecte o agente e tente novamente.")?;
             return Ok("end_turn");
         };
@@ -219,6 +219,7 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
             return Ok("cancelled");
         };
         let approved = answer["result"]["outcome"]["optionId"] == "allow-once";
+        let mut created = None;
         let (title, text, status) = if !approved {
             (
                 "Rascunho descartado",
@@ -227,12 +228,23 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
             )
         } else {
             match draft.apply(endpoint) {
-                Ok(id) => ("MCP · compose_frame",format!("Criei “{}” ({id}) no Canvas. Selecione as camadas para editar o conteúdo e os componentes. A simulação usa o catálogo local e não interpreta todos os detalhes do pedido.", draft.name),"completed"),
+                Ok(id) => {
+                    created = Some(id.clone());
+                    let message = format!("Criei “{}” ({id}) no Canvas. Selecione as camadas para editar o conteúdo e os componentes. A simulação usa o catálogo local e não interpreta todos os detalhes do pedido.", draft.name);
+                    ("MCP · compose_frame", message, "completed")
+                }
                 Err(_) => ("MCP · compose_frame","Não consegui confirmar a criação. Confira o Canvas antes de tentar novamente.".into(),"failed")
             }
         };
         self.update(json!({"sessionUpdate":"tool_call_update","toolCallId":tool["toolCallId"],"status":status,"title":title}))?;
         self.stream(&text)?;
+        if let Some(frame) = created.filter(|_| prompt.contains("\n### Figmify · três etapas\n")) {
+            self.stream(if draft.verified(endpoint, &frame) {
+                " Conferi a estrutura do frame pelo MCP. Revise o resultado visual no Canvas."
+            } else {
+                " Não consegui conferir a estrutura pelo MCP."
+            })?;
+        }
         Ok("end_turn")
     }
 
@@ -306,6 +318,16 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
         cwd: &std::path::Path,
         server: Option<&Value>,
     ) -> io::Result<&'static str> {
+        let guided = prompt.contains("\n### Figmify · três etapas\n");
+        if guided {
+            let stages = if prompt.starts_with(super::DESIGN_PREFIX) {
+                ["Estrutura e Auto Layout", "Conteúdo e componentes", "Verificar o Canvas"]
+            } else {
+                ["Componentes e tokens", "Implementar blocos", "Montagem e revisão 1×"]
+            };
+            let entries = stages.map(|content|json!({"content":content,"priority":"medium","status":"pending"}));
+            self.update(json!({"sessionUpdate":"plan","entries":entries}))?;
+        }
         if let Some(design) = prompt.strip_prefix(super::DESIGN_PREFIX) {
             return self.design(design, server);
         }
@@ -355,6 +377,12 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
                 });
             self.stream(&review)?;
             return Ok("end_turn");
+        }
+        if guided {
+            if let Some(context) = &context {
+                self.stream(&mock_preview::review(context))?;
+            }
+            self.stream("\n\nO simulador monta os blocos medidos em uma prévia estática. A verificação visual 1× fica pendente.\n\n")?;
         }
         let preview = mock_preview::render(context.as_ref(), prompt);
         self.stream(&format!(
@@ -426,6 +454,23 @@ impl<R: BufRead, W: Write> MockTurn<'_, R, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn guided_turn_reports_three_stages_before_the_normal_permission_gate() {
+        let plan = crate::acp::skills::multi_pass(crate::acp::turn::Mode::Code, false, false);
+        let input = [
+            json!({"id":3,"method":"session/prompt","params":{"sessionId":"one","prompt":[{"type":"text","text":format!("# Design IR: Tela{plan}")}]}}),
+            json!({"method":"session/cancel","params":{"sessionId":"one"}}),
+        ].map(|line|line.to_string()).join("\n");
+        let mut output = Vec::new();
+        run(input.as_bytes(), &mut output).unwrap();
+        let transcript = String::from_utf8(output).unwrap();
+        let first: Value = serde_json::from_str(transcript.lines().next().unwrap()).unwrap();
+        assert_eq!(first["params"]["update"]["entries"].as_array().unwrap().len(), 3);
+        assert!(transcript.contains("verificação visual 1× fica pendente"));
+        assert!(transcript.contains("session/request_permission"));
+        assert!(!transcript.contains("fs/write_text_file"));
+    }
+
     #[test]
     fn cancellation_unblocks_permission_without_writing() {
         let input = [

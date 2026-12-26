@@ -1017,6 +1017,13 @@ export function installTauri() {
         case "acp_status": return sessions.get(mode) ?? session(mode);
         case "acp_inventory":
           return { provider: inferProvider(workspace.acpConfig), servers: [], skills: [], ...window.localResources };
+        case "diagnose_agent": {
+          const provider = inferProvider(args.config);
+          (window.diagnosedProviders ??= []).push(provider);
+          const needsApproval = !args.config.useMockAgent && !args.config.binary && workspace.detectedAgents.some((a) => a.provider === provider && a.usesNpxFallback && !a.npxTrusted);
+          return { directories: ["/usr/local/bin"], executable: !needsApproval, needsApproval,
+            login: args.config.useMockAgent ? null : true, acp: !needsApproval, version: needsApproval ? null : "1.2.3", mcpTools: 15 };
+        }
         case "update_acp_config": {
           const incoming = args.config;
           const approved = !!incoming.approveNpxFallback;

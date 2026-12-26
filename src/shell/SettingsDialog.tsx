@@ -1,3 +1,4 @@
+import { AgentDiagnostic } from "./AgentDiagnostic";
 import { useEffect, useId, useRef, useState } from "react";
 import { McpActivity } from "./McpActivity";
 import { ShieldAlert, X } from "lucide-react";
@@ -242,13 +243,7 @@ export function SettingsDialog({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (saving || mustConfirm || mustConfirmNpx || permissions.invalid || missingCustomBinary) {
-      return;
-    }
-    setSaving(true);
-    setError(null);
+  function buildConfig(): AcpHarnessConfig {
     const switchedProvider = provider !== savedProvider;
     const env: Record<string, string> = switchedProvider ? {} : { ...config.env };
     const apiKeyEnv = providerMeta.apiKeyEnv;
@@ -259,8 +254,7 @@ export function SettingsDialog({
         delete env[apiKeyEnv];
       }
     }
-    try {
-      await onSave({
+    return {
         provider,
         binary: draft.binary,
         args: permissions.args,
@@ -271,7 +265,18 @@ export function SettingsDialog({
         attachMcpServer: attachMcp,
         env,
         ...(requiresNpxApproval && npxConfirmed && { approveNpxFallback: true }),
-      });
+    };
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (saving || mustConfirm || mustConfirmNpx || permissions.invalid || missingCustomBinary) {
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(buildConfig());
       dialogRef.current?.close();
     } catch (err) {
       setError(String(err));
@@ -446,6 +451,8 @@ export function SettingsDialog({
             </div>
           )}
         </div>
+
+        {open && <AgentDiagnostic config={buildConfig()} disabled={saving || missingCustomBinary || permissions.invalid || mustConfirm} />}
 
         <label className="flex items-start gap-2.5 rounded-xl border border-line bg-workspace p-3">
           <input
