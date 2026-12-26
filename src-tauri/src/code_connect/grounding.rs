@@ -256,19 +256,37 @@ pub(crate) fn report(ws: &WorkspaceState) -> AppResult<Value> {
         while let Some(node) = stack.pop() {
             stack.extend(&node.children);
             let identity = component_identity(node);
-            if let Some((name, k)) = identity {
+            let is_icon = identity.is_some_and(|id| id.is_icon(node));
+            if let Some(id) = identity.filter(|_| !is_icon) {
+                let name = if id.variant().is_some()
+                    && registry
+                        .find_match(id.key, id.component())
+                        .map(|entry| &entry.id)
+                        != registry.find_component(id).map(|entry| &entry.id)
+                {
+                    id.name
+                } else {
+                    id.component()
+                };
                 let props = found
-                    .entry((name.to_owned(), k.map(str::to_string)))
+                    .entry((name.to_owned(), id.key.map(str::to_owned)))
                     .or_default();
+                if let Some(variant) = id.variant() {
+                    props.extend(axes(variant, &[]));
+                }
                 props.extend(node.variant_properties.keys().cloned());
                 props.extend(node.component_prop_defs.iter().map(|p| p.name.clone()));
                 if let Some(i) = &node.instance_ref {
                     props.extend(i.component_prop_values.keys().cloned());
                 }
             }
-            let (name, k) = identity.unwrap_or((&node.name, None));
+            let (name, k) =
+                identity.map_or((node.name.as_str(), None), |id| (id.component(), id.key));
             let slug = k.and_then(|s| s.strip_prefix("shadcn:icon/"));
-            if node.node_type == "VECTOR" || slug.is_some() || name.to_lowercase().contains("icon")
+            if is_icon
+                || node.node_type == "VECTOR"
+                || slug.is_some()
+                || name.to_lowercase().contains("icon")
             {
                 let name = icon_name(slug.unwrap_or(name));
                 if !matches!(
@@ -330,6 +348,49 @@ pub async fn design_grounding(state: tauri::State<'_, ManagedAppState>) -> AppRe
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_instances_use_set_for_ranking_and_variant_for_props() {
+        use crate::figma::shadcn_kit::make_frame;
+        let root = tempfile::tempdir().unwrap();
+        let mut ws = WorkspaceState::initialize_with_sample();
+        ws.target_repo_path = Some(root.path().to_owned());
+        let mut button = ws.active_ds().catalog_components[0].clone();
+        button.name = "ProjectButton".into();
+        button.props.truncate(1);
+        button.props[0].name = "size".into();
+        ws.repo_scanned_components = vec![button];
+        let mut instance = make_frame("i".into(), "d", "Custom", 0., 0., 96., 40., None, None);
+        instance.node_type = "INSTANCE".into();
+        instance.instance_ref = Some(
+            serde_json::from_value(json!({
+                "componentName":"Size=Small, State=Busy","setName":"ProjectButton",
+                "resolution":"local","overrides":{}
+            }))
+            .unwrap(),
+        );
+        let mut icon = instance.clone();
+        icon.id = "plus".into();
+        icon.component_key = Some("shadcn:icon/plus".into());
+        ws.documents[0].pages[0].children = vec![instance, icon];
+        let data = report(&ws).unwrap();
+        let components = data["components"].as_array().unwrap();
+        let entry = components
+            .iter()
+            .find(|c| c["name"] == "ProjectButton")
+            .unwrap();
+        assert_eq!(entry["match"]["component"], "ProjectButton");
+        assert_eq!(entry["matchedProps"], json!(["Size"]));
+        assert_eq!(entry["unmatchedProps"], json!(["State"]));
+        assert!(!components
+            .iter()
+            .any(|c| c["componentKey"] == "shadcn:icon/plus"));
+        assert!(data["icons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["name"] == "plus"));
+    }
+
     #[test]
     fn grounding_ranks_real_names_and_reports_ambiguous_or_stale_choices() {
         let ws = WorkspaceState::initialize_with_sample();
