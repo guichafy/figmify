@@ -800,8 +800,8 @@ fn set_missing_fonts(families: Vec<String>, state: State<'_, ManagedAppState>) {
 }
 
 #[tauri::command]
-fn get_design_tokens(state: State<'_, ManagedAppState>) -> AppResult<TokenExportBundle> {
-    Ok(state.workspace.lock().design_tokens())
+fn get_design_tokens(everything: bool, state: State<'_, ManagedAppState>) -> AppResult<TokenExportBundle> {
+    Ok(state.workspace.lock().design_tokens_with(everything))
 }
 
 #[tauri::command]

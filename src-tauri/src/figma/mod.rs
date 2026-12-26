@@ -9,6 +9,7 @@ pub mod parser;
 pub mod prototype;
 pub mod roundtrip;
 pub mod sample;
+pub mod screens;
 pub mod shadcn_kit;
 pub mod showcase;
 mod text_layout;

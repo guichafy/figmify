@@ -80,13 +80,13 @@ enum LayerUpdate {
 
 impl FigNode {
     /// The layer without what is inside it. Exhaustive, so a new field cannot be left out of the updates.
-    fn shell(&self) -> FigNode {
+    pub(crate) fn shell(&self) -> FigNode {
         let FigNode {
             id, doc_id, name, node_type, visible, locked, clips_content, layout_positioning, opacity,
             rotation, blend_mode, is_mask, constraints, x, y, width, height, corner_radius, corner_radii,
             fills, strokes, stroke_weight, effects, auto_layout, text, component_key, is_component_set,
             instance_ref, bound_variables, vector_paths, vector_network, active_mode_id, active_modes,
-            variant_properties, component_prop_defs, component_prop_refs, interactions, flow_start, arc, mirror,
+            variant_properties, component_prop_defs, component_prop_refs, interactions, flow_start, arc, mirror, color_styles,
             children: _,
         } = self;
         FigNode {
@@ -106,6 +106,7 @@ impl FigNode {
             component_prop_defs: component_prop_defs.clone(),
             component_prop_refs: component_prop_refs.clone(),
             interactions: interactions.clone(), flow_start: flow_start.clone(), arc: arc.clone(), mirror: *mirror,
+            color_styles: color_styles.clone(),
             children: Vec::new(),
         }
     }

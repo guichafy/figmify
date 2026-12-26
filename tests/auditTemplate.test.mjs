@@ -11,7 +11,7 @@ const report = () => ({
     repeatability: { layers: [20, 20], changedLayerIds: 0, internalLayers: [7, 7], sameVariableOrder: true },
     unsupported: { mirrored: 1, arcs: 2, textStyleDiffers: 3, severalFills: 4 },
   },
-  tokens: { total: 5, bySource: { figma_variable: 2 } },
+  tokens: { total: 5, bySource: { figma_variable: 2 }, inUse: ["Text/Title"], cssBytes: 900 },
   codeConnect: { suggested: [] },
   screens: [
     { page: "Telas", frame: "Início", irNodes: 9, markdownBytes: 2048, agentGetsWholeMarkdown: true, mapped: 1, instances: 3, emptyInstances: 2, allInstances: 4, hardcoded: 0 },

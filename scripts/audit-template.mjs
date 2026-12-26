@@ -35,6 +35,7 @@ const STABLE = [
   ["Bytes do contexto do agente", (r) => r.payload.agentSnapshotBytes],
   ["Imagens ausentes", (r) => r.payload.imagesMissing],
   ["Tokens", (r) => r.tokens.total],
+  ["Bytes do CSS de tokens", (r) => r.tokens.cssBytes],
   ["Bytes da IR", (r) => sum(r, "markdownBytes")],
 ];
 
@@ -60,7 +61,7 @@ export function summary({ source, ms, payload, document, tokens, codeConnect, sc
     `- Arquivo de contexto do agente: ${mb(payload.agentSnapshotBytes)} em ${ms.agentSnapshotFile} ms`,
     `- Primeiro quadro do arquivo: ${document.pages.find((p) => p.first)?.first ?? "nenhuma"}`,
     `- Fontes: ${list(document.fonts)}`,
-    `- Tokens: ${tokens.total} (${list(tokens.bySource)}) · variáveis no arquivo: ${document.variables}`,
+    `- Tokens: ${tokens.total} (${list(tokens.bySource)}) · em uso nas telas: ${tokens.inUse.length} · CSS exportado: ${(tokens.cssBytes / 1e3).toFixed(1)} KB · variáveis no arquivo: ${document.variables}`,
     `- Code Connect: ${total("mapped")} de ${total("instances")} instâncias com vínculo · ${codeConnect.suggested.length} sugestões`,
     `- Instâncias vazias: ${total("emptyInstances")} de ${total("allInstances")}, sendo ${document.closedInstances} por causa do limite de camadas`,
     `- Reabrir a cópia salva sem edições: ${same ? "mesmos IDs e ordem" : `resultado diferente (${twice.changedLayerIds} IDs de camadas mudaram, biblioteca interna com ${twice.internalLayers.join(" e ")} camadas)`}`,

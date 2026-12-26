@@ -886,7 +886,7 @@ export function installTauri() {
               ? { ...tok, mappedCodeToken: match.codeToken, usageHint: match.usageHint }
               : { ...tok, mappedCodeToken: null, usageHint: null };
           });
-          return { shadcnCss: "", ...base, tokens: enrichedTokens };
+          return { shadcnCss: "", ...base, tokens: enrichedTokens, ...(args.everything ? window.mockEveryToken : null) };
         }
         case "plan_linked_styles":
           return Object.fromEntries(args.componentIds.flatMap((id) =>

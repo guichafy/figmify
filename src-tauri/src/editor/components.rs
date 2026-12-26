@@ -204,6 +204,7 @@ pub fn create_component_set_from_node(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        color_styles: vec![],
         mirror: None,
         arc: None,
         children: vec![base_node.clone(), variant2.clone()],
@@ -1167,7 +1168,7 @@ macro_rules! follow {
 
 /// What an instance and each of its layers take from the component alike.
 fn follow_appearance(old: &FigNode, new: &FigNode, node: &mut FigNode) {
-    follow!(old, new, node: corner_radius, corner_radii, fills, strokes, stroke_weight, effects, auto_layout,
+    follow!(old, new, node: corner_radius, corner_radii, fills, strokes, color_styles, stroke_weight, effects, auto_layout,
         variant_properties);
     if node.interactions.iter().all(|link| link.inherited) && (!node.interactions.is_empty() || old.interactions.is_empty()) {
         node.interactions = prototype::inherit(&new.interactions);
@@ -1534,6 +1535,7 @@ mod prop_tests {
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            color_styles: vec![],
             mirror: None,
             arc: None,
             children: vec![],
@@ -1627,6 +1629,7 @@ mod prop_tests {
                 component_prop_refs: HashMap::from([("characters".into(), "p:label".into())]),
                 interactions: vec![],
                 flow_start: None,
+                color_styles: vec![],
                 mirror: None,
                 arc: None,
                 children: vec![],
@@ -1696,6 +1699,7 @@ mod prop_tests {
                 component_prop_refs: HashMap::new(),
                 interactions: vec![],
                 flow_start: None,
+                color_styles: vec![],
                 mirror: None,
                 arc: None,
                 children: vec![icon_slot, label_node],
@@ -1763,6 +1767,7 @@ mod prop_tests {
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            color_styles: vec![],
             mirror: None,
             arc: None,
             children: vec![

@@ -171,6 +171,8 @@ export interface FigNode {
   isComponentSet: boolean;
   instanceRef: InstanceRef | null;
   boundVariables: Record<string, string>;
+  /** Names of the shared color styles of the fills and strokes. */
+  colorStyles?: string[];
   vectorPaths?: VectorPathData[];
   vectorNetwork?: VectorNetwork | null;
   activeModeId?: string | null;
@@ -413,6 +415,8 @@ export interface DesignToken {
   aliasOf?: string | null;
   mappedCodeToken?: string | null;
   usageHint?: string | null;
+  /** Seen in a screen of the open documents. */
+  inUse?: boolean;
 }
 
 export interface ObservedLayerToken {
