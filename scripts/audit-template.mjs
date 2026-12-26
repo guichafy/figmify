@@ -58,7 +58,7 @@ export function summary({ source, ms, payload, document, tokens, codeConnect, sc
     `- Imagens: ${payload.images}, com ${payload.imagesUsed} em uso (${mb(payload.imagesUsedBytes)}) e ${payload.imagesMissing} ausentes`,
     `- Mover uma camada: ${ms.editOneLayer} ms · desfazer: ${ms.undo} ms, antes da resposta`,
     `- Arquivo de contexto do agente: ${mb(payload.agentSnapshotBytes)} em ${ms.agentSnapshotFile} ms`,
-    `- Primeira tela aberta: ${document.pages.find((p) => p.first)?.first ?? "nenhuma"}`,
+    `- Primeiro quadro do arquivo: ${document.pages.find((p) => p.first)?.first ?? "nenhuma"}`,
     `- Fontes: ${list(document.fonts)}`,
     `- Tokens: ${tokens.total} (${list(tokens.bySource)}) · variáveis no arquivo: ${document.variables}`,
     `- Code Connect: ${total("mapped")} de ${total("instances")} instâncias com vínculo · ${codeConnect.suggested.length} sugestões`,
@@ -67,10 +67,10 @@ export function summary({ source, ms, payload, document, tokens, codeConnect, sc
     `- Recursos do Figma ainda não lidos: ${unsupported.mirrored} camadas espelhadas · ${unsupported.arcs} arcos · ${unsupported.textStyleDiffers} textos com estilo diferente do salvo na camada · ${unsupported.severalFills} camadas com mais de um preenchimento`,
     `- Salvar sem editar: ${ms.save} ms · camadas ${roundTrip.nodes.join(" → ")} · imagens ${roundTrip.images.join(" → ")}`,
     "",
-    "| Tela | Camadas | Instâncias vazias | IR em Markdown | Cabe no pedido | Vínculos | Cores sem token |",
+    "| Tela | Camadas | Instâncias vazias | IR em Markdown | IR no pedido | Vínculos | Cores sem token |",
     "| --- | ---: | ---: | ---: | :---: | ---: | ---: |",
     ...screens.map((s) =>
-      `| ${s.page} / ${s.frame} | ${s.irNodes} | ${s.emptyInstances}/${s.allInstances} | ${(s.markdownBytes / 1024).toFixed(1)} KiB | ${s.agentGetsWholeMarkdown ? "sim" : "não"} | ${s.mapped}/${s.instances} | ${s.hardcoded} |`),
+      `| ${s.page} / ${s.frame} | ${s.irNodes} | ${s.emptyInstances}/${s.allInstances} | ${(s.markdownBytes / 1024).toFixed(1)} KiB | ${s.agentGetsWholeMarkdown ? "inteira" : s.agentGetsWholeStructure ? "resumida" : "parcial"} | ${s.mapped}/${s.instances} | ${s.hardcoded} |`),
     "",
   ].join("\n");
 }

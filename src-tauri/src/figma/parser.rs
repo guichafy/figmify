@@ -2490,7 +2490,7 @@ pub(super) fn component_set_name(symbol: &Value, raw_nodes: &HashMap<String, &Va
 
 /// Session of the layers shown inside an instance of the file. They only exist in the editor:
 /// saving turns their changes into overrides, so they cannot be added, removed or moved around.
-const INSTANCE_LAYERS: &str = "20000000:";
+pub(super) const INSTANCE_LAYERS: &str = "20000000:";
 
 /// The same layer of the same instance always gets the same id, whatever else the file has.
 pub(super) fn instance_layer_id(path: &str, attempt: u32) -> String {

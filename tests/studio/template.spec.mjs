@@ -58,6 +58,29 @@ test("the missing fonts are listed, reach the agent and lead to a text that uses
   await expect(inspector.getByRole("combobox", { name: "Família tipográfica" })).toHaveValue("Outra Fonte Ausente");
 });
 
+test("a large screen can be implemented one section at a time", async ({ page }) => {
+  await page.evaluate(() => {
+    const section = (id, name, layers) => ({ id, name, layers, width: 200, height: 20 });
+    window.irSections = { gallery: [section("bg", "Fundo", 1), section("avatar", "Avatar", 40), section("kept", "Logo", 12)] };
+  });
+  await button(page, "Code").click();
+  const note = page.getByRole("note", { name: "Tela grande" });
+  await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toBeVisible();
+  await expect(note).toHaveCount(0);
+
+  await button(page, "Canvas & IR").click();
+  await page.getByRole("button", { name: /^Galeria/ }).first().click();
+  await button(page, "Code").click();
+  await expect(note).toContainText("Esta tela é grande para um pedido só.");
+  const sections = note.getByRole("combobox", { name: "Implementar uma seção" });
+  await expect(sections.getByRole("option")).toHaveText(["Implementar uma seção…", "Avatar · 40 camadas", "Logo · 12 camadas"]);
+  await sections.selectOption("avatar");
+  await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/^Implemente a seção “Avatar” da tela/);
+  // The section fits in the request, so nothing else has to be split.
+  await expect(note).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Avatar/ }).first()).toBeVisible();
+});
+
 test("a screen without components shows no percentage", async ({ page }) => {
   await tools(page).getByRole("button", { name: /^IR & Audit/ }).click();
   await expect(tools(page).getByRole("button", { name: "IR & Audit Sem componentes" })).toBeVisible();
