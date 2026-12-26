@@ -207,6 +207,7 @@ function CodeContent({
             images={images}
             onShared={onShared}
             inspectRequestNonce={inspectRequestNonce}
+            onPrepare={onPrepare}
             onInspect={onInspectSite}
             onIssue={onReportIssue}
           />

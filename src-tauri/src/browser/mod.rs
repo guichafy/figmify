@@ -30,6 +30,8 @@ use tokio_tungstenite::{
     rename_all_fields = "camelCase"
 )]
 pub enum BrowserAction {
+    FreezePicker { enabled: bool },
+    Diagnostics { include: bool, clear: bool },
     Frame,
     Capture,
     Reload,
@@ -78,6 +80,7 @@ pub struct BrowserFrame {
     pub height: u32,
     pub can_back: bool,
     pub can_forward: bool,
+    pub diagnostics: Vec<diagnostics::Diagnostic>,
 }
 
 fn invalid(message: &str) -> AppError {
@@ -444,6 +447,7 @@ pub struct Browser {
     loading: watch::Receiver<PageLoad>,
     session: String,
     worker: JoinHandle<()>,
+    diagnostics: Arc<Mutex<diagnostics::Diagnostics>>,
 }
 
 impl Drop for Browser {
@@ -490,6 +494,8 @@ impl Browser {
         // must work even when the app has paused screenshot polling.
         let chrome = Arc::new(Mutex::new(Some(chrome)));
         let child = chrome.clone();
+        let diagnostics = Arc::new(Mutex::new(diagnostics::Diagnostics::default()));
+        let log = diagnostics.clone();
         let worker = tokio::spawn(async move {
             let mut id = 0u64;
             let mut pending = None;
@@ -522,6 +528,7 @@ impl Browser {
                             }
                             continue;
                         }
+                        if !reference { log.lock().observe(&msg, port); }
                         let Some(next) = on_event(&msg, port, primary_page.as_ref(), &commit, &loading_tx, reference) else { continue };
                         next
                     }
@@ -546,6 +553,7 @@ impl Browser {
             loading,
             session: String::new(),
             worker,
+            diagnostics,
         };
         // Chrome may publish DevToolsActivePort before creating its first tab.
         let target_id = loop {
@@ -593,6 +601,9 @@ impl Browser {
         browser.call("Page.enable", json!({})).await?;
         browser.resize(width, height).await?;
         if let Some(url) = url {
+            for domain in ["Runtime.enable", "Log.enable", "Console.enable"] {
+                browser.call(domain, json!({})).await?;
+            }
             browser.navigate(url).await?;
         }
         Ok(browser)
@@ -773,6 +784,12 @@ impl Browser {
         let lossless = matches!(action, Capture);
         self.committed.borrow_and_update();
         match action {
+            FreezePicker { enabled } => self.freeze_picker(enabled).await?,
+            Diagnostics { include, clear } => {
+                let mut log = self.diagnostics.lock();
+                log.include = include;
+                if clear { log.clear(); }
+            }
             Frame | Capture => {}
             Reload => {
                 self.call("Page.reload", json!({})).await?;
@@ -882,6 +899,7 @@ impl Browser {
             height,
             can_back: back.is_some(),
             can_forward: forward.is_some(),
+            diagnostics: self.diagnostics.lock().since(0),
         })
     }
 
@@ -919,6 +937,7 @@ fn neighbors(history: &Value, port: u16) -> (Option<u64>, Option<u64>) {
 pub(crate) mod code_browser;
 mod comparison;
 pub(crate) mod inspect;
+mod diagnostics;
 pub(crate) mod visual_diff;
 pub(crate) mod visual_review;
 

@@ -18,6 +18,27 @@ pub struct PreviewSession {
 
 pub type PreviewSlot = std::sync::Arc<tokio::sync::Mutex<Option<PreviewSession>>>;
 
+pub async fn diagnostic_cursor(slot: &PreviewSlot) -> Option<(String, u64)> {
+    let guard = slot.lock().await;
+    let session = guard.as_ref().filter(|p| p.server.is_some())?;
+    let log = session.browser.diagnostics.lock();
+    log.include.then(|| (session.id.clone(), log.since(0).last().map_or(0, |d| d.id)))
+}
+
+pub async fn diagnostic_summary(slot: &PreviewSlot, (id, cursor): (String, u64)) -> Option<String> {
+    let mut guard = slot.lock().await;
+    let session = guard.as_mut().filter(|p| p.id == id)?;
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(800), session.browser.check_overlay()).await;
+    let log = session.browser.diagnostics.lock();
+    let recent = log.since(cursor);
+    if !log.include || recent.is_empty() { return None; }
+    let labels = recent.iter().rev().take(6).map(|d| match d.line {
+        Some(line) => format!("{} (linha {line})", d.kind),
+        None => d.kind.to_owned(),
+    }).collect::<Vec<_>>();
+    Some(format!("Prévia após a edição · {}", labels.join(", ")))
+}
+
 pub async fn capture_shared(slot: &PreviewSlot) -> AppResult<String> {
     shared_capture(slot, false).await
 }
@@ -323,6 +344,9 @@ pub async fn code_browser_action(
     let session = preview.as_mut().filter(|p| p.id == id).ok_or_else(|| {
         AppError::InvalidInput("Preview encerrado. Abra o site novamente.".into())
     })?;
+    if matches!(action, BrowserAction::Frame) {
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), session.browser.check_overlay()).await;
+    }
     session.browser.action(action).await
 }
 

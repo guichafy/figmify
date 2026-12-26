@@ -128,6 +128,7 @@ fn test_browser(
         loading,
         session: "main".into(),
         worker: tokio::spawn(async {}),
+        diagnostics: Default::default(),
     }
 }
 
@@ -882,14 +883,15 @@ fn inspect_point_validation_and_source_location_sanitization_protect_boundaries(
         assert!(inspect::validate_inspect_point(x, y).is_err(), "{x},{y}");
     }
 
-    let repo = std::path::Path::new("/Users/alice/projects/store");
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path();
     assert_eq!(
         inspect::sanitize_source_location(
-            Some("/Users/alice/projects/store/src/components/Button.tsx:42"),
+            Some(&format!("{}/src/components/Button.tsx:42:13", repo.display())),
             Some(repo),
         )
         .as_deref(),
-        Some("src/components/Button.tsx:42")
+        Some("src/components/Button.tsx:42:13")
     );
     // Outside paths must never expose home directories or absolute paths.
     assert_eq!(
@@ -997,4 +999,40 @@ async fn chrome_inspects_element_and_walks_parents_without_mutating_page() {
         .expect("parent of the editable text should be found");
     assert_eq!(form.id.as_deref(), Some("form"));
     assert_eq!(form.text_preview, None);
+}
+
+#[cfg(feature = "integration-inputs")]
+#[tokio::test]
+#[ignore = "Requer Google Chrome local e sockets loopback"]
+async fn chrome_picker_crosses_frames_and_shadow_and_restores_motion_without_leaking_errors() {
+    let mut chrome = Browser::open(&preview_server().await, 640, 400).await.unwrap();
+    let setup = r#"(() => {
+        document.body.innerHTML = '<iframe style="position:absolute;left:40px;top:30px;border:4px solid"></iframe><div style="position:fixed;inset:0"></div><vite-error-overlay></vite-error-overlay>';
+        const root = document.querySelector('iframe').contentDocument.body.attachShadow({mode:"open"});
+        root.innerHTML = '<button id="buy" style="width:160px;height:60px">Buy</button><textarea>private-data</textarea>';
+        root.firstChild.__reactFiber$test = {type:function Buy(){},_debugSource:{fileName:"src/Buy.tsx",lineNumber:4,columnNumber:7}};
+        window.motion = document.body.animate({opacity:[.9,1]}, {duration:6000,iterations:Infinity});
+        window.paused = document.body.animate({opacity:[.9,1]}, {duration:6000,iterations:Infinity});
+        paused.pause();
+        console.error("private-data");
+        setTimeout(() => {throw new TypeError("private-data")}, 5);
+    })()"#;
+    let result = chrome.call("Runtime.evaluate", json!({"expression":setup})).await.unwrap();
+    assert!(result["exceptionDetails"].is_null(), "{result}");
+    chrome.freeze_picker(true).await.unwrap();
+    sleep(Duration::from_millis(150)).await;
+    let states = json!({"expression":"motion.playState + ',' + paused.playState"});
+    assert_eq!(chrome.call("Runtime.evaluate",states.clone()).await.unwrap()["result"]["value"], "paused,paused");
+    let item = chrome.inspect_element(74.,60.,0,None).await.unwrap().unwrap();
+    assert_eq!(item.component_name.as_deref(),Some("Buy"));
+    assert_eq!(item.source_location.as_deref(),Some("src/Buy.tsx:4:7"));
+    assert!(item.selector.contains(" >>iframe>> ") && item.selector.contains(" >>> "), "{}",item.selector);
+    assert_eq!((item.rect.x,item.rect.y),(52.,42.));
+    assert_eq!(chrome.inspect_element(74.,60.,2,None).await.unwrap().unwrap().tag,"iframe");
+    chrome.freeze_picker(false).await.unwrap();
+    assert_eq!(chrome.call("Runtime.evaluate",states).await.unwrap()["result"]["value"], "running,paused");
+    chrome.check_overlay().await;
+    let log = serde_json::to_string(&chrome.diagnostics.lock().since(0)).unwrap();
+    assert!(log.contains("TypeError") && log.contains("Erro no console") && log.contains("Vite"),"{log}");
+    assert!(!log.contains("private-data"));
 }

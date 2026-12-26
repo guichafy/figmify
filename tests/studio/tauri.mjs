@@ -317,6 +317,7 @@ export function installTauri() {
   let index = 0;
   function frame() {
     return {
+      diagnostics: window.previewDiagnostics ?? [],
       url: history[index], width: browser.width, height: browser.height,
       canBack: index > 0, canForward: index < history.length - 1,
       image: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
@@ -1535,6 +1536,8 @@ export function installTauri() {
         case "code_browser_action":
           if (!browser || args.id !== "browser-1") break;
           window.browserActions.push(args.action.kind);
+          if (args.action.kind === "freezePicker") window.pickerFrozen = args.action.enabled;
+          if (args.action.kind === "diagnostics" && args.action.clear) window.previewDiagnostics = [];
           if (args.action.kind === "frame" && window.frameFailures > 0) {
             window.frameFailures--;
             if (window.frameDelay) await window.frameDelay;
