@@ -42,3 +42,7 @@ export function CardDescription({ className, ...props }: ComponentProps<"div">) 
 export function CardContent({ className, ...props }: ComponentProps<"div">) {
   return <div {...props} className={cn("px-6", className)} />;
 }
+
+export function CardFooter({ className, ...props }: ComponentProps<"div">) {
+  return <div {...props} className={cn("flex items-center px-6", className)} />;
+}

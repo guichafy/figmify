@@ -19,7 +19,15 @@ interface Props {
 export function CodeConnectCard({ node, registry, profile, onCopy, copied, onCreateMapping, onOpenMapping }: Props) {
   const entry = useMemo(() => findCodeConnectEntry(node, registry), [node, registry]);
   const previewProps = useMemo(
-    () => entry ? mappedProps(entry.propMappings, node.instanceRef?.overrides, node.variantProperties) : {},
+    () =>
+      entry
+        ? mappedProps(
+            entry.propMappings,
+            node.instanceRef?.overrides,
+            node.variantProperties,
+            node.instanceRef?.componentPropValues
+          )
+        : {},
     [entry, node]
   );
   if (!node.instanceRef && !isComponentLike(node)) return null;

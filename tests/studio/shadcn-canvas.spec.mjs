@@ -1,0 +1,367 @@
+import { test, expect, origin, serveApp } from "./app.mjs";
+import { installTauri } from "./tauri.mjs";
+
+const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+
+function seedShadcnWorkspace() {
+  const variants = [];
+  for (const variant of ["default", "secondary", "destructive", "outline", "ghost", "link"]) {
+    for (const size of ["default", "sm", "lg", "icon"]) {
+      variants.push({
+        symbolId: `sym:btn-${variant}-${size}`,
+        name: `variant=${variant}, size=${size}`,
+        componentKey: `shadcn:button/${variant}/${size}`,
+        properties: { variant, size },
+      });
+    }
+  }
+
+  const buttonSet = {
+    setId: "set:button",
+    setName: "Button",
+    docId: "doc-lib",
+    properties: {
+      variant: ["default", "secondary", "destructive", "outline", "ghost", "link"],
+      size: ["default", "sm", "lg", "icon"],
+    },
+    propDefs: [
+      { id: "p-bool-left", name: "showLeftIcon", propType: "BOOLEAN", defaultValue: false, preferredValues: [] },
+      {
+        id: "p-swap-left",
+        name: "leftIcon",
+        propType: "INSTANCE_SWAP",
+        defaultValue: "shadcn:icon/search",
+        preferredValues: ["shadcn:icon/search", "shadcn:icon/plus", "shadcn:icon/sparkles"],
+      },
+      { id: "p-text-label", name: "label", propType: "TEXT", defaultValue: "Button", preferredValues: [] },
+    ],
+    variants,
+  };
+
+  const extraSets = [
+    {
+      setId: "set:input",
+      setName: "Input",
+      docId: "doc-lib",
+      properties: { state: ["default", "error"] },
+      propDefs: [],
+      variants: [
+        { symbolId: "sym:input-default", name: "state=default", componentKey: "shadcn:input/default", properties: { state: "default" } },
+      ],
+    },
+    {
+      setId: "set:card",
+      setName: "Card",
+      docId: "doc-lib",
+      properties: { variant: ["default"] },
+      propDefs: [],
+      variants: [
+        { symbolId: "sym:card-default", name: "variant=default", componentKey: "shadcn:card/default", properties: { variant: "default" } },
+      ],
+    },
+    {
+      setId: "set:alert",
+      setName: "Alert",
+      docId: "doc-lib",
+      properties: { variant: ["default", "destructive"] },
+      propDefs: [],
+      variants: [
+        { symbolId: "sym:alert-default", name: "variant=default", componentKey: "shadcn:alert/default", properties: { variant: "default" } },
+      ],
+    },
+  ];
+
+  const iconSymbol = (id, name, path) => ({
+    id,
+    docId: "doc-lib",
+    name,
+    nodeType: "SYMBOL",
+    visible: true,
+    opacity: 1,
+    x: 0,
+    y: 0,
+    width: 16,
+    height: 16,
+    cornerRadius: 0,
+    cornerRadii: null,
+    fills: [],
+    strokes: [],
+    strokeWeight: 1.5,
+    effects: [],
+    autoLayout: null,
+    text: null,
+    componentKey: `shadcn:icon/${name}`,
+    isComponentSet: false,
+    instanceRef: null,
+    boundVariables: {},
+    variantProperties: {},
+    vectorPaths: [{ data: path, windingRule: "NONZERO" }],
+    children: [],
+  });
+
+  const libDoc = {
+    id: "doc-lib",
+    name: "Biblioteca.ds.fig",
+    filePath: "/projects/Loja/Biblioteca.ds.fig",
+    role: "design_system",
+    figmaVersion: 101,
+    magic: "fig-kiwi",
+    nodeCount: 10,
+    pages: [
+      {
+        id: "0:2",
+        docId: "doc-lib",
+        name: "Icons (Lucide)",
+        nodeType: "CANVAS",
+        visible: true,
+        opacity: 1,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        cornerRadius: 0,
+        cornerRadii: null,
+        fills: [],
+        strokes: [],
+        strokeWeight: 0,
+        effects: [],
+        autoLayout: null,
+        text: null,
+        componentKey: null,
+        isComponentSet: false,
+        instanceRef: null,
+        boundVariables: {},
+        variantProperties: {},
+        children: [
+          iconSymbol("20:1", "search", "M7 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm7 12-3.5-3.5"),
+          iconSymbol("20:2", "plus", "M8 2v12M2 8h12"),
+          iconSymbol("20:3", "sparkles", "M8 1l1.5 5.5L15 8l-5.5 1.5L8 15l-1.5-5.5L1 8l5.5-1.5Z"),
+        ],
+      },
+    ],
+    components: [],
+    variables: [],
+    variableCollections: [],
+    images: {},
+    thumbnailDataUri: null,
+  };
+
+  const screenDoc = {
+    id: "doc-screen",
+    name: "Telas.fig",
+    filePath: "/projects/Loja/Telas.fig",
+    role: "screen",
+    figmaVersion: 101,
+    magic: "fig-kiwi",
+    nodeCount: 2,
+    pages: [
+      {
+        id: "1:0",
+        docId: "doc-screen",
+        name: "Telas",
+        nodeType: "CANVAS",
+        visible: true,
+        opacity: 1,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        cornerRadius: 0,
+        cornerRadii: null,
+        fills: [],
+        strokes: [],
+        strokeWeight: 0,
+        effects: [],
+        autoLayout: null,
+        text: null,
+        componentKey: null,
+        isComponentSet: false,
+        instanceRef: null,
+        boundVariables: {},
+        variantProperties: {},
+        children: [
+          {
+            id: "1:1",
+            docId: "doc-screen",
+            name: "Login",
+            nodeType: "FRAME",
+            visible: true,
+            opacity: 1,
+            x: 0,
+            y: 0,
+            width: 1040,
+            height: 720,
+            cornerRadius: 0,
+            cornerRadii: null,
+            fills: [{ paintType: "SOLID", visible: true, opacity: 1, color: { r: 0.04, g: 0.04, b: 0.05, a: 1 }, imageHash: null, boundVariable: "color/background" }],
+            strokes: [],
+            strokeWeight: 0,
+            effects: [],
+            autoLayout: null,
+            text: null,
+            componentKey: null,
+            isComponentSet: false,
+            instanceRef: null,
+            boundVariables: { fill: "color/background" },
+            activeModeId: "10:11",
+            activeModes: { "10:1": "10:11", "10:2": "10:21" },
+            variantProperties: {},
+            children: [],
+          },
+        ],
+      },
+    ],
+    components: [],
+    variables: [],
+    variableCollections: [],
+    images: {},
+    thumbnailDataUri: null,
+  };
+
+  const variableCollections = [
+    {
+      id: "10:1",
+      name: "Theme",
+      defaultModeId: "10:11",
+      modes: [
+        { modeId: "10:10", name: "Light" },
+        { modeId: "10:11", name: "Dark" },
+      ],
+    },
+    {
+      id: "10:2",
+      name: "Style",
+      defaultModeId: "10:21",
+      modes: [
+        { modeId: "10:21", name: "Vega" },
+        { modeId: "10:22", name: "Nova" },
+        { modeId: "10:23", name: "Maia" },
+        { modeId: "10:24", name: "Lyra" },
+      ],
+    },
+  ];
+
+  window.projectDocuments = {
+    documents: [libDoc, screenDoc],
+    componentSets: [buttonSet, ...extraSets],
+    variableCollections,
+    availableModes: [
+      { modeId: "10:10", name: "Light" },
+      { modeId: "10:11", name: "Dark" },
+    ],
+  };
+}
+
+test.beforeEach(async ({ page }) => {
+  await serveApp(page);
+  await page.addInitScript(installTauri);
+  await page.addInitScript(seedShadcnWorkspace);
+  await page.goto(origin);
+});
+
+test.afterEach(async ({ page }) => {
+  expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
+});
+
+test("instantiates real shadcn library Button from Assets, edits VARIANT/BOOLEAN/INSTANCE_SWAP/TEXT props, switches Theme+Style modes and applies tweakcn theme", async ({ page }) => {
+  await button(page, "Abrir projeto").click();
+
+  // Select Telas.fig -> Login frame
+  const sidebar = page.getByRole("complementary", { name: /Arquivos Figma/ });
+  await sidebar.getByRole("button", { name: "Login", exact: true }).click();
+
+  // 1. Assets tab shows pt-BR categories and Button with 24 variantes; clicking + instantiates real library symbol
+  await page.getByRole("tab", { name: "Assets" }).click();
+  await expect(sidebar).toContainText("Ações");
+  await expect(sidebar).toContainText("Formulários");
+  await expect(sidebar).toContainText("Estrutura");
+  await expect(sidebar).toContainText("Feedback");
+  await expect(sidebar).toContainText("24 variantes");
+
+  await sidebar.getByRole("button", { name: "Inserir Button" }).click();
+  const instCalls = await page.evaluate(() => window.instantiateComponentRequests);
+  expect(instCalls).toHaveLength(1);
+  expect(instCalls[0]).toMatchObject({
+    targetDocId: "doc-screen",
+    parentId: "1:1",
+    symbolDocId: "doc-lib",
+    symbolNodeId: "sym:btn-default-default",
+  });
+
+  // 2. Select instantiated Button in Layers, open Design tab, edit VARIANT, BOOLEAN, INSTANCE_SWAP and TEXT
+  await page.getByRole("tab", { name: /Layers/ }).click();
+  await sidebar.getByRole("button", { name: /^Button/ }).click();
+
+  const inspector = page.getByRole("complementary", { name: "Inspetor de propriedades" });
+  await inspector.getByRole("tab", { name: "Design" }).click();
+
+  // Switch VARIANT -> outline
+  await inspector.getByLabel("Propriedade variant").selectOption("outline");
+  expect(await page.evaluate(() => window.switchVariantRequests.at(-1))).toMatchObject({
+    docId: "doc-screen",
+    nodeId: "inst:1",
+    variantProps: { variant: "outline", size: "default" },
+  });
+
+  // Toggle BOOLEAN -> showLeftIcon = true
+  const boolSwitch = inspector.getByRole("switch", { name: "Alternar showLeftIcon" });
+  await expect(boolSwitch).toHaveAttribute("aria-checked", "false");
+  await boolSwitch.click();
+  await expect(boolSwitch).toHaveAttribute("aria-checked", "true");
+
+  // Open INSTANCE_SWAP popover -> choose plus
+  await inspector.getByRole("button", { name: "Trocar instância leftIcon" }).click();
+  const iconDialog = inspector.getByRole("dialog", { name: "Selecionar ícone para leftIcon" });
+  await expect(iconDialog).toBeVisible();
+  await iconDialog.getByRole("button", { name: "Ícone plus" }).click();
+  await expect(iconDialog).toBeHidden();
+
+  // Edit TEXT -> label = "Continuar"
+  const labelInput = inspector.getByLabel("Propriedade de texto label");
+  await labelInput.fill("Continuar");
+  await labelInput.press("Enter");
+
+  const propCalls = await page.evaluate(() => window.instancePropertyRequests);
+  expect(propCalls).toEqual([
+    { docId: "doc-screen", nodeId: "inst:1", propName: "showLeftIcon", value: true },
+    { docId: "doc-screen", nodeId: "inst:1", propName: "leftIcon", value: "shadcn:icon/plus" },
+    { docId: "doc-screen", nodeId: "inst:1", propName: "label", value: "Continuar" },
+  ]);
+
+  // 3. Switch simultaneous multi-collection modes Theme (Light) and Style (Lyra) from frame toolbar
+  await page.getByLabel("Modo da coleção Theme").selectOption("10:10");
+  await page.getByLabel("Modo da coleção Style").selectOption("10:24");
+  const modeCalls = await page.evaluate(() => window.collectionModeRequests);
+  expect(modeCalls).toEqual([
+    { docId: "doc-screen", nodeId: "1:1", collectionId: "10:1", modeId: "10:10" },
+    { docId: "doc-screen", nodeId: "1:1", collectionId: "10:2", modeId: "10:24" },
+  ]);
+
+  // 4. Open Tema shadcn dialog, paste tweakcn CSS with WCAG warning, test Cancel (no mutation), then Apply
+  await page.getByRole("button", { name: "Tema shadcn", exact: true }).first().click();
+  const themeDialog = page.getByRole("dialog", { name: "Tema shadcn/ui" });
+  await expect(themeDialog).toBeVisible();
+
+  await themeDialog.getByRole("tab", { name: "Importar tweakcn CSS" }).click();
+  await themeDialog
+    .getByLabel("CSS do tema tweakcn ou shadcn")
+    .fill(":root { --background: #FFFFFF; --foreground: #777777; }");
+  await expect(themeDialog.getByRole("alert")).toContainText("Avisos de contraste WCAG");
+
+  // Cancel must NOT apply any mutation
+  await button(themeDialog, "Cancelar").click();
+  await expect(themeDialog).toBeHidden();
+  expect(await page.evaluate(() => window.applyShadcnThemeRequests ?? [])).toEqual([]);
+
+  // Reopen, pick Lyra (verify locked radius) and apply theme
+  await page.getByRole("button", { name: "Tema shadcn", exact: true }).first().click();
+  await expect(themeDialog).toBeVisible();
+  await themeDialog.getByRole("button", { name: /Lyra/ }).click();
+  await expect(themeDialog.getByLabel("Raio de borda")).toBeDisabled();
+  await button(themeDialog, "Aplicar tema").click();
+  await expect(themeDialog).toBeHidden();
+
+  const applied = await page.evaluate(() => window.applyShadcnThemeRequests);
+  expect(applied).toHaveLength(1);
+  expect(applied[0]).toMatchObject({ style: "lyra", radius: "0rem" });
+});

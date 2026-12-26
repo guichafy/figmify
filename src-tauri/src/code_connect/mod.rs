@@ -4,6 +4,7 @@
 //! props and slots, with automatic repository component discovery.
 
 mod metrics;
+pub mod shadcn_match;
 pub(crate) mod styles;
 
 use crate::error::{AppError, AppResult};
@@ -82,6 +83,13 @@ impl CodeConnectEntry {
                     node.instance_ref
                         .as_ref()?
                         .override_for(&mapping.figma_prop)
+                        .filter(|value| !value.is_null())
+                        .cloned()
+                })
+                .or_else(|| {
+                    node.instance_ref
+                        .as_ref()?
+                        .component_prop_for(&mapping.figma_prop)
                         .filter(|value| !value.is_null())
                         .cloned()
                 })
@@ -285,6 +293,18 @@ impl CodeConnectRegistry {
                 .iter()
                 .find(|e| e.figma_component_key.as_deref() == Some(key))
             {
+                return Some(found);
+            }
+            // Variant symbols in a ComponentSet carry keys like "shadcn:button/default/default"
+            // under their set's base key "shadcn:button". Match that explicit base key cleanly.
+            if let Some(found) = self.entries.iter().find(|e| {
+                e.figma_component_key.as_deref().is_some_and(|ekey| {
+                    !ekey.is_empty()
+                        && key
+                            .strip_prefix(ekey)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                })
+            }) {
                 return Some(found);
             }
         }

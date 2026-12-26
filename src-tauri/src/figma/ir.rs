@@ -36,6 +36,8 @@ pub struct DesignIRNode {
     pub code_connect: Option<MatchedCodeConnect>,
     pub instance_resolution: Option<String>,
     pub component_key: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub component_props: HashMap<String, serde_json::Value>,
     pub children: Vec<DesignIRNode>,
 }
 
@@ -46,6 +48,10 @@ pub struct UnmappedComponentReport {
     pub figma_name: String,
     pub component_key: Option<String>,
     pub resolution: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_item: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,6 +92,24 @@ pub fn build_design_ir(
     registry: &CodeConnectRegistry,
     tokens: &[DesignToken],
 ) -> DesignIRDocument {
+    let inferred_spec = if registry.entries.iter().any(|e| {
+        e.figma_component_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("shadcn:"))
+    }) {
+        "shadcn-registry"
+    } else {
+        ""
+    };
+    build_design_ir_with_spec(frame, registry, tokens, inferred_spec)
+}
+
+pub fn build_design_ir_with_spec(
+    frame: &FigNode,
+    registry: &CodeConnectRegistry,
+    tokens: &[DesignToken],
+    ds_spec: &str,
+) -> DesignIRDocument {
     let mut total_nodes = 0usize;
     let mut total_instances = 0usize;
     let mut mapped_instances = 0usize;
@@ -95,6 +119,7 @@ pub fn build_design_ir(
     let root = convert_node(
         frame,
         registry,
+        ds_spec == "shadcn-registry",
         &mut total_nodes,
         &mut total_instances,
         &mut mapped_instances,
@@ -134,7 +159,7 @@ pub fn build_design_ir(
         drift_findings,
     };
 
-    let llm_markdown = render_llm_markdown(&root, &audit, &mappings, &registry.styling);
+    let llm_markdown = render_llm_markdown(frame, &root, &audit, &mappings, &registry.styling);
 
     DesignIRDocument {
         frame_id: frame.id.clone(),
@@ -149,6 +174,7 @@ pub fn build_design_ir(
 fn convert_node<'a>(
     node: &FigNode,
     registry: &'a CodeConnectRegistry,
+    is_shadcn: bool,
     total_nodes: &mut usize,
     total_instances: &mut usize,
     mapped_instances: &mut usize,
@@ -209,8 +235,10 @@ fn convert_node<'a>(
     let mut component_key = node.component_key.clone();
 
     if let Some((name, key)) = component_identity(node) {
+        // Icon primitives (`shadcn:icon/*`) are vector symbols, not UI components to map in Code Connect.
+        let is_icon = key.is_some_and(|k| k.starts_with("shadcn:icon/"));
         // Definitions can be implemented directly but aren't instances in the audit.
-        let is_instance = node.instance_ref.is_some() || node.node_type == "INSTANCE";
+        let is_instance = !is_icon && (node.instance_ref.is_some() || node.node_type == "INSTANCE");
         *total_instances += usize::from(is_instance);
         component_key = key.map(str::to_owned);
         if let Some(entry) = registry.find_match(key, name) {
@@ -227,6 +255,11 @@ fn convert_node<'a>(
             }
             code_connect = Some(resolve_code_connect_entry(entry, node));
         } else if is_instance {
+            let hint = if is_shadcn {
+                crate::code_connect::shadcn_match::classify_unmapped_shadcn_instance(name)
+            } else {
+                None
+            };
             unmapped_components.push(UnmappedComponentReport {
                 node_id: node.id.clone(),
                 figma_name: name.to_owned(),
@@ -234,6 +267,8 @@ fn convert_node<'a>(
                 resolution: instance_resolution
                     .clone()
                     .unwrap_or_else(|| "unresolved_external".into()),
+                suggested_kind: hint.as_ref().map(|h| h.suggested_kind.clone()),
+                suggested_item: hint.and_then(|h| h.suggested_item),
             });
         }
     }
@@ -246,6 +281,7 @@ fn convert_node<'a>(
             convert_node(
                 child,
                 registry,
+                is_shadcn,
                 total_nodes,
                 total_instances,
                 mapped_instances,
@@ -271,6 +307,11 @@ fn convert_node<'a>(
         code_connect,
         instance_resolution,
         component_key,
+        component_props: node
+            .instance_ref
+            .as_ref()
+            .map(|i| i.component_prop_values.clone())
+            .unwrap_or_default(),
         children,
     }
 }
@@ -474,6 +515,7 @@ fn radius_to_tailwind(r: f64) -> String {
 }
 
 fn render_llm_markdown(
+    frame: &FigNode,
     root: &DesignIRNode,
     audit: &DesignSystemAudit,
     mappings: &UsedMappings<'_>,
@@ -485,6 +527,18 @@ fn render_llm_markdown(
         "- **Dimensions:** `{}x{}px`\n",
         root.width as i32, root.height as i32
     ));
+    if !frame.active_modes.is_empty() {
+        let mut pairs: Vec<(&String, &String)> = frame.active_modes.iter().collect();
+        pairs.sort_by(|a, b| a.0.cmp(b.0));
+        let summary = pairs
+            .into_iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("- **Active Modes:** `{summary}`\n"));
+    } else if let Some(ref mode_id) = frame.active_mode_id {
+        out.push_str(&format!("- **Active Mode:** `{mode_id}`\n"));
+    }
     out.push_str(&format!(
         "- **Design System Coverage:** `{:.1}%` ({}/{} instances mapped)\n",
         audit.coverage_percent, audit.mapped_instances, audit.total_instances

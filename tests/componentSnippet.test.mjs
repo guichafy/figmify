@@ -31,14 +31,18 @@ test("copying a component includes only a valid configured import", () => {
   assert.equal(withImport({ ...named, importPath: "" }, "<Card />"), "<Card />");
 });
 
-test("only mapped overrides are emitted, with fixed values ahead of overrides and variants", () => {
+test("only mapped overrides are emitted, with fixed values ahead of overrides, componentProps and variants", () => {
   const props = mappedProps([
     { figmaProp: "label", codeProp: "children", fixedValue: null, defaultValue: "Salvar" },
     { figmaProp: "active", codeProp: "checked", fixedValue: null, defaultValue: "true" },
+    { figmaProp: "disabled", codeProp: "disabled", fixedValue: null, defaultValue: "false" },
     { figmaProp: "size", codeProp: "size", fixedValue: "md", defaultValue: "sm" },
     { figmaProp: "tone", codeProp: "color", fixedValue: null, defaultValue: "success" },
-  ], { Label: "Continuar", Active: false, size: "lg", title: "Pedido" }, { Tone: "warning", active: "true" });
-  assert.deepEqual(props, { children: "Continuar", checked: "false", size: "md", color: "warning" });
+  ],
+  { Label: "Continuar", Active: false, size: "lg", title: "Pedido" },
+  { Tone: "warning", active: "true", disabled: "false" },
+  { label: "PropLabel", disabled: true });
+  assert.deepEqual(props, { children: "Continuar", checked: "false", disabled: "true", size: "md", color: "warning" });
 });
 
 test("a linked layer follows Code Connect key, exact name and wildcard priorities", () => {

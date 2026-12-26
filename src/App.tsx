@@ -13,6 +13,7 @@ import { DesignSystemsDialog, type ProfileSwitch } from "./design-system/DesignS
 import { AgentToolkit } from "./design-system/AgentToolkit";
 import { ShadcnRegistries } from "./design-system/ShadcnRegistries";
 import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
+import { ShadcnThemeDialog } from "./design-system/ShadcnThemeDialog";
 import { TokensView } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
 import { findFigmaNodeForPreview } from "./editor/FigmaMiniPreview";
@@ -131,6 +132,7 @@ export default function App() {
   const [colorRevision, setColorRevision] = useState(0);
   const [requestedCodeFile, setRequestedCodeFile] = useState<RequestedRepositoryFile | null>(null);
   const [designSystemsOpen, setDesignSystemsOpen] = useState(false);
+  const [shadcnThemeOpen, setShadcnThemeOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [playFrom, setPlayFrom] = useState<string | null>(null);
@@ -736,17 +738,73 @@ export default function App() {
     [selectedDocId, refreshTokens, notify]
   );
 
-  const handleInstantiateComponent = useCallback(
-    async (symbolDocId: string, symbolNodeId: string) => {
-      if (!selectedDocId || !selectedFrameId) return;
+  const handleApplyCollectionMode = useCallback(
+    async (nodeId: string, collectionId: string, modeId: string) => {
+      if (!selectedDocId) return;
+      try {
+        const snap = await api.applyCollectionMode(
+          selectedDocId,
+          nodeId,
+          collectionId,
+          modeId
+        );
+        setWorkspace(snap);
+        await refreshTokens();
+        notify("Modo da coleção atualizado.");
+      } catch (err) {
+        notify(`Erro ao aplicar modo da coleção: ${String(err)}`);
+      }
+    },
+    [selectedDocId, refreshTokens, notify]
+  );
+
+  const handleSetInstanceProperty = useCallback(
+    async (nodeId: string, propName: string, value: unknown) => {
+      if (!selectedDocId) return;
+      try {
+        const snap = await api.setInstanceProperty(
+          selectedDocId,
+          nodeId,
+          propName,
+          value
+        );
+        setWorkspace(snap);
+        notify(`Propriedade "${propName}" atualizada.`);
+      } catch (err) {
+        notify(`Erro ao atualizar propriedade "${propName}": ${String(err)}`);
+      }
+    },
+    [selectedDocId, notify]
+  );
+
+  const handleAttachShadcnLibrary = useCallback(async () => {
+    try {
+      const snap = await api.attachShadcnLibrary();
+      setWorkspace(snap);
+      await refreshTokens();
+      notify("Biblioteca shadcn/ui adicionada ao projeto!");
+    } catch (err) {
+      notify(`Erro ao anexar biblioteca shadcn/ui: ${String(err)}`);
+    }
+  }, [refreshTokens, notify]);
+
+  const handleInstantiateComponentAt = useCallback(
+    async (
+      symbolDocId: string,
+      symbolNodeId: string,
+      parentId: string,
+      x: number,
+      y: number
+    ) => {
+      if (!selectedDocId) return;
       try {
         const snap = await api.instantiateComponent(
           selectedDocId,
-          selectedFrameId,
+          parentId,
           symbolDocId,
           symbolNodeId,
-          48,
-          48
+          x,
+          y
         );
         setWorkspace(snap);
         notify("Instância do componente criada no Canvas!");
@@ -754,7 +812,21 @@ export default function App() {
         notify(`Erro ao instanciar componente: ${String(err)}`);
       }
     },
-    [selectedDocId, selectedFrameId, notify]
+    [selectedDocId, notify]
+  );
+
+  const handleInstantiateComponent = useCallback(
+    async (symbolDocId: string, symbolNodeId: string) => {
+      if (!selectedFrameId) return;
+      await handleInstantiateComponentAt(
+        symbolDocId,
+        symbolNodeId,
+        selectedFrameId,
+        48,
+        48
+      );
+    },
+    [selectedFrameId, handleInstantiateComponentAt]
   );
 
   const handleCopyAsFigma = useCallback(
@@ -1120,6 +1192,7 @@ export default function App() {
               codeConnect={workspace.codeConnect}
               activeDesignSystem={activeDesignSystem}
               componentCatalog={workspace.componentCatalog}
+              componentSets={workspace.componentSets ?? []}
               selectedDocId={selectedDocId}
               selectedFrameId={selectedFrameId}
               selectedNodeId={selectedNodeId}
@@ -1134,6 +1207,10 @@ export default function App() {
               onRemoveDocument={handleRemoveDoc}
               onCopyPage={handleCopyAsFigma}
               onCreateNewDocument={(preset) => void handleCreateNewDocument(preset)}
+              onInstantiateComponent={(sdoc, snode) =>
+                void handleInstantiateComponent(sdoc, snode)
+              }
+              onAttachShadcnLibrary={() => void handleAttachShadcnLibrary()}
               onDispatchOps={handleDispatchOps}
             />
             <CanvasViewport
@@ -1146,6 +1223,7 @@ export default function App() {
               codeConnect={workspace.codeConnect}
               activeDesignSystem={activeDesignSystem}
               availableModes={workspace.availableModes ?? []}
+              variableCollections={workspace.variableCollections ?? []}
               frameIr={frameIr}
               historyStatus={selectedDocId ? workspace.history?.[selectedDocId] ?? null : null}
               onSelectNode={(nid) => setSelectedNodeId(nid)}
@@ -1158,6 +1236,13 @@ export default function App() {
               onCreateNewDocument={() => void handleCreateNewDocument("desktop")}
               onOpenFig={() => void handleOpenFig("screen")}
               onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
+              onApplyCollectionMode={(nid, cid, mid) =>
+                void handleApplyCollectionMode(nid, cid, mid)
+              }
+              onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
+              onInstantiateComponentAt={(sdoc, snode, pid, x, y) =>
+                handleInstantiateComponentAt(sdoc, snode, pid, x, y)
+              }
               onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
           </>
@@ -1178,6 +1263,7 @@ export default function App() {
             onImportImages={handleImageFiles}
             notify={notify}
             activeDesignSystem={activeDesignSystem}
+            documents={workspace?.documents ?? []}
             selectedNode={selectedNode}
             isRootFrame={!!selectedNode && selectedNode.id === rootFrame?.id}
             parentHasAutoLayout={
@@ -1188,6 +1274,7 @@ export default function App() {
             tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
             componentSets={workspace.componentSets ?? []}
             availableModes={workspace.availableModes ?? []}
+            variableCollections={workspace.variableCollections ?? []}
             frameIr={frameIr}
             codeConnect={workspace.codeConnect}
             onSelectNode={(nid) => setSelectedNodeId(nid)}
@@ -1200,7 +1287,14 @@ export default function App() {
             }}
             onDispatchOps={handleDispatchOps}
             onSwitchVariant={(nid, props) => void handleSwitchVariant(nid, props)}
+            onSetInstanceProperty={(nid, prop, val) =>
+              void handleSetInstanceProperty(nid, prop, val)
+            }
             onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
+            onApplyCollectionMode={(nid, cid, mid) =>
+              void handleApplyCollectionMode(nid, cid, mid)
+            }
+            onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
             onInstantiateComponent={(sdoc, snode) =>
               void handleInstantiateComponent(sdoc, snode)
             }
@@ -1339,6 +1433,7 @@ export default function App() {
               onToggleAgent={() => setTokensChatOpen((open) => !open)}
               onSelectRepo={handleSelectRepo}
               onOpenDesignSystems={() => setDesignSystemsOpen(true)}
+              onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
               onSaveTokenConfig={handleSaveTokenConfig}
               onSyncFigmaToDs={handleSyncFigmaTokensToDs}
               activeDesignSystem={activeDesignSystem}
@@ -1471,6 +1566,35 @@ export default function App() {
         onClose={() => setClipboardOpen(false)}
         onImport={handleImportClipboard}
       />
+
+      {workspace && (
+        <ShadcnThemeDialog
+          open={shadcnThemeOpen}
+          onClose={() => setShadcnThemeOpen(false)}
+          activeDesignSystem={activeDesignSystem}
+          detectedShadcn={workspace.detectedShadcn}
+          hasRepo={Boolean(workspace.targetRepoPath)}
+          isFigmifyApp={Boolean(workspace.isFigmifyApp)}
+          currentColorMode={
+            rootFrame?.activeModeId?.toLowerCase().includes("light") ||
+            Object.values(rootFrame?.activeModes ?? {}).some(
+              (m) => m === "10:10" || m.toLowerCase() === "light"
+            )
+              ? "light"
+              : "dark"
+          }
+          notify={notify}
+          onApplied={(res) => {
+            setWorkspace(res.workspace);
+            void refreshTokens();
+            const synced =
+              res.syncedFiles.length > 0
+                ? ` · código sincronizado (${res.syncedFiles.join(", ")})`
+                : "";
+            notify(`Tema shadcn (${res.preview.style}) aplicado${synced}.`);
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -163,6 +163,19 @@ pub struct NodeConstraints {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ComponentPropDef {
+    pub id: String,
+    /// Display name with Figma's `#session:local` suffix stripped.
+    pub name: String,
+    /// "VARIANT" | "BOOLEAN" | "TEXT" | "INSTANCE_SWAP"
+    pub prop_type: String,
+    pub default_value: Value,
+    #[serde(default)]
+    pub preferred_values: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstanceRef {
     pub symbol_id: Option<String>,
     pub component_key: Option<String>,
@@ -171,6 +184,8 @@ pub struct InstanceRef {
     pub resolution: String,
     pub source_doc_id: Option<String>,
     pub overrides: HashMap<String, Value>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub component_prop_values: HashMap<String, Value>,
 }
 
 impl InstanceRef {
@@ -179,6 +194,15 @@ impl InstanceRef {
     pub(crate) fn override_for(&self, name: &str) -> Option<&Value> {
         self.overrides.get(name).or_else(|| {
             self.overrides
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value)
+        })
+    }
+
+    pub(crate) fn component_prop_for(&self, name: &str) -> Option<&Value> {
+        self.component_prop_values.get(name).or_else(|| {
+            self.component_prop_values
                 .iter()
                 .find(|(key, _)| key.eq_ignore_ascii_case(name))
                 .map(|(_, value)| value)
@@ -231,8 +255,14 @@ pub struct FigNode {
     pub vector_network: Option<VectorNetwork>,
     #[serde(default)]
     pub active_mode_id: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub active_modes: HashMap<String, String>,
     #[serde(default)]
     pub variant_properties: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub component_prop_defs: Vec<ComponentPropDef>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub component_prop_refs: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interactions: Vec<PrototypeLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,14 +278,14 @@ pub fn default_blend_mode() -> String {
     "NORMAL".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VariableMode {
     pub mode_id: String,
     pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VariableCollection {
     pub id: String,
@@ -279,12 +309,14 @@ pub struct ComponentCatalogEntry {
     pub variant_properties: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RawFigmaVariable {
     pub id: String,
     pub doc_id: String,
     pub name: String,
+    #[serde(default)]
+    pub collection_id: String,
     pub collection_name: String,
     /// COLOR | FLOAT | STRING | BOOLEAN
     pub value_type: String,
@@ -1050,6 +1082,7 @@ fn build_document_from_message(
                 id: id.clone(),
                 doc_id: doc_id.clone(),
                 name,
+                collection_id: set_id,
                 collection_name,
                 value_type,
                 value: primary_value,
@@ -1170,7 +1203,10 @@ fn build_document_from_message(
             vector_paths: vec![],
             vector_network: None,
             active_mode_id: None,
+            active_modes: HashMap::new(),
             variant_properties: HashMap::new(),
+            component_prop_defs: vec![],
+            component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
             children: virtual_children,
@@ -1292,7 +1328,7 @@ fn embed_images(change: &mut Value, blobs: &[Vec<u8>], images: &mut HashMap<Stri
     }
 }
 
-fn extract_variable_alias_guid(val: &Value) -> Option<String> {
+pub(crate) fn extract_variable_alias_guid(val: &Value) -> Option<String> {
     let alias = val
         .get("alias")
         .or_else(|| val.get("value").and_then(|v| v.get("alias")))?;
@@ -1805,11 +1841,11 @@ fn read_layer(
         .and_then(|e| e.as_array())
     {
         for entry in entries {
-            let field = entry
+            let raw_field = entry
                 .get("variableField")
                 .and_then(|v| v.as_str())
-                .unwrap_or("unknown")
-                .to_string();
+                .unwrap_or("unknown");
+            let field = normalize_variable_field(raw_field);
             let target = entry
                 .get("variableData")
                 .and_then(|vd| vd.get("value"))
@@ -1822,6 +1858,20 @@ fn read_layer(
             }
         }
     }
+    if let Some(raw) = get_figmify_plugin_data(nc, "boundVariables") {
+        if let Ok(saved) = serde_json::from_str::<HashMap<String, String>>(raw) {
+            for (k, v) in saved {
+                bound_variables.entry(k).or_insert(v);
+            }
+        }
+    }
+    let active_modes: HashMap<String, String> = get_figmify_plugin_data(nc, "activeModes")
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    let active_mode_id = active_modes.values().next().cloned();
+
+    let component_prop_defs = parse_component_prop_defs(nc);
+    let component_prop_refs = parse_component_prop_refs(nc);
 
     let instance_ref = if node_type == "INSTANCE" {
         let sym_id = nc
@@ -1883,6 +1933,27 @@ fn read_layer(
             .map(|(key, value)| (key, Value::String(value)))
             .collect();
 
+        // Collect prop definitions from the local master symbol or its owning state group
+        // so native `componentPropAssignments` map defID -> stripped display name.
+        let mut master_defs = Vec::new();
+        if let Some(sid) = &sym_id {
+            if let Some(sym_nc) = raw_nodes.get(sid) {
+                master_defs.extend(parse_component_prop_defs(sym_nc));
+                if let Some(parent_id) = sym_nc
+                    .get("parentIndex")
+                    .and_then(|pi| pi.get("guid"))
+                    .and_then(guid_to_string)
+                {
+                    if let Some(parent_nc) = raw_nodes.get(&parent_id) {
+                        if parent_nc.get("isStateGroup").and_then(Value::as_bool) == Some(true) {
+                            master_defs.extend(parse_component_prop_defs(parent_nc));
+                        }
+                    }
+                }
+            }
+        }
+        let component_prop_values = parse_component_prop_assignments(nc, &master_defs);
+
         Some(InstanceRef {
             symbol_id: sym_id,
             component_key: resolved_key,
@@ -1890,6 +1961,7 @@ fn read_layer(
             resolution,
             source_doc_id: source_doc,
             overrides,
+            component_prop_values,
         })
     } else {
         None
@@ -2019,12 +2091,204 @@ fn read_layer(
         bound_variables,
         vector_paths,
         vector_network,
-        active_mode_id: None,
+        active_mode_id,
+        active_modes,
         variant_properties,
+        component_prop_defs,
+        component_prop_refs,
         interactions,
         flow_start: read_flow(nc),
         children: Vec::new(),
     })
+}
+
+fn strip_figma_prop_id_suffix(raw: &str) -> String {
+    match raw.rsplit_once('#') {
+        Some((head, tail))
+            if !head.trim().is_empty()
+                && tail
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || c == ':' || c == '-') =>
+        {
+            head.trim().to_string()
+        }
+        _ => raw.trim().to_string(),
+    }
+}
+
+fn extract_component_prop_value(val: &Value) -> Value {
+    if let Some(inner) = val.get("value").filter(|v| v.is_object()) {
+        return extract_component_prop_value(inner);
+    }
+    if let Some(b) = val.get("boolValue").and_then(Value::as_bool) {
+        return Value::Bool(b);
+    }
+    if let Some(s) = val.get("textValue").and_then(Value::as_str) {
+        return Value::String(s.to_string());
+    }
+    if let Some(g) = val.get("guidValue").and_then(guid_to_string) {
+        return Value::String(g);
+    }
+    if let Some(f) = val.get("floatValue").and_then(Value::as_f64) {
+        return Value::from(f);
+    }
+    val.clone()
+}
+
+pub(crate) fn parse_component_prop_defs(nc: &Value) -> Vec<ComponentPropDef> {
+    let mut defs = Vec::new();
+    if let Some(arr) = nc.get("componentPropDefs").and_then(Value::as_array) {
+        for def in arr {
+            let raw_name = def.get("name").and_then(Value::as_str).unwrap_or("");
+            let id = def
+                .get("id")
+                .and_then(guid_to_string)
+                .or_else(|| def.get("id").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| raw_name.to_string());
+            let name = strip_figma_prop_id_suffix(raw_name);
+            let raw_type = def.get("type").and_then(Value::as_str).unwrap_or("TEXT");
+            let prop_type = match raw_type {
+                "BOOL" | "BOOLEAN" => "BOOLEAN",
+                "TEXT" => "TEXT",
+                "INSTANCE_SWAP" => "INSTANCE_SWAP",
+                "VARIANT" => "VARIANT",
+                other => other,
+            }
+            .to_string();
+            let default_value = def
+                .get("initialValue")
+                .map(extract_component_prop_value)
+                .filter(|v| !v.is_null() && v.as_object().is_none_or(|m| !m.is_empty()))
+                .or_else(|| def.get("varValue").map(extract_component_prop_value))
+                .unwrap_or_else(|| match prop_type.as_str() {
+                    "BOOLEAN" => Value::Bool(false),
+                    _ => Value::String(String::new()),
+                });
+            let preferred_values = def
+                .get("preferredValues")
+                .and_then(Value::as_array)
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|pv| {
+                            pv.get("key")
+                                .and_then(Value::as_str)
+                                .or_else(|| pv.as_str())
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !name.is_empty() {
+                defs.push(ComponentPropDef {
+                    id,
+                    name,
+                    prop_type,
+                    default_value,
+                    preferred_values,
+                });
+            }
+        }
+    }
+    if let Some(raw) = get_figmify_plugin_data(nc, "componentPropDefs") {
+        if let Ok(saved) = serde_json::from_str::<Vec<ComponentPropDef>>(raw) {
+            for item in saved {
+                if let Some(existing) = defs.iter_mut().find(|d| d.id == item.id || d.name == item.name) {
+                    if existing.preferred_values.is_empty() && !item.preferred_values.is_empty() {
+                        existing.preferred_values = item.preferred_values;
+                    }
+                } else {
+                    defs.push(item);
+                }
+            }
+        }
+    }
+    defs
+}
+
+pub(crate) fn parse_component_prop_refs(nc: &Value) -> HashMap<String, String> {
+    let mut refs = HashMap::new();
+    if let Some(arr) = nc.get("componentPropRefs").and_then(Value::as_array) {
+        for entry in arr {
+            let Some(def_id) = entry
+                .get("defID")
+                .and_then(guid_to_string)
+                .or_else(|| entry.get("defID").and_then(Value::as_str).map(str::to_owned))
+            else {
+                continue;
+            };
+            let raw_field = entry
+                .get("nodeField")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let field = match raw_field {
+                "VISIBLE" | "visible" => "visible",
+                "TEXT_DATA" | "CHARACTERS" | "characters" => "characters",
+                "OVERRIDDEN_SYMBOL_ID" | "MAIN_COMPONENT" | "mainComponent" => "mainComponent",
+                other => other,
+            };
+            if !field.is_empty() {
+                refs.insert(field.to_string(), def_id);
+            }
+        }
+    }
+    if let Some(raw) = get_figmify_plugin_data(nc, "componentPropRefs") {
+        if let Ok(saved) = serde_json::from_str::<HashMap<String, String>>(raw) {
+            for (k, v) in saved {
+                refs.entry(k).or_insert(v);
+            }
+        }
+    }
+    refs
+}
+
+pub(crate) fn parse_component_prop_assignments(
+    nc: &Value,
+    defs: &[ComponentPropDef],
+) -> HashMap<String, Value> {
+    let mut values = HashMap::new();
+    if let Some(arr) = nc.get("componentPropAssignments").and_then(Value::as_array) {
+        for entry in arr {
+            let Some(def_id) = entry
+                .get("defID")
+                .and_then(guid_to_string)
+                .or_else(|| entry.get("defID").and_then(Value::as_str).map(str::to_owned))
+            else {
+                continue;
+            };
+            let key = defs
+                .iter()
+                .find(|d| d.id == def_id)
+                .map(|d| d.name.clone())
+                .unwrap_or(def_id);
+            if let Some(raw_val) = entry.get("value") {
+                values.insert(key, extract_component_prop_value(raw_val));
+            }
+        }
+    }
+    if let Some(raw) = get_figmify_plugin_data(nc, "componentPropValues") {
+        if let Ok(saved) = serde_json::from_str::<HashMap<String, Value>>(raw) {
+            for (k, v) in saved {
+                values.insert(k, v);
+            }
+        }
+    }
+    values
+}
+
+fn normalize_variable_field(raw: &str) -> String {
+    match raw {
+        "CORNER_RADIUS" | "TOP_LEFT_RADIUS" | "RECTANGLE_CORNER_RADII" => "cornerRadius".into(),
+        "STACK_SPACING" | "ITEM_SPACING" => "itemSpacing".into(),
+        "STACK_PADDING_TOP" | "PADDING_TOP" => "paddingTop".into(),
+        "STACK_PADDING_RIGHT" | "PADDING_RIGHT" => "paddingRight".into(),
+        "STACK_PADDING_BOTTOM" | "PADDING_BOTTOM" => "paddingBottom".into(),
+        "STACK_PADDING_LEFT" | "PADDING_LEFT" => "paddingLeft".into(),
+        "HEIGHT" => "height".into(),
+        "STROKE_WEIGHT" => "strokeWeight".into(),
+        "FONT_FAMILY" => "fontFamily".into(),
+        "TEXT_FILL" => "fill".into(),
+        other => other.to_string(),
+    }
 }
 
 /// Line height in pixels, or `None` when the font decides. Figma saves "Auto" as 100 `PERCENT`
@@ -2411,6 +2675,7 @@ mod limit_tests {
                 id: "1:10".into(),
                 doc_id: "d1".into(),
                 name: "palette/indigo-600".into(),
+                collection_id: "1:1".into(),
                 collection_name: "Primitives".into(),
                 value_type: "COLOR".into(),
                 value: Value::String("#4F46E5".into()),
@@ -2421,6 +2686,7 @@ mod limit_tests {
                 id: "1:11".into(),
                 doc_id: "d1".into(),
                 name: "semantic/primary".into(),
+                collection_id: "1:2".into(),
                 collection_name: "Semantic".into(),
                 value_type: "COLOR".into(),
                 value: serde_json::json!({"alias": {"guid": {"sessionID": 1, "localID": 10}}}),
@@ -2434,6 +2700,7 @@ mod limit_tests {
                 id: "1:12".into(),
                 doc_id: "d1".into(),
                 name: "cycle/a".into(),
+                collection_id: "1:3".into(),
                 collection_name: "Cycle".into(),
                 value_type: "COLOR".into(),
                 value: serde_json::json!({"alias": {"guid": {"sessionID": 1, "localID": 12}}}),
@@ -2479,5 +2746,68 @@ mod limit_tests {
         assert_eq!(styles[0].name, "Brand/Primary");
         assert_eq!(styles[1].style_type, "TEXT");
         assert_eq!(styles[1].value["fontWeight"], 600);
+    }
+
+    #[test]
+    fn parses_component_prop_defs_refs_and_assignments_stripping_figma_id_suffix() {
+        let nc = serde_json::json!({
+            "guid": {"sessionID": 1, "localID": 50},
+            "type": "FRAME",
+            "name": "Button",
+            "isStateGroup": true,
+            "componentPropDefs": [
+                {
+                    "id": {"sessionID": 1, "localID": 2},
+                    "name": "showLeftIcon#1:2",
+                    "type": "BOOL",
+                    "initialValue": {"boolValue": false}
+                },
+                {
+                    "id": {"sessionID": 1, "localID": 3},
+                    "name": "label#1:3",
+                    "type": "TEXT",
+                    "initialValue": {"textValue": "Button"}
+                },
+                {
+                    "id": {"sessionID": 1, "localID": 4},
+                    "name": "leftIcon#1:4",
+                    "type": "INSTANCE_SWAP",
+                    "initialValue": {"guidValue": {"sessionID": 1, "localID": 90}},
+                    "preferredValues": [{"key": "shadcn:icon/plus"}, {"key": "shadcn:icon/search"}]
+                }
+            ]
+        });
+        let defs = parse_component_prop_defs(&nc);
+        assert_eq!(defs.len(), 3);
+        assert_eq!(defs[0].id, "1:2");
+        assert_eq!(defs[0].name, "showLeftIcon");
+        assert_eq!(defs[0].prop_type, "BOOLEAN");
+        assert_eq!(defs[0].default_value, serde_json::json!(false));
+        assert_eq!(defs[1].name, "label");
+        assert_eq!(defs[1].prop_type, "TEXT");
+        assert_eq!(defs[1].default_value, serde_json::json!("Button"));
+        assert_eq!(defs[2].name, "leftIcon");
+        assert_eq!(defs[2].prop_type, "INSTANCE_SWAP");
+        assert_eq!(defs[2].preferred_values, vec!["shadcn:icon/plus", "shadcn:icon/search"]);
+
+        let child_nc = serde_json::json!({
+            "componentPropRefs": [
+                {"defID": {"sessionID": 1, "localID": 2}, "nodeField": "VISIBLE"},
+                {"defID": {"sessionID": 1, "localID": 4}, "nodeField": "OVERRIDDEN_SYMBOL_ID"}
+            ]
+        });
+        let refs = parse_component_prop_refs(&child_nc);
+        assert_eq!(refs.get("visible").map(String::as_str), Some("1:2"));
+        assert_eq!(refs.get("mainComponent").map(String::as_str), Some("1:4"));
+
+        let inst_nc = serde_json::json!({
+            "componentPropAssignments": [
+                {"defID": {"sessionID": 1, "localID": 2}, "value": {"boolValue": true}},
+                {"defID": {"sessionID": 1, "localID": 3}, "value": {"textValue": "Save"}}
+            ]
+        });
+        let vals = parse_component_prop_assignments(&inst_nc, &defs);
+        assert_eq!(vals.get("showLeftIcon"), Some(&serde_json::json!(true)));
+        assert_eq!(vals.get("label"), Some(&serde_json::json!("Save")));
     }
 }

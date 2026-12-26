@@ -32,7 +32,10 @@ use crate::editor::components::{
     instantiate_symbol_in_doc, switch_instance_variant,
 };
 use crate::editor::library::{execute_in_workspace, redo_in_workspace, undo_in_workspace};
-use crate::editor::modes::{apply_variable_mode_to_node, refresh_active_modes_for_design_system};
+use crate::editor::modes::{
+    apply_collection_mode_to_node, apply_variable_mode_to_node,
+    refresh_active_modes_for_design_system,
+};
 use crate::editor::{
     create_blank_document, TransactionRequest,
     TransactionResponse,
@@ -440,6 +443,167 @@ fn switch_variant(
         &[],
     );
     resolve_cross_file_references(&mut ws.documents);
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+fn set_instance_property(
+    doc_id: String,
+    node_id: String,
+    prop_name: String,
+    value: Value,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let mut ws = state.workspace.lock();
+    let doc_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
+    let before = ws.documents[doc_idx].pages.clone();
+    let mutated = editor::components::set_instance_property(
+        &mut ws.documents,
+        doc_idx,
+        &node_id,
+        &prop_name,
+        value,
+    )?;
+    let after = ws.documents[doc_idx].pages.clone();
+    ws.history.get_or_create(&doc_id).record(
+        format!("Propriedade {}", prop_name),
+        "user".into(),
+        None,
+        before,
+        after,
+        &mutated,
+        &[],
+    );
+    resolve_cross_file_references(&mut ws.documents);
+    Ok(ws.to_snapshot())
+}
+
+#[tauri::command]
+async fn attach_shadcn_library(
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let repo_opt = {
+        let ws = state.workspace.lock();
+        if ws.documents.iter().any(|d| {
+            d.role == DocumentRole::DesignSystem
+                && d.variable_collections.iter().any(|c| c.name == "Theme")
+                && d.variable_collections.iter().any(|c| c.name == "Style")
+        }) {
+            return Ok(ws.to_snapshot());
+        }
+        ws.target_repo_path.clone()
+    };
+
+    let (doc, archive) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+        let bytes = figma::shadcn_kit::generate_shadcn_design_system_fig()?;
+        let mut disk_path: Option<String> = None;
+        if let Some(repo) = repo_opt {
+            if let Ok(target) = acp::files::scoped_entry(&repo, "Biblioteca.ds.fig") {
+                if !target.exists() {
+                    fs_atomic::write_atomic(&target, &bytes)?;
+                    disk_path = Some(target.to_string_lossy().into_owned());
+                }
+            }
+        }
+        figma::parser::parse_fig_bytes_with_archive(
+            &bytes,
+            disk_path,
+            "Biblioteca.ds.fig".into(),
+            DocumentRole::DesignSystem,
+        )
+    })
+    .await
+    .map_err(|e| AppError::Io(std::io::Error::other(e.to_string())))??;
+
+    let mut ws = state.workspace.lock();
+    if !ws.documents.iter().any(|d| {
+        d.role == DocumentRole::DesignSystem
+            && d.variable_collections.iter().any(|c| c.name == "Theme")
+            && d.variable_collections.iter().any(|c| c.name == "Style")
+    }) {
+        ws.raw_archives.insert(doc.id.clone(), archive);
+        ws.documents.insert(0, doc);
+        resolve_cross_file_references(&mut ws.documents);
+    }
+    Ok(ws.to_snapshot())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApplyShadcnThemeResult {
+    workspace: WorkspaceSnapshot,
+    preview: design_systems::shadcn_theme::ShadcnThemePreview,
+    synced_files: Vec<String>,
+}
+
+#[tauri::command]
+fn preview_shadcn_theme(
+    input: design_systems::shadcn_theme::ShadcnThemeInput,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<design_systems::shadcn_theme::ShadcnThemePreview> {
+    let ws = state.workspace.lock();
+    design_systems::shadcn_theme::preview_theme(&ws, &input)
+}
+
+#[tauri::command]
+async fn apply_shadcn_theme(
+    input: design_systems::shadcn_theme::ShadcnThemeInput,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<ApplyShadcnThemeResult> {
+    let _turn = if input.sync_to_code {
+        Some(state.reserve_turn()?)
+    } else {
+        None
+    };
+    let mut ws = state.workspace.lock();
+    let (preview, synced_files) =
+        design_systems::shadcn_theme::apply_theme_to_workspace(&mut ws, &input, true)?;
+    Ok(ApplyShadcnThemeResult {
+        workspace: ws.to_snapshot(),
+        preview,
+        synced_files,
+    })
+}
+
+#[tauri::command]
+fn apply_collection_mode(
+    doc_id: String,
+    node_id: String,
+    collection_id: String,
+    mode_id: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<WorkspaceSnapshot> {
+    let mut ws = state.workspace.lock();
+    let doc_idx = ws
+        .documents
+        .iter()
+        .position(|d| d.id == doc_id)
+        .ok_or_else(|| AppError::NotFound(format!("Document '{}' not found", doc_id)))?;
+    let before = ws.documents[doc_idx].pages.clone();
+    let docs_ro = ws.documents.clone();
+    let active_ds = ws.active_ds().clone();
+    let mutated = apply_collection_mode_to_node(
+        &docs_ro,
+        &mut ws.documents[doc_idx],
+        &node_id,
+        &collection_id,
+        &mode_id,
+        Some(&active_ds),
+    )?;
+    let after = ws.documents[doc_idx].pages.clone();
+    ws.history.get_or_create(&doc_id).record(
+        format!("Modo {}", mode_id),
+        "user".into(),
+        None,
+        before,
+        after,
+        &mutated,
+        &[],
+    );
     Ok(ws.to_snapshot())
 }
 
@@ -972,10 +1136,27 @@ fn auto_discover_code_connect(
         .flat_map(|d| d.components.clone())
         .collect();
     let catalog = ws.component_catalog();
-    Ok(ws
+    let mut results = Vec::new();
+    if ws.active_ds().spec == "shadcn-registry" {
+        results.extend(code_connect::shadcn_match::discover_shadcn_entries(
+            &ws.documents,
+            &ws.active_ds().code_connect,
+            &catalog.local_components,
+        ));
+    }
+    let generic = ws
         .active_ds()
         .code_connect
-        .auto_discover(&all_fig_components, &catalog.local_components))
+        .auto_discover(&all_fig_components, &catalog.local_components);
+    for entry in generic {
+        if !results
+            .iter()
+            .any(|e| e.figma_name_pattern.eq_ignore_ascii_case(&entry.figma_name_pattern))
+        {
+            results.push(entry);
+        }
+    }
+    Ok(results)
 }
 
 #[derive(Serialize)]
@@ -1702,7 +1883,12 @@ pub fn run() {
             dispatch_editor_ops,
             instantiate_component,
             switch_variant,
+            set_instance_property,
+            attach_shadcn_library,
+            preview_shadcn_theme,
+            apply_shadcn_theme,
             apply_variable_mode,
+            apply_collection_mode,
             export_asset_file,
             undo_document_edit,
             redo_document_edit,

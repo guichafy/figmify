@@ -116,6 +116,14 @@ export interface VectorNetwork {
   drawnSize?: [number, number];
 }
 
+export interface ComponentPropDef {
+  id: string;
+  name: string;
+  propType: "VARIANT" | "BOOLEAN" | "TEXT" | "INSTANCE_SWAP" | string;
+  defaultValue: unknown;
+  preferredValues: string[];
+}
+
 export interface InstanceRef {
   symbolId: string | null;
   componentKey: string | null;
@@ -123,6 +131,7 @@ export interface InstanceRef {
   resolution: "local" | "cross_file_ds" | "code_connect_only" | "unresolved_external" | string;
   sourceDocId: string | null;
   overrides: Record<string, unknown>;
+  componentPropValues?: Record<string, unknown>;
 }
 
 export interface FigNode {
@@ -158,7 +167,10 @@ export interface FigNode {
   vectorPaths?: VectorPathData[];
   vectorNetwork?: VectorNetwork | null;
   activeModeId?: string | null;
+  activeModes?: Record<string, string>;
   variantProperties?: Record<string, string>;
+  componentPropDefs?: ComponentPropDef[];
+  componentPropRefs?: Record<string, string>;
   interactions?: PrototypeLink[];
   flowStart?: FlowStart | null;
   children: FigNode[];
@@ -216,6 +228,7 @@ export interface RawFigmaVariable {
   id: string;
   docId: string;
   name: string;
+  collectionId?: string;
   collectionName: string;
   valueType: string;
   value: unknown;
@@ -311,6 +324,8 @@ export interface UnmappedComponentReport {
   figmaName: string;
   componentKey: string | null;
   resolution: string;
+  suggestedKind?: "obra_custom" | "shadcn_registry_item" | string | null;
+  suggestedItem?: string | null;
 }
 
 export interface TokenDriftFinding {
@@ -384,6 +399,38 @@ export interface TokenExportBundle {
   dtcgJson: string;
   cssVariables: string;
   tailwindTheme: string;
+  shadcnCss?: string;
+}
+
+export interface ShadcnThemeInput {
+  css?: string | null;
+  presetText?: string | null;
+  style?: string | null;
+  baseColor?: string | null;
+  accentTheme?: string | null;
+  radius?: string | null;
+  iconLibrary?: string | null;
+  base?: string | null;
+  activeColorMode?: "light" | "dark" | null;
+  syncToCode?: boolean;
+}
+
+export interface ShadcnThemePreview {
+  style: string;
+  iconLibrary: string | null;
+  base: string | null;
+  radius: string | null;
+  lightTokens: Record<string, string>;
+  darkTokens: Record<string, string>;
+  contrastWarnings: string[];
+  baseMismatchWarning: string | null;
+  ignoredTokens: string[];
+}
+
+export interface ApplyShadcnThemeResult {
+  workspace: WorkspaceSnapshot;
+  preview: ShadcnThemePreview;
+  syncedFiles: string[];
 }
 
 export interface TokenMappingEntry {
@@ -915,6 +962,13 @@ export interface NodePatch {
   clearFlowStart?: boolean;
 }
 
+export interface VariableUpdate {
+  collectionName: string;
+  variableName: string;
+  valueType: "COLOR" | "FLOAT" | "STRING" | string;
+  modeValues: Record<string, unknown>;
+}
+
 export type EditorOp =
   | { op: "create_node"; parentId: string; index?: number | null; spec: CreateNodeSpec }
   | { op: "update_node"; nodeId: string; patch: NodePatch }
@@ -947,7 +1001,10 @@ export type EditorOp =
   | { op: "create_component_set"; nodeId: string; name?: string | null }
   | { op: "add_variant_to_set"; setId: string; variantProps: Record<string, string> }
   | { op: "detach_instance"; nodeId: string }
-  | { op: "set_variable_mode"; nodeId: string; modeId: string };
+  | { op: "set_variable_mode"; nodeId: string; modeId: string }
+  | { op: "set_collection_mode"; nodeId: string; collectionId: string; modeId: string }
+  | { op: "update_document_variables"; updates: VariableUpdate[]; createMissing?: boolean }
+  | { op: "set_instance_property"; nodeId: string; propName: string; value: unknown };
 
 export interface VariantOptionSummary {
   symbolId: string;
@@ -961,6 +1018,7 @@ export interface ComponentSetInfo {
   setName: string;
   docId: string;
   properties: Record<string, string[]>;
+  propDefs?: ComponentPropDef[];
   variants: VariantOptionSummary[];
 }
 
@@ -1012,12 +1070,24 @@ export interface FigmaClipboardExport {
   nodeCount: number;
 }
 
+export interface WorkspaceVariableCollection {
+  docId: string;
+  docName: string;
+  id: string;
+  name: string;
+  defaultModeId: string;
+  modes: VariableMode[];
+  variableCount: number;
+}
+
 export interface WorkspaceSnapshot {
   documents: ParsedFigDocument[];
   history?: Record<string, HistoryStatus>;
   componentSets?: ComponentSetInfo[];
   availableModes?: VariableMode[];
+  variableCollections?: WorkspaceVariableCollection[];
   targetRepoPath: string | null;
+  isFigmifyApp?: boolean;
   activeDesignSystemId: string;
   designSystems: DesignSystemProfile[];
   detectedShadcn: DetectedShadcnConfig | null;

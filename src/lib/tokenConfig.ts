@@ -218,13 +218,14 @@ export function mergeProposalIntoTokenConfig(
 
 export function defaultTokenExportPath(
   config: DesignSystemTokenConfig | null | undefined,
-  format: "tailwind" | "css" | "dtcg",
+  format: "tailwind" | "shadcn" | "css" | "dtcg",
 ): string {
   const configured = config?.targetFiles.find((file) => {
     if (format === "dtcg") return file.endsWith(".json");
     return file.endsWith(".css") || file.endsWith(".scss");
   });
   if (configured) return configured;
+  if (format === "shadcn") return "src/styles/theme.css";
   if (format === "tailwind") return "src/styles/theme.tokens.css";
   if (format === "css") return "src/styles/tokens.css";
   return "tokens/design-tokens.dtcg.json";

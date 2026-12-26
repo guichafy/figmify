@@ -21,6 +21,8 @@ import type {
   DesignToken,
   EditorOp,
   FigNode,
+  ParsedFigDocument,
+  VariableCollection,
   VariableMode,
 } from "../types";
 
@@ -33,12 +35,14 @@ interface InspectorPanelProps {
   onImportImages: ImportImages;
   notify: (message: string) => void;
   activeDesignSystem: DesignSystemProfile | null;
+  documents?: ParsedFigDocument[];
   selectedNode: FigNode | null;
   isRootFrame: boolean;
   parentHasAutoLayout: boolean;
   tokens: DesignToken[];
   componentSets: ComponentSetInfo[];
   availableModes: VariableMode[];
+  variableCollections?: VariableCollection[];
   frameIr: DesignIRDocument | null;
   codeConnect: CodeConnectRegistry;
   onSelectNode: (nodeId: string) => void;
@@ -51,7 +55,14 @@ interface InspectorPanelProps {
     coalesceKey?: string
   ) => Promise<string | null>;
   onSwitchVariant: (nodeId: string, variantProps: Record<string, string>) => void;
+  onSetInstanceProperty?: (nodeId: string, propName: string, value: unknown) => void;
   onApplyVariableMode: (nodeId: string, modeId: string) => void;
+  onApplyCollectionMode?: (
+    nodeId: string,
+    collectionId: string,
+    modeId: string
+  ) => void;
+  onOpenShadcnTheme?: () => void;
   onInstantiateComponent: (symbolDocId: string, symbolNodeId: string) => void;
   onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
@@ -67,12 +78,14 @@ export function InspectorPanel({
   onImportImages,
   notify,
   activeDesignSystem,
+  documents = [],
   selectedNode,
   isRootFrame,
   parentHasAutoLayout,
   tokens,
   componentSets,
   availableModes,
+  variableCollections = [],
   frameIr,
   codeConnect,
   onSelectNode,
@@ -81,7 +94,10 @@ export function InspectorPanel({
   onJumpToCodeConnect,
   onDispatchOps,
   onSwitchVariant,
+  onSetInstanceProperty,
   onApplyVariableMode,
+  onApplyCollectionMode,
+  onOpenShadcnTheme,
   onInstantiateComponent,
   onExportAsset,
 }: InspectorPanelProps) {
@@ -205,12 +221,17 @@ export function InspectorPanel({
             isRootFrame={isRootFrame}
             parentHasAutoLayout={parentHasAutoLayout}
             activeDesignSystem={activeDesignSystem}
+            documents={documents}
             tokens={tokens}
             componentSets={componentSets}
             availableModes={availableModes}
+            variableCollections={variableCollections}
             onDispatchOps={onDispatchOps}
             onSwitchVariant={onSwitchVariant}
+            onSetInstanceProperty={onSetInstanceProperty}
             onApplyVariableMode={onApplyVariableMode}
+            onApplyCollectionMode={onApplyCollectionMode}
+            onOpenShadcnTheme={onOpenShadcnTheme}
             onInstantiateComponent={onInstantiateComponent}
             onExportAsset={onExportAsset}
           />
