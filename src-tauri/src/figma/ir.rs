@@ -113,7 +113,7 @@ pub struct FontUse {
     pub family: String,
     pub weights: BTreeSet<u32>,
     pub texts: usize,
-    /// The computer does not have it, so the Canvas shows the texts in the font of the system.
+    /// The computer does not have it, so the Canvas uses a local substitute.
     pub missing: bool,
 }
 
@@ -620,7 +620,7 @@ fn render_llm_markdown(
     }
     if fonts.iter().any(|font| font.missing) {
         // Installing uses the internet, so it is up to the person.
-        out.push_str("- **Missing fonts:** this computer does not have them, so the reference shows a system font and the width of the words may differ. The app has to load them itself: suggest a local package of each open font (such as `@fontsource-variable/inter`) and install it only if the person agrees.\n");
+        out.push_str("- **Missing fonts:** this computer does not have them, so the reference uses a local substitute and the width of the words may differ. The app has to load them itself: suggest a local package of each open font (such as `@fontsource-variable/inter`) and install it only if the person agrees.\n");
     }
     out.push_str(&format!("- **Styling Target:** `{}`\n\n", styling));
 

@@ -166,3 +166,47 @@ test("both Canvas engines break the lines of a text at the same points", async (
     });
   }
 });
+
+test("native lines and substitutions reach both Canvas engines and SVG without remote fonts", async ({ page }) => {
+  const external = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.protocol.startsWith("http") && url.origin !== origin) external.push(url.origin);
+  });
+  await page.addInitScript(installTexts, { native: "Alpha Beta" });
+  await page.addInitScript(() => {
+    const draw = CanvasRenderingContext2D.prototype.fillText;
+    window.nativePaint = [];
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
+      if (text === "Alpha " || text === "Beta") window.nativePaint.push([text, y, this.font]);
+      return draw.call(this, text, x, y, ...rest);
+    };
+    window.mockTextLayout = (boxes) => ({
+      families: boxes.map(({ text }) => ({ family: text.fontFamily, missing: true, resolved: "Inter", bundled: true })),
+      layouts: boxes.map(() => [
+        { width: 34, runs: [{ start: 0, end: 6, width: 37, rtl: false, style: null }] },
+        { width: 28, runs: [{ start: 6, end: 10, width: 28, rtl: false, style: null }] },
+      ]),
+    });
+  });
+  await page.goto(origin);
+  await button(page, "Abrir projeto").click();
+  await button(page, "Criar tela em branco").click();
+  const canvas = page.getByRole("region", { name: /Canvas editor/ });
+  await expect.poll(() => page.evaluate(() => window.nativePaint.length)).toBeGreaterThanOrEqual(2);
+  const [first, second] = await page.evaluate(() => window.nativePaint.slice(-2));
+  expect(second[1] - first[1]).toBeCloseTo(15);
+  expect(first[2]).toContain("Figmify Inter");
+  await canvas.getByTitle(/Alternar engine|alternar para DOM/).click();
+  const runs = canvas.locator('[data-fig-layer="native"] [data-text-line]');
+  await expect(runs).toHaveText(["Alpha", "Beta"]);
+  await expect(runs.last()).toHaveCSS("top", "15px");
+  await expect(runs.first()).toHaveCSS("width", "37px");
+  await button(page, "SVG").click();
+  await expect.poll(() => page.evaluate(() => window.exportedAssets.length)).toBe(1);
+  const svg = await page.evaluate(() => window.exportedAssets[0].payload);
+  const xml = svg.startsWith("<") ? svg : Buffer.from(svg, "base64").toString("utf8");
+  expect(xml).toContain("Figmify Inter");
+  expect(xml).toMatch(/>Alpha <\/tspan>.*>Beta<\/tspan>/);
+  expect(external).toEqual([]);
+});

@@ -66,6 +66,7 @@ export interface AutoLayout {
 }
 
 export interface StyledTextSegment {
+  italic?: boolean;
   start: number;
   end: number;
   fontFamily: string | null;
@@ -92,6 +93,7 @@ export interface TextStyle {
   sharedStyle?: { id: string; name: string | null };
   /** The box follows the text, so only the typed breaks start a new line. */
   autoWidth?: boolean;
+  maxLines?: number;
 }
 
 export interface NodeConstraints {

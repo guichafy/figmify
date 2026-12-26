@@ -23,7 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { paintToHex } from "../lib/figmaGeometry";
-import { isFontMissing } from "../lib/fonts";
+import { isFontMissing, replacementOf } from "../lib/fonts";
 import { resolveActiveCollectionModeId } from "../lib/shadcnAssets";
 import { ImagePicker, type ImportImages } from "./ImagePicker";
 import { GridCell, GridEditor, initialGrid } from "./GridEditor";
@@ -1042,7 +1042,7 @@ export function DesignEditorPanel({
 
           {fontMissing && (
             <p className="text-[10px] leading-relaxed text-warning">
-              {node.text.fontFamily} não está neste computador. O Canvas usa a fonte do sistema.
+              {node.text.fontFamily} não está neste computador. O Canvas usa {replacementOf(node.text.fontFamily, [node.text])}.
             </p>
           )}
 

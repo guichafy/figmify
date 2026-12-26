@@ -3,7 +3,7 @@ import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
 import { buildFrameGeometryIndex, figmaBlendMode, flattenSolids, imageDrawRect, isRadial, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, visiblePaints } from "../lib/figmaGeometry";
 import { imagesOf } from "../lib/figImages";
-import { cssFont, forgetTextLayouts, savedTextLayout } from "../lib/textLayout";
+import { cssFont, forgetTextLayouts, listenToTypography, savedTextLayout } from "../lib/textLayout";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
 import { TILE, TileCache, type TilePosition } from "./tiles";
@@ -127,7 +127,11 @@ export function SkiaCanvasRenderer({
       setPaintTick((t) => t + 1);
     };
     document.fonts.addEventListener("loadingdone", measureAgain);
-    return () => document.fonts.removeEventListener("loadingdone", measureAgain);
+    const unsubscribe = listenToTypography(measureAgain);
+    return () => {
+      unsubscribe();
+      document.fonts.removeEventListener("loadingdone", measureAgain);
+    };
   }, []);
 
   // Load the images of this screen into the HTMLImageElement cache
@@ -782,12 +786,13 @@ export function drawText2D(
     ctx.font = font;
     return ctx.measureText(text).width;
   };
-  const spacing = ts.letterSpacing ?? 0;
   savedTextLayout(ts, width, measure).forEach((line, row) => {
     const space = width - line.width;
     let x = ts.textAlign === "CENTER" ? space / 2 : ts.textAlign === "RIGHT" ? space : 0;
     for (const run of line.runs) {
       const font = cssFont(ts, run.style);
+      const spacing = ts.letterSpacingRatio == null ? ts.letterSpacing ?? 0 : ts.letterSpacingRatio * (run.style?.fontSize ?? ts.fontSize);
+      ctx.direction = run.rtl ? "rtl" : "ltr";
       const draw = (text: string, at: number) => {
         for (const style of run.style?.color ? [rgbaToCss(run.style.color)] : styles) {
           ctx.fillStyle = style;
@@ -795,7 +800,10 @@ export function drawText2D(
         }
       };
       ctx.font = font;
-      if (!spacing) draw(run.text, x);
+      if ("letterSpacing" in ctx) {
+        ctx.letterSpacing = spacing + "px";
+        draw(run.text, x);
+      } else if (!spacing || run.rtl) draw(run.text, x);
       else {
         // The canvas of the macOS webview has no letter spacing.
         let before = "";

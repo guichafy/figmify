@@ -1,6 +1,6 @@
 import { CommandPalette } from "./shell/CommandPalette";
 import type { CommandHandlers } from "./lib/commands";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
 import { CodeSidebar } from "./agent/CodeSidebar";
 import { CodeToolbar, CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
@@ -24,7 +24,8 @@ import { ShadcnThemeDialog } from "./design-system/ShadcnThemeDialog";
 import { TokensView, type FigmaVariableEditInput } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
 import { embedImages, layersWithoutImage } from "./lib/figImages";
-import { fontsOfPages, isFontMissing } from "./lib/fonts";
+import { fontsOfPages, isFontMissing, textBatches } from "./lib/fonts";
+import { listenToTypography, registerTypography, typographyRevision } from "./lib/textLayout";
 import { findFigmaNodeForPreview } from "./lib/figmaGeometry";
 import { readImageFile, type ImportImages } from "./editor/ImagePicker";
 import { CanvasToolbar } from "./editor/CanvasToolbar";
@@ -367,10 +368,29 @@ export default function App() {
     return !unsaved.length || api.confirmDiscard(unsaved.map((d) => d.name), title, okLabel);
   };
 
+  const fontRevision = useSyncExternalStore(listenToTypography, typographyRevision, typographyRevision);
+  useEffect(() => {
+    if (!workspace || !isTauriRuntime()) return;
+    let cancelled = false;
+    const read = async () => {
+      for (const boxes of textBatches(workspace.documents.flatMap((doc) => doc.pages))) {
+        if (cancelled) return;
+        const result = await api.layoutCanvasText(boxes);
+        if (result.families.some((font) => font.bundled)) {
+          await document.fonts.load('16px "Figmify Inter"').catch(() => {});
+        }
+        if (!cancelled) registerTypography(boxes, result);
+      }
+    };
+    // Keep browser measurement available if a native font cannot be read.
+    void read().catch(() => {});
+    return () => { cancelled = true; };
+  }, [workspace?.documents]);
+
   // Every open document, because the agent may read any of them.
   const missingFamilies = useMemo(() =>
     fontsOfPages((workspace?.documents ?? []).flatMap((doc) => doc.pages)).map((font) => font.family).filter(isFontMissing).sort().join("\n"),
-  [workspace?.documents]);
+  [workspace?.documents, fontRevision]);
   // Before the IR below, which lists them.
   useEffect(() => {
     if (isTauriRuntime()) void api.setMissingFonts(missingFamilies ? missingFamilies.split("\n") : []).catch(() => {});
@@ -465,7 +485,7 @@ export default function App() {
   );
 
   const missingFonts = useMemo(() => fontsOfPages(selectedDoc?.pages ?? []).filter((font) => isFontMissing(font.family)),
-    [selectedDoc?.pages]);
+    [selectedDoc?.pages, fontRevision]);
   const missingImages = useMemo(() => selectedDoc ? missingImageCount(selectedDoc) : 0, [selectedDoc]);
   const unlinkedImages = useMemo(() => selectedDoc ? unlinkedImageCount(selectedDoc) : 0, [selectedDoc]);
   const [hiddenNotices, setHiddenNotices] = useState(0);

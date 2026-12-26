@@ -180,7 +180,7 @@ Para substituir um preenchimento, selecione a camada no painel **Design** e use 
 
 Máscaras do Figma recortam as camadas acima delas no Canvas, na reprodução de protótipos e na exportação. O recorte usa a transparência da máscara. Máscaras de contorno ou de luminância podem aparecer diferentes do Figma.
 
-Se o arquivo usa fontes que o computador não tem, a barra do **Canvas** mostra quantas são. Clique no aviso para ver cada fonte, quantos textos ela afeta e um dos textos no Canvas. O Canvas usa a fonte do sistema no lugar, sem mudar o arquivo. O agente recebe a mesma lista na IR e pode sugerir pacotes de fontes abertas para o app, mas só instala com a sua autorização.
+Se o arquivo usa fontes que o computador não tem, a barra do **Canvas** mostra quantas são. Clique no aviso para ver cada fonte, quantos textos ela afeta e um dos textos no Canvas. O aviso mostra a família que o Canvas usa no lugar, sem mudar o arquivo. Veja [Fontes locais e quebras de linha](fontes-locais.md). O agente recebe a mesma lista na IR e pode sugerir pacotes de fontes abertas para o app, mas só instala com a sua autorização.
 
 Ao copiar uma instância com seu componente disponível no Figmify, ele acompanha a seleção no canvas interno do Figma, com o conjunto de variantes, se houver. O mesmo vale para as instâncias que estão dentro dela e para os componentes que elas usam, com imagens, vetores, máscaras e restrições. Os componentes podem estar em outro arquivo aberto. Use os seletores de variante no painel **Design**. O conjunto também volta com a instância para o Figmify. Isso mantém as opções locais sem publicar uma biblioteca na conta do Figma. O Figma pode oferecer **Restore Component** para colocar o mestre no canvas. Quando o componente está ausente ou a estrutura dos filhos diverge do mestre, o Figmify conserva as camadas como frames editáveis com a referência de origem. Se você usar **Create component** no Figma, o novo componente mestre tem prioridade sobre a referência anterior.
 
@@ -188,7 +188,7 @@ As camadas de uma instância lida do `.fig` seguem o componente. Aparência, tex
 
 Camadas duplicadas ou desvinculadas ainda perdem o que o Figmify não representa, como traço pontilhado, alinhamento do traço, arcos de elipse e itálico em parte de um texto. As camadas originais mantêm esses detalhes ao salvar.
 
-O Figmify mantém os textos editáveis e reaproveita os glifos originais quando o texto e suas métricas são preservados. Quando precisa recalculá-los, usa a [Inter 3.19](https://github.com/rsms/inter/releases/tag/v3.19) incluída no aplicativo sob a [licença SIL Open Font License](../src-tauri/fonts/Inter-LICENSE.txt). Outras fontes e quebras automáticas de linha podem ter diferenças visuais.
+O Figmify mantém os textos editáveis e reaproveita os glifos originais quando o texto e suas métricas são preservados. Quando precisa recalculá-los, procura a família instalada, depois uma equivalente local e por fim a Inter incluída no aplicativo sob a [licença SIL Open Font License](../src-tauri/fonts/Inter-LICENSE.txt). Uma fonte substituída pode mudar a largura das palavras.
 
 ## Design Systems, Code Connect e Componentes
 

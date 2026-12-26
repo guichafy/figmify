@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fontsOf, fontsOfPages, isFontInstalled } from "../src/lib/fonts.ts";
+import { fontsOf, fontsOfPages, isFontInstalled, isFontMissing, replacementOf, textBatches } from "../src/lib/fonts.ts";
+import { fontStack, layoutText, nativeLayout, registerTypography } from "../src/lib/textLayout.ts";
 
 const text = (id, fontFamily, extra = {}) => ({ id, visible: true, children: [], text: { fontFamily, styledSegments: [], ...extra } });
 const page = (...children) => ({ id: "page", visible: true, children });
@@ -25,4 +26,36 @@ test("a font that measures like the generic one is not installed", () => {
   assert.equal(isFontInstalled("Geist", measure), true);
   assert.equal(isFontInstalled("Courier", measure), true, "as wide as the generic monospace font");
   assert.equal(isFontInstalled("Montserrat", measure), false);
+});
+
+test("native widths, visual runs and fallback follow the text and its width through patches", () => {
+  const original = { ...text("1", "Arial", { characters: "A文 abc", fontWeight: 400,
+    styledSegments: [{ start: 3, end: 6, fontWeight: 700 }] }), width: 80 };
+  const boxes = [...textBatches([page(original)])][0];
+  registerTypography(boxes, {
+    families: [{ family: "Arial", missing: true, resolved: "Arimo", bundled: false }],
+    layouts: [[
+      { width: 34, runs: [
+        { start: 0, end: 1, width: 14, style: null },
+        { start: 1, end: 3, width: 20, style: null, fallback: "Noto Sans SC" },
+      ] },
+      { width: 30, runs: [{ start: 3, end: 6, width: 30, rtl: true, style: 0 }] },
+    ]],
+  });
+  const lines = layoutText(original.text, 80, () => assert.fail("must not remeasure in the window"));
+  assert.deepEqual(lines.map((line) => line.width), [34, 30]);
+  assert.equal(lines[0].runs[1].text, "文 ");
+  assert.equal(lines[0].runs[1].style.fontFamily, "Noto Sans SC");
+  assert.equal(lines[1].runs[0].style.fontWeight, 700);
+  assert.equal(lines[1].runs[0].rtl, true);
+  assert.equal(isFontMissing("Arial"), true);
+  assert.equal(replacementOf("Arial"), "Arimo");
+  const [use] = fontsOfPages([page(original)]);
+  assert.equal(replacementOf(use.family, use.sources), "Arimo · Noto Sans SC");
+  assert.match(fontStack("Arial"), /^"Arimo"/);
+  assert.equal(original.text.fontFamily, "Arial");
+  assert.equal(nativeLayout(original.text, 100), undefined);
+  assert.equal(nativeLayout({ ...original.text, characters: "new" }, 80), undefined);
+  const other = Array.from({ length: 129 }, (_, id) => ({ ...text(id, "Arial", { characters: "ab" }), width: 50 }));
+  assert.deepEqual([...textBatches([page(original, ...other)])].map((batch) => batch.length), [128, 1]);
 });

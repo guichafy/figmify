@@ -14,7 +14,8 @@ Domínio responsável por decodificar, inspecionar, exportar e gravar arquivos `
 - [roundtrip/mod.rs](roundtrip/mod.rs) e [roundtrip/variants/mod.rs](roundtrip/variants/mod.rs) — gravação lossless de `.fig` e exportação para clipboard do Figma, incluindo instâncias aninhadas e caminhos de override.
 - [compat.rs](compat.rs) — SHA-1 de imagens, codificador PNG puro, `meta.json` e normalização de `NodeChange` para importação real no Figma Desktop/Web.
 - [prototype/mod.rs](prototype/mod.rs) — leitura e gravação de `prototypeInteractions` e `flowStartingPoints`.
-- [text_layout.rs](text_layout.rs) — reconstrução de `derivedTextData` e glifos usando a fonte embutida Inter 3.19.
+- [fonts.rs](fonts.rs) — levantamento de fontes locais, equivalentes e Inter embutida. Nunca trate nomes de fontes como caminhos.
+- [text_layout.rs](text_layout.rs) — métricas do Canvas e reconstrução de `derivedTextData`, com runs bidirecionais e contornos.
 - [vectors.rs](vectors.rs) — decodificação binária de `commandsBlob` e `vectorNetworkBlob`.
 - [image_recovery.rs](image_recovery.rs) — recuperação de imagens ausentes a partir de arquivos `.fig` locais.
 - [screens.rs](screens.rs) — única regra do backend para dizer quais quadros são telas (`screens`) e quais tokens elas mostram (`tokens_in_use`). O tamanho aceito é o mesmo de `src/lib/startScreen.ts`.
@@ -34,7 +35,7 @@ Domínio responsável por decodificar, inspecionar, exportar e gravar arquivos `
 - **Protótipos (`prototype/mod.rs`):** toda ligação preserva o payload Kiwi original em `source`. Apenas campos em `EDITABLE` são modificados para não destruir overlays, condições e springs criados no Figma. Ligações herdadas de um componente nunca devem virar override automático.
 - **Estilo de texto compartilhado (`styleIdForText`):** o Figma desenha a tipografia do estilo, mesmo que a camada ou a instância tenha outros valores salvos. A leitura resolve o estilo e guarda a referência em `shared_style`; só uma mudança de tipografia desvincula o texto.
 - **Posição da camada (`Placement`):** leia e grave a matriz do Figma só por `Placement::read` e `Placement::matrix`. `FigNode.x`/`y` guardam o canto da caixa em pé; em camadas espelhadas (`mirror`) ele não é o ponto `m02`/`m12` do arquivo.
-- **Texto editável (`text_layout.rs`):** o Figma Desktop renderiza `TEXT` colado a partir de `derivedTextData`; reaproveite glifos originais quando texto e métricas não mudaram e recalcule com Inter 3.19 quando mudarem.
+- **Texto editável (`text_layout.rs`):** o Figma Desktop renderiza `TEXT` colado a partir de `derivedTextData`; reaproveite glifos originais quando texto e métricas não mudaram e recalcule com a mesma resolução de fontes de `layout_canvas_text` quando mudarem.
 - **Recuperação de imagens (`image_recovery.rs`):** leia pixels apenas de arquivos `.fig` locais abertos ou do `.fig` de origem escolhido; nunca crie cache em disco nem reutilize uma colagem anterior.
 - **Gravação atômica:** [roundtrip/mod.rs](roundtrip/mod.rs) e [exporter.rs](exporter.rs) devem gravar via `crate::fs_atomic::write_atomic`.
 - **Fixtures protegidas:** nunca regenere `src-tauri/tests/fixtures/figma/*` para fazer um teste passar.

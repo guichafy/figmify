@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { figmaBlendMode, flattenSolids, isRadial, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, visiblePaints } from "../lib/figmaGeometry";
 import { embedImages, embeddedImages, type FigImages } from "../lib/figImages";
-import { fontStack } from "../lib/textLayout";
+import { fontStack, italicText, listenToTypography, nativeLayout, typographyRevision } from "../lib/textLayout";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import { exportNodeToSvg, layerBounds } from "./exporter";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
@@ -107,6 +107,7 @@ export function DomSvgRenderer({
   editingTextNodeId,
   hotspots,
 }: CanvasRendererProps & { hotspots?: Hotspots }) {
+  useSyncExternalStore(listenToTypography, typographyRevision, typographyRevision);
   const rootW =
     optimisticRect && optimisticRect.nodeId === rootFrame.id
       ? optimisticRect.width
@@ -167,6 +168,7 @@ function NodeSurface({
   const width = Math.max(isOpt ? optimisticRect.width : node.width, 2);
   const height = Math.max(isOpt ? optimisticRect.height : node.height, 2);
 
+  const lines = node.text && nativeLayout(node.text, width);
   const fills = visiblePaints(node.fills);
   const flatFill = flattenSolids(fills);
   const solidFill = flatFill ? rgbaToCss(flatFill) : undefined;
@@ -378,6 +380,8 @@ function NodeSurface({
             ...textFill(fills, width, height, images),
             fontFamily: fontStack(node.text.fontFamily),
             fontSize: node.text.fontSize,
+            fontStyle: italicText(node.text) ? "italic" : "normal",
+            position: "relative",
             fontWeight: node.text.fontWeight,
             lineHeight: node.text.lineHeight ? `${node.text.lineHeight}px` : "1.21",
             letterSpacing: node.text.letterSpacing ? `${node.text.letterSpacing}px` : undefined,
@@ -397,11 +401,31 @@ function NodeSurface({
           }}
           className="h-full w-full"
         >
-          <div className={node.text.autoWidth ? "shrink-0" : undefined}>
+          {lines ? lines.map((line, row) => {
+            const text = node.text!;
+            const space = width - line.width;
+            let pos = text.textAlign === "CENTER" ? space / 2 : text.textAlign === "RIGHT" ? space : 0;
+            const rowHeight = Math.max(1, text.lineHeight ?? text.fontSize * 1.21);
+            return line.runs.map((run, at) => {
+              const left = pos;
+              pos += run.width;
+              const size = run.style?.fontSize ?? text.fontSize;
+              return <span key={`${row}-${at}`} data-text-line={row} dir={run.rtl ? "rtl" : "ltr"}
+                style={{
+                  position: "absolute", left, top: row * rowHeight, width: run.width,
+                  textAlign: "left", whiteSpace: "pre", lineHeight: rowHeight + "px",
+                  fontFamily: fontStack(run.style?.fontFamily ?? text.fontFamily),
+                  fontSize: size, fontWeight: run.style?.fontWeight ?? text.fontWeight,
+                  fontStyle: italicText(text, run.style) ? "italic" : "normal",
+                  letterSpacing: text.letterSpacingRatio == null ? undefined : text.letterSpacingRatio * size,
+                  color: run.style?.color ? rgbaToCss(run.style.color) : undefined,
+                }}>{run.text}</span>;
+            });
+          }) : <div className={node.text.autoWidth ? "shrink-0" : undefined}>
             {node.text.styledSegments && node.text.styledSegments.length > 0
               ? renderStyledRuns(node.text.characters, node.text.styledSegments)
               : node.text.characters}
-          </div>
+          </div>}
         </div>
       )}
 
@@ -488,6 +512,7 @@ function renderStyledRuns(
         style={{
           fontFamily: seg.fontFamily ? fontStack(seg.fontFamily) : undefined,
           fontWeight: seg.fontWeight ?? undefined,
+          fontStyle: seg.italic == null ? undefined : seg.italic ? "italic" : "normal",
           fontSize: seg.fontSize ?? undefined,
           color: seg.color ? rgbaToCss(seg.color) : undefined,
         }}

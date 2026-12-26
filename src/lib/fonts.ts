@@ -1,5 +1,5 @@
-import type { FigNode } from "../types";
-import { measureInBrowser, type MeasureText } from "./textLayout.ts";
+import type { FigNode, TextStyle } from "../types";
+import { alternateFonts, measureInBrowser, nativeLayout, resolvedFont, type MeasureText, type TextBox } from "./textLayout.ts";
 
 export interface FontUse {
   family: string;
@@ -7,6 +7,8 @@ export interface FontUse {
   layers: number;
   /** One of the texts, to show it on the Canvas. */
   layerId: string;
+  /** Used only to name any per-script fallbacks once native measurements arrive. */
+  sources: TextStyle[];
 }
 
 const counted = new WeakMap<FigNode, FontUse[]>();
@@ -26,8 +28,10 @@ export function fontsOf(page: FigNode): FontUse[] {
     for (const family of new Set(families)) {
       if (!family) continue;
       const use = found.get(family);
-      if (use) use.layers++;
-      else found.set(family, { family, layers: 1, layerId: node.id });
+      if (use) {
+        use.layers++;
+        use.sources.push(node.text);
+      } else found.set(family, { family, layers: 1, layerId: node.id, sources: [node.text] });
     }
   }
   const fonts = [...found.values()].sort((a, b) => b.layers - a.layers || a.family.localeCompare(b.family));
@@ -40,7 +44,11 @@ export function fontsOfPages(pages: FigNode[]): FontUse[] {
   const found = new Map<string, FontUse>();
   for (const use of pages.flatMap(fontsOf)) {
     const before = found.get(use.family);
-    found.set(use.family, before ? { ...before, layers: before.layers + use.layers } : use);
+    if (!before) found.set(use.family, { ...use, sources: [...use.sources] });
+    else {
+      before.layers += use.layers;
+      for (const source of use.sources) before.sources.push(source);
+    }
   }
   return [...found.values()].sort((a, b) => b.layers - a.layers || a.family.localeCompare(b.family));
 }
@@ -58,9 +66,45 @@ export function isFontInstalled(family: string, measure: MeasureText): boolean {
 
 const missing = new Map<string, boolean>();
 
-/** Whether the texts of this font show in the one of the system. The answer stays until the app opens again. */
+/** The native answer supersedes browser probing once the requested family is resolved. */
 export function isFontMissing(family: string): boolean {
+  const local = resolvedFont(family);
+  if (local) return local.missing;
   if (family === "System UI") return false;
   if (!missing.has(family)) missing.set(family, !isFontInstalled(family, measureInBrowser));
   return missing.get(family)!;
+}
+
+export function replacementOf(family: string, sources: TextStyle[] = []): string {
+  const names = new Set([resolvedFont(family)?.resolved ?? "a fonte do sistema"]);
+  for (const text of sources) {
+    for (const alternate of alternateFonts(text, family) ?? []) names.add(alternate);
+  }
+  return [...names].join(" · ");
+}
+
+/** Keep the IPC bounded even for a screen with thousands of text layers. */
+export function* textBatches(pages: FigNode[]): Generator<TextBox[]> {
+  const pending = [...pages].reverse();
+  const encoder = new TextEncoder();
+  let boxes: TextBox[] = [];
+  let bytes = 0;
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (!node.visible) continue;
+    for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]);
+    const text = node.text;
+    const width = Math.max(2, node.width);
+    if (!text || nativeLayout(text, width)) continue;
+    const size = encoder.encode(text.characters).length;
+    if (size > 1024 * 1024) continue;
+    if (boxes.length === 128 || bytes + size > 1024 * 1024) {
+      yield boxes;
+      boxes = [];
+      bytes = 0;
+    }
+    boxes.push({ text, width });
+    bytes += size;
+  }
+  if (boxes.length) yield boxes;
 }

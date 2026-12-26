@@ -14,7 +14,7 @@ Rode `FIGMIFY_MEASURE_CONTEXT=1 cargo test --locked --manifest-path src-tauri/Ca
 
 | Amostra | Bytes originais | Bytes compactos | Tokens originais | Tokens compactos |
 | --- | ---: | ---: | ---: | ---: |
-| Frame com 63 instâncias de Button e posições fracionárias | 35.160 | 11.501 | 11.129 | 4.155 |
-| Quatro páginas do showcase gerado, 112 camadas visíveis | 94.476 | 79.245 | 31.446 | 26.508 |
+| Frame com 63 instâncias de Button e posições fracionárias | 35.242 | 11.583 | 11.144 | 4.170 |
+| Quatro páginas do showcase gerado, 112 camadas visíveis | 95.104 | 79.873 | 31.586 | 26.648 |
 
-O teste exige redução de pelo menos 50% no caso repetitivo, expande e compara cada linha, confere os vínculos e verifica a última camada na seleção longa enviada ao ACP. A economia depende da repetição. Telas heterogêneas como o showcase usam menos referências.
+No caso repetitivo, a redução medida foi de 67,1% em bytes e 62,6% em tokens. O teste exige redução de pelo menos 50% em bytes, expande e compara cada linha, confere os vínculos e verifica a última camada na seleção longa enviada ao ACP. A economia depende da repetição. Telas heterogêneas como o showcase usam menos referências.

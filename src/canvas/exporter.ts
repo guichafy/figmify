@@ -1,6 +1,6 @@
 import type { FigNode, Paint, RgbaColor } from "../types";
 import { embedImages } from "../lib/figImages";
-import { fontStack, layoutText, measureInBrowser, type MeasureText } from "../lib/textLayout";
+import { fontStack, italicText, layoutText, measureInBrowser, type MeasureText } from "../lib/textLayout";
 import { drawShape2D, drawText2D, paintChildren2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
 import { figmaBlendMode, flattenSolids, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, visiblePaints } from "../lib/figmaGeometry";
 
@@ -167,6 +167,18 @@ export function exportNodeToSvg(
       const spacing = ts.letterSpacing ? ` letter-spacing="${ts.letterSpacing}"` : "";
       body += (fills.length ? fills : ["#F1F5F9"]).map((textFill) => {
         const tspans = lines.map((line, i) => {
+          if (line.native) {
+            let x = anchor === "middle" ? (w - line.width) / 2 : anchor === "end" ? w - line.width : 0;
+            return line.runs.map(({ text, width, style, rtl }) => {
+              const left = x;
+              x += width;
+              const family = fontStack(style?.fontFamily ?? ts.fontFamily);
+              const fill = style?.color ? rgbaToCss(style.color) : textFill;
+              const size = style?.fontSize ?? ts.fontSize;
+              const spacing = ts.letterSpacingRatio == null ? ts.letterSpacing ?? 0 : ts.letterSpacingRatio * size;
+              return `<tspan x="${left}" y="${textBaseline(ts, i)}" text-anchor="${rtl ? "end" : "start"}" direction="${rtl ? "rtl" : "ltr"}" unicode-bidi="isolate" xml:space="preserve" fill="${fill}" font-family="${escapeXml(family)}" font-size="${size}" font-style="${italicText(ts, style) ? "italic" : "normal"}" font-weight="${style?.fontWeight ?? ts.fontWeight}" letter-spacing="${spacing}">${escapeXml(text)}</tspan>`;
+            }).join("");
+          }
           const content = line.runs.map(({ text, style }) => {
             if (!style) return escapeXml(text);
             const fill = style.color ? rgbaToCss(style.color) : textFill;

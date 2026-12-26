@@ -942,6 +942,15 @@ export function installTauri() {
             boundTokensCount: 0, hardcodedValuesCount: 0, unmappedInstances: 0 },
           sections: window.irSections?.[args.nodeId],
         };
+        case "layout_canvas_text": {
+          if (window.mockTextLayout) return window.mockTextLayout(args.boxes);
+          const names = new Set(args.boxes.map(({ text }) => text.fontFamily));
+          const families = [...names].map((family) => {
+            const missing = ["Fonte Que Não Existe", "Outra Fonte Ausente"].includes(family);
+            return { family, missing, resolved: missing ? "Inter" : family, bundled: missing };
+          });
+          return { families, layouts: [] };
+        }
         case "set_missing_fonts":
           window.missingFonts = args.families;
           return null;
