@@ -125,7 +125,10 @@ impl Report {
                 );
             }
             if let (Some(bg), Some(fg)) = (background, painted) {
-                if node.fills.iter().any(|p| p.visible) && text.styled_segments.is_empty() {
+                if node.fills.iter().any(|p| {
+                    p.visible && p.opacity > 0. && p.color.as_ref().is_some_and(|c| c.a > 0.)
+                }) && text.styled_segments.is_empty()
+                {
                     let large = text.font_size >= 24.
                         || (text.font_weight >= 700 && text.font_size >= 14. * 96. / 72.);
                     let minimum = if large { 3.0 } else { 4.5 };
@@ -310,19 +313,34 @@ impl Report {
     }
 
     fn visual_patterns(&mut self, root: &FigNode) {
-        let area = |n: &FigNode| n.width.max(0.) * n.height.max(0.);
-        let total = area(root);
+        let total = root.width.max(0.) * root.height.max(0.);
         if total <= 0. {
             return;
         }
-        let mut cards = Vec::new();
-        let mut stack = vec![root];
-        while let Some(n) = stack.pop() {
+        // Estimate the union on a fixed grid so overlapping cards cannot inflate coverage.
+        let mut coverage = [0u128; 128];
+        let mut cards = 0;
+        let mut stack = vec![(root, 0., 0., [0., 0., root.width, root.height])];
+        while let Some((n, x, y, clip)) = stack.pop() {
             if !n.visible || n.opacity <= 0. {
                 continue;
             }
-            stack.extend(&n.children);
-            if area(n) >= total * 0.25
+            let [left, top, right, bottom] = [
+                clip[0].max(x),
+                clip[1].max(y),
+                clip[2].min(x + n.width),
+                clip[3].min(y + n.height),
+            ];
+            let bounds = if n.clips_content {
+                [left, top, right, bottom]
+            } else {
+                clip
+            };
+            stack.extend(n.children.iter().map(|c| (c, x + c.x, y + c.y, bounds)));
+            if right <= left || bottom <= top {
+                continue;
+            }
+            if (right - left) * (bottom - top) >= total * 0.25
                 && n.fills.iter().any(|p| {
                     p.visible
                         && p.opacity > 0.
@@ -342,7 +360,7 @@ impl Report {
                     None,
                 );
             }
-            let children: Vec<_> = n
+            let mut children: Vec<_> = n
                 .children
                 .iter()
                 .filter(|c| c.visible && c.opacity > 0.)
@@ -352,6 +370,9 @@ impl Report {
                     && c.width >= 80.
                     && c.height >= 80.
             };
+            if children.len() == 3 {
+                children.sort_by(|a, b| a.x.total_cmp(&b.x));
+            }
             if children.len() == 3
                 && !n.name.to_lowercase().contains("nav")
                 && children.iter().all(|c| {
@@ -380,10 +401,21 @@ impl Report {
                 );
             }
             if n.id != root.id && card(n) && n.corner_radius >= 16. && !n.children.is_empty() {
-                cards.push(area(n));
+                let cell = |v: f64, size: f64| (128. * v / size).round().clamp(0., 128.) as usize;
+                let (l, r) = (cell(left, root.width), cell(right, root.width));
+                if l < r {
+                    let mask = (u128::MAX << l) & (u128::MAX >> (128 - r));
+                    let mut added = false;
+                    for row in &mut coverage[cell(top, root.height)..cell(bottom, root.height)] {
+                        added |= *row & mask != mask;
+                        *row |= mask;
+                    }
+                    cards += usize::from(added);
+                }
             }
         }
-        if cards.len() >= 6 && cards.iter().sum::<f64>() >= total * 0.6 {
+        let occupied: u32 = coverage.iter().map(|row| row.count_ones()).sum();
+        if cards >= 6 && occupied * 10 >= 128 * 128 * 6 {
             self.add(
                 root,
                 "slop/rounded-card-wall",
@@ -470,6 +502,9 @@ mod tests {
             30.,
         ));
         assert_eq!(rules(&frame, Preset::Accessibility), ["color-contrast"]);
+        frame.children[0].fills[0].opacity = 0.;
+        assert!(rules(&frame, Preset::Accessibility).is_empty());
+        frame.children[0].fills[0].opacity = 1.;
         frame.children[0].text.as_mut().unwrap().font_size = 24.;
         assert!(rules(&frame, Preset::Accessibility).is_empty());
         frame.children[0].text.as_mut().unwrap().font_size = 10.;
@@ -510,10 +545,15 @@ mod tests {
         assert_eq!(rules(&card, Preset::Recommended), ["pixel-perfect"]);
         card.locked = true;
         assert!(rules(&card, Preset::Recommended).is_empty());
-        frame.children = vec![card; 5];
+        frame.children = vec![card; 6];
         assert!(!rules(&frame, Preset::Strict).contains(&"slop/rounded-card-wall"));
-        frame.children.push(frame.children[0].clone());
+        for (i, child) in frame.children.iter_mut().enumerate() {
+            child.x = (i % 3 * 100) as f64;
+            child.y = (i / 3 * 100) as f64;
+        }
         assert!(rules(&frame, Preset::Strict).contains(&"slop/rounded-card-wall"));
         assert!(!rules(&frame, Preset::Recommended).contains(&"slop/rounded-card-wall"));
+        frame.children[0].x = 320.;
+        assert!(!rules(&frame, Preset::Strict).contains(&"slop/rounded-card-wall"));
     }
 }
