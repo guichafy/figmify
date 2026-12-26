@@ -33,6 +33,7 @@ test("peak memory is read in bytes on macOS and Linux, and stays empty elsewhere
 test("the summary adds up the screens and says when a reopened copy differs", () => {
   const stable = summary(report(), null);
   assert.match(stable, /percurso inteiro: não medido/);
+  assert.match(stable, /Recursos presentes no arquivo de origem/);
   assert.match(stable, /Instâncias vazias: 3 de 6, sendo 1 por causa/);
   assert.match(stable, /1 de 5 instâncias com vínculo/);
   assert.match(stable, /Primeiro quadro do arquivo: Início/);

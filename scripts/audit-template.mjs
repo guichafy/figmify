@@ -65,7 +65,7 @@ export function summary({ source, ms, payload, document, tokens, codeConnect, sc
     `- Code Connect: ${total("mapped")} de ${total("instances")} instâncias com vínculo · ${codeConnect.suggested.length} sugestões`,
     `- Instâncias vazias: ${total("emptyInstances")} de ${total("allInstances")}, sendo ${document.closedInstances} por causa do limite de camadas`,
     `- Reabrir a cópia salva sem edições: ${same ? "mesmos IDs e ordem" : `resultado diferente (${twice.changedLayerIds} IDs de camadas mudaram, biblioteca interna com ${twice.internalLayers.join(" e ")} camadas)`}`,
-    `- Recursos do Figma ainda não lidos: ${unsupported.mirrored} camadas espelhadas · ${unsupported.arcs} arcos · ${unsupported.textStyleDiffers} textos com estilo diferente do salvo na camada · ${unsupported.severalFills} camadas com mais de um preenchimento`,
+    `- Recursos presentes no arquivo de origem: ${unsupported.mirrored} camadas espelhadas · ${unsupported.arcs} arcos · ${unsupported.textStyleDiffers} textos com estilo diferente do salvo na camada · ${unsupported.severalFills} camadas com mais de um preenchimento`,
     `- Salvar sem editar: ${ms.save} ms · camadas ${roundTrip.nodes.join(" → ")} · imagens ${roundTrip.images.join(" → ")}`,
     "",
     "| Tela | Camadas | Instâncias vazias | IR em Markdown | IR no pedido | Vínculos | Cores sem token |",
