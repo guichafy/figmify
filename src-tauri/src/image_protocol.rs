@@ -3,6 +3,7 @@
 
 use crate::workspace::WorkspaceState;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use parking_lot::Mutex;
 use tauri::http::{header, Request, Response, StatusCode};
 
 pub const SCHEME: &str = "figmify-image";
@@ -30,12 +31,19 @@ fn find(ws: &WorkspaceState, path: &str) -> Option<(String, Vec<u8>)> {
     Some((mime.to_owned(), STANDARD.decode(data).ok()?))
 }
 
-pub fn respond(ws: &WorkspaceState, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+/// Gives the project back before returning. WebKit takes the answer on the main thread and waits for
+/// it, so a caller that still held the project would stop the app as soon as a command wanted it.
+pub fn serve(workspace: &Mutex<WorkspaceState>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let found = find(&workspace.lock(), request.uri().path());
+    respond(found, request)
+}
+
+fn respond(found: Option<(String, Vec<u8>)>, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
     let mut response = Response::builder().header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     if let Some(origin) = request.headers().get(header::ORIGIN).filter(|o| o.to_str().is_ok_and(is_app)) {
         response = response.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin).header(header::VARY, "Origin");
     }
-    match find(ws, request.uri().path()) {
+    match found {
         // The address has the hash of the bytes.
         Some((mime, bytes)) => response
             .header(header::CONTENT_TYPE, mime)
@@ -55,10 +63,14 @@ mod tests {
         let mut ws = WorkspaceState::initialize_with_sample();
         let id = ws.documents[0].id.clone();
         ws.documents[0].images.insert("abc".into(), "data:image/png;base64,AQID".into());
+        let ws = Mutex::new(ws);
         let get = |path: &str, origin: &str| {
             let request = Request::builder().uri(format!("{SCHEME}://localhost/{path}"))
                 .header(header::ORIGIN, origin).body(Vec::new()).unwrap();
-            respond(&ws, &request)
+            let response = serve(&ws, &request);
+            // Whoever delivers the answer must not hold the project.
+            assert!(ws.try_lock().is_some());
+            response
         };
         let found = get(&format!("{}%2Fabc", id.replace(':', "%3A")), "tauri://localhost");
         assert_eq!((found.status(), found.body().as_slice()), (StatusCode::OK, &[1, 2, 3][..]));
