@@ -86,7 +86,7 @@ impl FigNode {
             rotation, blend_mode, is_mask, constraints, x, y, width, height, corner_radius, corner_radii,
             fills, strokes, stroke_weight, effects, auto_layout, text, component_key, is_component_set,
             instance_ref, bound_variables, vector_paths, vector_network, active_mode_id, active_modes,
-            variant_properties, component_prop_defs, component_prop_refs, interactions, flow_start, arc, mirror, color_styles,
+            variant_properties, component_prop_defs, component_prop_refs, interactions, flow_start, arc, mirror, color_styles, conversions,
             children: _,
         } = self;
         FigNode {
@@ -106,7 +106,7 @@ impl FigNode {
             component_prop_defs: component_prop_defs.clone(),
             component_prop_refs: component_prop_refs.clone(),
             interactions: interactions.clone(), flow_start: flow_start.clone(), arc: arc.clone(), mirror: *mirror,
-            color_styles: color_styles.clone(),
+            color_styles: color_styles.clone(), conversions: conversions.clone(),
             children: Vec::new(),
         }
     }
