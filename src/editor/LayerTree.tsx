@@ -34,6 +34,8 @@ interface LayerTreeProps {
   tab: CanvasSidebarTab;
   onTabChange: (tab: CanvasSidebarTab) => void;
   needsPermission?: boolean;
+  /** Tokens shows the Canvas chat alone, without the tabs for layers and assets. */
+  chatOnly?: boolean;
   chat: ReactNode;
   documents: ParsedFigDocument[];
   historyByDoc: Record<string, HistoryStatus>;
@@ -61,9 +63,10 @@ interface LayerTreeProps {
 
 export function LayerTree({
   visible = true,
-  tab: sidebarTab,
+  tab: selectedTab,
   onTabChange: setSidebarTab,
   needsPermission = false,
+  chatOnly = false,
   chat,
   documents,
   historyByDoc,
@@ -84,6 +87,7 @@ export function LayerTree({
   onAttachShadcnLibrary,
   onDispatchOps,
 }: LayerTreeProps) {
+  const sidebarTab = chatOnly ? "chat" : selectedTab;
   const [viewport, setViewport] = useState(window.innerWidth);
   const [preferredChatWidth, setPreferredChatWidth] = useState<number>();
   const [newMenuOpen, setNewMenuOpen] = useState(false);
@@ -197,7 +201,7 @@ export function LayerTree({
       style={{ width: sidebarWidth }}
     >
       {/* Top Unified Chat / Layers / Assets Switcher */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-b border-line px-2">
+      <div className={chatOnly ? "hidden" : "flex h-11 shrink-0 items-center justify-between gap-1 border-b border-line px-2"}>
         <div role="tablist" aria-label="Painel esquerdo" className="flex items-center gap-0.5">
           <button
             type="button"

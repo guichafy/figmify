@@ -337,7 +337,7 @@ export function useAgent(
     active.current = pending;
     const initialTurns = commitTurns((t) => [
       ...t,
-      { id, mode, request, target, mock, response: "", files: [], tools: [], plan: [] },
+      { id, mode, request, target, mock, response: "", files: [], tools: [], plan: [], sentAt: Date.now() },
     ]);
     void persistTurns(initialTurns);
 

@@ -16,6 +16,8 @@ export interface Turn {
   tools: { id: string; title: string; status: string }[];
   files: string[];
   plan: { content: string; status: string }[];
+  /** Orders turns across the two chats while the app is open; the history does not keep it. */
+  sentAt?: number;
   result?: AgentResult;
   error?: string;
 }

@@ -1133,9 +1133,10 @@ test("keeps chat header, session panel and Tokens free of Devin labels for Claud
     await expect(tokensView).toBeVisible();
     await expect(tokensView).not.toContainText("Devin");
     await button(tokensView, "Configurar com agente").click();
-    await expect(chat).toBeVisible();
-    await expect(chat).toContainText("Configure tokens com o agente");
-    await expect(chat).not.toContainText("Devin");
+    const canvasChat = page.getByRole("region", { name: "Chat do Canvas" });
+    await expect(canvasChat).toBeVisible();
+    await expect(canvasChat).toContainText("Configure tokens com o agente");
+    await expect(canvasChat).not.toContainText("Devin");
     await button(tokensView, "Ocultar agente").click();
     await areas(page).getByRole("button", { name: /^Code/ }).click();
     await button(tools(page), "Arquivos").click();

@@ -16,7 +16,6 @@ const pages = [
 interface CanvasToolbarProps {
   page: CanvasPage;
   onPage: (page: CanvasPage) => void;
-  pendingPermission: boolean;
   profile: DesignSystemProfile | null;
   tokenCount: number;
   onOpenDesignSystems: () => void;
@@ -31,7 +30,7 @@ interface CanvasToolbarProps {
 }
 
 export function CanvasToolbar({
-  page, onPage, pendingPermission, profile, tokenCount, onOpenDesignSystems,
+  page, onPage, profile, tokenCount, onOpenDesignSystems,
   inspectorOpen, onToggleInspector, frameIr, onInspectNode, missingFonts, onRevealLayer, checks,
 }: CanvasToolbarProps) {
   const label = page === "prototype" ? "Interações" : "Design";
@@ -53,9 +52,6 @@ export function CanvasToolbar({
         >
           <Icon size={15} aria-hidden="true" />
           {label}
-          {id === "tokens" && pendingPermission && page !== "tokens" && (
-            <span className="size-1.5 rounded-full bg-warning" title="Permissão pendente em Code" />
-          )}
         </button>
       ))}
       <div className="ml-auto flex shrink-0 items-center gap-2">
