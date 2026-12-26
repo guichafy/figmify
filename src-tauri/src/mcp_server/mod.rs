@@ -7,6 +7,7 @@
 //! - WRITE: Design turns can compose frames and edit layers on the live canvas.
 //!   Only standalone sessions can persist files via the server. Desktop users save via the UI.
 
+mod code_context;
 mod compose;
 mod context;
 #[cfg(test)]
@@ -241,6 +242,14 @@ async fn bridge_response(
         };
     }
     let mut ws = workspace.lock();
+    if compare.is_some() {
+        if let Some(result) = code_context::read(&ws, &req.tool, &req.args) {
+            return match result {
+                Ok(text) => BridgeResponse { ok: true, text },
+                Err(text) => BridgeResponse { ok: false, text },
+            };
+        }
+    }
     let access = if allow_design.load(Ordering::Acquire) {
         Access::Canvas
     } else {
@@ -697,6 +706,7 @@ fn stdio_schemas(access: Access, live_bridge: bool) -> Value {
     let compare = access == Access::ReadOnly && live_bridge;
     let mut tools = schemas_for(access);
     if compare {
+        tools.as_array_mut().unwrap().extend(code_context::schemas());
         tools.as_array_mut().unwrap().push(json!({
             "name": COMPARE_PREVIEW,
             "description": "Compare the shared Chrome tab at scroll origin with animations stabilized 1:1 to the Figma selection attached to this Code turn. Live screenshots may differ. If the samples remain unstable, the measurement is withheld. Do not edit based on motion or scrolling. Returns differing pixel counts, pctAbove16, mean absolute RGB error, affected regions and expected styles. Inspect those regions with Chrome DevTools. After edits, wait for Fast Refresh or live updates and verify the expected DOM or style change in the same tab before measuring again. If unconfirmed, stop corrections and ask the user before reloading. Takes no paths and writes no files.",

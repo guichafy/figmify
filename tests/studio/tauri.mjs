@@ -925,6 +925,10 @@ export function installTauri() {
         case "undo_component_style":
           if (!window.testStyleUndo) throw new Error("Nenhum ajuste para desfazer.");
           return window.testStyleUndo(args.id);
+        case "auto_discover_code_connect":
+          return window.mockLinkSuggestions ?? [];
+        case "design_grounding":
+          return window.mockGrounding ?? { components: [], tokens: [], icons: [] };
         case "scan_repo_tokens":
           return window.mockRepoTokensScan ?? {
             repoPath: path,

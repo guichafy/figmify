@@ -847,7 +847,7 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         .contains("example.org"));
     let mut saved = load_workspace_from_snapshot(&snapshot).unwrap();
     assert_eq!(session_tool_names(true).len(), 31);
-    assert_eq!(code_tool_names().len(), 15);
+    assert_eq!(code_tool_names().len(), 17);
     for state in [&mut ws, &mut saved] {
         let read = |state: &mut WorkspaceState, tool, args: Value| {
             let (text, changed) = dispatch(state, tool, &args, Access::ReadOnly).unwrap();
@@ -1351,4 +1351,30 @@ fn compact_context_pages_the_repository_showcase_without_omitting_layers() {
     }
     assert!(count > 0);
     eprintln!("Showcase: {count} nodes, {sizes:?} bytes");
+}
+
+#[tokio::test]
+async fn grounding_is_only_available_on_code_and_never_writes() {
+    let repo = tempfile::tempdir().unwrap();
+    let mut ws = WorkspaceState::initialize_with_sample();
+    ws.target_repo_path = Some(repo.path().to_owned());
+    let expected = crate::code_connect::grounding::report(&ws).unwrap();
+    let workspace = Mutex::new(ws);
+    let compare: CompareCallback = Arc::new(|| panic!("must not capture"));
+    for tool in ["get_design_grounding", "icon_map"] {
+        assert!(code_tool_names().contains(&tool.to_owned()));
+        assert!(!session_tool_names(true).contains(&tool.to_owned()));
+        let call = async |code: bool| {
+            bridge_response(
+                &workspace, "test", &json!({"token":"test","tool":tool,"args":{}}).to_string(),
+                &AtomicBool::new(!code), &|_| panic!("read only"), code.then_some(&compare),
+            ).await
+        };
+        assert!(!call(false).await.ok);
+        let answer = call(true).await;
+        assert!(answer.ok);
+        let data: Value = serde_json::from_str(&answer.text).unwrap();
+        assert_eq!(&data, if tool == "icon_map" { &expected["icons"] } else { &expected });
+    }
+    assert_eq!(std::fs::read_dir(repo.path()).unwrap().count(), 0);
 }

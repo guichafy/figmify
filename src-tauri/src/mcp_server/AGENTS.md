@@ -4,6 +4,7 @@ Expõe o estado do Figmify ao agente ACP via MCP stdio e ponte HTTP loopback aut
 
 ## Mapa do módulo
 
+- [code_context.rs](code_context.rs) — consultas adicionais exclusivas da ponte ao vivo de Code.
 - [mod.rs](mod.rs) — servidor JSON-RPC 2.0 MCP, despacho de ferramentas, ponte loopback autenticada (`start_guarded_mcp_bridge`, `start_code_mcp_bridge`) e snapshot somente leitura de contingência.
 - [context.rs](context.rs) — `get_implementation_context` paginado com medidas exatas em unidades de origem (apenas camadas visíveis).
 - [compose.rs](compose.rs) — implementação de `compose_frame` (recursivo com Auto Layout, tokens, modos e instâncias reais) e `instantiate_component` via `crate::editor::compose`.
@@ -13,7 +14,7 @@ Expõe o estado do Figmify ao agente ACP via MCP stdio e ponte HTTP loopback aut
 
 - **Separação rígida de privilégios:**
   - Ponte de **Canvas & IR** anuncia ferramentas de leitura e escrita (31 ferramentas, incluindo `list_component_sets`, `list_variable_collections`, `instantiate_component`, `set_instance_properties`, `set_collection_mode` e `apply_shadcn_theme` estritamente em memória com `allow_disk_sync = false`), mas mutações só são aceitas enquanto `canvas_write` estiver ativo durante um turno de design (`CanvasAccess` guard).
-  - Ponte de **Code** usa token e endpoint separados, é estritamente **somente leitura** (15 ferramentas, incluindo `list_component_sets` e `list_variable_collections`) e só pode acionar `compare_preview_to_figma` no escopo do gate visual ativo.
+  - Ponte de **Code** usa token e endpoint separados, é estritamente **somente leitura** (17 ferramentas, incluindo `list_component_sets` e `list_variable_collections`) e só pode acionar `compare_preview_to_figma` no escopo do gate visual ativo.
   - Snapshot de contingência em disco é sempre somente leitura (`mcp_read_only: true`).
 - **Mesmo pipeline de edição:** toda ferramenta de escrita (`compose_frame`, edições de camada) deve passar por `crate::editor` (`EditorOp` + `HistoryStack` + `library.rs`) e respeitar o limite de 128 camadas por transação.
 - **Consistência IR ↔ MCP:** `get_implementation_context` e a IR resolvem instâncias Code Connect com a mesma prioridade: valor fixo > override > variante > valor padrão.

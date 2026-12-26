@@ -1983,6 +1983,7 @@ pub fn run() {
             delete_code_connect,
             save_code_connect_to_repo,
             auto_discover_code_connect,
+            code_connect::grounding::design_grounding,
             storybook::preview::workbench_preview_state,
             storybook::preview::start_workbench_preview,
             storybook::preview::stop_workbench_preview,

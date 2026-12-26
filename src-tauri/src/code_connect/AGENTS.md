@@ -4,6 +4,7 @@ Mapeia `componentKey` e nomes canônicos do Figma para componentes reais do repo
 
 ## Mapa do módulo
 
+- [grounding.rs](grounding.rs) — análise local de componentes, propriedades e ícones.
 - [mod.rs](mod.rs) — `CodeConnectRegistry`, `CodeConnectEntry`, resolução de vínculos (incluindo correspondência de prefixo `/` para variantes), descoberta automática a partir do catálogo escaneado e exportação/carga de `figmify.connect.json`.
 - [shadcn_match.rs](shadcn_match.rs) — normalização de nomes de kits comunitários shadcn/ui (Sitsiilia, Pietro, Obra, shadcncraft), auto-descoberta não destrutiva de entradas Code Connect e classificação de instâncias não mapeadas (`obra_custom` para prefixo `OC /` e `shadcn_registry_item` para `@shadcn/<item>`).
 - [styles.rs](styles.rs) — sugestões por análise da árvore sintática TSX, trocas individuais ou em lote por variáveis CSS e reversão da última operação. Valide todos os arquivos antes de gravar. Agrupe exports por arquivo, aplique as substituições em ordem decrescente de posição e faça uma gravação atômica por TSX. Em caso de erro, restaure os arquivos já escritos apenas quando ainda contiverem os bytes esperados. As operações de escrita usam o catálogo do repositório, conferem a revisão e reservam o turno de edição.

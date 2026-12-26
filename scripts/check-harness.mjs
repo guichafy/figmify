@@ -348,7 +348,8 @@ if (schemasFnMatch) {
   const canvasRemoved = mcpMod.includes('tool["name"] != "save_fig_document"') ? 1 : 0;
   const codeCompare = mcpMod.includes("name\": COMPARE_PREVIEW") ? 1 : 0;
   const canvasCount = readCount + writeCount - canvasRemoved;
-  const codeCount = readCount + codeCompare;
+  const codeOnly = fs.readFileSync(path.join(path.dirname(mcpModPath), "code_context.rs"), "utf8");
+  const codeCount = readCount + codeCompare + countToolsInBlock(codeOnly.split("#[cfg(test)]")[0]);
   mcpSummary = `, ${canvasCount}/${codeCount} ferramentas MCP`;
 
   const mcpDocs = [

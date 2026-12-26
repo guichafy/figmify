@@ -1872,3 +1872,27 @@ test("reads the state a control is drawn in when the code leaves checked out", a
     await expect(chosen).toHaveText("Auto · 1/1");
   });
 });
+
+test("shows ambiguous exports, missing props, native scales and SVG contracts", async ({ page }) => {
+  await page.evaluate(() => {
+    window.mockGrounding = {
+      components: [{
+        name: "Button", match: { importPath: "@/button" }, matchedProps: ["Size"],
+        unmatchedProps: ["State"], ambiguousWith: [{ importPath: "@/other" }], staleOverride: true,
+      }],
+      tokens: [{ name: "spacing/4", status: "framework-builtin", target: "p-4 / gap-4", ambiguousWith: [], ambiguousFrom: [] }],
+      icons: [{ name: "search", matches: [{ source: "search.svg", color: "currentColor", import: "url" }] }],
+    };
+  });
+  await button(page, "Abrir projeto").click();
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Code Connect").click();
+  await button(page, "Sugerir vínculos").click();
+  await expect(page.getByText("Props ausentes · State")).toBeVisible();
+  await expect(page.getByText("Verifique também · @/other")).toBeVisible();
+  await expect(page.getByText(/vínculo salvo aponta/)).toBeVisible();
+  await page.getByText("Escalas e tokens (1)").click();
+  await expect(page.getByText(/Nativo do Tailwind/)).toBeVisible();
+  await page.getByText("Ícones (1)").click();
+  await expect(page.getByText(/img não herda/)).toBeVisible();
+});
