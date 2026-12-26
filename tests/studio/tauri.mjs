@@ -927,6 +927,12 @@ export function installTauri() {
           return window.testStyleUndo(args.id);
         case "auto_discover_code_connect":
           return window.mockLinkSuggestions ?? [];
+        case "save_design_baseline":
+          window.testBaseline = { docId: args.docId, nodeId: args.nodeId };
+          window.testDelta = { added: [], removed: [], changed: [] };
+          return;
+        case "compare_design_baseline":
+          return window.testBaseline?.docId === args.docId && window.testBaseline?.nodeId === args.nodeId ? window.testDelta : null;
         case "design_grounding":
           return window.mockGrounding ?? { components: [], tokens: [], icons: [] };
         case "scan_repo_tokens":

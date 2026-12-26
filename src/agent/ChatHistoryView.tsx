@@ -245,7 +245,7 @@ export function ChatHistoryView({
                           {!design && item.taskKind && (
                             <span className="inline-flex items-center gap-1 rounded bg-selected px-1.5 py-0.5 text-accent">
                               <SwatchBook size={10} aria-hidden="true" />
-                              Tokens
+                              {item.taskKind === "design_diff" ? "Alterações" : "Tokens"}
                             </span>
                           )}
                         </div>

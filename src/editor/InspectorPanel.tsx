@@ -33,6 +33,7 @@ interface InspectorPanelProps {
   codeConnect: CodeConnectRegistry;
   onCreateMappingForNode: (node: FigNode) => void;
   onGenerateWithDevin: () => void;
+  onBaseline?: () => void;
   onJumpToCodeConnect: (entryId?: string) => void;
   onDispatchOps: (
     label: string,
@@ -69,6 +70,7 @@ export function InspectorPanel({
   codeConnect,
   onCreateMappingForNode,
   onGenerateWithDevin,
+  onBaseline,
   onJumpToCodeConnect,
   onDispatchOps,
   onSwitchVariant,
@@ -175,6 +177,10 @@ export function InspectorPanel({
 
       {selectedNode && !prototype && (
         <div className="shrink-0 border-t border-line bg-panel p-3">
+          {onBaseline && (
+            <button type="button" className="mb-2 w-full rounded-lg border border-line p-1.5 text-xs text-body hover:bg-hover"
+              onClick={onBaseline}>Marcar baseline</button>
+          )}
           <button
             type="button"
             onClick={onGenerateWithDevin}

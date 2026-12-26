@@ -26,6 +26,7 @@ import { fontsOfPages, isFontMissing } from "./lib/fonts";
 import { findFigmaNodeForPreview } from "./lib/figmaGeometry";
 import { readImageFile, type ImportImages } from "./editor/ImagePicker";
 import { CanvasToolbar } from "./editor/CanvasToolbar";
+import { useDesignChanges } from "./editor/DesignChanges";
 import { InspectorPanel } from "./editor/InspectorPanel";
 import { FileImagesNotice, PastedImagesNotice } from "./editor/MissingImagesNotice";
 import { LayerTree, type CanvasSidebarTab } from "./editor/LayerTree";
@@ -1235,9 +1236,14 @@ export default function App() {
     );
   };
 
-  const handleGenerateFromInspector = () => {
-    requestImplementation(`Implemente “${selectedNode?.name ?? "a seleção"}” com o Design System ativo. Valide as medidas e os tokens.`);
-  };
+  const changes = useDesignChanges(selectedDocId, selectedNode, workspace?.targetRepoPath, notify, (focused) => {
+    if (focused) {
+      prepareCodePrompt(`Atualize “${selectedNode?.name}” apenas com as alterações desde o baseline. Confira a referência atual.`, { taskKind: "design_diff" });
+    } else {
+      requestImplementation(`Implemente “${selectedNode?.name ?? "a seleção"}” com o Design System ativo. Valide as medidas e os tokens.`);
+    }
+  });
+  const handleGenerateFromInspector = changes.implement;
 
   if (!isTauriRuntime()) {
     return (
@@ -1536,6 +1542,7 @@ export default function App() {
               codeConnect={workspace.codeConnect}
               onCreateMappingForNode={handleCreateMappingForNode}
               onGenerateWithDevin={handleGenerateFromInspector}
+              onBaseline={changes.mark}
               onJumpToCodeConnect={(entryId) => {
                 if (entryId) patchComponents(({ unsavedLink }) =>
                   ({ unsavedLink: unsavedLink?.id === entryId ? unsavedLink : null }));
@@ -1791,6 +1798,7 @@ export default function App() {
           }}
         />
       )}
+      {changes.dialog}
       {profileSwitch.dialog}
 
       {workspace && designStart && !showProjects && designStart.path === projectPath && (

@@ -207,7 +207,7 @@ fn sanitize_thread(mut thread: ChatThread) -> AppResult<ChatThread> {
     if mode == Mode::Design {
         thread.task_kind = None;
     } else if let Some(kind) = &thread.task_kind {
-        if !matches!(kind.as_str(), "tokens_suggest" | "tokens_configure") {
+        if !matches!(kind.as_str(), "tokens_suggest" | "tokens_configure" | "design_diff") {
             thread.task_kind = None;
         }
     }

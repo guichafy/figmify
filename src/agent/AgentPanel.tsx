@@ -487,7 +487,7 @@ export function AgentPanel({
   function send() {
     if (!draft.trim() || locked || blocked || needsMcp) return;
     let reference;
-    if (!design && pendingTaskKind === "general" && browserOpen && attach && docId && node && selectionSize(node)) {
+    if (!design && (pendingTaskKind === "general" || pendingTaskKind === "design_diff") && browserOpen && attach && docId && node && selectionSize(node)) {
       try {
         reference = makeReference(docId, node, docImages);
       } catch (error) {
@@ -498,7 +498,7 @@ export function AgentPanel({
     follow.current = true;
     setPresets(false);
     setContext(false);
-    const kind = design ? "general" : pendingTaskKind;
+    const kind = design || (!attach && pendingTaskKind === "design_diff") ? "general" : pendingTaskKind;
     setPendingTaskKind("general");
     void agent.send(draft.trim(), attach ? target : null, mock, reference, kind);
     setDraft("");
@@ -964,7 +964,7 @@ export function AgentPanel({
               <label title="Incluir a IR da seleção no pedido. O MCP é configurado separadamente.">
                 <input
                   type="checkbox"
-                  disabled={!target || locked}
+                  disabled={!target || locked || pendingTaskKind === "design_diff"}
                   checked={attach && !!target}
                   onChange={(e) => setAttach(e.target.checked)}
                 />
@@ -975,7 +975,7 @@ export function AgentPanel({
               <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-selected px-2.5 py-1 text-[11px] text-accent">
                 <span className="flex items-center gap-1.5 font-medium">
                   <SwatchBook size={13} aria-hidden="true" />
-                  {pendingTaskKind === "tokens_suggest"
+                  {pendingTaskKind === "design_diff" ? "Atualizar só alterações do baseline" : pendingTaskKind === "tokens_suggest"
                     ? "Modo Tokens · Sugestão somente leitura"
                     : "Modo Tokens · Configurar no repositório"}
                 </span>
