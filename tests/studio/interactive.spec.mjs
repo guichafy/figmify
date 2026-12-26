@@ -203,6 +203,8 @@ test("the panel creates a swap, offers only variants of the component and the tr
   await page.getByRole("tab", { name: /^Layers/ }).click();
   const layers = page.getByRole("complementary").first();
   const patch = () => page.evaluate(() => window.editorRequests.at(-1).ops[0]);
+  await button(layers, "Expandir Início").click();
+  await layers.getByRole("button", { name: "Expandir Carrossel", exact: true }).first().click();
   await layers.getByText("Avançar", { exact: true }).first().click();
   const item = page.getByRole("group", { name: "Ligação 1" });
   const variant = item.getByRole("combobox", { name: "Variante", exact: true });

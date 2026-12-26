@@ -69,6 +69,7 @@ test.afterEach(async ({ page }) => {
 const layer = (page, name) => page.getByRole("complementary").first().getByText(name, { exact: true }).first();
 
 test("plays the whole transfer flow and never edits the document", async ({ page }) => {
+  await button(page, "Expandir Tela de Login").click();
   await layer(page, "Entrar").click(); // a nested layer, so the Canvas shortcuts would apply to it
   await expect(page.getByRole("heading", { name: "Entrar" })).toBeVisible();
   await button(page, "Reproduzir").click();
@@ -103,6 +104,7 @@ test("plays the whole transfer flow and never edits the document", async ({ page
 test("the panel and the player are available in the dark theme", async ({ page }) => {
   await button(page, "Ativar modo escuro").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await button(page, "Expandir Tela de Login").click();
   await layer(page, "Entrar").click();
   await review(page, "panel");
   await button(page, "Reproduzir").click();

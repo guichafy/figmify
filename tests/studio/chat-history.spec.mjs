@@ -273,7 +273,7 @@ test("unifies Canvas left sidebar with Chat, Layers, Assets and preserves Code c
 
   const canvasSidebar = page.getByRole("complementary", { name: /Arquivos Figma/ });
   const tablist = canvasSidebar.getByRole("tablist", { name: "Painel esquerdo" });
-  await expect(tablist.getByRole("tab")).toHaveText(["Chat", "Layers (0)", "Assets"]);
+  await expect(tablist.getByRole("tab")).toHaveText(["Chat", "Layers", "Assets"]);
   await expect(tablist.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
 
   // Adaptive width: Chat >= 350px, Layers/Assets compact (280px)
