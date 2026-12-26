@@ -362,7 +362,10 @@ async function checkPages(page, url) {
   const links = await list.getByRole("link").evaluateAll((all) =>
     all.map((link) => [link.querySelector("span").textContent, link.getAttribute("href")]),
   );
-  assert.deepEqual(links, [["Sign In", "#/sign-in"], ["Configurações {da} <conta>", "#/configuracoes-da-conta"], ["Sign In", "#/sign-in-2"]]);
+  assert.deepEqual(links, [
+    ["Sign In", "#/sign-in"], ["Configurações {da} <conta>", "#/configuracoes-da-conta"],
+    ["Sign In", "#/sign-in-2"], ["Component Type", "#/component-type"],
+  ]);
   for (const [name, href] of links) {
     await page.goto(new URL(href, url).href);
     await page.getByRole("heading", { level: 1, name, exact: true }).waitFor();

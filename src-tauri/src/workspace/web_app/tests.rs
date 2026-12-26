@@ -1369,7 +1369,7 @@ fn generated_apps_install_build_and_run() {
     });
     let named = |ds: DesignSystemProfile| (format!("Portal da Ação {}", ds.id), ds);
     // The names and addresses that the script expects.
-    let screens = pages_for(["Sign In", "Configurações {da} <conta>", "Sign In"]);
+    let screens = pages_for(["Sign In", "Configurações {da} <conta>", "Sign In", "Component Type"]);
     let with_pages = [synced_light("shadcn-ui"), builtin("shadcn-base-ui"), plain.clone()]
         .map(|ds| (format!("Páginas {}", ds.id), ds));
     let pending: Vec<_> = [builtin("shadcn-ui"), builtin("shadcn-base-ui"), plain]

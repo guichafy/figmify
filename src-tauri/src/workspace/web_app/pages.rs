@@ -59,12 +59,13 @@ fn capitalized(word: &str) -> String {
 
 pub(super) fn add_pages(files: &mut Files, pages: &[Page]) {
     add_layer(files, "screens");
-    let mut routes = String::from("import type { ComponentType } from \"react\";\n");
+    let mut routes = String::new();
     for page in pages {
         routes += &format!("import {0} from \"@/pages/{0}\";\n", page.component);
         files.insert(page.file(), source(page).into_bytes());
     }
-    routes += "\ninterface Route {\n  path: string;\n  name: string;\n  Page: ComponentType;\n}\n\n";
+    // A screen called "Component Type" already imports a value named ComponentType.
+    routes += "\ninterface Route {\n  path: string;\n  name: string;\n  Page: import(\"react\").ComponentType;\n}\n\n";
     routes += "/** The pages of the app. A link to one of them is `<a href=\"#/endereco\">`. */\n";
     routes += "export const routes: Route[] = [\n";
     for page in pages {
