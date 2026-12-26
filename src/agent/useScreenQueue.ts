@@ -10,24 +10,35 @@ const TRY_AGAIN = 3_000;
  * with, such as an install, and is empty otherwise. Leaving the project forgets the queue.
  */
 export function useScreenQueue(agent: AgentController, project: string, wait: string, mock: boolean) {
-  const [held, setHeld] = useState<{ project: string; queue: ScreenQueue } | null>(null);
-  const [attempt, setAttempt] = useState(0);
+  const [held, setHeld] = useState<{ project: string; queue: ScreenQueue; retry?: boolean } | null>(null);
   const sending = useRef(false);
   const queue = held?.project === project ? held.queue : null;
   const change = (next: (queue: ScreenQueue) => ScreenQueue) =>
-    setHeld((current) => (current?.project === project ? { ...current, queue: next(current.queue) } : current));
+    setHeld((current) => (current?.project === project ? { project, queue: next(current.queue) } : current));
 
   useEffect(() => {
-    if (queue?.status !== "running" || wait || agent.busy || sending.current) return;
+    if (!queue || !held?.retry) return;
+    const timer = window.setTimeout(() => {
+      setHeld((current) => current === held ? { ...current, retry: false } : current);
+    }, TRY_AGAIN);
+    return () => window.clearTimeout(timer);
+  }, [queue, held]);
+
+  useEffect(() => {
+    if (queue?.status !== "running" || held?.retry || wait || agent.busy || sending.current) return;
     const screen = queue.screens[queue.done];
     sending.current = true;
     void agent.send(screenRequest(screen), { docId: screen.docId, nodeId: screen.nodeId, name: screen.name }, mock)
       .then((outcome) => {
         sending.current = false;
-        change((current) => afterTurn(current, outcome));
-        if (outcome.kind === "waiting") setTimeout(() => setAttempt((count) => count + 1), TRY_AGAIN);
+        setHeld((current) => {
+          if (current?.project !== project || current.queue.screens !== queue.screens) return current;
+          // A late cancellation must not stop a queue the person already resumed.
+          if (current.queue !== queue && outcome.kind !== "done") return current;
+          return { project, queue: afterTurn(current.queue, outcome), retry: outcome.kind === "waiting" };
+        });
       });
-  }, [queue, wait, agent.busy, attempt]);
+  }, [queue, wait, agent.busy, held?.retry]);
 
   return {
     queue,

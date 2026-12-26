@@ -45,7 +45,7 @@ export function useAgent(
   const [activeChatTitle, setActiveChatTitle] = useState("");
   const [needsHistoryContext, setNeedsHistoryContext] = useState(false);
 
-  const active = useRef<string | null>(null);
+  const active = useRef<{ id: string; sent: boolean; cancelled: boolean } | null>(null);
   const sessionRevision = useRef(0);
   const turnsRef = useRef<Turn[]>([]);
   const activeMetaRef = useRef<ActiveChatMeta | null>(null);
@@ -175,7 +175,7 @@ export function useAgent(
           break;
         case "session_update":
         case "file_written": {
-          const id = active.current;
+          const id = active.current?.id;
           if (id) {
             commitTurns((t) => t.map((turn) => (turn.id === id ? applyUpdate(turn, evt) : turn)));
           }
@@ -333,7 +333,8 @@ export function useAgent(
     }
 
     const id = crypto.randomUUID?.() ?? String(Date.now());
-    active.current = id;
+    const pending = { id, sent: false, cancelled: false };
+    active.current = pending;
     const initialTurns = commitTurns((t) => [
       ...t,
       { id, mode, request, target, mock, response: "", files: [], tools: [], plan: [] },
@@ -344,7 +345,9 @@ export function useAgent(
       if (!sessionConnectedRef.current) {
         setPhase("connecting");
         await connect();
+        if (pending.cancelled) return { kind: "cancelled" };
       }
+      pending.sent = true;
       setPhase("working");
       const result = await api.acpSendPrompt(
         mode,
@@ -364,6 +367,7 @@ export function useAgent(
       if (result.stopReason === "cancelled") return { kind: "cancelled" };
       return { kind: "failed", message: `O agente parou antes de terminar: ${result.stopReason}.` };
     } catch (err) {
+      if (pending.cancelled) return { kind: "cancelled" };
       const failedTurns = commitTurns((t) =>
         t.map((turn) => (turn.id === id ? { ...turn, error: String(err) } : turn)),
       );
@@ -386,13 +390,23 @@ export function useAgent(
   }
 
   async function cancel() {
+    const turn = active.current;
+    if (!turn) return;
     setPhase("cancelling");
+    // There is no turn to cancel on the provider until the prompt has been sent.
+    if (!turn.sent) {
+      turn.cancelled = true;
+      const cancelledTurns = commitTurns((turns) => turns.map((item) =>
+        item.id === turn.id ? { ...item, error: "Pedido cancelado antes do envio." } : item));
+      await persistTurns(cancelledTurns);
+      return;
+    }
     try {
       await api.acpCancelTurn(mode);
-      setPermissions([]);
+      if (active.current === turn) setPermissions([]);
     } catch (err) {
       notify(String(err));
-      if (active.current) setPhase("working");
+      if (active.current === turn) setPhase("working");
     }
   }
 

@@ -1,4 +1,4 @@
-import { test, expect, origin, serveApp } from "./app.mjs";
+import { test, expect, holdAnswer, origin, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
 
 const button = (container, name) => container.getByRole("button", { name, exact: true });
@@ -131,6 +131,75 @@ test("the agent writes the screens one by one, after the install", async ({ page
   expect(await requests(page)).toEqual([["9:1", "src/pages/Dashboard.tsx"], ["9:2", "src/pages/Tables.tsx"], ["9:3", "src/pages/SignIn.tsx"]]);
   await button(queue(page), "Fechar").click();
   await expect(queue(page)).toHaveCount(0);
+});
+
+test("stopping during connection sends nothing until the first screen is resumed", async ({ page }) => {
+  await importDesign(page);
+  await implement(page).check();
+  const connection = await holdAnswer(page, "acp_connect");
+  await button(dialog(page), "Aplicar ao app").click();
+  await connection.held();
+  await button(queue(page), "Parar").click();
+  await connection.release();
+  await expect(queue(page).getByRole("status")).toHaveText("Parou em 1 de 3 · Dashboard");
+  expect(await requests(page)).toEqual([]);
+
+  await page.evaluate(() => { window.replyHold = new Promise((resolve) => { window.finishReply = resolve; }); });
+  await button(queue(page), "Continuar").click();
+  await expect.poll(() => requests(page)).toEqual([["9:1", "src/pages/Dashboard.tsx"]]);
+  await page.evaluate(() => { window.replyHold = null; window.finishReply(); });
+  await expect(queue(page).getByRole("status")).toHaveText("3 telas enviadas ao agente");
+  expect(await requests(page)).toEqual([["9:1", "src/pages/Dashboard.tsx"], ["9:2", "src/pages/Tables.tsx"], ["9:3", "src/pages/SignIn.tsx"]]);
+});
+
+test("resuming before connection completes keeps the new request running", async ({ page }) => {
+  await importDesign(page);
+  await implement(page).check();
+  const connection = await holdAnswer(page, "acp_connect");
+  await button(dialog(page), "Aplicar ao app").click();
+  await connection.held();
+  await button(queue(page), "Parar").click();
+  await button(queue(page), "Continuar").click();
+  expect(await requests(page)).toEqual([]);
+  await connection.release();
+  await expect(queue(page).getByRole("status")).toHaveText("3 telas enviadas ao agente");
+  expect(await requests(page)).toEqual([["9:1", "src/pages/Dashboard.tsx"], ["9:2", "src/pages/Tables.tsx"], ["9:3", "src/pages/SignIn.tsx"]]);
+});
+
+test("installation retries wait three seconds after each refusal and stop on request", async ({ page }) => {
+  await importDesign(page);
+  await implement(page).check();
+  const start = new Date("2026-01-01T10:00:00Z");
+  await page.clock.install({ time: start });
+  await page.clock.pauseAt(new Date(start.getTime() + 5000));
+  const refusal = "Aguarde a instalação das dependências para enviar o pedido.";
+  await page.evaluate((message) => {
+    window.agentError = message;
+    Object.defineProperty(window, "replyHold", { get: () => new Promise((resolve) => setTimeout(resolve, 25)) });
+  }, refusal);
+  await button(dialog(page), "Aplicar ao app").click();
+  await expect.poll(() => requests(page)).toHaveLength(1);
+  await page.clock.fastForward(25);
+  await expect(page.getByText(refusal)).toHaveCount(1);
+  await page.clock.fastForward(2999);
+  expect(await requests(page)).toHaveLength(1);
+  await page.clock.fastForward(1);
+  await expect.poll(() => requests(page)).toHaveLength(2);
+  await page.clock.fastForward(25);
+  await expect(page.getByText(refusal)).toHaveCount(2);
+  await button(queue(page), "Parar").click();
+  await page.clock.fastForward(1000);
+  await button(queue(page), "Continuar").click();
+  await expect.poll(() => requests(page)).toHaveLength(3);
+  await page.clock.fastForward(25);
+  await expect(page.getByText(refusal)).toHaveCount(3);
+  // The timer from the previous attempt would expire during this interval.
+  await page.clock.fastForward(2999);
+  expect(await requests(page)).toHaveLength(3);
+  await button(queue(page), "Parar").click();
+  await page.clock.fastForward(6000);
+  expect(await requests(page)).toHaveLength(3);
+  await expect(queue(page).getByRole("status")).toHaveText("Parou em 1 de 3 · Dashboard");
 });
 
 test("the sequence stops when asked or when a request fails, and continues from there", async ({ page }) => {
