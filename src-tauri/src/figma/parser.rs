@@ -151,6 +151,31 @@ pub struct TextStyle {
     pub text_align: String,
     #[serde(default)]
     pub styled_segments: Vec<StyledTextSegment>,
+    /// The shared style this text follows. Changing the typography lets go of it, as Figma does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_style: Option<SharedTextStyle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedTextStyle {
+    pub id: String,
+    /// Such as `text-3xl/font-bold`. Unknown when the style is in another file.
+    pub name: Option<String>,
+}
+
+/// The style a text or a part of it follows, and its layer when the file has it.
+fn shared_text_style<'a>(text: &Value, raw_nodes: &HashMap<String, &'a Value>) -> Option<(SharedTextStyle, Option<&'a Value>)> {
+    let reference = text.get("styleIdForText")?;
+    let id = match reference.get("guid") {
+        // Figma writes the largest ID when an instance lets go of the style of its component.
+        Some(guid) if guid["sessionID"].as_u64() == Some(u64::from(u32::MAX)) => return None,
+        Some(guid) => guid_to_string(guid)?,
+        None => reference["assetRef"]["key"].as_str()?.to_owned(),
+    };
+    let style = raw_nodes.get(&id).copied().filter(|style| style["styleType"] == "TEXT");
+    let name = style.and_then(|style| style["name"].as_str()).map(str::to_owned);
+    Some((SharedTextStyle { id, name }, style))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1808,28 +1833,30 @@ fn read_layer(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let font_family = nc
-            .get("fontName")
-            .and_then(|f| f.get("family"))
+        // The layer keeps the values from before it followed the style. What Figma draws is the style.
+        let shared = shared_text_style(nc, raw_nodes);
+        let style = shared.as_ref().and_then(|(_, style)| *style);
+        let typography = |field: &str| style.and_then(|style| style.get(field)).or_else(|| nc.get(field)).unwrap_or(&Value::Null);
+        let font_family = typography("fontName")
+            .get("family")
             .and_then(|v| v.as_str())
             .unwrap_or("Inter")
             .to_string();
-        let font_style = nc
-            .get("fontName")
-            .and_then(|f| f.get("style"))
+        let font_style = typography("fontName")
+            .get("style")
             .and_then(|v| v.as_str())
             .unwrap_or("Regular")
             .to_string();
-        let font_size = nc.get("fontSize").and_then(|v| v.as_f64()).unwrap_or(14.0);
-        let line_height = line_height_px(&nc["lineHeight"], font_size);
-        let letter_spacing = letter_spacing_px(&nc["letterSpacing"], font_size);
+        let font_size = typography("fontSize").as_f64().unwrap_or(14.0);
+        let line_height = line_height_px(typography("lineHeight"), font_size);
+        let letter_spacing = letter_spacing_px(typography("letterSpacing"), font_size);
         let text_align = nc
             .get("textAlignHorizontal")
             .and_then(|v| v.as_str())
             .unwrap_or("LEFT")
             .to_string();
 
-        let styled_segments = parse_styled_text_segments(&chars, nc.get("textData"));
+        let styled_segments = parse_styled_text_segments(&chars, nc.get("textData"), raw_nodes);
         Some(TextStyle {
             characters: chars,
             font_family,
@@ -1837,11 +1864,12 @@ fn read_layer(
             font_style,
             font_size,
             line_height,
-            line_height_ratio: line_height_ratio(&nc["lineHeight"]),
+            line_height_ratio: line_height_ratio(typography("lineHeight")),
             letter_spacing,
-            letter_spacing_ratio: letter_spacing_ratio(&nc["letterSpacing"]),
+            letter_spacing_ratio: letter_spacing_ratio(typography("letterSpacing")),
             text_align,
             styled_segments,
+            shared_style: shared.map(|(shared, _)| shared),
         })
     } else {
         None
@@ -2389,7 +2417,7 @@ fn component_key_for_node(nc: &Value) -> Option<String> {
     }).map(str::to_owned)
 }
 
-fn parse_styled_text_segments(chars: &str, text_data: Option<&Value>) -> Vec<StyledTextSegment> {
+fn parse_styled_text_segments(chars: &str, text_data: Option<&Value>, raw_nodes: &HashMap<String, &Value>) -> Vec<StyledTextSegment> {
     let Some(td) = text_data else {
         return Vec::new();
     };
@@ -2419,7 +2447,7 @@ fn parse_styled_text_segments(chars: &str, text_data: Option<&Value>) -> Vec<Sty
         let sid = val.as_u64().unwrap_or(0);
         if sid != run_id {
             if let Some(ov) = overrides.get(&run_id) {
-                segments.push(build_styled_segment(run_start, idx, ov));
+                segments.push(build_styled_segment(run_start, idx, ov, raw_nodes));
             }
             run_start = idx;
             run_id = sid;
@@ -2427,24 +2455,25 @@ fn parse_styled_text_segments(chars: &str, text_data: Option<&Value>) -> Vec<Sty
     }
     if run_start < char_len {
         if let Some(ov) = overrides.get(&run_id) {
-            segments.push(build_styled_segment(run_start, char_len, ov));
+            segments.push(build_styled_segment(run_start, char_len, ov, raw_nodes));
         }
     }
     segments
 }
 
-fn build_styled_segment(start: usize, end: usize, ov: &Value) -> StyledTextSegment {
-    let font_family = ov
+fn build_styled_segment(start: usize, end: usize, ov: &Value, raw_nodes: &HashMap<String, &Value>) -> StyledTextSegment {
+    let style = shared_text_style(ov, raw_nodes).and_then(|(_, style)| style).unwrap_or(ov);
+    let font_family = style
         .get("fontName")
         .and_then(|f| f.get("family"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    let font_weight = ov
+    let font_weight = style
         .get("fontName")
         .and_then(|f| f.get("style"))
         .and_then(|v| v.as_str())
         .map(infer_font_weight);
-    let font_size = ov.get("fontSize").and_then(|v| v.as_f64());
+    let font_size = style.get("fontSize").and_then(|v| v.as_f64());
     let color = ov
         .get("fillPaints")
         .and_then(|p| p.as_array())

@@ -1389,6 +1389,10 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
             obj.entry("textDecoration")
                 .or_insert_with(|| Value::String("NONE".into()));
         }
+        // Figma draws the style, whatever the layer says, so own typography must let go of it.
+        if ts.shared_style.is_none() {
+            obj.remove("styleIdForText");
+        }
         obj.insert(
             "fontName".into(),
             json!({

@@ -233,6 +233,11 @@ fn convert_node<'a>(
                 .map(|lh| format!("/{}px", lh.round() as i32))
                 .unwrap_or_default()
         );
+        // Kits name the styles after the classes of the code.
+        let typo = match t.shared_style.as_ref().and_then(|style| style.name.as_deref()) {
+            Some(name) => format!("{typo} ({name})"),
+            None => typo,
+        };
         (Some(t.characters.clone()), Some(typo))
     } else {
         (None, None)

@@ -169,12 +169,23 @@ fn set(edit: &mut Map<String, Value>, key: &str, saved: bool, follows: bool, val
 
 const TEXT_STYLE: [&str; 5] = ["fontSize", "fontName", "lineHeight", "letterSpacing", "textAlignHorizontal"];
 
-fn write_text_style(edit: &mut Map<String, Value>, base: &TextStyle, text: &TextStyle) {
+fn write_text_style(edit: &mut Map<String, Value>, base: &TextStyle, text: &TextStyle, saving: bool) {
+    let saved = edit.get("textAlignHorizontal").and_then(Value::as_str) == Some(&text.text_align);
+    set(edit, "textAlignHorizontal", saved, base.text_align == text.text_align, json!(text.text_align));
+    // Only Figma changes the style of an instance to another shared one. A copy does not take the style along.
+    if saving && text.shared_style.is_some() {
+        return;
+    }
+    // Without the style, the values left in the component are not the ones on screen.
+    let follows = !(saving && base.shared_style.is_some());
+    if !follows {
+        edit.insert("styleIdForText".into(), json!({ "guid": { "sessionID": u32::MAX, "localID": u32::MAX } }));
+    }
     let saved = edit.get("fontSize").and_then(Value::as_f64) == Some(text.font_size);
-    set(edit, "fontSize", saved, base.font_size == text.font_size, json!(text.font_size));
+    set(edit, "fontSize", saved, follows && base.font_size == text.font_size, json!(text.font_size));
     let saved = edit.get("fontName").is_some_and(|v| v["family"] == *text.font_family && v["style"] == *text.font_style);
     let same = base.font_family == text.font_family && base.font_style == text.font_style;
-    set(edit, "fontName", saved, same, json!({
+    set(edit, "fontName", saved, follows && same, json!({
         "family": text.font_family, "style": text.font_style,
         "postscript": postscript_for_font(&text.font_family, &text.font_style),
     }));
@@ -184,7 +195,7 @@ fn write_text_style(edit: &mut Map<String, Value>, base: &TextStyle, text: &Text
         (None, None) => base.line_height == text.line_height,
         _ => false,
     };
-    set(edit, "lineHeight", saved, same, match (text.line_height_ratio, text.line_height) {
+    set(edit, "lineHeight", saved, follows && same, match (text.line_height_ratio, text.line_height) {
         (Some(ratio), _) => json!({ "value": ratio, "units": "RAW" }),
         (None, Some(pixels)) => json!({ "value": pixels, "units": "PIXELS" }),
         (None, None) => json!({ "value": 100.0, "units": "PERCENT" }),
@@ -195,12 +206,10 @@ fn write_text_style(edit: &mut Map<String, Value>, base: &TextStyle, text: &Text
         (None, None) => base.letter_spacing.unwrap_or(0.) == text.letter_spacing.unwrap_or(0.),
         _ => false,
     };
-    set(edit, "letterSpacing", saved, same, match text.letter_spacing_ratio {
+    set(edit, "letterSpacing", saved, follows && same, match text.letter_spacing_ratio {
         Some(ratio) => json!({ "value": ratio * 100., "units": "PERCENT" }),
         None => json!({ "value": text.letter_spacing.unwrap_or(0.), "units": "PIXELS" }),
     });
-    let saved = edit.get("textAlignHorizontal").and_then(Value::as_str) == Some(&text.text_align);
-    set(edit, "textAlignHorizontal", saved, base.text_align == text.text_align, json!(text.text_align));
 }
 
 /// Bring the appearance of a layer into its override.
@@ -551,7 +560,7 @@ fn bind<'a>(
             if let Some(base) = &base.text {
                 let style = |edit: &Value| TEXT_STYLE.map(|key| edit[key].clone());
                 let before = style(&edit);
-                write_text_style(edit.as_object_mut().unwrap(), base, text);
+                write_text_style(edit.as_object_mut().unwrap(), base, text, pairing.saving);
                 // Glyphs calculated for another style would show the old text in Figma.
                 if style(&edit) != before {
                     layout.as_object_mut().unwrap().remove("derivedTextData");
