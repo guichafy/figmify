@@ -319,8 +319,29 @@ touch \"$root/src/components/ui/button.tsx\" \"$root/src/components/ui/sidebar.t
         assert!(error.to_string().contains("Unknown registry @x."), "{error}");
         let slow = project("sleep 30 & echo $! > \"$base/pid\"; wait");
         let limit = Duration::from_secs(3);
-        assert!(slow.cli.run(&slow.root, &build_args(), limit).await.unwrap_err().to_string().contains("demorou"));
-        let pid = fs::read_to_string(slow.base.join("pid")).unwrap();
+        // Process launch can take longer than the simulated deadline on a busy runner.
+        // Keep Tokio time paused through startup, then exercise the actual timeout and cleanup.
+        tokio::time::pause();
+        let path = slow.base.join("pid");
+        let ready = tokio::task::spawn_blocking(move || {
+            let start = std::time::Instant::now();
+            loop {
+                if let Ok(pid) = fs::read_to_string(&path) {
+                    if pid.trim().parse::<u32>().is_ok() { return pid; }
+                }
+                assert!(start.elapsed() < Duration::from_secs(15), "the CLI did not start its child");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let args = build_args();
+        let mut running = std::pin::pin!(slow.cli.run(&slow.root, &args, limit));
+        let pid = tokio::select! {
+            pid = ready => pid.unwrap(),
+            _ = &mut running => panic!("the CLI finished before starting its child"),
+        };
+        tokio::time::advance(limit).await;
+        tokio::time::resume();
+        assert!(running.await.unwrap_err().to_string().contains("demorou"));
         let alive = std::process::Command::new("/bin/kill").args(["-0", pid.trim()]).output().unwrap();
         assert!(!alive.status.success(), "the whole group must end");
     }
