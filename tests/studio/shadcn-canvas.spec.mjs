@@ -350,6 +350,7 @@ test("instantiates real shadcn library Button from Assets, edits VARIANT/BOOLEAN
   ]);
 
   // 3. Switch simultaneous multi-collection modes Theme (Light) and Style (Lyra) from frame toolbar
+  await page.getByRole("button", { name: "Modos de 2 coleções" }).click();
   await page.getByLabel("Modo da coleção Theme").selectOption("10:10");
   await page.getByLabel("Modo da coleção Style").selectOption("10:24");
   const modeCalls = await page.evaluate(() => window.collectionModeRequests);
@@ -544,4 +545,35 @@ test("an external shadcn change keeps draft CSS and takes effect on the next ope
   await button(dialog, "Cancelar").click();
   await openTheme.click();
   await expect.poll(() => page.evaluate(() => window.previewShadcnThemeRequests?.at(-1)?.base)).toBe("base");
+});
+
+test("the main actions stay on screen with many collections", async ({ page }) => {
+  await page.evaluate(() => {
+    const [theme] = window.projectDocuments.variableCollections;
+    window.projectDocuments.variableCollections = ["Typography", "Primitives", "Tokens", "Semantic Colors", "Espaçamentos e larguras"]
+      .map((name, i) => ({ ...theme, id: `20:${i}`, name }));
+  });
+  await page.getByRole("button", { name: "Abrir projeto", exact: true }).click();
+  const canvas = page.getByRole("region", { name: /Canvas editor/ });
+  await expect(page.getByRole("complementary", { name: "Inspetor de propriedades" })).toBeVisible();
+  const modes = canvas.getByRole("button", { name: "Modos de 5 coleções" });
+  for (const action of [
+    canvas.getByTitle("Exportar seleção ou frame como PNG, SVG ou PDF"), canvas.getByTitle(/^Salvar arquivo \.fig/),
+    canvas.getByTitle(/^Copiar camada no formato Figma/), canvas.getByRole("button", { name: "Tema shadcn" }),
+    canvas.getByRole("button", { name: /^\d+%$/ }), modes,
+  ]) {
+    await expect(action).toBeInViewport({ ratio: 1 });
+  }
+
+  await modes.click();
+  const menu = canvas.getByRole("group", { name: "Modos das coleções" });
+  await expect(menu.getByRole("combobox")).toHaveCount(5);
+  await expect(menu.getByRole("combobox").first()).toBeInViewport({ ratio: 1 });
+  await menu.getByLabel("Modo da coleção Semantic Colors").selectOption("10:10");
+  expect(await page.evaluate(() => window.collectionModeRequests.at(-1).collectionId)).toBe("20:3");
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await modes.click();
+  await page.getByRole("complementary", { name: "Inspetor de propriedades" }).click({ position: { x: 5, y: 5 } });
+  await expect(menu).toHaveCount(0);
 });
