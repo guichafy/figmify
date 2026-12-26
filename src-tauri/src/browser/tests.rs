@@ -1040,6 +1040,27 @@ async fn chrome_picker_crosses_frames_and_shadow_and_restores_motion_without_lea
 #[cfg(feature = "integration-inputs")]
 #[tokio::test]
 #[ignore = "Requer Google Chrome local e sockets loopback"]
+async fn chrome_capture_keeps_visible_flex_items_at_their_scrolled_positions() {
+    let mut chrome = Browser::open(&preview_server().await, 640, 500).await.unwrap();
+    chrome.call("Runtime.evaluate", json!({"expression": r#"
+        document.head.innerHTML = '<style>body{margin:0;display:flex;flex-direction:column}section{height:100px;flex:none}</style>';
+        document.body.innerHTML = Array.from({length:10}, (_, i) => '<section>Item ' + (i+1) + '</section>').join('');
+        window.scrollTo(0, 500);
+    "#})).await.unwrap();
+    let mut ws = crate::workspace::WorkspaceState::empty();
+    chrome.measure_dom().await.unwrap().import(&mut ws).unwrap();
+    let body = &ws.documents[0].pages[0].children[0].children[0];
+    assert_eq!(body.children.len(), 5);
+    for (index, item) in body.children.iter().enumerate() {
+        assert_eq!(item.children[0].text.as_ref().unwrap().characters, format!("Item {}", index + 6));
+        assert_eq!(body.y + item.y, index as f64 * 100.);
+    }
+    assert_eq!(chrome.call("Runtime.evaluate", json!({"expression":"scrollY"})).await.unwrap()["result"]["value"], 500);
+}
+
+#[cfg(feature = "integration-inputs")]
+#[tokio::test]
+#[ignore = "Requer Google Chrome local e sockets loopback"]
 async fn chrome_captures_editable_local_layers_and_modes_in_one_reversible_transaction() {
     use crate::editor::library::{undo_in_workspace,redo_in_workspace};
     let mut chrome = Browser::open(&preview_server().await, 640, 400).await.unwrap();
