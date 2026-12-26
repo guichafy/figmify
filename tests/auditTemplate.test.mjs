@@ -39,6 +39,9 @@ test("the summary adds up the screens and says when a reopened copy differs", ()
   assert.match(stable, /\/ Início .* \| inteira \|/);
   assert.match(stable, /\/ Conta .* \| resumida \|/);
   assert.match(stable, /Reabrir a cópia salva sem edições: mesmos IDs e ordem/);
+  const compact = report();
+  compact.screens[1].agentGetsCompactIr = true;
+  assert.match(summary(compact, null), /\/ Conta .* \| compacta \|/);
   const unstable = report();
   unstable.document.repeatability.changedLayerIds = 12;
   assert.match(summary(unstable, 1e9), /percurso inteiro: 1000\.0 MB[\s\S]*resultado diferente \(12 IDs/);

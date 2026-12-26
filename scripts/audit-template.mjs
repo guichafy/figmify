@@ -71,7 +71,7 @@ export function summary({ source, ms, payload, document, tokens, codeConnect, sc
     "| Tela | Camadas | Instâncias vazias | IR em Markdown | IR no pedido | Vínculos | Cores sem token |",
     "| --- | ---: | ---: | ---: | :---: | ---: | ---: |",
     ...screens.map((s) =>
-      `| ${s.page} / ${s.frame} | ${s.irNodes} | ${s.emptyInstances}/${s.allInstances} | ${(s.markdownBytes / 1024).toFixed(1)} KiB | ${s.agentGetsWholeMarkdown ? "inteira" : s.agentGetsWholeStructure ? "resumida" : "parcial"} | ${s.mapped}/${s.instances} | ${s.hardcoded} |`),
+      `| ${s.page} / ${s.frame} | ${s.irNodes} | ${s.emptyInstances}/${s.allInstances} | ${(s.markdownBytes / 1024).toFixed(1)} KiB | ${s.agentGetsWholeMarkdown ? "inteira" : s.agentGetsCompactIr ? "compacta" : s.agentGetsWholeStructure ? "resumida" : "parcial"} | ${s.mapped}/${s.instances} | ${s.hardcoded} |`),
     "",
   ].join("\n");
 }
