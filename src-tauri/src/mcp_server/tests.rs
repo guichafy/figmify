@@ -847,7 +847,7 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         .contains("example.org"));
     let mut saved = load_workspace_from_snapshot(&snapshot).unwrap();
     assert_eq!(session_tool_names(true).len(), 31);
-    assert_eq!(code_tool_names().len(), 17);
+    assert_eq!(code_tool_names().len(), 18);
     for state in [&mut ws, &mut saved] {
         let read = |state: &mut WorkspaceState, tool, args: Value| {
             let (text, changed) = dispatch(state, tool, &args, Access::ReadOnly).unwrap();
@@ -1377,4 +1377,28 @@ async fn grounding_is_only_available_on_code_and_never_writes() {
         assert_eq!(&data, if tool == "icon_map" { &expected["icons"] } else { &expected });
     }
     assert_eq!(std::fs::read_dir(repo.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn design_diff_is_read_only_and_requires_code_and_exact_selection() {
+    let repo = tempfile::tempdir().unwrap();
+    let mut ws = WorkspaceState::initialize_with_sample();
+    ws.target_repo_path = Some(repo.path().to_owned());
+    let args = json!({"docId":ws.documents[1].id,"nodeId":"2:18"});
+    let workspace = Mutex::new(ws);
+    let compare: CompareCallback = Arc::new(|| panic!("must not capture"));
+    let call = async |code: bool, args: Value| {
+        bridge_response(
+            &workspace, "test", &json!({"token":"test","tool":"design_diff","args":args}).to_string(),
+            &AtomicBool::new(!code), &|_| panic!("read only"), code.then_some(&compare),
+        ).await
+    };
+    assert!(code_tool_names().iter().any(|name| name=="design_diff"));
+    assert!(!session_tool_names(true).iter().any(|name| name=="design_diff"));
+    assert!(!call(false,args.clone()).await.ok);
+    assert!(!call(true,json!({"path":"other"})).await.ok);
+    let result=call(true,args).await;
+    assert!(result.ok);
+    assert_eq!(result.text,"null");
+    assert!(!repo.path().join(".figmify").exists());
 }

@@ -1123,3 +1123,26 @@ test("keeps chat header, session panel and Tokens free of Devin labels for Claud
     await button(tools(page), "Arquivos").click();
   }
 });
+
+test("marks a baseline and prepares a focused Code update only on request", async ({ page }) => {
+  await button(page, "Criar tela em branco").click();
+  await button(page, "Marcar baseline").click();
+  await expect.poll(() => page.evaluate(() => window.testBaseline)).toEqual({ docId: "design", nodeId: "1:1" });
+  await page.evaluate(() => {
+    window.testDelta.changed = [{ id: "1:2", path: "Checkout / Total", fields: [{ field: "width", before: 42, after: 48 }] }];
+  });
+  await button(page, "Implementar").click();
+  const dialog = page.getByRole("dialog", { name: "Comparar alterações" });
+  await expect(dialog).toContainText("42 → 48");
+  await button(dialog, "Cancelar").click();
+  await expect(dialog).toBeHidden();
+  await button(page, "Implementar em Code").click();
+  await button(dialog, "Usar só alterações").click();
+  await expect(prompt(page)).toHaveValue(/Atualize.*Checkout/);
+  await expect(page.getByText("Atualizar só alterações do baseline")).toBeVisible();
+  expect(await page.evaluate(() => window.prompts)).toEqual([]);
+  await button(page, "Enviar pedido").click();
+  await expect.poll(() => page.evaluate(() => window.prompts[0])).toMatchObject({
+    mode: "code", taskKind: "design_diff", attachFrameDocId: "design", attachFrameNodeId: "1:1",
+  });
+});

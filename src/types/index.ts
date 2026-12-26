@@ -1211,7 +1211,7 @@ export type VisualIssue = "layout" | "color" | "typography";
 
 export type AgentMode = "design" | "code";
 
-export type AgentTaskKind = "general" | "tokens_suggest" | "tokens_configure";
+export type AgentTaskKind = "general" | "design_diff" | "tokens_suggest" | "tokens_configure";
 
 export interface ChatTarget {
   docId: string;
@@ -1333,4 +1333,15 @@ export interface DesignGrounding {
     nodeIds: string[];
     matches: { source: string; export?: string; import: "url" | "component"; color: "currentColor" | "fixed" | "mixed" }[];
   }[];
+}
+
+interface DesignChange {
+  id: string;
+  path: string;
+}
+
+export interface DesignDiff {
+  added: (DesignChange & { node: Record<string, unknown> })[];
+  removed: DesignChange[];
+  changed: (DesignChange & { fields: { field: string; before: unknown; after: unknown }[] })[];
 }

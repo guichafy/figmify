@@ -14,7 +14,7 @@ Expõe o estado do Figmify ao agente ACP via MCP stdio e ponte HTTP loopback aut
 
 - **Separação rígida de privilégios:**
   - Ponte de **Canvas & IR** anuncia ferramentas de leitura e escrita (31 ferramentas, incluindo `list_component_sets`, `list_variable_collections`, `instantiate_component`, `set_instance_properties`, `set_collection_mode` e `apply_shadcn_theme` estritamente em memória com `allow_disk_sync = false`), mas mutações só são aceitas enquanto `canvas_write` estiver ativo durante um turno de design (`CanvasAccess` guard).
-  - Ponte de **Code** usa token e endpoint separados, é estritamente **somente leitura** (17 ferramentas, incluindo `list_component_sets` e `list_variable_collections`) e só pode acionar `compare_preview_to_figma` no escopo do gate visual ativo.
+  - Ponte de **Code** usa token e endpoint separados, é estritamente **somente leitura** (18 ferramentas, incluindo `list_component_sets` e `list_variable_collections`) e só pode acionar `compare_preview_to_figma` no escopo do gate visual ativo.
   - Snapshot de contingência em disco é sempre somente leitura (`mcp_read_only: true`).
 - **Mesmo pipeline de edição:** toda ferramenta de escrita (`compose_frame`, edições de camada) deve passar por `crate::editor` (`EditorOp` + `HistoryStack` + `library.rs`) e respeitar o limite de 128 camadas por transação.
 - **Consistência IR ↔ MCP:** `get_implementation_context` e a IR resolvem instâncias Code Connect com a mesma prioridade: valor fixo > override > variante > valor padrão.
