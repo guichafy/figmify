@@ -799,3 +799,35 @@ mod tests {
     }
 }
 
+
+impl DesignIRDocument {
+    /// Keep the semantic hierarchy, including imports and typed Code Connect
+    /// resolutions, without repeating children or the Markdown rendering.
+    pub fn compact_context(&self, jsx: bool) -> String {
+        fn flatten(node: &DesignIRNode, parent: Option<&str>, rows: &mut Vec<serde_json::Value>) {
+            let mut row = serde_json::json!({
+                "id":node.id,"name":node.name,"parentId":parent,"kind":node.kind,
+                "width":node.width,"height":node.height,"layoutClasses":node.layout_classes,
+                "background":node.background,"backgroundToken":node.background_token,
+                "border":node.border,"cornerRadius":node.corner_radius,"text":node.text,
+                "typography":node.typography,"codeConnect":node.code_connect,
+                "instanceResolution":node.instance_resolution,"componentKey":node.component_key,
+                "componentProps":node.component_props,
+            });
+            row.as_object_mut().unwrap().retain(|_, v| {
+                !(v.is_null()
+                    || v.as_array().is_some_and(Vec::is_empty)
+                    || v.as_object().is_some_and(serde_json::Map::is_empty))
+            });
+            rows.push(row);
+            for child in &node.children {
+                flatten(child, Some(&node.id), rows);
+            }
+        }
+        let mut rows = vec![];
+        flatten(&self.root, None, &mut rows);
+        let mut data = serde_json::json!({"nodes":rows,"imports":self.used_imports});
+        super::compact::encode(&mut data, jsx);
+        data.to_string()
+    }
+}

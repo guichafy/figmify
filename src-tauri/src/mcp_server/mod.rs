@@ -732,11 +732,13 @@ fn schemas_for(access: Access) -> Value {
         },
         {
             "name": "get_frame_ir",
-            "description": "Return compact Semantic Design IR, Code Connect bindings, and LLM Markdown for a Figma frame.",
+            "description": "Semantic IR with Code Connect bindings. Default Markdown, compact:true for dictionaries, format:jsx for Design-JSX.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "docId": { "type": "string" },
+                    "compact": {"type":"boolean"},
+                    "format": {"type":"string","enum":["json","jsx"]},
                     "nodeId": { "type": "string" }
                 },
                 "required": ["docId", "nodeId"]
@@ -1377,7 +1379,8 @@ fn dispatch(
                     );
                     let ir = build_design_ir_with_spec(node, &ds.code_connect, &tokens.tokens, &ds.spec, &ws.missing_fonts);
                     if tool_name == "get_frame_ir" {
-                        ir.llm_markdown
+                        let (compact, jsx) = context::options(args)?;
+                        if compact || args.get("format").is_some() { ir.compact_context(jsx) } else { ir.llm_markdown }
                     } else {
                         json!(ir.audit).to_string()
                     }

@@ -1203,3 +1203,152 @@ fn design_and_code_prompts_expose_shadcn_library_guidance_and_active_modes() {
     assert_eq!(btn_node["componentProps"]["showLeftIcon"], json!(true));
     assert_eq!(btn_node["resolvedIcons"]["leftIcon"], json!("sparkles"));
 }
+
+#[test]
+fn compact_context_keeps_exact_rows_and_exports_safe_design_jsx() {
+    let mut ws = WorkspaceState::initialize_with_sample();
+    let doc = &mut ws.documents[1];
+    let mut button = find_node(doc, "2:18").unwrap().clone();
+    button.children.clear();
+    let root = &mut doc.pages[0].children[0];
+    root.name = "List </Frame>".into();
+    root.children = (0..63)
+        .map(|n| {
+            let mut row = button.clone();
+            row.id = format!("row-{n}");
+            row.name = format!("Subscription item {n}");
+            row.y = 0.125 + n as f64 * 42.25;
+            row
+        })
+        .collect();
+    let mut args = json!({"docId":doc.id, "nodeId":root.id, "limit":64});
+    let full = read_context(&mut ws, &args);
+    args["compact"] = json!(true);
+    let small = read_context(&mut ws, &args);
+    eprintln!(
+        "Repeated rows: {} -> {} bytes",
+        full.to_string().len(),
+        small.to_string().len()
+    );
+    assert!(small.to_string().len() * 2 <= full.to_string().len());
+    for key in ["target", "components", "tokens", "pending", "nextOffset"] {
+        assert_eq!(small[key], full[key]);
+    }
+    for (index, row) in small["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .skip(1)
+    {
+        let mut expanded = small["elements"][row["template"].as_str().unwrap()].clone();
+        expanded
+            .as_object_mut()
+            .unwrap()
+            .extend(row.as_object().unwrap().clone());
+        expanded.as_object_mut().unwrap().remove("template");
+        for value in expanded.as_object_mut().unwrap().values_mut() {
+            if let Some(id) = value["style"].as_str() {
+                *value = small["styles"][id].clone();
+            }
+        }
+        assert_eq!(expanded, full["nodes"][index]);
+    }
+    if std::env::var_os("FIGMIFY_MEASURE_CONTEXT").is_some() {
+        eprintln!("FULL {full}");
+        eprintln!("COMPACT {small}");
+    }
+    args["format"] = json!("jsx");
+    for tool in ["get_frame_ir", "get_implementation_context"] {
+        let (data, changed) = try_execute(&mut ws, tool, &args).unwrap();
+        let result: Value = serde_json::from_str(&data).unwrap();
+        assert!(!changed);
+        let jsx = result["jsx"].as_str().unwrap();
+        assert!(jsx.starts_with("<>"));
+        assert!(jsx.contains("row-62") && !jsx.contains("</Frame>"));
+        assert!(result.get("nodes").is_none());
+    }
+    args["format"] = json!("html");
+    assert!(try_execute(&mut ws, "get_implementation_context", &args).is_err());
+    let doc = &ws.documents[1];
+    let mut root = doc.pages[0].children[0].clone();
+    let more = root.children.clone();
+    root.children.extend(more.into_iter().map(|mut row| {
+        row.id.push_str("-end");
+        row
+    }));
+    let ir = crate::figma::ir::build_design_ir(&root, &ws.active_ds().code_connect, &[]);
+    assert!(
+        ir.llm_markdown.len() > 16384,
+        "{} bytes",
+        ir.llm_markdown.len()
+    );
+    let prompt = crate::acp::turn::prompt(
+        crate::acp::turn::Mode::Code,
+        "x",
+        "",
+        Some((&doc.id, &ir)),
+        true,
+        "",
+        None,
+    );
+    assert!(prompt.contains("row-62-end") && !prompt.contains("IR parcial"));
+}
+
+#[test]
+fn compact_context_pages_the_repository_showcase_without_omitting_layers() {
+    use crate::figma::{
+        parser::{parse_fig_bytes, DocumentRole},
+        showcase::generate_showcase_app_fig,
+    };
+    let mut ws = WorkspaceState::initialize_with_sample();
+    let doc = parse_fig_bytes(
+        &generate_showcase_app_fig().unwrap(),
+        None,
+        "example.fig".into(),
+        DocumentRole::Screen,
+    )
+    .unwrap();
+    let ids: Vec<_> = doc
+        .pages
+        .iter()
+        .flat_map(|page| &page.children)
+        .filter(|n| n.visible)
+        .map(|n| n.id.clone())
+        .collect();
+    let doc_id = doc.id.clone();
+    ws.documents.push(doc);
+    let mut sizes = [0; 2];
+    let mut count = 0;
+    for id in ids {
+        let mut args = json!({"docId":doc_id,"nodeId":id,"limit":64});
+        loop {
+            args["compact"] = json!(false);
+            let full = read_context(&mut ws, &args);
+            args["compact"] = json!(true);
+            let small = read_context(&mut ws, &args);
+            let ids = |page: &Value| {
+                page["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| n["id"].clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids(&full), ids(&small));
+            count += ids(&full).len();
+            if std::env::var_os("FIGMIFY_MEASURE_CONTEXT").is_some() {
+                eprintln!("SHOWCASE {full}");
+                eprintln!("DENSE {small}");
+            }
+            sizes[0] += full.to_string().len();
+            sizes[1] += small.to_string().len();
+            if small["nextOffset"].is_null() {
+                break;
+            }
+            args["offset"] = small["nextOffset"].clone();
+        }
+    }
+    assert!(count > 0);
+    eprintln!("Showcase: {count} nodes, {sizes:?} bytes");
+}
