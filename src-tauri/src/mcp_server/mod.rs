@@ -721,6 +721,14 @@ fn schemas_for(access: Access) -> Value {
         // --- READ TOOLS ---
         context::schema(),
         {
+            "name": "lint_document",
+            "description": "Review accessibility, layout and token usage. Strict adds advisory visual heuristics. No changes are applied.",
+            "inputSchema":{"type":"object","properties":{
+                "docId":{"type":"string"},"nodeId":{"type":"string"},
+                "preset":{"type":"string","enum":["recommended","strict","accessibility"]}
+            },"required":["docId"],"additionalProperties":false}
+        },
+        {
             "name": "get_project_skills",
             "description": "List enabled Figmify checks learned for this repository and active design system.",
             "inputSchema": {"type":"object","properties":{}}
@@ -1301,6 +1309,19 @@ fn dispatch(
     }
     let ds = ws.active_ds();
     let text = match tool_name {
+        "lint_document" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Request {
+                doc_id: String,
+                node_id: Option<String>,
+                #[serde(default)]
+                preset: crate::figma::lint::Preset,
+            }
+            let request: Request = serde_json::from_value(args.clone()).map_err(|_| "Invalid lint_document arguments")?;
+            let doc = ws.documents.iter().find(|d| d.id == request.doc_id).ok_or("Document not found")?;
+            json!(crate::figma::lint::audit(doc, request.node_id.as_deref(), request.preset)?).to_string()
+        }
         "list_frames" => {
             let summary: Vec<Value> = ws
                 .documents

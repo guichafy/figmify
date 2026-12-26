@@ -128,6 +128,7 @@ export default function App() {
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+  const [reveal, setReveal] = useState<{ id: string } | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [irResult, setIrResult] = useState<{ docId: string; ir: DesignIRDocument } | null>(null);
@@ -1384,7 +1385,9 @@ export default function App() {
             frameIr={frameIr}
             missingFonts={missingFonts}
             onRevealLayer={(id) => selectedDocId && revealLayer(selectedDocId, id)}
+            checks={selectedDocId ? { docId: selectedDocId, onEdit: handleDispatchOps } : null}
             onInspectNode={(id) => {
+              setReveal({ id });
               setSelectedNodeId(id);
               setCanvasPage("canvas");
               setInspectorOpen((open) => ({ ...open, canvas: true }));
@@ -1479,6 +1482,7 @@ export default function App() {
           </CodeSidebar>
           {inCanvasEditor && workspace && (
             <CanvasViewport
+              reveal={reveal}
               docId={selectedDocId}
               docName={selectedDoc?.name ?? null}
               docImages={selectedDoc?.images}

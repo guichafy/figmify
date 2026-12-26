@@ -1345,3 +1345,22 @@ export interface DesignDiff {
   removed: DesignChange[];
   changed: (DesignChange & { fields: { field: string; before: unknown; after: unknown }[] })[];
 }
+
+export type LintPreset = "recommended" | "strict" | "accessibility";
+
+export interface LintReport {
+  total: number;
+  findings: {
+    nodeId: string;
+    name: string;
+    rule: string;
+    message: string;
+    severity: "error" | "warning" | "info";
+    snap?: [number, number];
+  }[];
+}
+
+export interface DesignGuide {
+  name: string;
+  swatches: string[];
+}

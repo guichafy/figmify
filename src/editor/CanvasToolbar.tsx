@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Layers, PanelRightClose, PanelRightOpen, ShieldCheck, SwatchBook, Workflow } from "lucide-react";
 import type { CanvasPage, DesignIRDocument, DesignSystemProfile } from "../types";
 import type { FontUse } from "../lib/fonts";
+import type { CheckActions } from "./FrameChecks";
 import { FrameAuditDialog } from "./FrameAuditDialog";
 import { MissingFontsButton } from "./MissingFontsDialog";
 
@@ -20,6 +21,7 @@ interface CanvasToolbarProps {
   onOpenDesignSystems: () => void;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
+  checks: CheckActions | null;
   frameIr: DesignIRDocument | null;
   onInspectNode: (id: string) => void;
   /** Fonts of the file that this computer does not have. */
@@ -29,7 +31,7 @@ interface CanvasToolbarProps {
 
 export function CanvasToolbar({
   page, onPage, pendingPermission, profile, tokenCount, onOpenDesignSystems,
-  inspectorOpen, onToggleInspector, frameIr, onInspectNode, missingFonts, onRevealLayer,
+  inspectorOpen, onToggleInspector, frameIr, onInspectNode, missingFonts, onRevealLayer, checks,
 }: CanvasToolbarProps) {
   const label = page === "prototype" ? "Interações" : "Design";
   const toggle = `${inspectorOpen ? "Recolher" : "Mostrar"} painel de ${label}`;
@@ -70,7 +72,7 @@ export function CanvasToolbar({
         {page !== "tokens" && (
           <>
             <MissingFontsButton fonts={missingFonts} onInspectNode={onRevealLayer} />
-            {frameIr && <AuditButton frameIr={frameIr} onInspectNode={onInspectNode} />}
+            {frameIr && checks && <AuditButton checks={checks} frameIr={frameIr} onInspectNode={onInspectNode} />}
             <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
             <button
               type="button"
@@ -91,7 +93,7 @@ export function CanvasToolbar({
   );
 }
 
-function AuditButton({ frameIr, onInspectNode }: Pick<CanvasToolbarProps, "onInspectNode"> & { frameIr: DesignIRDocument }) {
+function AuditButton({ frameIr, onInspectNode, checks }: Pick<CanvasToolbarProps, "onInspectNode"> & { checks: CheckActions; frameIr: DesignIRDocument }) {
   const [open, setOpen] = useState(false);
   const { coveragePercent } = frameIr.audit;
   return (
@@ -110,7 +112,7 @@ function AuditButton({ frameIr, onInspectNode }: Pick<CanvasToolbarProps, "onIns
           {coveragePercent === null ? "Sem componentes" : `DS ${coveragePercent.toLocaleString("pt-BR")}%`}
         </span>
       </button>
-      {open && <FrameAuditDialog frameIr={frameIr} onInspectNode={onInspectNode} onClose={() => setOpen(false)} />}
+      {open && <FrameAuditDialog checks={checks} frameIr={frameIr} onInspectNode={onInspectNode} onClose={() => setOpen(false)} />}
     </>
   );
 }

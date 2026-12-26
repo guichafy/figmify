@@ -271,6 +271,8 @@ export const api = {
     }),
   exportFigmaClipboard: (docId: string, nodeIds: string[]) =>
     invoke<FigmaClipboardExport>("export_figma_clipboard", { docId, nodeIds }),
+  designGuide: () => invoke<DesignGuide | null>("design_guide"),
+  lintFrame: (docId: string, nodeId: string, preset: LintPreset) => invoke<LintReport>("lint_frame", { docId, nodeId, preset }),
   getFrameIr: (docId: string, nodeId: string) =>
     invoke<DesignIRDocument>("get_frame_ir", { docId, nodeId }),
   setMissingFonts: (families: string[]) => invoke<void>("set_missing_fonts", { families }),

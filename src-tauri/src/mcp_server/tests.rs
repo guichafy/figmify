@@ -846,8 +846,8 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         .unwrap()
         .contains("example.org"));
     let mut saved = load_workspace_from_snapshot(&snapshot).unwrap();
-    assert_eq!(session_tool_names(true).len(), 31);
-    assert_eq!(code_tool_names().len(), 18);
+    assert_eq!(session_tool_names(true).len(), 32);
+    assert_eq!(code_tool_names().len(), 19);
     for state in [&mut ws, &mut saved] {
         let read = |state: &mut WorkspaceState, tool, args: Value| {
             let (text, changed) = dispatch(state, tool, &args, Access::ReadOnly).unwrap();
@@ -1401,4 +1401,17 @@ async fn design_diff_is_read_only_and_requires_code_and_exact_selection() {
     assert!(result.ok);
     assert_eq!(result.text,"null");
     assert!(!repo.path().join(".figmify").exists());
+}
+
+#[test]
+fn lint_is_read_only_and_checks_document_scope() {
+    let mut ws = WorkspaceState::initialize_with_sample();
+    let args = json!({"docId":ws.documents[1].id, "preset":"strict"});
+    let (body, changed) = dispatch(&mut ws, "lint_document", &args, Access::ReadOnly).unwrap();
+    assert!(!changed && serde_json::from_str::<Value>(&body).unwrap()["findings"].is_array());
+    for (key, value) in [("preset","unsupported"), ("nodeId","missing")] {
+        let mut bad = args.clone();
+        bad[key] = json!(value);
+        assert!(dispatch(&mut ws, "lint_document", &bad, Access::Canvas).is_err());
+    }
 }

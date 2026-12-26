@@ -144,3 +144,23 @@ test("audit findings open the affected layer in Design even from Prototype or a 
   await expect(button(tools(page), "Canvas")).toHaveAttribute("aria-current", "page");
   await expect(inspector(page).getByLabel("Nome da camada")).toHaveValue("Fundo");
 });
+
+test("quality presets expose advisory findings and explicit undoable pixel alignment", async ({ page }) => {
+  await page.evaluate(() => {
+    window.lintReports = { strict: { total: 1, findings: [
+      { nodeId: "box", name: "Fundo", severity: "info", message: "Posição fracionária.", rule: "pixel-perfect", snap: [4, 2] },
+    ] } };
+  });
+  await button(tools(page), "IR & Audit DS 50%").click();
+  const dialog = page.getByRole("dialog", { name: "IR & Audit" });
+  await button(dialog, "Qualidade").click();
+  await expect(dialog.getByRole("status")).toHaveText("Nenhuma pendência.");
+  await dialog.getByLabel("Verificações").selectOption("strict");
+  await expect(dialog).toContainText("Sugestão");
+  expect(await page.evaluate(() => window.editorRequests)).toEqual([]);
+  await button(dialog, "Alinhar aos pixels").click();
+  await expect.poll(() => page.evaluate(() => window.editorRequests[0]?.ops))
+    .toEqual([{ op: "update_node", nodeId: "box", patch: { x: 4, y: 2 } }]);
+  await dialog.getByRole("button", { name: /Fundo/ }).click();
+  await expect(inspector(page).getByLabel("Nome da camada")).toHaveValue("Fundo");
+});

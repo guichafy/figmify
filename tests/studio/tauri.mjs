@@ -878,6 +878,8 @@ export function installTauri() {
           };
           return { ...workspace, targetRepoPath: path, documents: [doc] };
         }
+        case "design_guide": return window.designGuide ?? null;
+        case "lint_frame": return window.lintReports?.[args.preset] ?? { total: 0, findings: [] };
         case "get_frame_ir": return window.frameIr ?? {
           frameId: args.nodeId, frameName: "Checkout", usedImports: [], llmMarkdown: "# Checkout",
           root: { id: args.nodeId, children: [] },
