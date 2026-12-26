@@ -1594,6 +1594,7 @@ export function installTauri() {
         case "inspect_code_browser_element": {
           if (!browser || args.id !== "browser-1") break;
           window.inspectedPoints.push(args);
+          if (window.inspectFailure) throw new Error("Falha ao inspecionar o elemento.");
           const depth = args.ancestorDepth ?? 0;
           if (Array.isArray(window.mockInspectedElements)) {
             return window.mockInspectedElements[depth] ?? null;

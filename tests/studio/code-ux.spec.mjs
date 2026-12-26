@@ -247,6 +247,13 @@ test("freezing selection releases on escape and diagnostics prepare a Code draft
   await expect.poll(() => page.evaluate(() => window.pickerFrozen)).toBe(true);
   await page.keyboard.press("Escape");
   await expect.poll(() => page.evaluate(() => window.pickerFrozen)).toBe(false);
+  await button(browser, "Inspecionar e corrigir").click();
+  await button(browser, "Congelar").click();
+  await expect.poll(() => page.evaluate(() => window.pickerFrozen)).toBe(true);
+  await page.evaluate(() => { window.inspectFailure = true; });
+  await browser.getByRole("img", { name: /Chrome/ }).click();
+  await expect.poll(() => page.evaluate(() => window.pickerFrozen)).toBe(false);
+  await expect(button(browser, "Inspecionar e corrigir")).toHaveAttribute("aria-pressed", "false");
   await button(browser, "Diagnósticos da prévia (1)").click();
   await button(browser, "Enviar erros ao agente").click();
   await expect(prompt(page)).toHaveValue(/TypeError · linha 12, coluna 3/);

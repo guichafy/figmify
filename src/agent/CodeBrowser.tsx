@@ -346,6 +346,7 @@ export function CodeBrowser({
       }
     } catch (err) {
       if (gen === inspectGeneration.current && current.current === id) {
+        exitInspectMode();
         setError(String(err));
       }
     } finally {
