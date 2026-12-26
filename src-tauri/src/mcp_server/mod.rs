@@ -66,6 +66,8 @@ pub struct McpWorkspaceSnapshot {
     pub target_repo_path: Option<PathBuf>,
     #[serde(default)]
     pub read_only: bool,
+    #[serde(default)]
+    pub missing_fonts: std::collections::BTreeSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -532,6 +534,7 @@ pub(crate) fn load_workspace_from_snapshot(snapshot_path: &Path) -> Result<Works
     ws.mcp_read_only = snap.read_only;
     ws.image_files = snap.read_only.then(|| image_folder(snapshot_path));
     ws.documents = snap.documents;
+    ws.missing_fonts = snap.missing_fonts;
     ws.detected_shadcn = snap.detected_shadcn;
     // A snapshot must never grant access to an arbitrary project. The actual
     // current directory is set by the MCP host, independently of this file.
@@ -648,6 +651,7 @@ fn persist_snapshot(ws: &WorkspaceState, snapshot_path: &Path, read_only: bool) 
         active_design_system: Some(agent_profile(active)),
         detected_shadcn: crate::design_systems::shadcn::current_config(ws),
         target_repo_path: ws.target_repo_path.clone(),
+        missing_fonts: ws.missing_fonts.clone(),
     };
     // Private temp file (0600 on Unix), replaced atomically in the same directory.
     let directory = snapshot_path
@@ -1370,7 +1374,7 @@ fn dispatch(
                         &ds.reference_tokens,
                         Some(&ds.token_config),
                     );
-                    let ir = build_design_ir_with_spec(node, &ds.code_connect, &tokens.tokens, &ds.spec);
+                    let ir = build_design_ir_with_spec(node, &ds.code_connect, &tokens.tokens, &ds.spec, &ws.missing_fonts);
                     if tool_name == "get_frame_ir" {
                         ir.llm_markdown
                     } else {

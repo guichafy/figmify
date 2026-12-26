@@ -19,6 +19,7 @@ import { ShadcnThemeDialog } from "./design-system/ShadcnThemeDialog";
 import { TokensView, type FigmaVariableEditInput } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
 import { embedImages } from "./lib/figImages";
+import { fontsOfPages, isFontMissing } from "./lib/fonts";
 import { findFigmaNodeForPreview } from "./lib/figmaGeometry";
 import { readImageFile, type ImportImages } from "./editor/ImagePicker";
 import { CanvasToolbar } from "./editor/CanvasToolbar";
@@ -362,6 +363,26 @@ export default function App() {
     return !unsaved.length || api.confirmDiscard(unsaved.map((d) => d.name), title, okLabel);
   };
 
+  // Every open document, because the agent may read any of them.
+  const missingFamilies = useMemo(() =>
+    fontsOfPages((workspace?.documents ?? []).flatMap((doc) => doc.pages)).map((font) => font.family).filter(isFontMissing).sort().join("\n"),
+  [workspace?.documents]);
+  // Before the IR below, which lists them.
+  useEffect(() => {
+    if (isTauriRuntime()) void api.setMissingFonts(missingFamilies ? missingFamilies.split("\n") : []).catch(() => {});
+  }, [missingFamilies]);
+
+  const revealLayer = useCallback((docId: string, nodeId: string) => {
+    const doc = workspace?.documents.find((d) => d.id === docId);
+    const frame = doc && findRootFrameForNode(doc, nodeId);
+    if (!frame) return;
+    setSelectedDocId(docId);
+    setSelectedFrameId(frame.id);
+    setSelectedNodeId(nodeId);
+    setCanvasPage("canvas");
+    setInspectorOpen((open) => ({ ...open, canvas: true }));
+  }, [workspace?.documents]);
+
   // Refresh Semantic Design IR whenever selected frame or Code Connect registry changes
   useEffect(() => {
     if (!isTauriRuntime() || !selectedDocId || !selectedFrameId) {
@@ -380,7 +401,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedDocId, selectedFrameId, workspace?.codeConnect, workspace?.documents]);
+  }, [selectedDocId, selectedFrameId, workspace?.codeConnect, workspace?.documents, missingFamilies]);
 
   const handleImportClipboard = useCallback(async (payload: string, name?: string) => {
     const { workspace: snap, sourceImages } = await api.importFigmaClipboard(payload, name, clipboardSourcePath);
@@ -437,6 +458,8 @@ export default function App() {
     [workspace, selectedDocId]
   );
 
+  const missingFonts = useMemo(() => fontsOfPages(selectedDoc?.pages ?? []).filter((font) => isFontMissing(font.family)),
+    [selectedDoc?.pages]);
   const missingImages = useMemo(() => selectedDoc ? missingImageCount(selectedDoc) : 0, [selectedDoc]);
   const reportRecovery = (snap: WorkspaceSnapshot) => {
     setWorkspace(snap);
@@ -1325,6 +1348,8 @@ export default function App() {
               }
             }}
             frameIr={frameIr}
+            missingFonts={missingFonts}
+            onRevealLayer={(id) => selectedDocId && revealLayer(selectedDocId, id)}
             onInspectNode={(id) => {
               setSelectedNodeId(id);
               setCanvasPage("canvas");

@@ -30,6 +30,7 @@ pub fn selection(ws: &WorkspaceState, doc_id: &str, node_id: &str) -> AppResult<
         &ds.code_connect,
         &tokens.tokens,
         &ds.spec,
+        &ws.missing_fonts,
     ))
 }
 
