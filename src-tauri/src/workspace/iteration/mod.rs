@@ -9,7 +9,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use snapshot::{Delta, Snapshot};
+use snapshot::{Delta, Scope, Snapshot};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -99,7 +99,7 @@ impl Checkpoint {
     fn capture(repo: PathBuf, storage: &Path) -> AppResult<Self> {
         private(storage)?;
         let folder = tempfile::tempdir_in(storage.canonicalize()?)?;
-        let before = snapshot::scan(&repo, |_, version, bytes| {
+        let before = snapshot::scan(Scope::Checkpoint, &repo, |_, version, bytes| {
             let dest = snapshot::blob(folder.path(), version)?;
             if !dest.exists() {
                 replace_file(&dest, bytes)?;
@@ -114,7 +114,7 @@ impl Checkpoint {
     }
 
     fn finish(self) -> AppResult<Report> {
-        let after = snapshot::scan(&self.repo, |_, _, _| Ok(()))?;
+        let after = snapshot::scan(Scope::Checkpoint, &self.repo, |_, _, _| Ok(()))?;
         let changes = snapshot::diff(&self.before, &after);
         let mut keep = std::collections::HashSet::new();
         for change in &changes {
@@ -189,7 +189,7 @@ fn restore(repo: &Path, storage: &Path, id: &str, confirmed: bool) -> AppResult<
     for change in &mut changes {
         std::mem::swap(&mut change.before, &mut change.after);
     }
-    snapshot::apply(repo, &changes, |_, version| {
+    snapshot::apply(Scope::Checkpoint, repo, &changes, |_, version| {
         Ok(fs::read(snapshot::blob(&folder, version)?)?)
     })
 }

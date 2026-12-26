@@ -1,12 +1,19 @@
 //! Disk state, independent of Git's HEAD, index, attributes and ignore rules.
 use super::*;
 use crate::acp::files::{scoped_entry, write_scoped_bytes};
+use crate::design_systems::{DesignSystemStore, PROFILES_FILE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use walkdir::WalkDir;
 
 const MAX_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 50_000;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Checkpoint,
+    Experiment,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct Version {
@@ -53,8 +60,8 @@ fn eligible(name: &str) -> bool {
             .any(|ext| folded.ends_with(ext))
 }
 
-fn entry(root: &Path, rel: &str) -> AppResult<PathBuf> {
-    if !rel.split('/').all(eligible) {
+fn entry(scope: Scope, root: &Path, rel: &str) -> AppResult<PathBuf> {
+    if !(scope == Scope::Experiment && rel == PROFILES_FILE) && !rel.split('/').all(eligible) {
         return Err(invalid("Caminho fora do escopo do ponto de restauração."));
     }
     scoped_entry(root, rel).map_err(|_| conflict())
@@ -64,16 +71,19 @@ fn conflict() -> AppError {
     invalid("Um dos arquivos mudou, foi movido ou é um link. A restauração foi bloqueada para preservar alterações posteriores.")
 }
 
-pub(super) fn read(root: &Path, rel: &str) -> AppResult<Option<(Version, Vec<u8>)>> {
-    let path = entry(root, rel)?;
+pub(super) fn read(scope: Scope, root: &Path, rel: &str) -> AppResult<Option<(Version, Vec<u8>)>> {
+    let path = entry(scope, root, rel)?;
     let mut file = match fs::File::open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(conflict()),
     };
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
+    if !meta.is_file() {
         return Err(conflict());
+    }
+    if meta.len() > MAX_BYTES {
+        return Err(invalid("O arquivo excede o limite de 256 MiB."));
     }
     #[cfg(unix)]
     let mode = {
@@ -87,6 +97,15 @@ pub(super) fn read(root: &Path, rel: &str) -> AppResult<Option<(Version, Vec<u8>
     if bytes.len() as u64 > MAX_BYTES {
         return Err(conflict());
     }
+    if rel == PROFILES_FILE {
+        let profiles: DesignSystemStore = serde_json::from_slice(&bytes)
+            .map_err(|_| invalid("A configuração dos perfis de Design System é inválida."))?;
+        if profiles.active_id.is_empty()
+            || !profiles.profiles.iter().any(|p| p.id == profiles.active_id)
+        {
+            return Err(invalid("A configuração não contém o Design System ativo."));
+        }
+    }
     Ok(Some((
         Version {
             hash: hash(&bytes),
@@ -97,6 +116,7 @@ pub(super) fn read(root: &Path, rel: &str) -> AppResult<Option<(Version, Vec<u8>
 }
 
 pub(super) fn scan(
+    scope: Scope,
     root: &Path,
     mut collect: impl FnMut(&str, &Version, &[u8]) -> AppResult<()>,
 ) -> AppResult<Snapshot> {
@@ -104,6 +124,15 @@ pub(super) fn scan(
     let mut remaining = MAX_BYTES;
     let mut walker = WalkDir::new(root).follow_root_links(false).into_iter();
     let mut count = 0;
+    // The profile is the only exception. Never descend into .figmify, even in an experiment.
+    if scope == Scope::Experiment {
+        if let Some((version, bytes)) = read(scope, root, PROFILES_FILE)? {
+            remaining -= bytes.len() as u64;
+            collect(PROFILES_FILE, &version, &bytes)?;
+            files.insert(PROFILES_FILE.into(), version);
+            count += 1;
+        }
+    }
     while let Some(item) = walker.next() {
         let item = item.map_err(|_| invalid("Não foi possível verificar a pasta do projeto."))?;
         if item.depth() == 0 {
@@ -129,13 +158,13 @@ pub(super) fn scan(
             .ok_or_else(conflict)?
             .replace('\\', "/");
         if item.file_type().is_dir() {
-            entry(root, &rel)?;
+            entry(scope, root, &rel)?;
             continue;
         }
         if !item.file_type().is_file() {
             continue;
         }
-        let (version, bytes) = read(root, &rel)?.ok_or_else(conflict)?;
+        let (version, bytes) = read(scope, root, &rel)?.ok_or_else(conflict)?;
         remaining = remaining
             .checked_sub(bytes.len() as u64)
             .ok_or_else(|| invalid("O projeto excede 256 MiB para o ponto de restauração."))?;
@@ -167,8 +196,13 @@ pub(super) fn blob(folder: &Path, version: &Version) -> AppResult<PathBuf> {
     scoped_entry(folder, &version.hash).map_err(|_| conflict())
 }
 
-pub(super) fn write(root: &Path, rel: &str, content: Option<(&Version, &[u8])>) -> AppResult<()> {
-    let path = entry(root, rel)?;
+pub(super) fn write(
+    scope: Scope,
+    root: &Path,
+    rel: &str,
+    content: Option<(&Version, &[u8])>,
+) -> AppResult<()> {
+    let path = entry(scope, root, rel)?;
     if let Some((version, bytes)) = content {
         if hash(bytes) != version.hash {
             return Err(conflict());
@@ -191,6 +225,7 @@ pub(super) fn write(root: &Path, rel: &str, content: Option<(&Version, &[u8])>) 
 /// Check every affected path before the first write. If the disk changes
 /// during application, roll back only the bytes we ourselves just wrote.
 pub(super) fn apply(
+    scope: Scope,
     root: &Path,
     changes: &[Delta],
     mut bytes: impl FnMut(&str, &Version) -> AppResult<Vec<u8>>,
@@ -198,7 +233,7 @@ pub(super) fn apply(
     let mut edits = Vec::new();
     let mut budget = MAX_BYTES * 2;
     for change in changes {
-        let current = read(root, &change.path)?;
+        let current = read(scope, root, &change.path)?;
         if current.as_ref().map(|(v, _)| v) != change.before.as_ref() {
             return Err(conflict());
         }
@@ -218,11 +253,17 @@ pub(super) fn apply(
         edits.push((change, current, desired));
     }
     for (i, (change, _, desired)) in edits.iter().enumerate() {
-        let result = read(root, &change.path).and_then(|now| {
+        let result = read(scope, root, &change.path).and_then(|now| {
             if now.as_ref().map(|(v, _)| v) != change.before.as_ref() {
                 return Err(conflict());
             }
+            if change.path == PROFILES_FILE {
+                if let Some((_, prior)) = now {
+                    DesignSystemStore::backup_retired_profiles(root, &prior)?;
+                }
+            }
             write(
+                scope,
                 root,
                 &change.path,
                 change.after.as_ref().zip(desired.as_deref()),
@@ -231,9 +272,10 @@ pub(super) fn apply(
         if let Err(error) = result {
             let mut failed = false;
             for (change, old, _) in edits[..i].iter().rev() {
-                if !read(root, &change.path)
+                if !read(scope, root, &change.path)
                     .is_ok_and(|now| now.as_ref().map(|(v, _)| v) == change.after.as_ref())
                     || write(
+                        scope,
                         root,
                         &change.path,
                         old.as_ref().map(|(v, b)| (v, b.as_slice())),
