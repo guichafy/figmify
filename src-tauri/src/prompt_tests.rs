@@ -165,3 +165,29 @@ async fn canvas_turn_is_allowed_during_install() {
     assert_eq!(running.await.unwrap().unwrap()["stopReason"], "cancelled");
     state.design.disconnect().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn code_prompt_records_changes_before_returning_and_design_has_no_checkpoint() {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join(".git"), b"linked marker").unwrap();
+    let state = connected_as(Mode::Code, "answer-prompt", repo.path()).await;
+    let root = repo.path().to_owned();
+    let emitter: EventEmitter = Arc::new(move |event| {
+        if matches!(event, AcpUiEvent::TurnCompleted { .. }) {
+            acp::files::write_scoped_file(&root, "src/App.tsx", "edited").unwrap();
+        }
+    });
+    let response = ask_as(Mode::Code, state.clone(), emitter).await.unwrap();
+    assert!(response["checkpoint"]["id"].is_string());
+    assert_eq!(
+        response["checkpoint"]["files"],
+        serde_json::json!([{"kind":"added","path":"src/App.tsx"}])
+    );
+    state.code.disconnect().await;
+    workspace::iteration::clear_test_checkpoints(repo.path());
+
+    let design = connected("answer-prompt", repo.path()).await;
+    let response = ask(design.clone()).await.unwrap();
+    assert!(response["checkpoint"].is_null());
+    design.design.disconnect().await;
+}

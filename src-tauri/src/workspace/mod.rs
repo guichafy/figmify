@@ -4,6 +4,7 @@
 
 pub(crate) mod baseline;
 pub(crate) mod design_start;
+pub(crate) mod iteration;
 pub(crate) mod fig_preview;
 pub(crate) mod library;
 mod origin;

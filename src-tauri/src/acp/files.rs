@@ -17,6 +17,12 @@ pub(super) fn folded_name(name: &str) -> String {
     visible.to_lowercase().to_uppercase()
 }
 
+/// Detect repositories and linked worktrees without following .git files,
+/// consulting local configuration, or granting access to Git internals.
+pub(crate) fn is_git_root(root: &Path) -> bool {
+    fs::symlink_metadata(root.join(".git")).is_ok_and(|meta| meta.is_dir() || meta.is_file())
+}
+
 fn is_protected(name: &str) -> bool {
     let folded = folded_name(name);
     matches!(

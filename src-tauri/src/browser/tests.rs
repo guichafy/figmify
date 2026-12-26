@@ -1072,3 +1072,25 @@ async fn chrome_captures_editable_local_layers_and_modes_in_one_reversible_trans
     redo_in_workspace(&mut ws.documents,&mut ws.history,&id).unwrap();
     assert_eq!(ws.documents[0].variables.len(),1);
 }
+
+#[cfg(feature = "integration-inputs")]
+#[tokio::test]
+#[ignore = "Requer Google Chrome local e sockets loopback"]
+async fn chrome_live_grid_is_independent_of_the_shared_page_and_comparison_viewport() {
+    use super::viewports::{Grid,Size};
+    let url=preview_server().await;
+    let mut chrome=Browser::open(&url,600,400).await.unwrap();
+    chrome.call("Runtime.evaluate",json!({"expression":"document.title='preserved'"})).await.unwrap();
+    let mut grid=Grid::default();
+    let sizes=vec![Size{width:390,height:844},Size{width:768,height:900},Size{width:1440,height:900}];
+    assert!(grid.refresh(&mut chrome,vec![sizes[0];4]).await.is_err());
+    for _ in 0..2 {
+        let frames=grid.refresh(&mut chrome,sizes.clone()).await.unwrap();
+        assert_eq!(frames.iter().map(|f|f.width).collect::<Vec<_>>(),vec![390,768,1440]);
+        assert!(frames.iter().all(|f|f.url==url && f.image.starts_with("data:image/")));
+    }
+    grid.refresh(&mut chrome,vec![]).await.unwrap();
+    assert_eq!(chrome.call("Runtime.evaluate",json!({"expression":"document.title"})).await.unwrap()["result"]["value"],"preserved");
+    let frame=chrome.comparison_capture().await.unwrap();
+    assert_eq!((frame.width,frame.height),(600,400));
+}

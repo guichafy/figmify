@@ -4,6 +4,7 @@ import type { FigNode, VisualIssue, WorkspaceSnapshot } from "../types";
 import type { InspectedElement } from "./browser";
 import type { AgentController } from "./useAgent";
 import { CodeBrowser } from "./CodeBrowser";
+import { CodeExperiment } from "./CodeHistory";
 import {
   DevServerOutputPanel,
   DevServerToolbar,
@@ -98,6 +99,7 @@ interface Props {
   onPage: (page: CodePage) => void;
   onPrepare: (request: string) => void;
   onSelectRepo: () => void;
+  onSwitchRepository: (snap: WorkspaceSnapshot, warning: string | null) => void;
   onCapture: (result: { workspace: WorkspaceSnapshot; docId: string; frameId: string; truncated: boolean }) => void;
   onInspectSite: (element?: InspectedElement | null) => void;
   inspectRequestNonce?: number;
@@ -137,6 +139,7 @@ function CodeContent({
   onPrepare,
   onSelectRepo,
   onCapture,
+  onSwitchRepository,
   onInspectSite,
   inspectRequestNonce,
   onReportIssue,
@@ -151,6 +154,12 @@ function CodeContent({
   const lastTurn = turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
   const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
   const locked = busy || busyElsewhere;
+
+  useEffect(() => {
+    const refresh = () => setConfigRevision((n) => n + 1);
+    window.addEventListener("figmify:code-restored", refresh);
+    return () => window.removeEventListener("figmify:code-restored", refresh);
+  }, []);
 
   useEffect(() => {
     if (visible && page === "files") setFilesVisited(true);
@@ -180,6 +189,9 @@ function CodeContent({
         </>
       )}
       {children}
+      {workspace.targetRepoPath && (
+        <CodeExperiment active={visible && (page === "files" || page === "browser")} busy={locked || devServer.pending} onSwitch={onSwitchRepository} />
+      )}
       <div className={page !== "files" && page !== "browser" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
         <div className="flex min-h-0 min-w-0 flex-1">
           {filesVisited && (

@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub struct PreviewSession {
     id: String,
     browser: Browser,
+    grid: super::viewports::Grid,
     pub server: Option<Value>,
 }
 
@@ -291,6 +292,7 @@ pub async fn open_code_browser(
     *preview = Some(PreviewSession {
         id: id.clone(),
         browser,
+        grid: Default::default(),
         server,
     });
     Ok(Opened {
@@ -348,6 +350,19 @@ pub async fn code_browser_action(
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), session.browser.check_overlay()).await;
     }
     session.browser.action(action).await
+}
+
+#[tauri::command]
+pub async fn code_browser_viewports(
+    id: String,
+    sizes: Vec<super::viewports::Size>,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<Vec<BrowserFrame>> {
+    let mut preview = state.preview.lock().await;
+    let session = preview.as_mut().filter(|p| p.id == id).ok_or_else(|| {
+        AppError::InvalidInput("A prévia foi encerrada.".into())
+    })?;
+    session.grid.refresh(&mut session.browser, sizes).await
 }
 
 #[tauri::command]
@@ -465,6 +480,7 @@ mod tests {
         *slot.lock().await = Some(PreviewSession {
             id: "test".into(),
             browser,
+            grid: Default::default(),
             server: Some(json!({"name":"chrome-devtools"})),
         });
         let begin = async || {

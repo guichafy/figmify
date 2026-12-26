@@ -15,6 +15,7 @@ import type {
   AgentInventory,
   AgentMode,
   AgentResult,
+  ExperimentStatus,
   AgentTaskKind,
   ChatSummary,
   ChatThread,
@@ -332,6 +333,12 @@ export const api = {
   importShadcnRegistry: (source: string) =>
     invokeWithWorkspace<ImportRegistryResponse>("import_shadcn_registry", { source }),
   saveDesignSystemsToRepo: () => invoke<string>("save_design_systems_to_repo"),
+  confirmCodeChange: (title: string, description: string, okLabel: string) =>
+    confirm(description, { title, kind: "warning", okLabel, cancelLabel: "Cancelar" }),
+  restoreCodeCheckpoint: (id: string) => invoke<void>("restore_code_checkpoint", { id, confirmed: true }),
+  codeExperimentStatus: (review: boolean) => invoke<ExperimentStatus>("code_experiment_status", { review }),
+  switchCodeExperiment: (action: "start" | "apply" | "discard", revision: string | null) =>
+    invoke<{ workspace: WorkspaceSnapshot; warning: string | null }>("switch_code_experiment", { action, revision, confirmed: true }),
   setTargetRepository: (repoPath: string) =>
     invokeWorkspace("set_target_repository", { repoPath }),
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),
@@ -402,6 +409,8 @@ export const api = {
   shareCodeBrowser: (id: string) => invoke<OpenBrowser>("share_code_browser", { id }),
   codeBrowserAction: (id: string, action: BrowserAction) =>
     invoke<BrowserFrame>("code_browser_action", { id, action }),
+  codeBrowserViewports: (id: string, sizes: { width: number; height: number }[]) =>
+    invoke<BrowserFrame[]>("code_browser_viewports", { id, sizes }),
   captureBrowserToCanvas: (id: string) =>
     invokeWithWorkspace<{ workspace: WorkspaceSnapshot; docId: string; frameId: string; truncated: boolean }>("capture_browser_to_canvas", { id }),
   inspectCodeBrowserElement: (id: string, x: number, y: number, ancestorDepth = 0) =>

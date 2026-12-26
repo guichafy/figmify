@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUp,
   Camera,
+  Columns3,
   Copy,
   Crosshair,
   Globe,
@@ -43,6 +44,7 @@ import {
   type OpenBrowser,
 } from "./browser";
 
+import { ViewportGrid } from "./ViewportGrid";
 import { BrowserDiagnostics } from "./BrowserDiagnostics";
 
 const FRAME_RETRY_DELAYS = [500, 1000, 2000];
@@ -86,6 +88,8 @@ export function CodeBrowser({
 }: Props) {
   const [address, setAddress] = useState("");
   const [browser, setBrowser] = useState<OpenBrowser | null>(null);
+  const [grid, setGrid] = useState(false);
+  const [widths, setWidths] = useState([390, 768, 1440]);
   const [viewport, setViewport] = useState("frame");
   const [share, setShare] = useState(true);
   const [pending, setPending] = useState(false);
@@ -239,6 +243,8 @@ export function CodeBrowser({
     setComparisonWarning("");
   }, [frame?.url, frame?.width, frame?.height, docId, node?.id]);
 
+  useEffect(() => { setGrid(false); }, [browser?.id]);
+
   useEffect(() => {
     setComparisonCapture(null);
   }, [docId, node?.id, browser?.id]);
@@ -352,6 +358,7 @@ export function CodeBrowser({
   useEffect(() => {
     if (!inspectRequestNonce) return;
     if (browser?.devtools && !busy && !pending && (!node || matches)) {
+      setGrid(false);
       exitComparison();
       setInspectMode(true);
       setHoveredElement(null);
@@ -397,12 +404,12 @@ export function CodeBrowser({
   useEffect(() => {
     // After the last retry, wait for an explicit request without navigating the tab.
     // Pause screenshot polling during element picking to keep hover queries instant.
-    if (!active || !browser || comparing || inspectMode || frameDelay === undefined || pending) return;
+    if (!active || !browser || comparing || grid || inspectMode || frameDelay === undefined || pending) return;
     const timer = setInterval(() => {
       if (!document.hidden && !document.querySelector("dialog[open]")) void send({ kind: "frame" });
     }, frameDelay);
     return () => clearInterval(timer);
-  }, [active, browser?.id, comparing, inspectMode, frameDelay, pending]);
+  }, [active, browser?.id, comparing, grid, inspectMode, frameDelay, pending]);
 
   function exitComparison() {
     setComparisonCapture(null);
@@ -654,7 +661,7 @@ export function CodeBrowser({
         </button>
         <select
           aria-label="Tamanho da página"
-          disabled={pending || resizeBlocked}
+          disabled={pending || resizeBlocked || grid}
           value={customSize ? "current" : (selectedSize?.id ?? "auto")}
           onChange={(e) => {
             const size = sizes.find((s) => s.id === e.target.value)!;
@@ -675,8 +682,14 @@ export function CodeBrowser({
           ))}
         </select>
         {browser && (
+          <button type="button" title="Prévias lado a lado" aria-label="Prévias lado a lado"
+            disabled={pending || inspectMode} aria-pressed={grid} onClick={() => { exitComparison(); setGrid(!grid); }}>
+            <Columns3 />
+          </button>
+        )}
+        {browser && (
           <button type="button" title="Capturar tela para o Canvas" aria-label="Capturar tela para o Canvas"
-            disabled={busy || pending || inspectMode} onClick={() => void captureCanvas()}>
+            disabled={busy || pending || inspectMode || grid} onClick={() => void captureCanvas()}>
             <Camera />
           </button>
         )}
@@ -708,7 +721,9 @@ export function CodeBrowser({
         </p>
       )}
       {browser && frame ? (
-        comparing && node && comparisonCapture ? (
+        grid ? (
+          <ViewportGrid id={browser.id} active={active} url={frame.url} sizes={widths} onSizes={setWidths} close={() => setGrid(false)} />
+        ) : comparing && node && comparisonCapture ? (
           <BrowserComparison
             active={active}
             capture={comparisonCapture}
