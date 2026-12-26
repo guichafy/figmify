@@ -18,3 +18,19 @@ Rode `FIGMIFY_MEASURE_CONTEXT=1 cargo test --locked --manifest-path src-tauri/Ca
 | Quatro páginas do showcase gerado, 112 camadas visíveis | 95.104 | 79.873 | 31.586 | 26.648 |
 
 No caso repetitivo, a redução medida foi de 67,1% em bytes e 62,6% em tokens. O teste exige redução de pelo menos 50% em bytes, expande e compara cada linha, confere os vínculos e verifica a última camada na seleção longa enviada ao ACP. A economia depende da repetição. Telas heterogêneas como o showcase usam menos referências.
+
+## Comparação do Dashboard
+
+Na [auditoria de importação](testes-e-qualidade.md#medir-a-importação-de-um-template-da-community), usamos a mesma IR de 600 camadas do frame `Pages / Dashboard` do [Material Dashboard Shadcn da Creative Tim](https://www.figma.com/community/file/1557392507435409813) (CC BY 4.0). Isolamos o efeito do limite de 16 KiB aplicando o corte anterior e o resumo à mesma leitura do arquivo.
+
+Cada agente Codex recebeu apenas uma versão da IR e o mesmo pedido de reproduzir a página em HTML, CSS e SVG locais, sem imagens de referência, MCP, rede ou JavaScript. Abrimos cada resultado no Chromium a 1.440 × 2.262 px e contamos quantos dos 132 textos distintos da IR coincidiam com o texto de um elemento ou nó de texto visível. A comparação ignora maiúsculas e normaliza espaços.
+
+| Descrição entregue ao agente | Bytes | Textos correspondentes |
+| --- | ---: | ---: |
+| Markdown cortado no último caractere UTF-8 que cabe | 16.384 | 24 de 132 |
+| Resumo com repetições agrupadas | 15.692 | 131 de 132 |
+| Resumo que recupera textos longos quando há espaço | 15.769 | 131 de 132 |
+
+O corte interrompeu o terceiro gráfico. O primeiro resumo incluiu a tabela, os gráficos abaixo dela e o rodapé, mas abreviou a descrição do banner. Na última versão, o banner veio inteiro. A única divergência automática foi o crédito do rodapé, que apareceu completo, dividido entre nós de texto e negrito. O teste `summaries_keep_long_copy_when_there_is_space_after_dropping_styles` cobre essa recuperação de texto.
+
+Foi uma geração por versão. A contagem mede cobertura textual e pode perder frases divididas entre elementos. Cores, fotos e traçados aproximados exigem revisão visual separada. O resultado também pode mudar com outros modelos ou consultas ao MCP.

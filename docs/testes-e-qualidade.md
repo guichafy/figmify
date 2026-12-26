@@ -142,9 +142,9 @@ Ao medir de novo o mesmo arquivo, o resumo lista o que mudou nos números que n�
 | --- | --- |
 | Instâncias vazias | Ícones, botões e outros componentes que chegam sem camadas ao Canvas e à IR |
 | Reabrir a cópia salva sem edições | Se os IDs das camadas e a ordem das variáveis se repetem entre leituras |
-| Recursos do Figma ainda não lidos | Camadas do arquivo com espelhamento, arcos, estilos de texto compartilhados e mais de um preenchimento |
+| Recursos presentes no arquivo de origem | Camadas do arquivo com espelhamento, arcos, estilos de texto compartilhados e mais de um preenchimento |
 | Resposta de cada comando | Tamanho do estado que o backend envia à interface a cada edição |
 | Pico de memória do percurso inteiro | Máximo do processo de teste, que mantém cópias extras do documento para comparar. Serve para comparar versões, não como o consumo do app |
-| IR no pedido | Se a IR da tela vai **inteira** no pedido ao agente, **resumida** (todas as camadas, com as repetições agrupadas) ou **parcial** (algumas camadas são apenas contadas) |
+| IR no pedido | A descrição pode ir **inteira** em Markdown, **compacta** com dicionários, **resumida** com as repetições agrupadas ou **parcial** com algumas camadas apenas contadas. Veja a [comparação do Dashboard](contexto-compacto.md#comparação-do-dashboard) |
 
 Defina `FIGMIFY_AUDIT_SNAPSHOT` com um caminho para gravar também o estado completo enviado à interface. O percurso fica em [template_audit.rs](../src-tauri/src/workspace/template_audit.rs), e o resumo, em [audit-template.mjs](../scripts/audit-template.mjs).

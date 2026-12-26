@@ -47,9 +47,16 @@ pub fn for_prompt(ir: &DesignIRDocument, limit: usize) -> (String, Detail) {
         Level { layout: false, style: false, text: 60, depth: whole },
     ];
     for level in levels {
-        let tree = tree(&ir.root, level);
-        if out.len() + tree.len() <= limit {
-            return (out + &tree, Detail::Summary);
+        let summary = tree(&ir.root, level);
+        if out.len() + summary.len() <= limit {
+            // Dropping styles can free enough space to restore longer labels and body copy.
+            if level.text < levels[0].text && summary.contains('…') {
+                let longer = tree(&ir.root, Level { text: levels[0].text, ..level });
+                if out.len() + longer.len() <= limit {
+                    return (out + &longer, Detail::Summary);
+                }
+            }
+            return (out + &summary, Detail::Summary);
         }
     }
     for depth in (0..height(&ir.root)).rev() {
@@ -396,6 +403,21 @@ mod tests {
             assert!(text.contains(&format!("× #2:{i} \"Pessoa {i}\"")), "{text}");
         }
         assert!(text.contains("× #2:2 \"Pessoa 2\" · ×3"), "{text}");
+    }
+
+    #[test]
+    fn summaries_keep_long_copy_when_there_is_space_after_dropping_styles() {
+        let copy = "Uma descrição que ocupa mais de uma linha e precisa aparecer por inteiro mesmo quando a estrutura de uma tela pede um resumo mais curto.";
+        let mut frame = table(60);
+        frame.children.insert(0, text("8:1", copy));
+        let mut ir = build_design_ir(&frame, &Default::default(), &[]);
+        for (i, row) in ir.root.children[2].children.iter_mut().step_by(2).enumerate() {
+            row.children[0].typography = Some(format!("Inter {}px weight 400 line-height 20px", 12 + i % 3));
+        }
+        let (summary, detail) = for_prompt(&ir, 5_500);
+        assert_eq!(detail, Detail::Summary);
+        assert!(summary.len() <= 5_500);
+        assert!(summary.contains(copy));
     }
 
     #[test]
