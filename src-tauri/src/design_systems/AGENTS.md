@@ -1,6 +1,6 @@
 # src-tauri/src/design_systems — Perfis Multi-Design System em 3 Camadas
 
-Gerencia perfis de Design System (embutidos e locais), persistência em `.figmify/design-systems.json` detecção/importação de registries shadcn, execução da CLI do shadcn e skills/MCPs de cada perfil.
+Gerencia perfis de Design System (embutidos e locais), persistência em `.figmify/design-systems.json`, detecção/importação de registries shadcn, execução da CLI do shadcn e skills/MCPs de cada perfil.
 
 ## Mapa do módulo
 
@@ -30,8 +30,11 @@ Gerencia perfis de Design System (embutidos e locais), persistência em `.figmif
 - **O repositório só cita nomes:** `.figmify/design-systems.json` nunca define comandos, argumentos, versões ou endereços de skills e MCPs. Ao mudar um commit em `toolkit.rs`, releia a skill e atualize `hash` com o `digest` dos arquivos lidos, nunca com o hash declarado pelo instalador.
 - **Ortogonalidade com Variable Modes:** `active_design_system_id` não substitui os Variable Modes de aparência do Canvas (`editor/modes.rs`).
 
-## Validação
+## Validação e skill
+
+Use a skill [`design-system-and-shadcn-toolkit`](../../../.agents/skills/design-system-and-shadcn-toolkit/SKILL.md) ao alterar perfis, CLI/registries shadcn ou `toolkit.rs`.
 
 ```bash
 pnpm test:rust
+pnpm check:harness
 ```

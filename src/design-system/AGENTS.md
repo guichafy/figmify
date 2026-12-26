@@ -4,10 +4,10 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 
 ## Mapa do módulo
 
-- [CodeConnectView.tsx](CodeConnectView.tsx) — comparação visual lado a lado e sobreposição (onion-skin) entre camada Figma e instância React via Vite, edição de props/slots/notas e exportação de `figmify.connect.json`.
+- [CodeConnectView.tsx](CodeConnectView.tsx) e [useConnectPreview.tsx](useConnectPreview.tsx) — comparação visual lado a lado e sobreposição (onion-skin) entre camada Figma e instância React via Vite, edição de props/slots/notas e exportação de `figmify.connect.json`.
 - [DesignSystemsDialog.tsx](DesignSystemsDialog.tsx) — gerenciamento de perfis multi-DS (criar do zero, clonar, editar, importar `registry.json` shadcn, cadastrar componentes npm/locais e atalho para configurar tokens do perfil com o agente ACP).
 - [DesignSystemPreview.tsx](DesignSystemPreview.tsx) — renderização de prévia simulada ou indisponível de componente no catálogo.
-- [LiveComponentPreview.tsx](LiveComponentPreview.tsx) — host iframe da aplicação real via Vite com inspetor visual React (`postMessage` autenticado por token de sessão, modos **Na página** / **Focar**, seletor de instâncias, picker de componentes no DOM e escala externa do viewport real).
+- [LiveComponentPreview.tsx](LiveComponentPreview.tsx) e [useWorkbenchPreview.tsx](useWorkbenchPreview.tsx) — host iframe da aplicação real via Vite e hook do ciclo de vida do inspetor visual React (`postMessage` autenticado por token de sessão, modos **Na página** / **Focar**, seletor de instâncias, picker de componentes no DOM e escala externa do viewport real).
 - [ComponentCatalogView.tsx](ComponentCatalogView.tsx) e [ComponentTemplates.tsx](ComponentTemplates.tsx) — catálogo local do perfil e do projeto com prévia Vite opcional e templates de JSX por repositório e perfil.
 - [ShadcnRegistries.tsx](ShadcnRegistries.tsx) — registries do projeto, seleção de itens, revisão e instalação pela CLI. As telas ficam em [RegistryCatalog.tsx](RegistryCatalog.tsx) (busca e detalhe do item), [RegistryDirectory.tsx](RegistryDirectory.tsx) (escolha de registries) e [RegistryProject.tsx](RegistryProject.tsx) (inicialização, configuração e registry próprio). [registryUi.tsx](registryUi.tsx) reúne os estilos e as ações comuns com `AgentToolkit`.
 - [ShadcnThemeDialog.tsx](ShadcnThemeDialog.tsx) — diálogo **Tema shadcn** com abas de presets `shadcn/ui Create` (8 estilos, 5 bases, 10 destaques) e importação segura de CSS `tweakcn`, prévia ao vivo Light/Dark, avisos WCAG/base e sincronização explícita com o código.
@@ -29,7 +29,9 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - **Cadastrar ≠ instalar:** diálogos de criação de perfil e cadastro de componente npm nunca disparam instalações de pacote. Em **Registries** e **Skills e MCPs**, toda execução parte de um clique que mostra antes o que será feito.
 - **Código de registry é texto:** o catálogo mostra código e instruções de terceiros sem interpretar HTML nem executar nada. Consultas à rede só partem de um clique.
 
-## Validação
+## Validação e skill
+
+Use [`design-system-and-shadcn-toolkit`](../../.agents/skills/design-system-and-shadcn-toolkit/SKILL.md) ao mexer em registries, perfis ou toolkit.
 
 ```bash
 pnpm test

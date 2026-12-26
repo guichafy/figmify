@@ -4,6 +4,7 @@ Domínio de integração com agentes externos via Agent Client Protocol (ACP v1 
 
 ## Mapa do módulo
 
+- [mod.rs](mod.rs) — declarações do módulo e constantes compartilhadas (`BRIDGE_TOKEN_ENV`, `DESIGN_PREFIX`).
 - [protocol.rs](protocol.rs) — tipos JSON-RPC 2.0 do ACP v1 (`AgentProvider`, `AcpHarnessConfig`, `PermissionMode`) e eventos enviados ao frontend.
 - [providers.rs](providers.rs) — registro declarativo de provedores (**Devin CLI**, **Claude Code**, **Codex** e **Personalizado**), detecção local, resolução híbrida (binário local ou fallback `npx` com versão pinada), mapeamento de modos por área e dicas neutras de login.
 - [config_store.rs](config_store.rs) — persistência atômica e privada (`0600` no Unix) em `dev.figmify.app/acp-config-v1.json` (sem `env` nem `Bypass`) e aprovações `npx` por hash SHA-256 em `dev.figmify.app/acp-adapter-trust-v1.json`.
@@ -28,7 +29,9 @@ Domínio de integração com agentes externos via Agent Client Protocol (ACP v1 
 - **Integridade do catálogo (`skills.rs`):** persista apenas contadores, preferências e timestamps; todas as instruções vêm exclusivamente do catálogo controlado em código, nunca de saída de modelo, arquivo `.fig` ou repositório do usuário. O simulador nunca alimenta aprendizado.
 - **Modos de permissão e opções:** `Manual` (padrão), `Edit`, `Smart` e `Bypass` aplicam-se a Devin local (fora de `--cloud`/`--sandbox`), Claude Code e Codex. Em `Manual`, o app intercepta `fs/write_text_file` antes de gravar. `acp_set_config_option` recusa alterar `mode`, e só persiste `model` fora do simulador e do Devin `--cloud`.
 
-## Validação
+## Validação e skill
+
+Use a skill [`mcp-server-and-acp-change`](../../../.agents/skills/mcp-server-and-acp-change/SKILL.md) ao alterar provedores, permissões, prompts ou integração MCP.
 
 ```bash
 pnpm test:rust

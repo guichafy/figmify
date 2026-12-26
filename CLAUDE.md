@@ -5,8 +5,8 @@
 As instruções acima valem integralmente para sessões do **Claude Code** neste repositório.
 
 - Antes de alterar arquivos em um módulo, leia também o `AGENTS.md` local correspondente listado no mapa de módulos.
-- Ao executar fluxos cobertos por skills (IPC Tauri, round-trip `.fig`, `EditorOp`, navegador/revisão visual ou testes E2E do Studio), consulte o `SKILL.md` correspondente em `.agents/skills/`.
-- Mantenha a validação proporcional à área alterada e rode `pnpm check:harness` sempre que editar instruções, skills ou comandos IPC.
+- As skills de engenharia ficam em `.agents/skills/` e são expostas nativamente em `.claude/skills/` via symlink — ative a skill correspondente ao fluxo antes de editar (IPC Tauri, `.fig`, `EditorOp`, navegador/revisão visual, `dev_server`/Rodar projeto, MCP/ACP, Design Systems/shadcn, templates web, MCP `shadcn` ou testes E2E/QA visual).
+- Mantenha a validação proporcional à área alterada e rode `pnpm check:harness` sempre que editar instruções, skills, hooks ou comandos IPC/MCP.
 
 ## Git
 

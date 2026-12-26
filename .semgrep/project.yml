@@ -30,6 +30,40 @@ rules:
       - pattern: import * as $X from "@tauri-apps/api/window"
       - pattern: import("@tauri-apps/api/window")
 
+  - id: no-raw-html-in-untrusted-ui
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      Nunca use dangerouslySetInnerHTML em src/agent/ ou src/design-system/:
+      saída ACP e código/documentação de registries devem ser renderizados como
+      texto ou Markdown seguro sem HTML bruto.
+    paths:
+      include: ["src/agent", "src/design-system"]
+    pattern-either:
+      - pattern: |
+          { ..., dangerouslySetInnerHTML: $VAL, ... }
+      - pattern: <$EL ... dangerouslySetInnerHTML={$VAL} ... />
+      - pattern: <$EL ... dangerouslySetInnerHTML={$VAL} ...>...</$EL>
+
+  - id: no-enum-in-node-tested-ts
+    languages: [typescript]
+    severity: ERROR
+    message: >-
+      Evite enum e namespace nos módulos importados diretamente por
+      node --experimental-strip-types (src/lib/*.ts e módulos puros de src/agent/).
+      Use unions de strings literais ou objetos const.
+    paths:
+      include:
+        - "src/lib"
+        - "src/agent/browser.ts"
+        - "src/agent/contextCatalog.ts"
+        - "src/agent/devServer.ts"
+        - "src/agent/providers.ts"
+        - "src/agent/runProject.ts"
+        - "src/agent/session.ts"
+        - "src/agent/turn.ts"
+    pattern-regex: '^[ \t]*(?:export[ \t]+)?(?:const[ \t]+)?(?:enum|namespace)[ \t]+[A-Za-z_$][A-Za-z0-9_$]*[ \t]*\{'
+
   - id: no-figma-remote-api
     languages: [rust]
     severity: ERROR
@@ -55,10 +89,34 @@ rules:
       processos externos nem código do repositório alvo aqui.
     paths:
       include: ["src-tauri/src/fast_refresh/config.rs"]
-    pattern-either:
-      - pattern: Command::new(...)
-      - pattern: std::process::Command::new(...)
-      - pattern: tokio::process::Command::new(...)
+    patterns:
+      - pattern-either:
+          - pattern: Command::new(...)
+          - pattern: std::process::Command::new(...)
+          - pattern: tokio::process::Command::new(...)
+      - pattern-not-inside: |
+          mod tests { ... }
+
+  - id: no-command-in-static-analyzers
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Analisadores estáticos do repositório (dev_server/detect.rs,
+      dev_server/dependencies.rs, storybook/mod.rs e
+      design_systems/tokens_scanner.rs) nunca podem executar processos externos.
+    paths:
+      include:
+        - "src-tauri/src/dev_server/detect.rs"
+        - "src-tauri/src/dev_server/dependencies.rs"
+        - "src-tauri/src/storybook/mod.rs"
+        - "src-tauri/src/design_systems/tokens_scanner.rs"
+    patterns:
+      - pattern-either:
+          - pattern: Command::new(...)
+          - pattern: std::process::Command::new(...)
+          - pattern: tokio::process::Command::new(...)
+      - pattern-not-inside: |
+          mod tests { ... }
 
   - id: no-shell-in-fast-refresh
     languages: [rust]
@@ -77,6 +135,33 @@ rules:
       - metavariable-regex:
           metavariable: $BIN
           regex: "^(?:.*/)?(sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)$"
+      - pattern-not-inside: |
+          mod tests { ... }
+
+  - id: no-shell-in-process-runners
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Execute binários diretamente em dev_server/runner.rs, design_systems/npx.rs
+      e storybook/preview.rs, nunca através de um shell (sh, bash, zsh, cmd ou
+      powershell).
+    paths:
+      include:
+        - "src-tauri/src/dev_server/runner.rs"
+        - "src-tauri/src/design_systems/npx.rs"
+        - "src-tauri/src/storybook/preview.rs"
+    patterns:
+      - pattern-either:
+          - pattern: Command::new("$BIN")
+          - pattern: std::process::Command::new("$BIN")
+          - pattern: tokio::process::Command::new("$BIN")
+      - metavariable-regex:
+          metavariable: $BIN
+          regex: "^(?:.*/)?(sh|bash|zsh|cmd|cmd\\.exe|powershell|pwsh)$"
+      - pattern-not-inside: |
+          mod tests { ... }
+      - pattern-not-inside: |
+          mod tests { ... }
 
   - id: non-atomic-file-write
     languages: [rust]
@@ -87,7 +172,7 @@ rules:
       persist, como em src-tauri/src/acp/files.rs.
     paths:
       include: ["src-tauri/src"]
-      exclude: ["tests.rs"]
+      exclude: ["tests.rs", "*_tests.rs"]
     patterns:
       - pattern-either:
           - pattern: std::fs::write(...)

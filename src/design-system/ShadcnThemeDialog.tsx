@@ -509,7 +509,7 @@ export function ShadcnThemeDialog({
                     onChange={(e) =>
                       setDraft((d) => ({ ...d, presetText: e.target.value }))
                     }
-                    placeholder="Ex.: ?style=nova&theme=blue&radius=0.5rem ou --style lyra"
+                    placeholder={"Ex.: ?style=nova&theme=blue&radius=0.5rem ou --style lyra"}
                     className="w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-[11px] text-ink placeholder:text-muted focus:border-accent focus:outline-none"
                   />
                 </div>

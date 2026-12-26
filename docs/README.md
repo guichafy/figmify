@@ -16,6 +16,10 @@
 ## Especificações e planos
 
 - [Seleção de contexto no chat do agente](superpowers/specs/2026-12-25-selecao-contexto-agente-design.md) — busca e navegação por categorias na `Biblioteca.ds.fig` e nos demais arquivos abertos.
+- [superpowers/specs/2026-12-25-catalogo-registries-design.md](superpowers/specs/2026-12-25-catalogo-registries-design.md) — especificação, já implementada, do foco em shadcn/ui, navegação de registries e apps em Base UI.
+- [superpowers/plans/2026-12-25-catalogo-registries.md](superpowers/plans/2026-12-25-catalogo-registries.md) — plano de implementação do catálogo de registries e app em Base UI.
+- [superpowers/specs/2026-12-25-shadcn-figma-design-system-design.md](superpowers/specs/2026-12-25-shadcn-figma-design-system-design.md) — especificação, já implementada, da biblioteca nativa shadcn/ui em `.fig`, modos multi-coleção, propriedades de componente e temas.
+- [superpowers/plans/2026-12-25-shadcn-figma-design-system.md](superpowers/plans/2026-12-25-shadcn-figma-design-system.md) — plano de implementação da biblioteca nativa shadcn/ui e ferramentas MCP.
 - [superpowers/specs/2026-12-25-shadcn-cli-skills-mcp-design.md](superpowers/specs/2026-12-25-shadcn-cli-skills-mcp-design.md) — especificação, já implementada, da CLI do shadcn, das skills e dos MCPs por Design System.
 - [superpowers/specs/2026-12-24-criar-e-rodar-projeto-design.md](superpowers/specs/2026-12-24-criar-e-rodar-projeto-design.md) — especificação, já implementada, para criar projetos web executáveis e rodá-los com um clique, com o que ficou pendente.
 - [superpowers/specs/2026-12-21-prototipo-fase-2-design.md](superpowers/specs/2026-12-21-prototipo-fase-2-design.md) — especificação da fase 2 de protótipos interativos.

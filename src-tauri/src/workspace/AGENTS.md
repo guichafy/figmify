@@ -6,7 +6,7 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 
 - [mod.rs](mod.rs) — `WorkspaceState`, `WorkspaceSnapshot`, troca de repositório, snapshot MCP somente leitura e estado de histórico/modos.
 - [project.rs](project.rs) — abertura e criação de projetos (pasta de repositório com `.fig` na raiz e `.ds.fig` como biblioteca). A criação também grava o app de `web_app/`.
-- [web_app/mod.rs](web_app/mod.rs) — escolhe a base do app (`stack_for`) e monta os arquivos de [templates/web/](../../templates/web) em camadas, em que a última substitui as anteriores. [web_app/theme.rs](web_app/theme.rs) e [web_app/scheme.rs](web_app/scheme.rs) escolhem as cores e validam o que vem do perfil.
+- [web_app/mod.rs](web_app/mod.rs) — escolhe a base do app (`stack_for`) e monta os arquivos de [templates/web/](../../templates/web) em camadas, em que a última substitui as anteriores. [web_app/theme.rs](web_app/theme.rs), [web_app/scheme.rs](web_app/scheme.rs) e [web_app/color.rs](web_app/color.rs) escolhem as cores, calculam contraste e validam o que vem do perfil.
 - [web_app/imports.rs](web_app/imports.rs) — confere, sem executar nada, quais importações de um perfil não existem no projeto. Os caminhos vêm de perfis editáveis: o que não puder ser conferido conta como ausente. É a única verificação usada ao trocar o Design System.
 - [web_app/export.rs](web_app/export.rs) — completa o CSS exportado em Tokens com o que o app criado precisa (marca e cores legíveis), porque a exportação substitui `src/styles/theme.css` por inteiro. Só acrescenta conteúdo ao que já seria gravado e nunca altera outros arquivos. A marca vem do token vinculado a `--brand`, depois do `--brand` que já está no arquivo e, por fim, de `src/project.ts`. A interface e o MCP recebem o mesmo CSS por `WorkspaceState::design_tokens`.
 - [library.rs](library.rs) — biblioteca local de templates pessoais e isolamento de cópias.
@@ -23,7 +23,9 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 - **Limites do digest (`implementation_digest`):** ignora ocultos (`.figmify`), symlinks, `node_modules`, `dist`, `build`, `coverage`, e aborta com erro claro acima de 50.000 entradas ou 256 MiB para não travar o fim do turno.
 - **Preservação de documentos ao trocar repositório:** trocar apenas a pasta do repositório recarrega o catálogo e os perfis/vínculos do novo repo, mas mantém os arquivos `.fig` abertos no workspace.
 
-## Validação
+## Validação e skill
+
+Use a skill [`web-app-template-change`](../../../.agents/skills/web-app-template-change/SKILL.md) ao alterar `web_app/` ou `templates/web/`.
 
 ```bash
 pnpm test:rust
