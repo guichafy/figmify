@@ -1087,6 +1087,7 @@ fn build_ds_component_instance(
                 "CENTER".into()
             },
             styled_segments: vec![],
+            shared_style: None,
         }),
         component_key: None,
         is_component_set: false,
@@ -1305,6 +1306,7 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
             letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
+            shared_style: None,
         }))
     } else {
         spec.text.clone()
@@ -1455,7 +1457,9 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
             letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
+            shared_style: None,
         });
+        let before = ts.clone();
         if let Some(ref c) = tp.characters {
             // The ranges of the styles describe the old text, and saving drops them too.
             if ts.characters != *c {
@@ -1488,6 +1492,13 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
         if let Some(ls) = tp.letter_spacing {
             ts.letter_spacing = Some(ls);
             ts.letter_spacing_ratio = None;
+        }
+        // The other words and the alignment are not part of a shared style.
+        let typography = |t: &TextStyle| {
+            (t.font_family.clone(), t.font_style.clone(), t.font_weight, t.font_size, t.line_height, t.letter_spacing)
+        };
+        if typography(ts) != typography(&before) {
+            ts.shared_style = None;
         }
         if let Some(ref ta) = tp.text_align {
             ts.text_align = ta.clone();

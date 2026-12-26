@@ -71,6 +71,8 @@ export interface TextStyle {
   letterSpacingRatio?: number;
   textAlign: string;
   styledSegments?: StyledTextSegment[];
+  /** The shared style this text follows. Its typography is already in the other fields. */
+  sharedStyle?: { id: string; name: string | null };
 }
 
 export interface NodeConstraints {

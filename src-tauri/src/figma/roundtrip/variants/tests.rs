@@ -1028,3 +1028,96 @@ fn another_instance_on_the_page_does_not_change_the_ids_of_the_others() {
     changes.push(change("5:19", "0:1", "INSTANCE", "Outra lista", of(LIST, json!([]))));
     assert_eq!(inner(&before), inner(&file(changes).0));
 }
+
+const STYLE: &str = "7:5";
+
+/// The title of the card follows a shared style, and still carries the values from before it did.
+fn with_shared_style() -> Vec<Value> {
+    let mut changes = nested();
+    let title = changes.iter_mut().find(|c| c["guid"] == key(TITLE)).unwrap();
+    title["styleIdForText"] = json!({ "guid": key(STYLE) });
+    title["fontSize"] = json!(18.0);
+    title["lineHeight"] = json!({ "value": 28.0, "units": "PIXELS" });
+    let mut plain = change("5:30", "0:1", "TEXT", "Título solto", json!({}));
+    for field in ["styleIdForText", "fontSize", "lineHeight", "fontName", "textData"] {
+        plain[field] = title[field].clone();
+    }
+    changes.push(plain);
+    changes.push(change(STYLE, "0:2", "TEXT", "text-3xl/font-bold", json!({
+        "styleType": "TEXT", "fontSize": 30.0, "lineHeight": { "value": 36.0, "units": "PIXELS" },
+        "fontName": { "family": "Inter", "style": "Bold", "postscript": "Inter-Bold" },
+        "textData": { "characters": "Ag" },
+    })));
+    changes
+}
+
+#[test]
+fn a_shared_text_style_wins_over_what_the_layer_and_the_instance_saved() {
+    let mut changes = with_shared_style();
+    let list = changes.iter_mut().find(|c| c["guid"] == key(USE)).unwrap();
+    list["symbolData"]["symbolOverrides"].as_array_mut().unwrap().extend([
+        // Figma draws the style here too: the glyphs it saves have the size of the style.
+        json!({ "guidPath": { "guids": [key(FIRST), key(TITLE)] }, "fontSize": 16.0 }),
+        json!({ "guidPath": { "guids": [key(SECOND), key(TITLE)] }, "fontSize": 11.0,
+            "styleIdForText": { "guid": { "sessionID": u32::MAX, "localID": u32::MAX } } }),
+    ]);
+    let (doc, raw) = file(changes);
+    let look = |node: &FigNode| {
+        let text = node.text.as_ref().unwrap();
+        (text.font_size, text.font_weight, text.line_height, text.shared_style.as_ref().and_then(|s| s.name.clone()))
+    };
+    let shared = (30.0, 700, Some(36.0), Some("text-3xl/font-bold".to_string()));
+    assert_eq!(look(node(&doc, "5:30")), shared);
+    let list = node(&doc, USE);
+    assert_eq!(look(&list.children[0].children[1]), shared);
+    assert_eq!(look(&list.children[1].children[1]), (11.0, 400, Some(28.0), None));
+    // Saving without edits, or after moving the text, keeps the reference.
+    let mut moved = doc.clone();
+    let edited = apply(&mut moved, vec![update("5:30", NodePatch { x: Some(40.0), ..Default::default() })]);
+    for (doc, edited) in [(&doc, vec![]), (&moved, edited)] {
+        let (opened, saved) = open(&save(doc, &raw, &edited));
+        assert_eq!(raw_change(&saved, "5:30")["styleIdForText"], json!({ "guid": key(STYLE) }));
+        assert_eq!(look(node(&opened, "5:30")), shared);
+        assert_same_look(node(doc, USE), node(&opened, USE));
+    }
+}
+
+#[test]
+fn own_typography_lets_go_of_the_shared_style_and_other_edits_do_not() {
+    let (mut doc, raw) = file(with_shared_style());
+    let text = |patch: TextPatch| NodePatch { text: Some(patch), ..Default::default() };
+    apply(&mut doc, vec![update("5:30", text(TextPatch { characters: Some("Entrar".into()), text_align: Some("CENTER".into()), font_size: Some(30.0), ..Default::default() }))]);
+    assert!(node(&doc, "5:30").text.as_ref().unwrap().shared_style.is_some());
+    let inner = node(&doc, USE).children[0].children[1].id.clone();
+    let mut edited = apply(&mut doc, vec![
+        update("5:30", text(TextPatch { font_size: Some(20.0), ..Default::default() })),
+        update(&inner, text(TextPatch { font_size: Some(22.0), ..Default::default() })),
+    ]);
+    edited.push("5:30".into());
+    let (opened, saved) = open(&save(&doc, &raw, &edited));
+    assert!(raw_change(&saved, "5:30").get("styleIdForText").is_none());
+    let style = |doc: &ParsedFigDocument, id: &str| {
+        let text = node(doc, id).text.as_ref().unwrap();
+        (text.font_size, text.font_weight, text.line_height, text.shared_style.is_some())
+    };
+    assert_eq!(style(&opened, "5:30"), (20.0, 700, Some(36.0), false));
+    let title = node(&opened, USE).children[0].children[1].text.as_ref().unwrap();
+    assert_eq!((title.font_size, title.font_weight, title.line_height), (22.0, 700, Some(36.0)));
+    assert!(title.shared_style.is_none());
+    // The component itself still follows the style.
+    assert_eq!(style(&opened, TITLE), (30.0, 700, Some(36.0), true));
+}
+
+#[test]
+fn a_copy_without_the_shared_style_takes_its_typography() {
+    let (doc, raw) = file(with_shared_style());
+    for id in ["5:30", USE] {
+        let (pasted, _) = copy(&doc, &raw, id);
+        let title = |doc: &ParsedFigDocument| {
+            let found = node(doc, id);
+            let text = if id == USE { &found.children[0].children[1] } else { found }.text.clone().unwrap();
+            (text.font_size, text.font_weight, text.line_height)
+        };
+        assert_eq!(title(&pasted), title(&doc), "{id}");
+    }
+}

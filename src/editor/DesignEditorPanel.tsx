@@ -977,6 +977,11 @@ export function DesignEditorPanel({
             className="w-full rounded-md border border-line bg-workspace px-2 py-1.5 text-xs text-ink focus:border-accent focus:outline-none"
           />
 
+          {node.text.sharedStyle && (
+            <p className="truncate text-[10px] text-muted" title="Mudar a fonte, o tamanho ou os espaços desvincula o texto do estilo.">
+              Estilo: {node.text.sharedStyle.name ?? "de outro arquivo"}
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-1.5">
             <select
               aria-label="Família tipográfica"
