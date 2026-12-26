@@ -104,10 +104,10 @@ function AuditButton({ frameIr, onInspectNode }: Pick<CanvasToolbarProps, "onIns
         className="flex items-center gap-2 rounded-md px-1.5 py-1 text-xs font-medium text-body hover:bg-hover"
       >
         IR &amp; Audit
-        <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] tabular-nums ${coveragePercent >= 80
-          ? "bg-success/10 text-success" : "bg-warning/10 text-warning"}`}>
+        <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] tabular-nums ${coveragePercent === null
+          ? "bg-surface text-muted" : coveragePercent >= 80 ? "bg-success/10 text-success" : "bg-warning/10 text-warning"}`}>
           <ShieldCheck size={13} aria-hidden="true" />
-          DS {coveragePercent.toLocaleString("pt-BR")}%
+          {coveragePercent === null ? "Sem componentes" : `DS ${coveragePercent.toLocaleString("pt-BR")}%`}
         </span>
       </button>
       {open && <FrameAuditDialog frameIr={frameIr} onInspectNode={onInspectNode} onClose={() => setOpen(false)} />}

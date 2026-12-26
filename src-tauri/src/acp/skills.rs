@@ -382,7 +382,7 @@ mod tests {
             mapped_instances: 0,
             unmapped_instances: unmapped,
             icon_instances: 0,
-            coverage_percent: 0.0,
+            coverage_percent: Some(0.0),
             unmapped_components: vec![],
             bound_tokens_count: 0,
             hardcoded_values_count: 0,
