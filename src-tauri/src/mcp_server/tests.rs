@@ -838,6 +838,7 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
     .unwrap();
     let mut button = ws.active_ds().catalog_components[0].clone();
     button.import_path = "@app/ui/button".into();
+    ws.component_libraries.by_file.insert(button.file_path.clone(), vec!["base".into()]);
     ws.repo_scanned_components.push(button);
     let snapshot = repo.path().join("snapshot.json");
     persist_read_only_snapshot(&ws, &snapshot).unwrap();
@@ -856,6 +857,7 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         let ctx = read(state, "get_shadcn_context", json!({}));
         assert_eq!(ctx["componentsJson"]["registries"], json!(["@squad"]));
         assert_eq!(ctx["componentsJson"]["uiAlias"], "@app/ui");
+        assert_eq!(ctx["libraries"]["imported"], json!(["base"]));
         assert_eq!(ctx["active"], true);
         assert!(read(state, "get_active_design_system", json!({}))["registryUrl"].is_null());
         let first = read(
@@ -865,6 +867,7 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
         );
         assert_eq!(first["nextOffset"], 1);
         assert_eq!(first["localComponents"][0]["origin"], "repository");
+        assert_eq!(first["localComponents"][0]["fileLibraries"], json!(["base"]));
         assert!(first["localComponents"][0].get("sourcePreview").is_none());
         let second = read(
             state,
@@ -872,6 +875,7 @@ fn shadcn_context_and_paged_catalog_preserve_origins_without_exposing_registry_a
             json!({"query":"button","offset":1}),
         );
         assert_eq!(second["localComponents"][0]["origin"], "profile");
+        assert_eq!(second["localComponents"][0]["fileLibraries"], json!([]));
         assert!(second["nextOffset"].is_null());
         assert_eq!(
             read(state, "list_components", json!({})),

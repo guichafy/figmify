@@ -163,9 +163,12 @@ export function ShadcnThemeDialog({
     openerRef.current = null;
   }, [open]);
 
-  // Reset form state cleanly each time dialog opens
+  // A live components.json update must not replace a draft while the dialog is open.
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    const opening = open && !wasOpen.current;
+    wasOpen.current = open;
+    if (!opening) return;
     setError(null);
     setDraft({
       mode: "presets",

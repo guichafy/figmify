@@ -1,7 +1,7 @@
 //! Official shadcn `components.json` detector and `registry.json` importer.
 //!
 //! Enables any shadcn-spec Design System, including private registries, to auto-populate its
-//! component catalog, import aliases, and headless primitive engine (`radix-ui` vs `base-ui`).
+//! component catalog and identify the libraries used by the imported components.
 
 use crate::acp::files::scoped_entry;
 use crate::error::{AppError, AppResult};
@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DetectedShadcnConfig {
     pub style: Option<String>,
@@ -33,7 +33,7 @@ pub struct DetectedShadcnConfig {
 #[serde(rename_all = "camelCase")]
 pub struct RegistryImportResult {
     pub imported_count: usize,
-    pub detected_primitives: Option<String>,
+    pub detected_bases: Vec<String>,
     pub components: Vec<ScannedComponent>,
 }
 
@@ -246,6 +246,34 @@ pub async fn load_shadcn_registry_source(
     parse_shadcn_registry_json(&raw_json, profile_id, package_scope)
 }
 
+pub(crate) fn package_bases(packages: &[&str]) -> Vec<&'static str> {
+    let uses = |names: &[&str]| {
+        packages.iter().any(|package| {
+            // Icon sets and palettes alone say nothing about the component primitives.
+            if ["@radix-ui/react-icons", "@radix-ui/colors"].iter().any(|asset| {
+                package.strip_prefix(asset).is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with(['/', '@'])
+                })
+            }) {
+                return false;
+            }
+            names.iter().any(|name| {
+                package.strip_prefix(name).is_some_and(|rest| {
+                    name.ends_with('/') || rest.is_empty() || rest.starts_with(['/', '@'])
+                })
+            })
+        })
+    };
+    [
+        ("radix", &["radix-ui", "@radix-ui/"][..]),
+        ("base", &["@base-ui/react", "@base-ui-components/react"]),
+        ("aria", &["react-aria-components", "react-aria", "@react-aria/"]),
+    ]
+    .into_iter()
+    .filter_map(|(base, names)| uses(names).then_some(base))
+    .collect()
+}
+
 /// Parse standard shadcn `registry.json` (`{ "items": [...] }`), array of items, or single item JSON.
 pub fn parse_shadcn_registry_json(
     raw_json: &str,
@@ -274,9 +302,7 @@ pub fn parse_shadcn_registry_json(
 
     let scope = package_scope.trim().trim_end_matches('/');
     let mut components = Vec::new();
-    let mut base_ui_hits = 0usize;
-    let mut radix_hits = 0usize;
-    let mut aria_hits = 0usize;
+    let mut packages = Vec::new();
 
     for item in items {
         let Some(raw_name) = item.get("name").and_then(|v| v.as_str()) else {
@@ -300,18 +326,7 @@ pub fn parse_shadcn_registry_json(
         }
 
         if let Some(deps) = item.get("dependencies").and_then(|v| v.as_array()) {
-            for dep in deps.iter().filter_map(|d| d.as_str()) {
-                if dep.contains("@base-ui") {
-                    base_ui_hits += 1;
-                } else if dep.contains("@radix-ui")
-                    || dep == "radix-ui"
-                    || dep.starts_with("radix-ui@")
-                {
-                    radix_hits += 1;
-                } else if dep.contains("react-aria") {
-                    aria_hits += 1;
-                }
-            }
+            packages.extend(deps.iter().filter_map(Value::as_str));
         }
 
         let pascal = kebab_to_pascal(raw_name);
@@ -356,19 +371,9 @@ pub fn parse_shadcn_registry_json(
         });
     }
 
-    let detected_primitives = if base_ui_hits > 0 && base_ui_hits >= radix_hits {
-        Some("base-ui".to_string())
-    } else if radix_hits > 0 {
-        Some("radix-ui".to_string())
-    } else if aria_hits > 0 {
-        Some("react-aria".to_string())
-    } else {
-        None
-    };
-
     Ok(RegistryImportResult {
         imported_count: components.len(),
-        detected_primitives,
+        detected_bases: package_bases(&packages).into_iter().map(str::to_owned).collect(),
         components,
     })
 }
@@ -418,7 +423,7 @@ mod tests {
 
         let res = parse_shadcn_registry_json(sample, "cupertino-ui", "@/components/ui").unwrap();
         assert_eq!(res.imported_count, 2);
-        assert_eq!(res.detected_primitives.as_deref(), Some("base-ui"));
+        assert_eq!(res.detected_bases, ["base"]);
         assert_eq!(res.components[0].name, "SegmentedControl");
         assert_eq!(
             res.components[0].import_path,

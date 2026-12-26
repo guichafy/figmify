@@ -1,6 +1,10 @@
 //! Local React component catalog and static TSX discovery.
 
+mod libraries;
+pub(crate) mod monitor;
 pub mod preview;
+
+pub use libraries::ComponentLibraries;
 
 use crate::acp::files::scoped_entry;
 use crate::error::{AppError, AppResult};
@@ -11,7 +15,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentPropSpec {
     pub name: String,
@@ -21,7 +25,7 @@ pub struct ComponentPropSpec {
     pub default_value: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScannedComponent {
     pub id: String,
@@ -38,10 +42,30 @@ pub struct ScannedComponent {
 #[serde(rename_all = "camelCase")]
 pub struct ComponentCatalog {
     pub local_components: Vec<ScannedComponent>,
+    #[serde(default)]
+    pub libraries: ComponentLibraries,
 }
 
-/// Scan a local React + TypeScript repository to discover components and props.
+#[cfg(test)]
 pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedComponent>> {
+    Ok(scan_repository_catalog(repo_dir)?.local_components)
+}
+
+fn ignored_entry(name: &str) -> bool {
+    matches!(name, "node_modules" | ".git" | ".worktrees" | ".figmify" | "dist" | "build"
+        | "target" | ".next" | "coverage" | "storybook-static" | "test-results" | "playwright-report")
+}
+
+fn source_extension(path: &str) -> Option<&str> {
+    let (stem, extension) = path.rsplit_once('.')?;
+    if stem.ends_with(".stories") || stem.ends_with(".test") || stem.ends_with(".spec") || path.ends_with(".d.ts") {
+        return None;
+    }
+    matches!(extension, "tsx" | "jsx" | "ts" | "js").then_some(extension)
+}
+
+/// Scan a local React + TypeScript repository to discover components, props and libraries.
+pub fn scan_repository_catalog(repo_dir: &Path) -> AppResult<ComponentCatalog> {
     if !repo_dir.exists() || !repo_dir.is_dir() {
         return Err(AppError::NotFound(format!(
             "Repository path does not exist: {}",
@@ -67,27 +91,15 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
     let union_lit_re = Regex::new(r#"['"]([^'"]+)['"]"#).unwrap();
 
     let mut candidate_files = Vec::new();
+    let mut other_sources = Vec::new();
+    let mut libraries = libraries::LibraryScan::new(repo_dir);
     let mut packages = HashMap::new();
 
     for entry in WalkDir::new(repo_dir)
         .follow_root_links(false)
         .max_depth(8)
         .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                "node_modules"
-                    | ".git"
-                    | ".worktrees"
-                    | "dist"
-                    | "build"
-                    | "target"
-                    | ".next"
-                    | "coverage"
-                    | "storybook-static"
-            )
-        })
+        .filter_entry(|e| e.depth() == 0 || !ignored_entry(&e.file_name().to_string_lossy()))
         .flatten()
     {
         if !entry.file_type().is_file() {
@@ -107,13 +119,10 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
             .to_string_lossy()
             .replace('\\', "/");
 
-        if rel.ends_with(".tsx")
-            && !rel.ends_with(".stories.tsx")
-            && !rel.ends_with(".test.tsx")
-            && !rel.ends_with(".spec.tsx")
-            && !rel.ends_with(".d.ts")
-        {
-            candidate_files.push((path.to_path_buf(), rel));
+        match source_extension(&rel) {
+            Some("tsx") => candidate_files.push((path.to_path_buf(), rel)),
+            Some(_) if other_sources.len() < 250 => other_sources.push(rel),
+            _ => {}
         }
     }
 
@@ -126,6 +135,8 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
         let Ok(content) = std::fs::read_to_string(source) else {
             continue;
         };
+
+        libraries.inspect(&rel_path, &content);
 
         // Parse any `*Props` / `Props` interfaces and inline parameter types in this file.
         let mut props_by_name: HashMap<String, Vec<ComponentPropSpec>> = HashMap::new();
@@ -221,7 +232,13 @@ pub fn scan_repository_components(repo_dir: &Path) -> AppResult<Vec<ScannedCompo
     }
 
     components.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(components)
+    for relative in other_sources {
+        libraries.read(repo_dir, &relative);
+    }
+    Ok(ComponentCatalog {
+        local_components: components,
+        libraries: libraries.result,
+    })
 }
 
 /// Match only explicit source files. Never open export targets or infer that a

@@ -456,23 +456,7 @@ fn bases(dependencies: &[String], files: &[ItemFile]) -> Vec<&'static str> {
         .map(String::as_str)
         .chain(imports.map(|found| found.get(1).expect("a package").as_str()))
         .collect();
-    let uses = |names: &[&str]| {
-        packages.iter().any(|package| {
-            names.iter().any(|name| {
-                package.strip_prefix(name).is_some_and(|rest| {
-                    name.ends_with('/') || rest.is_empty() || rest.starts_with(['/', '@'])
-                })
-            })
-        })
-    };
-    [
-        ("radix", &["radix-ui", "@radix-ui/"][..]),
-        ("base", &["@base-ui/", "@base-ui-components/"]),
-        ("aria", &["react-aria-components", "react-aria", "@react-aria/"]),
-    ]
-    .into_iter()
-    .filter_map(|(base, names)| uses(names).then_some(base))
-    .collect()
+    registry::package_bases(&packages)
 }
 
 fn parse_plan(out: &str) -> AppResult<AddPlan> {

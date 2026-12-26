@@ -525,3 +525,23 @@ test("offers guidance when no design is open and leaves the draft available", as
   await expect(chat.getByRole("checkbox", { name: "Anexar" })).toBeDisabled();
   await expect(chat.getByRole("textbox", { name: "Pedido ao agente" })).toBeEditable();
 });
+
+test("an external shadcn change keeps draft CSS and takes effect on the next opening", async ({ page }) => {
+  await button(page, "Abrir projeto").click();
+  await page.getByRole("tab", { name: "Assets" }).click();
+  const openTheme = button(page, "Tema shadcn").first();
+  await openTheme.click();
+  const dialog = page.getByRole("dialog", { name: "Tema shadcn/ui" });
+  await dialog.getByRole("tab", { name: "Importar tweakcn CSS" }).click();
+  const css = ":root { --background: #FFFFFF; --foreground: #777777; }";
+  const draft = dialog.getByLabel("CSS do tema tweakcn ou shadcn");
+  await draft.fill(css);
+  await page.evaluate(() => window.emitCatalogUpdate({
+    detectedShadcn: { uiAlias: "@/components/ui", base: "base", registries: [] },
+  }));
+  await expect(dialog.getByRole("alert")).toContainText("Avisos de contraste WCAG");
+  await expect(draft).toHaveValue(css);
+  await button(dialog, "Cancelar").click();
+  await openTheme.click();
+  await expect.poll(() => page.evaluate(() => window.previewShadcnThemeRequests?.at(-1)?.base)).toBe("base");
+});

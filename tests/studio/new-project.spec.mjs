@@ -60,21 +60,36 @@ test("the form follows the stack of the chosen Design System", async ({ page }) 
   await page.evaluate(async () => {
     const { designSystems } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
     const [base] = structuredClone(designSystems);
-    designSystems.push(
-      { ...base, id: "shadcn-ui", name: "shadcn real", primitives: "radix-ui" },
-      { ...base, id: "shadcn-base-ui", name: "shadcn com Base UI", primitives: "base-ui" },
+    designSystems.splice(0, 1,
+      { ...base, id: "shadcn-ui", primitives: "radix-ui" },
+      { ...base, id: "shadcn-base-ui", primitives: "base-ui" },
       { ...base, id: "minha-marca", name: "Minha marca", isBuiltin: false, spec: "npm-package" },
     );
   });
   await page.getByRole("button", { name: /^Em branco/ }).click();
   await page.getByText("Ver detalhes").click();
   const tools = page.getByRole("list", { name: "Tecnologias" }).getByRole("listitem");
-  await page.getByLabel("Design System", { exact: true }).selectOption("shadcn-ui");
+  const systems = page.getByLabel("Design System", { exact: true });
+  await expect(systems.getByRole("option")).toHaveText(["shadcn/ui", "Minha marca"]);
+  await expect(button(page, "Radix UI")).toBeHidden();
+  await expect(button(page, "Base UI")).toBeHidden();
+  await page.getByRole("dialog", { name: "Projeto em branco" }).getByText("Opções avançadas", { exact: true }).click();
+  await expect(button(page, "Radix UI")).toHaveAttribute("aria-pressed", "true");
   await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Tailwind CSS", "Radix UI", "npm"]);
-  await page.getByLabel("Design System", { exact: true }).selectOption("shadcn-base-ui");
+  await button(page, "Base UI").click();
+  await expect(systems).toHaveValue("shadcn-base-ui");
   await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Tailwind CSS", "Base UI", "npm"]);
-  await page.getByLabel("Design System", { exact: true }).selectOption("minha-marca");
+  await systems.selectOption("minha-marca");
+  await expect(page.getByRole("group", { name: "Biblioteca inicial" })).toHaveCount(0);
   await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Tailwind CSS", "npm"]);
+  await systems.selectOption("shadcn-ui");
+  await page.getByRole("dialog", { name: "Projeto em branco" }).getByText("Opções avançadas", { exact: true }).click();
+  await button(page, "Base UI").click();
+  await page.getByLabel("Nome do projeto").fill("Vitrine");
+  await page.getByLabel("Local da nova pasta").click();
+  await button(page, "Criar projeto").click();
+  await expect(profileButton(page)).toHaveText("shadcn/ui");
+  expect(await active(page)).toBe("shadcn-base-ui");
 });
 
 async function open(page, path) {
@@ -875,7 +890,7 @@ test("deleting a profile gives up a switch that is still being checked", async (
   await check.held();
   await openManager(page);
   await button(manager(page), "Excluir Material 3").click();
-  await expect(manager(page).getByRole("listitem")).toHaveCount(2);
+  await expect(manager(page).getByRole("list", { name: "Design Systems disponíveis" }).getByRole("listitem")).toHaveCount(2);
   await check.release();
   await twoFrames(page);
   await expect(question(page)).toHaveCount(0);
@@ -971,7 +986,7 @@ test("deleting a profile that is not active checks nothing", async ({ page }) =>
   await createWithProfiles(page);
   await openManager(page);
   await button(manager(page), "Excluir Material 3").click();
-  await expect(manager(page).getByRole("listitem")).toHaveCount(2);
+  await expect(manager(page).getByRole("list", { name: "Design Systems disponíveis" }).getByRole("listitem")).toHaveCount(2);
   expect(await read(page, "importChecks")).toEqual([]);
 });
 
@@ -988,4 +1003,133 @@ test("the output of the project lists what the active profile lacks", async ({ p
   await expect(output.getByRole("listitem")).toHaveText(["@/components/Card", "@mui/material⏎"]);
   await pick(page, "shadcn/ui");
   await expect(output.getByRole("listitem")).toHaveCount(0);
+});
+
+test("the manager keeps one shadcn entry and several registries when switching libraries", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { designSystems: [ds] } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
+    const shared = { ...ds, description: "", promptGuidelines: "" };
+    window.projectDocuments = {
+      activeDesignSystemId: "shadcn-base-ui",
+      designSystems: [
+        { ...shared, id: "shadcn-ui" },
+        { ...shared, id: "shadcn-base-ui", primitives: "base-ui" },
+      ],
+      detectedShadcn: { uiAlias: "@app/ui", registries: ["@studio", "@cupertinoui"], base: "base" },
+      componentCatalog: {
+        localComponents: [],
+        libraries: { declared: ["base", "aria"], byFile: { "Button.tsx": ["radix"], "Dialog.tsx": ["base"] } },
+      },
+    };
+    window.registryImport = {
+      detectedBases: ["radix", "base", "aria"],
+      components: [{
+        id: "picker", name: "Picker", importPath: "@/components/ui/picker", filePath: "src/components/ui/picker.tsx",
+        exportType: "named", props: [], description: null, sourcePreview: "",
+      }],
+    };
+    window.dialogPath = "/projects/Existing";
+  });
+  await button(page, "Abrir projeto").click();
+  await profileButton(page).click();
+  await expect(bar(page).getByText("Design Systems (1)")).toBeVisible();
+  await expect(bar(page).getByText(/Detecção automática ·/)).toBeVisible();
+  await button(bar(page), "Criar / Gerenciar Design Systems...").click();
+  const dialog = manager(page);
+  await expect(dialog.getByRole("listitem").filter({ hasText: "shadcn/ui" })).toHaveCount(1);
+  const registries = dialog.getByRole("list", { name: "Registries do projeto" }).getByRole("listitem");
+  await expect(registries).toHaveText(["@shadcn", "@studio", "@cupertinoui"]);
+  const detected = dialog.getByRole("region", { name: "Bibliotecas detectadas" });
+  await expect(detected).toContainText("Radix UI1 arquivo");
+  await expect(detected).toContainText("Base UI1 arquivo · package.json · components.json");
+  await expect(detected).toContainText("React Ariapackage.json");
+  await expect(button(dialog, "Base UI")).toBeHidden();
+  expect(await read(page, "importChecks")).toEqual([]);
+  await dialog.getByText("Opções avançadas", { exact: true }).click();
+  await expect(button(dialog, "Base UI")).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByLabel("Descrição", { exact: true }).fill("Rascunho");
+  await button(dialog, "Radix UI").click();
+  await expect(button(dialog, "Radix UI")).toHaveAttribute("aria-pressed", "true");
+  expect(await active(page)).toBe("shadcn-ui");
+  await expect(dialog.getByText(/O components.json usa outra base/)).toBeVisible();
+  await expect(dialog.getByLabel("Descrição", { exact: true })).toHaveValue("Rascunho");
+  await expect(registries).toHaveText(["@shadcn", "@studio", "@cupertinoui"]);
+  await button(dialog, "Aplicar configuração").click();
+  await expect(button(dialog, "Base UI")).toHaveAttribute("aria-pressed", "true");
+  await twoFrames(page);
+  await expect(dialog.getByLabel("Prefixo de importação")).toHaveValue("@app/ui");
+  expect(await active(page)).toBe("shadcn-base-ui");
+  expect(await read(page, "shadcnRequests")).toEqual([]);
+  await dialog.getByLabel("URL, caminho ou JSON do shadcn registry.json").fill("registry.json");
+  await button(dialog, "Importar registry.json").click();
+  await expect(dialog.getByRole("status")).toContainText("Radix UI, Base UI, React Aria");
+  await expect(dialog.getByText("<Picker />")).toBeVisible();
+  await expect(button(dialog, "Base UI")).toHaveAttribute("aria-pressed", "true");
+  expect(await read(page, "shadcnRequests")).toEqual(["import_shadcn_registry"]);
+  expect(await commands(page)).toEqual([]);
+});
+
+test("a new shadcn project uses Radix automatically after opening a Base UI project", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { designSystems: [ds] } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
+    window.projectDocuments = {
+      activeDesignSystemId: "shadcn-base-ui",
+      designSystems: [
+        { ...ds, id: "shadcn-base-ui", primitives: "base-ui" },
+        { ...ds, id: "shadcn-ui" },
+      ],
+      detectedShadcn: { uiAlias: "@/components/ui", registries: [], base: "base" },
+    };
+    window.dialogPath = "/projects/Previous";
+  });
+  await button(page, "Abrir projeto").click();
+  await button(page, "Projetos").click();
+  expect(await active(page)).toBe("shadcn-base-ui");
+  await page.evaluate(() => { window.dialogPath = "/projects"; });
+  await create(page);
+  expect(await active(page)).toBe("shadcn-ui");
+});
+
+test("external library and registry changes update an open manager without losing its draft", async ({ page }) => {
+  await page.evaluate(async () => {
+    const { designSystems: [ds] } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
+    window.dialogPath = "/projects/External";
+    window.projectDocuments = {
+      activeDesignSystemId: "shadcn-ui",
+      designSystems: [{ ...ds, id: "shadcn-ui", promptGuidelines: "", description: "" }],
+      detectedShadcn: { uiAlias: "@app/ui", registries: [], base: "radix" },
+      componentCatalog: { localComponents: [], libraries: { declared: ["radix"], byFile: {} } },
+    };
+  });
+  await button(page, "Abrir projeto").click();
+  await profileButton(page).click();
+  await button(bar(page), "Criar / Gerenciar Design Systems...").click();
+  const dialog = manager(page);
+  const detected = dialog.getByRole("region", { name: "Bibliotecas detectadas" });
+  const draft = dialog.getByLabel("Descrição", { exact: true });
+  await expect(detected).toContainText("Radix UI");
+  await draft.fill("Rascunho local");
+  await page.evaluate(() => window.emitCatalogUpdate({
+    detectedShadcn: { uiAlias: "@app/ui", registries: ["@studio"], base: "base" },
+    componentCatalog: { localComponents: [], libraries: { declared: ["aria"], byFile: { "Button.tsx": ["base"] } } },
+  }));
+  await expect(detected).toContainText("Base UI1 arquivo · components.json");
+  await expect(detected).toContainText("React Ariapackage.json");
+  await expect(detected).not.toContainText("Radix UI");
+  await expect(dialog.getByRole("list", { name: "Registries do projeto" })).toContainText("@studio");
+  await page.evaluate(() => {
+    window.emitCatalogUpdate({ targetRepoPath: "/projects/Old", detectedShadcn: null });
+    window.emitCatalogUpdate({ activeDesignSystemId: "shadcn-base-ui", detectedShadcn: null });
+  });
+  await twoFrames(page);
+  await expect(detected).toContainText("components.json");
+  await page.evaluate(() => window.emitCatalogUpdate({
+    detectedShadcn: null,
+    componentCatalog: { localComponents: [], libraries: { declared: [], byFile: {} } },
+  }));
+  await expect(detected).toContainText("Nenhuma biblioteca identificada");
+  await expect(dialog.getByText("@studio", { exact: true })).toBeHidden();
+  await expect(draft).toHaveValue("Rascunho local");
+  expect(await active(page)).toBe("shadcn-ui");
+  expect(await read(page, "shadcnRequests")).toEqual([]);
 });

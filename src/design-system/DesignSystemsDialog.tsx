@@ -9,8 +9,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { designSystemOptions, detectedLibraries, libraryNames, shadcnLibrary } from "../lib/designSystems";
 import { componentImport } from "../lib/componentSnippet";
 import type {
+  ComponentLibraries,
   CreateDesignSystemInput,
   DesignSystemProfile,
   DesignSystemSpec,
@@ -32,6 +34,7 @@ interface DesignSystemsDialogProps {
   profiles: DesignSystemProfile[];
   activeId: string;
   detectedShadcn: DetectedShadcnConfig | null;
+  componentLibraries?: ComponentLibraries;
   onClose: () => void;
   onSelectActive: (id: string) => Promise<ProfileSwitch>;
   // Whether Tokens opened.
@@ -58,6 +61,7 @@ export function DesignSystemsDialog({
   profiles,
   activeId,
   detectedShadcn,
+  componentLibraries,
   onClose,
   onSelectActive,
   onCreate,
@@ -107,6 +111,13 @@ export function DesignSystemsDialog({
   const selectedProfile =
     profiles.find((p) => p.id === selectedId) ?? profiles[0] ?? null;
 
+  const library = mode === "edit" && selectedProfile && shadcnLibrary(selectedProfile);
+  const { options, libraries } = designSystemOptions(profiles, mode === "create" && cloneFromId ? cloneFromId : library ? selectedId : activeId);
+  const previousLibrary = useRef<DesignSystemProfile | null>(null);
+  const activeLibrary = libraries.find(item => item.id === activeId);
+  const detected = detectedLibraries(componentLibraries, detectedShadcn);
+  const registries = detectedShadcn?.registries?.filter(name => name !== "@shadcn") ?? [];
+
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -122,21 +133,28 @@ export function DesignSystemsDialog({
 
   useEffect(() => {
     if (mode === "edit" && selectedProfile) {
-      setNewCompName("");
-      setNewCompVariants("");
-      setNewCompPath(selectedProfile.packageScope);
-      setNewCompExport("named");
-      setName(selectedProfile.name);
-      setDescription(selectedProfile.description);
-      setBrandColor(selectedProfile.brandColor);
-      setSpec(selectedProfile.spec);
-      setRegistryUrl(selectedProfile.registryUrl ?? "");
-      setRegistryInput(selectedProfile.registryUrl ?? "");
-      setPackageScope(selectedProfile.packageScope);
-      setUtilsImport(selectedProfile.utilsImport ?? "");
+      // Keep unsaved fields when switching libraries inside the same Design System.
+      const before = previousLibrary.current;
+      previousLibrary.current = null;
+      const load = (value: string, old?: string | null) => (draft: string) =>
+        before && draft !== (old ?? "") ? draft : value;
+      if (!before) {
+        setNewCompName("");
+        setNewCompVariants("");
+        setNewCompExport("named");
+      }
+      setNewCompPath(load(selectedProfile.packageScope, before?.packageScope));
+      setName(load(selectedProfile.name, before?.name));
+      setDescription(load(selectedProfile.description, before?.description));
+      setBrandColor(load(selectedProfile.brandColor, before?.brandColor));
+      setSpec(load(selectedProfile.spec, before?.spec));
+      setRegistryUrl(load(selectedProfile.registryUrl ?? "", before?.registryUrl));
+      setRegistryInput(load(selectedProfile.registryUrl ?? "", before?.registryUrl));
+      setPackageScope(load(selectedProfile.packageScope, before?.packageScope));
+      setUtilsImport(load(selectedProfile.utilsImport ?? "", before?.utilsImport));
       setPrimitives(selectedProfile.primitives);
-      setStyling(selectedProfile.styling);
-      setPromptGuidelines(selectedProfile.promptGuidelines);
+      setStyling(load(selectedProfile.styling, before?.styling));
+      setPromptGuidelines(load(selectedProfile.promptGuidelines, before?.promptGuidelines));
     }
   }, [mode, selectedProfile?.id, selectedProfile?.packageScope, open]);
 
@@ -211,15 +229,28 @@ export function DesignSystemsDialog({
     }
   };
 
-  const applyDetectedShadcn = () => {
+  const chooseLibrary = async (id: string) => {
+    if (id === selectedId) return true;
+    if (activeLibrary) {
+      const choice = await onSelectActive(id);
+      if (!choice.switched) return false;
+      setWarning(choice.warning);
+    }
+    previousLibrary.current = selectedProfile;
+    setSelectedId(id);
+    return true;
+  };
+
+  const applyDetectedShadcn = async () => {
     if (!detectedShadcn) return;
+    const detected = detectedShadcn.base && { radix: "radix-ui", base: "base-ui", aria: "react-aria" }[detectedShadcn.base];
+    const match = libraries.find(item => item.primitives === detected);
+    if (library && match && !await chooseLibrary(match.id)) return;
     setSpec("shadcn-registry");
     setPackageScope(detectedShadcn.uiAlias);
     if (detectedShadcn.utilsAlias) setUtilsImport(detectedShadcn.utilsAlias);
     // A namespaced item template is not a registry index.
-    if (detectedShadcn.base) {
-      setPrimitives({ radix: "radix-ui", base: "base-ui", aria: "react-aria" }[detectedShadcn.base]);
-    }
+    if (detected && !library) setPrimitives(detected);
     setFeedback("Configuração do components.json aplicada. O índice de importação foi mantido.");
   };
 
@@ -301,12 +332,10 @@ export function DesignSystemsDialog({
     const choice = await onSelectActive(selectedProfile.id);
     if (!choice.switched) return;
     const res = await onImportRegistry(src);
+    const bases = res.detectedBases.map(base => libraryNames[base]);
     setFeedback(
-      `${res.importedCount} componente(s) importado(s) do registry.json${
-        res.detectedPrimitives
-          ? ` · Primitivos detectados: ${res.detectedPrimitives}`
-          : ""
-      }.`
+      `${res.importedCount} componente(s) importado(s) do registry.json.` +
+      (bases.length ? ` O índice usa ${bases.join(", ")}. A base do projeto foi mantida.` : "")
     );
     setWarning(choice.warning);
   };
@@ -389,10 +418,10 @@ export function DesignSystemsDialog({
             <span>Novo Design System</span>
           </button>
 
-          <ul className="figmify-scroll flex-1 space-y-1.5 overflow-y-auto">
-            {profiles.map((p) => {
+          <ul aria-label="Design Systems disponíveis" className="figmify-scroll flex-1 space-y-1.5 overflow-y-auto">
+            {options.map((p) => {
               const isSelected = mode === "edit" && selectedId === p.id;
-              const isActive = activeId === p.id;
+              const isActive = activeId === p.id || (!!activeLibrary && !!shadcnLibrary(p));
               return (
                 <li key={p.id}>
                   <button
@@ -424,7 +453,7 @@ export function DesignSystemsDialog({
                       )}
                     </div>
                     <span className="ml-[18px] text-[11px] text-muted">
-                      {p.spec} · {p.primitives}
+                      {shadcnLibrary(p) ? "Detecção automática" : `${p.spec} · ${p.primitives}`}
                     </span>
                   </button>
                 </li>
@@ -511,6 +540,60 @@ export function DesignSystemsDialog({
             )}
           </div>
 
+          {spec === "shadcn-registry" && (
+            <section aria-label="Bibliotecas detectadas" className="space-y-2 rounded-xl border border-line bg-workspace p-3.5">
+              <h3 className="font-semibold text-body">Bibliotecas detectadas</h3>
+              {detected.length ? (
+                <div className="divide-y divide-line">
+                  {detected.map(({ id, label, sources, paths }) => (
+                    <div key={id} className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+                      <span className="font-medium text-ink">{label}</span>
+                      <span className="text-[11px] text-muted" title={paths.join("\n")}>{sources.join(" · ")}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-muted">Nenhuma biblioteca identificada. O Figmify verifica os imports e a configuração do projeto automaticamente.</p>
+              )}
+            </section>
+          )}
+
+          {library && libraries.length > 1 && (
+            <details className="rounded-lg border border-line p-3">
+              <summary className="cursor-pointer font-medium text-body">Opções avançadas</summary>
+              <fieldset className="mt-3 space-y-2">
+                <legend className="font-semibold text-body">Padrão de geração</legend>
+                <div className="grid grid-cols-2 gap-2">
+                  {libraries.map(item => (
+                    <button key={item.id} type="button" aria-pressed={item.id === selectedId}
+                      onClick={() => void runAction(async () => { await chooseLibrary(item.id); })}
+                      className="rounded-lg border border-line bg-panel px-3 py-2 text-left font-medium text-body hover:border-edge aria-pressed:border-accent/60 aria-pressed:bg-selected aria-pressed:text-accent">
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] leading-relaxed text-muted">
+                  {PRIMITIVE_HINT[library.primitives]} Cada base mantém seus vínculos e tokens. A troca preserva o código instalado.
+                </p>
+                {detectedShadcn?.base && detectedShadcn.base !== (library.primitives === "base-ui" ? "base" : "radix") && (
+                  <p className="text-[11px] text-warning">O components.json usa outra base. A troca não converte os componentes existentes.</p>
+                )}
+              </fieldset>
+            </details>
+          )}
+
+          {spec === "shadcn-registry" && (
+            <div className="space-y-2">
+              <h3 className="font-semibold text-body">Registries do projeto</h3>
+              <ul aria-label="Registries do projeto" className="flex flex-wrap gap-1.5">
+                {["@shadcn", ...registries].map(name => (
+                  <li key={name} className="break-all rounded-md border border-line bg-workspace px-2 py-1 font-mono text-[11px]">{name}</li>
+                ))}
+              </ul>
+              <p className="text-[11px] text-muted">Você pode combinar bibliotecas de vários registries em Code → Componentes → Registries.</p>
+            </div>
+          )}
+
           {detectedShadcn && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-success/30 bg-success/8 px-3 py-2 text-[11px] text-success">
               <span>
@@ -518,7 +601,7 @@ export function DesignSystemsDialog({
               </span>
               <button
                 type="button"
-                onClick={applyDetectedShadcn}
+                onClick={() => void runAction(applyDetectedShadcn)}
                 className="rounded bg-action px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-action-hover"
               >
                 Aplicar configuração
@@ -538,7 +621,7 @@ export function DesignSystemsDialog({
                 className="mt-1 w-full rounded-lg border border-line bg-workspace px-2.5 py-2 text-xs text-ink"
               >
                 <option value="">Começar do zero</option>
-                {profiles.map((p) => (
+                {options.map((p) => (
                   <option key={p.id} value={p.id}>
                     Clonar de: {p.name} ({p.spec} + {p.primitives})
                   </option>
@@ -685,8 +768,8 @@ export function DesignSystemsDialog({
             )}
           </fieldset>
 
-          {/* LAYER 3: Headless Primitives Engine */}
-          <fieldset className="space-y-2.5 rounded-xl border border-line bg-workspace p-3.5">
+          {/* Built-in variants already select their primitives above. */}
+          {!library && <fieldset className="space-y-2.5 rounded-xl border border-line bg-workspace p-3.5">
             <legend className="px-1.5 text-xs font-semibold text-body">
               Biblioteca de primitivos
             </legend>
@@ -724,7 +807,7 @@ export function DesignSystemsDialog({
             <p className="text-[11px] leading-relaxed text-muted">
               {PRIMITIVE_HINT[primitives] ?? PRIMITIVE_HINT.native}
             </p>
-          </fieldset>
+          </fieldset>}
 
           {/* Brand & Accuracy Guidelines */}
           <div>

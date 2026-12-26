@@ -315,6 +315,26 @@ export default function App() {
     };
   }, [refreshTokens]);
 
+  useEffect(() => {
+    let disposed = false;
+    const subscription = api.listenCatalogUpdates((update) => {
+      if (disposed) return;
+      setWorkspace((current) => {
+        if (!current || current.targetRepoPath !== update.targetRepoPath ||
+            current.activeDesignSystemId !== update.activeDesignSystemId) return current;
+        return {
+          ...current,
+          componentCatalog: update.componentCatalog,
+          detectedShadcn: update.detectedShadcn,
+        };
+      });
+    });
+    return () => {
+      disposed = true;
+      void subscription.then(unlisten => unlisten());
+    };
+  }, []);
+
   // Read when the window closes, so changes made meanwhile (by the agent, too) count.
   const latestWorkspace = useRef(workspace);
   latestWorkspace.current = workspace;
@@ -1656,6 +1676,7 @@ export default function App() {
           open={designSystemsOpen}
           profiles={workspace.designSystems}
           activeId={workspace.activeDesignSystemId}
+          componentLibraries={workspace.componentCatalog.libraries}
           detectedShadcn={workspace.detectedShadcn}
           onClose={() => setDesignSystemsOpen(false)}
           onSelectActive={handleSelectDesignSystem}

@@ -4,6 +4,7 @@ import {
   ArrowLeft, ChevronDown, ChevronRight, Clock3, FileUp, Folder, FolderOpen, LoaderCircle,
   Bot, Monitor, Plus, Settings, Smartphone, Tablet, Trash2, X,
 } from "lucide-react";
+import { shadcnLibrary } from "../lib/designSystems";
 import { api, pickDirectoryDialog, pickFigFileDialog } from "../lib/tauri";
 import {
   pathName, recentProjects, saveRecents, screenSizes, templateOptions, templateProfiles, unsavedDocuments,
@@ -74,8 +75,12 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
   const errorRef = useRef<HTMLParagraphElement>(null);
   const profiles = useMemo(() => mode === "template" || building ? templateProfiles(workspace.designSystems, library)
     : workspace.designSystems, [workspace.designSystems, library, mode, building]);
-  const profile = profiles.find(p => p.id === (selection ?? workspace.activeDesignSystemId))
-    ?? profiles[0];
+  const activeProfile = profiles.find(p => p.id === workspace.activeDesignSystemId) ?? profiles[0];
+  // A new app starts on Radix even when the open repository was detected as Base UI.
+  const initialProfile = currentPath && shadcnLibrary(activeProfile)
+    ? profiles.find(p => shadcnLibrary(p)?.primitives === "radix-ui") ?? activeProfile
+    : activeProfile;
+  const profile = profiles.find(p => p.id === selection) ?? initialProfile;
   const templates = useMemo(() => templateOptions(profile.id, workspace.designSystems, library),
     [profile.id, workspace.designSystems, library]);
   const activeTemplate = templates.find(t => t.id === template) ?? templates[0];

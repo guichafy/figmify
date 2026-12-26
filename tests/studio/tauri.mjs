@@ -86,7 +86,7 @@ export function installTauri() {
       primitives: "radix-ui", framework: "react", styling: "tailwind", isBuiltin: true,
       referenceTokens: [], tokenConfig: structuredClone(defaultTokenConfig), catalogComponents: [], packageScope: "@/components/ui", codeConnect,
     }],
-    componentCatalog: { localComponents: [] },
+    componentCatalog: { localComponents: [], libraries: { declared: [], byFile: {} } },
     acpConfig: {
       provider: "devin", binary: "devin", args: ["acp"], permissionMode: "manual",
       model: null, agentType: null, useMockAgent: false, attachMcpServer: true, env: {},
@@ -443,6 +443,15 @@ export function installTauri() {
   window.requestClose = () => listeners.has("tauri://close-requested")
     ? listeners.get("tauri://close-requested")({ event: "tauri://close-requested", id: 0, payload: null })
     : (window.windowDestroyed = true);
+  window.emitCatalogUpdate = (changes) => {
+    const { activeDesignSystemId, componentCatalog, detectedShadcn } = workspace;
+    const payload = { targetRepoPath: repoPath, activeDesignSystemId, componentCatalog, detectedShadcn, ...changes };
+    if (payload.targetRepoPath === repoPath && payload.activeDesignSystemId === activeDesignSystemId) {
+      workspace.componentCatalog = payload.componentCatalog;
+      workspace.detectedShadcn = payload.detectedShadcn;
+    }
+    listeners.get("catalog:updated")?.({ payload: structuredClone(payload) });
+  };
   window.exportedAssets = [];
   window.inspectedPoints = [];
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
@@ -1004,6 +1013,17 @@ export function installTauri() {
           }
           return { session: structuredClone(current), config: updatedConfig };
         }
+        case "import_shadcn_registry": {
+          window.shadcnRequests.push(command);
+          const { components, detectedBases } = window.registryImport;
+          const profile = workspace.designSystems.find(ds => ds.id === workspace.activeDesignSystemId);
+          profile.catalogComponents.push(...components);
+          return structuredClone({
+            workspace: { ...workspace, targetRepoPath: repoPath },
+            importedCount: components.length,
+            detectedBases,
+          });
+        }
         case "list_shadcn_registries":
           window.shadcnRequests.push(command);
           if (window.directoryOffline) throw new Error("Diretório indisponível");
@@ -1084,9 +1104,6 @@ export function installTauri() {
           window.shadcnRequests.push({ command, ...args });
           window.designToolkit.skills.find((skill) => skill.id === args.id).installed = "yes";
           return structuredClone(window.designToolkit);
-        case "refresh_shadcn_project":
-          window.shadcnRequests.push(command);
-          return structuredClone({ ...workspace, targetRepoPath: path });
         case "acp_connect":
           if (args.approveMcps) window.shadcnRequests.push({ mode, packages: args.approveMcps });
           sessions.set(mode, { ...session(mode, true), designMcps: window.designToolkit.servers

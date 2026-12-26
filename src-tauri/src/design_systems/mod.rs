@@ -208,6 +208,12 @@ impl DesignSystemProfile {
             _ => "Native semantic HTML5 / Web Components primitives (`<button>`, `<dialog>`, `<details>`, `popover`) with standard accessibility attributes.",
         };
 
+        let registry_note = if self.spec == "shadcn-registry" {
+            " This is the default library. Registry components may use other libraries. Check each local component's imports and props before composing it."
+        } else {
+            ""
+        };
+
         let token_files = if self.token_config.target_files.is_empty() {
             "not configured yet".to_string()
         } else {
@@ -249,7 +255,7 @@ impl DesignSystemProfile {
             "### Active Design System Profile (3-Layer Specification)\n\
 - **Layer 1 — Design System / Brand:** `{name}` (accent `{brand}`)\n\
 - **Layer 2 — Architecture / Spec:** `{spec}` — {spec_note}\n\
-- **Layer 3 — Headless Primitives:** `{primitives}` — {primitives_note}\n\
+- **Layer 3 — Headless Primitives:** `{primitives}` — {primitives_note}{registry_note}\n\
 - **Target Stack:** React 19 + TypeScript (`{styling}`)\n\n\
 #### Brand & Accuracy Guidelines\n\
 {guidelines}{token_block}",
@@ -628,7 +634,6 @@ impl DesignSystemStore {
     pub fn merge_registry_components_into_active(
         &mut self,
         components: Vec<ScannedComponent>,
-        detected_primitives: Option<String>,
         registry_url: Option<String>,
     ) -> usize {
         let active = self.active_mut();
@@ -636,9 +641,7 @@ impl DesignSystemStore {
         if let Some(url) = registry_url.filter(|u| !u.trim().is_empty()) {
             active.registry_url = Some(url);
         }
-        if let Some(prim) = detected_primitives {
-            active.primitives = prim;
-        }
+        // Registry items can use a different library from the project's primary one.
         for mut comp in components {
             if !active
                 .catalog_components
@@ -691,6 +694,15 @@ impl DesignSystemStore {
         let raw = std::fs::read_to_string(&path)?;
         let mut loaded: Self = serde_json::from_str(&raw)?;
         for profile in &mut loaded.profiles {
+            // Keep saved IDs and all user edits, including custom names.
+            if profile.is_builtin
+                && matches!(
+                    (profile.id.as_str(), profile.name.as_str()),
+                    ("shadcn-ui", "shadcn/ui (Default)") | ("shadcn-base-ui", "shadcn/ui · Base UI")
+                )
+            {
+                profile.name = "shadcn/ui".into();
+            }
             if profile.registry_url.as_deref() == Some("https://ui.shadcn.com/r/registry.json") {
                 profile.registry_url = Some(registry::DEFAULT_INDEX.into());
             }
@@ -759,7 +771,7 @@ fn add_disabled_links(profile: &mut DesignSystemProfile, builtin: &DesignSystemP
     }
 }
 
-/// `shadcn/ui Default` — Spec: `shadcn-registry` + Primitives: `radix-ui`
+/// `shadcn/ui` — Spec: `shadcn-registry` + Primitives: `radix-ui`
 fn preset_shadcn_ui() -> DesignSystemProfile {
     let mapping = |figma_prop: &str,
                    code_prop: &str,
@@ -1363,7 +1375,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
 
     DesignSystemProfile {
         id: "shadcn-ui".into(),
-        name: "shadcn/ui (Default)".into(),
+        name: "shadcn/ui".into(),
         description: "Design System padrão shadcn/ui construído na spec shadcn Registry com Radix UI + Tailwind v4, 20 componentes, 32 tokens semânticos e 8 estilos.".into(),
         brand_color: "#E4E4E7".into(),
         spec: "shadcn-registry".into(),
@@ -1392,7 +1404,6 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
 fn preset_shadcn_base_ui() -> DesignSystemProfile {
     let mut ds = preset_shadcn_ui();
     ds.id = "shadcn-base-ui".into();
-    ds.name = "shadcn/ui · Base UI".into();
     ds.description = "shadcn/ui com Base UI no lugar do Radix UI, a base de registries como o Cupertino UI.".into();
     ds.primitives = "base-ui".into();
     ds.registry_url = Some("https://ui.shadcn.com/r/styles/base-vega/registry.json".into());
@@ -1431,6 +1442,44 @@ mod tests {
         assert_eq!(ids, ["shadcn-ui", "shadcn-base-ui"]);
         assert_eq!(store.active_id, "shadcn-ui");
         assert!(store.active().build_acp_context_block().contains("shadcn Registry (`components.json`"));
+    }
+
+    #[test]
+    fn multiple_registry_libraries_leave_the_project_base_intact() {
+        let mut store = DesignSystemStore::default();
+        let index = r#"[
+            {"name":"calendar-grid","dependencies":["@base-ui/react","radix-ui@1"]},
+            {"name":"date-range","dependencies":["react-aria-components","@base-ui/react"]},
+            {"name":"extra","dependencies":["unrelated-react-aria-tool"]}
+        ]"#;
+        let result = registry::parse_shadcn_registry_json(
+            index,
+            &store.active_id,
+            &store.active().package_scope,
+        )
+        .unwrap();
+        assert_eq!(result.detected_bases, ["radix", "base", "aria"]);
+        assert_eq!(store.merge_registry_components_into_active(result.components, None), 3);
+        assert_eq!(store.active().primitives, "radix-ui");
+        assert_eq!(store.active().catalog_components.len(), 23);
+    }
+
+    #[test]
+    fn legacy_library_names_share_one_label_without_changing_the_active_configuration() {
+        let repo = tempfile::tempdir().unwrap();
+        let mut store = DesignSystemStore::default();
+        store.active_mut().name = "shadcn/ui (Default)".into();
+        store.set_active("shadcn-base-ui").unwrap();
+        store.active_mut().name = "shadcn/ui · Base UI".into();
+        store.save_to_path(repo.path()).unwrap();
+        let mut loaded = DesignSystemStore::load_from_path(repo.path()).unwrap().unwrap();
+        assert!(loaded.profiles.iter().all(|p| p.name == "shadcn/ui"));
+        assert_eq!(loaded.active_id, "shadcn-base-ui");
+        assert_eq!(loaded.active().primitives, "base-ui");
+        loaded.active_mut().name = "Minha marca".into();
+        loaded.save_to_path(repo.path()).unwrap();
+        let reopened = DesignSystemStore::load_from_path(repo.path()).unwrap().unwrap();
+        assert_eq!(reopened.active().name, "Minha marca");
     }
 
     #[test]
@@ -1546,7 +1595,7 @@ mod tests {
         assert_eq!(store.active().catalog_components.len(), 2);
         other.export_type = "default".into();
         let count =
-            store.merge_registry_components_into_active(vec![other.clone(), other], None, None);
+            store.merge_registry_components_into_active(vec![other.clone(), other], None);
         assert_eq!(count, 1);
         let cloned = store
             .create_profile(CreateDesignSystemInput {
