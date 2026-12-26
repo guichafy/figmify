@@ -36,6 +36,12 @@ import type {
   ShadcnRegistry,
   ShadcnSearchPage,
   DesignIRDocument,
+  DesignGuide,
+  DesignDiff,
+  DesignGrounding,
+  LintPreset,
+  LintReport,
+  McpSessionActivity,
   DesignPlan,
   DesignScreen,
   DesignStarted,
@@ -376,8 +382,8 @@ export const api = {
   saveDesignBaseline: (docId: string, nodeId: string) =>
     invoke<void>("save_design_baseline", { docId, nodeId }),
   compareDesignBaseline: (docId: string, nodeId: string) =>
-    invoke<import("../types").DesignDiff | null>("compare_design_baseline", { docId, nodeId }),
-  designGrounding: () => invoke<import("../types").DesignGrounding>("design_grounding"),
+    invoke<DesignDiff | null>("compare_design_baseline", { docId, nodeId }),
+  designGrounding: () => invoke<DesignGrounding>("design_grounding"),
   autoDiscoverCodeConnect: () => invoke<CodeConnectEntry[]>("auto_discover_code_connect"),
   workbenchPreviewState: () => invoke<WorkbenchPreviewSnapshot>("workbench_preview_state"),
   startWorkbenchPreview: (revision: string, trust: boolean) =>

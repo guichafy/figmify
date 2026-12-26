@@ -9,6 +9,7 @@ figmify-cli info Telas.fig --root . --json
 figmify-cli tree Telas.fig --root .
 figmify-cli find Telas.fig 'Checkout' --root .
 figmify-cli query Telas.fig '//FRAME[@width < 400]//TEXT' --root . --limit 20 --json
+figmify-cli diff Telas.fig Revisao.fig --root . --node 1:10 --json
 figmify-cli lint Telas.fig --root . --preset accessibility --json
 figmify-cli tokens Telas.fig --root . --json
 figmify-cli export Telas.fig --root . --node 1:10 --out saida/tela.svg
@@ -19,6 +20,7 @@ Cada caminho deve ficar em `--root`. A CLI rejeita travessia, links simbólicos 
 
 - `tree` mostra a hierarquia com IDs e medidas. `find` procura o nome exato.
 - `query` aceita passos de filho `/`, descendente `//`, tipo ou `*` e um predicado por passo. Use `=` ou `!=` com texto entre aspas para `name`, `id`, `type` e `text`. Para `x`, `y`, `width`, `height`, `opacity` e `radius`, use números sem aspas, inclusive com `<`, `<=`, `>` e `>=`. A raiz contém as páginas. Para continuar, passe `nextOffset` como `--offset` até receber `null`. O limite por página vai de 1 a 500.
+- `diff` compara a mesma camada em dois arquivos pelo ID, usando o motor de comparação de versões do Canvas. Mostra as adições, remoções e alterações sem gravar um baseline.
 - `lint` aceita `--node` e os [conjuntos de verificações](code-e-agente.md#verificar-o-design-e-usar-o-guia-do-projeto). Os achados são dados para revisão e não encerram o processo com erro.
 - `export` usa a extensão do destino. SVG, PNG e PDF usam a representação SVG do backend para a camada indicada ou a primeira camada visível no topo de uma página. A prévia pode diferir do Canvas em efeitos, imagens e fontes. PNG e PDF usam Inter local e aceitam até 16 megapixels e 16.384 px por eixo. O PDF contém uma imagem sobre fundo branco. CSS e JSON DTCG exportam os tokens do documento inteiro.
 
