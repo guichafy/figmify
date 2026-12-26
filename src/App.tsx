@@ -855,7 +855,7 @@ export default function App() {
       notify(
         `Salvo em ${res.result.path} (${(res.result.bytesWritten / 1024).toFixed(1)} KB${
           res.result.roundtripPreserved ? " · Round-Trip Kiwi + thumbnail.png" : " · thumbnail.png"
-        })`
+        })${res.warning ? ` · ${res.warning}` : ""}`
       );
     } catch (err) {
       notify(`Erro ao salvar .fig: ${String(err)}`);

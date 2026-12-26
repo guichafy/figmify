@@ -1729,9 +1729,11 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
                 bytes_written: bytes.len(),
                 roundtrip_preserved: archive.is_some(),
             };
-            ws.documents[idx].file_path = Some(res.path.clone());
-            ws.history.get_or_create(doc_id).mark_saved();
-            (json!(res).to_string(), true)
+            let mut response = json!(res);
+            if let Some(warning) = ws.mark_document_saved(idx, res.path) {
+                response["warning"] = json!(warning);
+            }
+            (response.to_string(), true)
         }
 
         "create_component_set" => {

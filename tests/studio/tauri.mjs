@@ -491,6 +491,17 @@ export function installTauri() {
           return;
         case "plugin:dialog|open": return window.dialogPath ?? path;
         case "plugin:dialog|save": return `${path}/saida`;
+        case "save_fig_file": {
+          const documents = window.prototypeDocument ? [window.prototypeDocument] : workspace.documents;
+          const doc = documents.find((item) => item.id === args.docId);
+          if (!doc || !args.path) throw new Error("Missing document or destination");
+          doc.filePath = args.path;
+          return structuredClone({
+            result: { path: args.path, bytesWritten: 1024, roundtripPreserved: false },
+            workspace: { ...workspace, documents, targetRepoPath: repoPath },
+            warning: window.saveBaselineWarning ?? null,
+          });
+        }
         case "list_swap_options": return [];
         case "export_asset_file":
           window.exportedAssets.push(args);

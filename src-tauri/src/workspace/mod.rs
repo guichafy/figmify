@@ -81,6 +81,8 @@ pub struct WorkspaceState {
     pub documents: Vec<ParsedFigDocument>,
     /// Preserved original `.fig` Kiwi archives kept purely in Rust memory for lossless round-trip saves.
     pub raw_archives: HashMap<String, RawFigArchive>,
+    /// Open documents survive repository switches. Pending snapshots stay in their own projects.
+    pub(crate) pending_baseline_roots: HashMap<String, std::collections::BTreeSet<PathBuf>>,
     /// Per-document Undo/Redo stack + dirty tracking + AI batch highlights.
     pub history: EditorHistoryStore,
     pub target_repo_path: Option<PathBuf>,
@@ -230,6 +232,7 @@ impl WorkspaceState {
             image_files: None,
             documents: Vec::new(),
             raw_archives: HashMap::new(),
+            pending_baseline_roots: HashMap::new(),
             history: EditorHistoryStore::default(),
             target_repo_path: None,
             design_systems: DesignSystemStore::with_builtin_presets(),
@@ -241,6 +244,21 @@ impl WorkspaceState {
             missing_fonts: Default::default(),
             sent: Default::default(),
         }
+    }
+
+    pub(crate) fn mark_document_saved(&mut self, index: usize, path: String) -> Option<&'static str> {
+        let doc = &mut self.documents[index];
+        doc.file_path = Some(path.clone());
+        self.history.get_or_create(&doc.id).mark_saved();
+        // The .fig is already on disk. A failure in the separate baseline store is a warning.
+        let roots = self.pending_baseline_roots.remove(&doc.id)?;
+        let mut warning = None;
+        for root in roots {
+            if baseline::migrate(&root, self.target_repo_path.as_deref(), &doc.id, &path).is_err() {
+                warning = Some("Não foi possível transferir todos os baselines. Confira os marcos do arquivo salvo.");
+            }
+        }
+        warning
     }
 
     pub fn active_ds(&self) -> &DesignSystemProfile {

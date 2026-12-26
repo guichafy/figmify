@@ -1206,6 +1206,7 @@ export interface SaveFigResult {
 export interface SaveFigResponse {
   result: SaveFigResult;
   workspace: WorkspaceSnapshot;
+  warning: string | null;
 }
 
 export interface FigmaClipboardExport {
