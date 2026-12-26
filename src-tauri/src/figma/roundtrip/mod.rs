@@ -907,12 +907,11 @@ pub(super) fn guid_value_to_string(v: &Value) -> Option<String> {
 }
 
 fn has_geometry_changed(nc: &Value, node: &FigNode) -> bool {
-    let old_x = nc.get("transform").and_then(|t| t.get("m02")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let old_y = nc.get("transform").and_then(|t| t.get("m12")).and_then(|v| v.as_f64()).unwrap_or(0.0);
     let old_w = nc.get("size").and_then(|s| s.get("x")).and_then(|v| v.as_f64()).unwrap_or(0.0);
     let old_h = nc.get("size").and_then(|s| s.get("y")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    (old_x - node.x).abs() > 0.05
-        || (old_y - node.y).abs() > 0.05
+    let old = Placement::read(nc.get("transform"), old_w, old_h);
+    (old.x - node.x).abs() > 0.05
+        || (old.y - node.y).abs() > 0.05
         || (old_w - node.width).abs() > 0.05
         || (old_h - node.height).abs() > 0.05
 }
@@ -1345,12 +1344,7 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     }
 
     obj.extend(stack_fields(node.auto_layout.as_ref(), schema));
-    super::grid::write(obj, node.grid.as_deref(),
-        node.auto_layout.as_ref().is_some_and(|al| al.mode == "GRID"),
-        schema_enum_supports(schema, "StackMode", "GRID") && schema_message_has_field(schema, "NodeChange", "gridColumnsSizing"));
-    if let Some(live) = node.live_control {
-        set_figmify_plugin_data(obj, "liveControl", if live { "true" } else { "false" });
-    }
+    write_grid_and_control(obj, node, None, schema);
 
     if let Some(ref ts) = node.text {
         let mut td = obj
@@ -1441,6 +1435,32 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
                 obj.insert("textAutoResize".into(), kept.into());
             }
         }
+    }
+}
+
+fn write_grid_and_control(obj: &mut Map<String, Value>, node: &FigNode, base: Option<&FigNode>, schema: &KiwiSchema) {
+    let container = |n: &FigNode| n.auto_layout.as_ref().is_some_and(|al| al.mode == "GRID");
+    let follows_grid = base.is_some_and(|b| b.grid == node.grid && container(b) == container(node));
+    let follows_control = base.is_some_and(|b| b.live_control == node.live_control);
+    if let Some(entries) = obj.get_mut("pluginData").and_then(Value::as_array_mut) {
+        entries.retain(|e| e["pluginID"] != "figmify" || match e["key"].as_str() {
+            Some("grid" | "gridContainer") => !follows_grid,
+            Some("liveControl") => !follows_control
+                || e["value"].as_str().and_then(|value| value.parse().ok()) == node.live_control,
+            _ => true,
+        });
+        if entries.is_empty() {
+            obj.remove("pluginData");
+        }
+    }
+    if let Some(grid) = node.grid.as_deref() {
+        let native = schema_enum_supports(schema, "StackMode", "GRID") && schema_message_has_field(schema, "NodeChange", "gridColumnsSizing");
+        if !follows_grid || native {
+            super::grid::write_with_base(obj, grid, container(node), native, base.and_then(|b| b.grid.as_deref()));
+        }
+    }
+    if let Some(live) = node.live_control.filter(|_| !follows_control) {
+        set_figmify_plugin_data(obj, "liveControl", if live { "true" } else { "false" });
     }
 }
 

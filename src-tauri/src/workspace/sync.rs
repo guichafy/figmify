@@ -5,7 +5,7 @@
 
 use super::{WorkspaceSnapshot, WorkspaceState};
 use crate::figma::parser::{FigNode, ParsedFigDocument};
-use crate::figma::prototype::SWAP;
+use crate::figma::prototype::visit_swap_targets;
 use crate::figma::vectors::VectorPathData;
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -228,12 +228,14 @@ fn library_in_use(doc: &ParsedFigDocument) -> Vec<FigNode> {
             if let Some(set) = node.instance_ref.as_ref().and_then(|i| set_of.get(i.symbol_id.as_deref()?)) {
                 used.insert(*set);
             }
-            for link in node.interactions.iter().filter(|link| link.action == SWAP) {
-                if let Some(set) = link.destination_id.as_deref().and_then(|id| set_of.get(id)) {
-                    if whole.insert(*set) {
-                        found.push(&doc.internal_sets[*set]);
+            for link in &node.interactions {
+                visit_swap_targets(link, &mut |id| {
+                    if let Some(set) = set_of.get(id) {
+                        if whole.insert(*set) {
+                            found.push(&doc.internal_sets[*set]);
+                        }
                     }
-                }
+                });
             }
         });
         pending = found;
@@ -470,6 +472,9 @@ mod tests {
 
     #[test]
     fn the_library_travels_only_as_far_as_the_window_needs() {
+        use crate::figma::prototype::{read_links, SWAP};
+        use serde_json::json;
+
         let mut doc = WorkspaceState::initialize_with_sample().documents.remove(0);
         let mut base = doc.pages[0].clone();
         base.children.clear();
@@ -479,7 +484,7 @@ mod tests {
         let set = |id: &str, variants: &[&str]| FigNode::new(crate::figma::parser::Layer {
             id: id.into(), is_component_set: true, children: variants.iter().map(|v| symbol(v)).collect(), ..base.clone().into_inner()
         });
-        doc.internal_sets = vec![set("used", &["u1", "u2"]), set("played", &["p1", "p2"]), set("other", &["o1"])];
+        doc.internal_sets = vec![set("used", &["u1", "u2"]), set("played", &["1:1", "1:2"]), set("other", &["1:3"])];
         let instance = |of: &str| -> FigNode {
             let mut node = base.clone();
             node.instance_ref = Some(serde_json::from_value(serde_json::json!({
@@ -488,16 +493,27 @@ mod tests {
             })).unwrap());
             node
         };
-        let mut played = instance("p1");
-        played.interactions = vec![serde_json::from_value(serde_json::json!({
-            "trigger": "ON_CLICK", "action": SWAP, "destinationId": "p2",
-            "transition": "DISSOLVE", "durationMs": 0.0, "easing": "LINEAR",
-        })).unwrap()];
-        doc.pages[0].children = vec![instance("u1"), played];
-        let sets = library_in_use(&doc);
-        assert_eq!(sets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["used", "played"]);
-        assert!(sets[0].children.iter().all(|v| v.children.is_empty()));
-        assert!(sets[1].children.iter().all(|v| !v.children.is_empty()));
+        let swap = json!({ "connectionType": "INTERNAL_NODE", "navigationType": SWAP, "transitionNodeID": { "sessionID": 1, "localID": 2 } });
+        let set_value = json!({ "connectionType": "SET_VARIABLE", "targetVariableID": { "sessionID": 1, "localID": 4 },
+            "targetVariableValue": { "boolValue": true } });
+        let navigate = json!({ "connectionType": "INTERNAL_NODE", "navigationType": "NAVIGATE", "transitionNodeID": { "sessionID": 1, "localID": 3 } });
+        let branch = json!({ "connectionType": "CONDITIONAL", "conditionalActions": [
+            { "condition": { "boolValue": false }, "actions": [navigate] }, { "actions": [swap] },
+        ] });
+        for actions in [
+            json!([swap]),
+            json!([set_value, swap]),
+            json!([branch]),
+            json!([set_value, { "connectionType": "CONDITIONAL", "conditionalActions": [{ "actions": [branch] }] }]),
+        ] {
+            let mut played = instance("1:1");
+            played.interactions = read_links(&json!({ "prototypeInteractions": [{ "actions": actions }] }));
+            doc.pages[0].children = vec![instance("u1"), played];
+            let sets = library_in_use(&doc);
+            assert_eq!(sets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["used", "played"]);
+            assert!(sets[0].children.iter().all(|v| v.children.is_empty()));
+            assert_eq!(sets[1], doc.internal_sets[1], "{actions}");
+        }
     }
 }
 

@@ -1189,7 +1189,18 @@ fn follow_appearance(old: &FigNode, new: &FigNode, node: &mut FigNode) {
 fn follow_layer(old: &FigNode, new: &FigNode, node: &mut FigNode) {
     follow_appearance(old, new, node);
     follow!(old, new, node: name, visible, clips_content, layout_positioning, opacity, rotation, blend_mode,
-        is_mask, constraints, x, y, width, height, vector_paths, arc, mirror);
+        is_mask, constraints, x, y, width, height, vector_paths, arc, mirror, live_control);
+    // A local row span must not pin the column span or the tracks of the component.
+    if old.grid != new.grid {
+        if node.grid == old.grid {
+            node.grid.clone_from(&new.grid);
+        } else if let Some(grid) = node.grid.as_deref_mut() {
+            let defaults = crate::figma::grid::Grid::default();
+            let before = old.grid.as_deref().unwrap_or(&defaults);
+            let after = new.grid.as_deref().unwrap_or(&defaults);
+            follow!(before, after, grid: columns, rows, column_gap, row_gap, column_anchor, row_anchor, column_span, row_span);
+        }
+    }
     if let (Some(was), Some(is), Some(text)) = (&old.text, &new.text, &mut node.text) {
         // Own words keep following the style.
         let own = (text.characters != was.characters).then(|| text.characters.clone());

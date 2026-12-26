@@ -1,7 +1,7 @@
 //! Figma instances have no child changes on the wire. Their descendants live
 //! under a master on a separate canvas and edits are keyed by override paths.
 use super::*;
-use crate::figma::compat::{bytes_to_hex, sha1_bytes};
+use crate::figma::compat::{bytes_to_hex, get_figmify_plugin_data, sha1_bytes};
 use crate::figma::parser::{parse_paints, TextStyle};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -577,6 +577,7 @@ fn bind<'a>(
         prototype::write_override(fields, &base.interactions, &child.interactions);
         write_look(fields, look, child, schema);
         write_identity(fields, base, child);
+        write_grid_and_control(fields, child, Some(base), schema);
         match (pairing.component)(child).filter(|_| nested && symbol_of(child) != symbol_of(base)) {
             Some(other) => fields.insert("overriddenSymbolID".into(), (pairing.symbol)(other)),
             None => fields.remove("overriddenSymbolID"),
@@ -1012,7 +1013,7 @@ impl Expander<'_> {
         if change.get("strokePaints").is_none() {
             node.strokes = master.strokes.clone();
         }
-        if change.get("stackMode").is_none() {
+        if change.get("stackMode").is_none() && get_figmify_plugin_data(change, "gridContainer") != Some("true") {
             node.auto_layout = master.auto_layout.clone();
         }
         if node.vector_paths.is_empty() && !master.vector_paths.is_empty() {
@@ -1108,6 +1109,15 @@ impl Expander<'_> {
             match key.as_str() {
                 // Links are completed with the fields of the component by the caller.
                 "guidPath" | "overriddenSymbolID" | "derivedTextData" | "prototypeInteractions" => {}
+                "pluginData" => {
+                    // The reader takes the first matching key. Keep the component's other keys
+                    // available when the instance overrides only a control or a legacy grid.
+                    let mut entries = value.as_array().cloned().unwrap_or_default();
+                    if let Some(inherited) = change[key].as_array_mut() {
+                        entries.append(inherited);
+                    }
+                    change[key] = Value::Array(entries);
+                }
                 "textData" if value["characters"].is_null() => {
                     for (field, value) in value.as_object().into_iter().flatten() {
                         change["textData"][field] = value.clone();

@@ -77,6 +77,42 @@ pub fn read_links(change: &Value) -> Vec<PrototypeLink> {
     items.into_iter().flatten().filter(|item| item["isDeleted"] != true).map(read_link).collect()
 }
 
+/// Playback can choose any branch. Keep all reachable variants available without evaluating
+/// variables here. Direct links may have been edited since their original Kiwi action was read.
+pub(crate) fn visit_swap_targets(link: &PrototypeLink, visit: &mut impl FnMut(&str)) {
+    fn actions(source: &Value, depth: usize, visit: &mut impl FnMut(&str)) {
+        // Match the action list and nesting limits in prototypeState.ts.
+        let Some(items) = source["actions"].as_array().filter(|items| items.len() <= 128) else { return };
+        for action in items {
+            match action["connectionType"].as_str() {
+                Some("INTERNAL_NODE") if action["navigationType"] == SWAP => {
+                    let target = &action["transitionNodeID"];
+                    if let Some(id) = guid_to_string(target.get("guid").unwrap_or(target)) {
+                        visit(&id);
+                    }
+                }
+                Some("CONDITIONAL") if depth < 16 => {
+                    if let Some(branches) = action["conditionalActions"].as_array().filter(|b| b.len() <= 128) {
+                        for branch in branches {
+                            actions(branch, depth + 1, visit);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    match link.action.as_str() {
+        SWAP => {
+            if let Some(id) = &link.destination_id {
+                visit(id);
+            }
+        }
+        "MULTIPLE" | "CONDITIONAL" => actions(&link.source, 0, visit),
+        _ => {}
+    }
+}
+
 fn read_link(source: &Value) -> PrototypeLink {
     let actions = source["actions"].as_array().map(Vec::as_slice).unwrap_or_default();
     let action = actions.first().unwrap_or(&Value::Null);
