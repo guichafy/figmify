@@ -48,6 +48,24 @@ test("opens an empty project on Canvas with the design chat and two project area
   await expect(prompt(page)).toBeEditable();
 });
 
+test("refreshes the project guide and its color swatches when reopening Design Systems", async ({ page }) => {
+  const header = page.getByRole("banner");
+  const open = async () => {
+    await button(header, "shadcn/ui").click();
+    await header.getByRole("button", { name: /Gerenciar/ }).click();
+  };
+  await page.evaluate(() => { window.designGuide = { name: "Café", swatches: ["#ABC", "#0F1213"] }; });
+  await open();
+  const guide = page.getByRole("region", { name: "Guia do projeto" });
+  await expect(guide.getByRole("heading", { name: "Café" })).toBeVisible();
+  await expect(guide.getByRole("img", { name: "#0F1213" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => { window.designGuide = null; });
+  await open();
+  await expect(page.getByRole("dialog", { name: "Design Systems" })).toBeVisible();
+  await expect(guide).toHaveCount(0);
+});
+
 test("registers an npm Design System and uses its exact named import in Code Connect", async ({ page }) => {
   const header = page.getByRole("banner");
   await button(header, "shadcn/ui").click();

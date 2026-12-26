@@ -214,8 +214,20 @@ async fn handle(
 /// to another project, follow redirects or forward local credentials to a proxy.
 pub async fn stdio() -> Result<(), &'static str> {
     let path = data_file_path(FILE).map_err(|_| "Pasta de dados indisponível.")?;
-    let info =
-        Connection::read(&path).ok_or("Ative o MCP externo nas configurações do Figmify.")?;
+    proxy(
+        &path,
+        TokioBufReader::new(tokio::io::stdin()),
+        tokio::io::stdout(),
+    )
+    .await
+}
+
+async fn proxy(
+    path: &Path,
+    mut input: impl tokio::io::AsyncBufRead + Unpin,
+    mut out: impl tokio::io::AsyncWrite + Unpin,
+) -> Result<(), &'static str> {
+    let info = Connection::read(path).ok_or("Ative o MCP externo nas configurações do Figmify.")?;
     let url = format!("http://127.0.0.1:{}/mcp", info.port);
     let failed = "Sessão MCP local indisponível. Reconecte o cliente.";
     let client = reqwest::Client::builder()
@@ -224,25 +236,31 @@ pub async fn stdio() -> Result<(), &'static str> {
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| failed)?;
-    let mut input = TokioBufReader::new(tokio::io::stdin());
-    let mut out = tokio::io::stdout();
     loop {
         let mut line = Vec::new();
         let n = (&mut input)
-            .take(MAX_REQUEST as u64 + 2)
+            .take(MAX_REQUEST as u64 + 3)
             .read_until(b'\n', &mut line)
             .await
             .map_err(|_| failed)?;
         if n == 0 {
             return Ok(());
         }
-        if n > MAX_REQUEST + 1 {
+        if line.ends_with(b"\n") {
+            line.pop();
+            if line.ends_with(b"\r") {
+                line.pop();
+            }
+        }
+        if line.len() > MAX_REQUEST {
             return Err("Pedido MCP muito grande.");
         }
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        if !Connection::read(&path).is_some_and(|current| current.token == info.token) {
+        if !Connection::read(path)
+            .is_some_and(|current| current.token == info.token && current.port == info.port)
+        {
             return Err(failed);
         }
         let response = client
@@ -308,6 +326,29 @@ mod tests {
         assert_eq!(init["protocolVersion"], "2025-06-18");
         let tools = rpc("tools/list", json!({})).await;
         assert_eq!(tools["tools"].as_array().unwrap().len(), ALLOWED.len());
+        let input = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":"docs","method":"tools/call","params":{"name":"list_documents","arguments":{}}}),
+        ].map(|message| message.to_string()).join("\r\n");
+        let mut output = Vec::new();
+        proxy(&path, input.as_bytes(), &mut output).await.unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert!(!output.contains(&info.token));
+        let replies: Vec<Value> = output
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["result"]["protocolVersion"], "2025-06-18");
+        assert_eq!(replies[1]["id"], "docs");
+        assert!(replies[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains(&ws.lock().documents[1].id));
+        assert!(proxy(&path, &vec![b' '; MAX_REQUEST + 1][..], Vec::new())
+            .await
+            .is_err());
         let doc_id = ws.lock().documents[1].id.clone();
         let frames = rpc(
             "tools/call",

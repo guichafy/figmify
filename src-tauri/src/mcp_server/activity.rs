@@ -63,7 +63,11 @@ pub(super) fn record(
     if let Some(doc) = doc {
         if changed {
             if let Some(history) = ws.history.by_doc.get(&doc.id) {
-                node_ids.extend(history.last_ai_node_ids.iter().take(12).cloned());
+                for id in history.last_ai_node_ids.iter().take(12) {
+                    if !node_ids.contains(id) && find_node(doc, id).is_some() {
+                        node_ids.push(id.clone());
+                    }
+                }
             }
         }
         for key in ["nodeId", "parentId"] {
