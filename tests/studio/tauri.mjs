@@ -512,12 +512,29 @@ export function installTauri() {
           openRepository(repoPath);
           return structuredClone({ ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: repoPath });
         }
-        case "code_experiment_status":
-          return { available: !!window.gitEnabled, active: !!window.experiment, resume: false,
-            files: window.experimentFiles ?? [], revision: args.review ? "reviewed" : null };
+        case "code_experiment_status": {
+          const reviewFailure = args.review && window.experimentReviewError
+            ? { reason: window.experimentReviewError, discardToken: "discard-only" } : null;
+          return { available: !!window.gitEnabled, active: !!window.experiment, resume: !!window.resumeExperiment,
+            files: args.review && !reviewFailure ? window.experimentFiles ?? [] : [],
+            revision: args.review && !reviewFailure ? "reviewed" : null, reviewFailure };
+        }
         case "switch_code_experiment": {
-          if (!args.confirmed || (args.action !== "start" && args.revision !== "reviewed")) break;
+          const recovery = args.action === "discardWithoutReview";
+          if (!args.confirmed || (args.action !== "start" && (recovery !== !!window.experimentReviewError
+            || args.revision !== (recovery ? "discard-only" : "reviewed")))) break;
+          if (args.action === "start" && window.resumeExperiment && window.experimentReviewError) {
+            throw window.experimentReviewError;
+          }
+          if (args.fromOrigin) {
+            if (!window.resumeExperiment || !["discard", "discardWithoutReview"].includes(args.action)) break;
+            (window.experimentActions ??= []).push(args.action);
+            window.resumeExperiment = false;
+            return { workspace: structuredClone({ ...workspace, targetRepoPath: repoPath }), warning: null };
+          }
+          if (args.action !== "start" && !window.experiment) break;
           (window.experimentActions ??= []).push(args.action);
+          window.resumeExperiment = false;
           window.experiment = args.action === "start";
           repoPath = window.experiment ? "/experiments/checkout" : path;
           sessions.clear();

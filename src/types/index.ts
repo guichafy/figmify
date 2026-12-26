@@ -1354,6 +1354,7 @@ export interface ExperimentStatus {
   resume: boolean;
   files: CodeChange[];
   revision: string | null;
+  reviewFailure: { reason: string; discardToken: string } | null;
 }
 
 export interface AgentResult {

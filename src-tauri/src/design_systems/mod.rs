@@ -327,8 +327,10 @@ fn same_export(a: &ScannedComponent, b: &ScannedComponent) -> bool {
     a.name == b.name && a.import_path == b.import_path && a.export_type == b.export_type
 }
 
+pub(crate) const PROFILES_FILE: &str = ".figmify/design-systems.json";
+
 fn profiles_path(dir: &Path) -> AppResult<PathBuf> {
-    crate::acp::files::scoped_entry(dir, ".figmify/design-systems.json")
+    crate::acp::files::scoped_entry(dir, PROFILES_FILE)
         .map_err(AppError::InvalidInput)
 }
 
@@ -666,26 +668,27 @@ impl DesignSystemStore {
         std::fs::create_dir_all(target_dir)?;
         let mut next = tempfile::NamedTempFile::new_in(target_dir)?;
         next.write_all(&serde_json::to_vec_pretty(self)?)?;
-        // Built-in profiles could be edited. Keep the exact prior file once,
-        // immediately before the first save that would discard those edits.
         if path.try_exists()? {
-            let raw = std::fs::read(&path)?;
-            let previous: Self = serde_json::from_slice(&raw)?;
-            if previous
-                .profiles
-                .iter()
-                .any(DesignSystemProfile::is_retired_preset)
-            {
-                let mut backup = tempfile::Builder::new()
-                    .prefix("design-systems-backup-")
-                    .suffix(".json")
-                    .tempfile_in(target_dir)?;
-                backup.write_all(&raw)?;
-                backup.keep().map_err(|e| e.error)?;
-            }
+            Self::backup_retired_profiles(dir, &std::fs::read(&path)?)?;
         }
         next.persist(&path).map_err(|e| e.error)?;
         Ok(path)
+    }
+
+    // Built-in profiles could be edited. Preserve the exact prior file on the
+    // first save that drops them, including when applying a worktree.
+    pub(crate) fn backup_retired_profiles(dir: &Path, raw: &[u8]) -> AppResult<()> {
+        let previous: Self = serde_json::from_slice(raw)?;
+        if previous.profiles.iter().any(DesignSystemProfile::is_retired_preset) {
+            let path = profiles_path(dir)?;
+            let mut backup = tempfile::Builder::new()
+                .prefix("design-systems-backup-")
+                .suffix(".json")
+                .tempfile_in(path.parent().expect("scoped .figmify path"))?;
+            backup.write_all(raw)?;
+            backup.keep().map_err(|e| e.error)?;
+        }
+        Ok(())
     }
 
     pub fn load_from_path(dir: &Path) -> AppResult<Option<Self>> {

@@ -340,8 +340,8 @@ export const api = {
     confirm(description, { title, kind: "warning", okLabel, cancelLabel: "Cancelar" }),
   restoreCodeCheckpoint: (id: string) => invoke<void>("restore_code_checkpoint", { id, confirmed: true }),
   codeExperimentStatus: (review: boolean) => invoke<ExperimentStatus>("code_experiment_status", { review }),
-  switchCodeExperiment: (action: "start" | "apply" | "discard", revision: string | null) =>
-    invokeWithWorkspace<{ workspace: WorkspaceSnapshot; warning: string | null }>("switch_code_experiment", { action, revision, confirmed: true }),
+  switchCodeExperiment: (action: "start" | "apply" | "discard" | "discardWithoutReview", revision: string | null, fromOrigin: boolean) =>
+    invokeWithWorkspace<{ workspace: WorkspaceSnapshot; warning: string | null }>("switch_code_experiment", { action, revision, fromOrigin, confirmed: true }),
   setTargetRepository: (repoPath: string) =>
     invokeWorkspace("set_target_repository", { repoPath }),
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),

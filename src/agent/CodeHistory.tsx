@@ -75,18 +75,37 @@ export function CodeExperiment({ active, busy, onSwitch }: { active: boolean; bu
     try {
       const review = action === "start" ? status : await api.codeExperimentStatus(true);
       if (!review || !mounted.current) return;
+      const failure = review.reviewFailure;
+      if (action === "apply" && failure) {
+        setError(`Não foi possível revisar as alterações. ${failure.reason} A aplicação foi bloqueada.`);
+        return;
+      }
+      if (action !== "start" && !review.revision && !failure) {
+        setError("O worktree mudou. Confira o experimento novamente.");
+        return;
+      }
       const start = status?.resume ? "Retomar experimento" : "Experimentar em worktree isolado";
-      const labels = { start, apply: "Aplicar no projeto original", discard: "Descartar worktree" };
+      const fromOrigin = action === "discard" && review.resume;
+      const labels = { start, apply: "Aplicar no projeto original", discard: failure ? "Descartar sem revisão" : "Descartar worktree" };
       const details = action === "start"
-        ? "Uma sessão separada usará uma cópia dos arquivos locais em um worktree privado. Dependências, arquivos de ambiente, links, arquivos .fig e saídas de compilação ficam de fora. Use Rodar projeto para preparar o servidor nesse ambiente."
+        ? "Uma sessão separada usará uma cópia dos arquivos locais e dos perfis de Design System em um worktree privado. Dependências, arquivos de ambiente, links, arquivos .fig e saídas de compilação ficam de fora. Use Rodar projeto para preparar o servidor nesse ambiente."
         : action === "apply"
           ? "Aplicar os arquivos abaixo na pasta original e excluir o worktree? Alterações posteriores nos mesmos arquivos bloqueiam a operação."
-          : "Excluir o worktree e todas as alterações do experimento? A pasta original será preservada.";
+          : failure
+            ? `Não foi possível revisar as alterações. ${failure.reason}\n\nExcluir definitivamente o worktree sem revisar? Todas as alterações da cópia serão perdidas. A pasta original será preservada.`
+            : "Excluir o worktree e todas as alterações do experimento? A pasta original será preservada.";
       const approved = await api.confirmCodeChange(labels[action],
-        [details, "A sessão atual e o servidor gerenciado serão encerrados.", summary(review.files)].filter(Boolean).join("\n\n"), labels[action]);
+        [details, !fromOrigin && "A sessão atual e o servidor gerenciado serão encerrados.", summary(review.files)].filter(Boolean).join("\n\n"), labels[action]);
       if (!approved || !mounted.current) return;
-      const next = await api.switchCodeExperiment(action, review.revision);
-      if (mounted.current) onSwitch(next.workspace, next.warning);
+      const next = action === "discard" && failure
+        ? await api.switchCodeExperiment("discardWithoutReview", failure.discardToken, fromOrigin)
+        : await api.switchCodeExperiment(action, review.revision, fromOrigin);
+      if (!mounted.current) return;
+      if (fromOrigin) {
+        setStatus({ ...review, resume: false, files: [], revision: null, reviewFailure: null });
+      } else {
+        onSwitch(next.workspace, next.warning);
+      }
     } catch (err) { if (mounted.current) setError(String(err)); }
     finally { if (mounted.current) setPending(false); }
   }
@@ -108,6 +127,9 @@ export function CodeExperiment({ active, busy, onSwitch }: { active: boolean; bu
             <button className="ml-auto" disabled={busy || pending} onClick={() => void change("start")}>
               {status.resume ? "Retomar experimento" : "Experimentar em worktree isolado"}
             </button>
+            {status.resume && (
+              <button disabled={busy || pending} onClick={() => void change("discard")}>Descartar worktree</button>
+            )}
           </>
         ) : null}
       </div>
