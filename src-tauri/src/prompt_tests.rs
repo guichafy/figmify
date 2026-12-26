@@ -75,6 +75,34 @@ fn idle(state: &ManagedAppState) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_canvas_chat_analyzes_tokens_without_editing_and_refuses_to_configure() {
+    let repo = tempfile::tempdir().unwrap();
+    let state = connected("wait-for-cancel", repo.path()).await;
+    let request = |kind: &str| {
+        let state = state.clone();
+        let kind = Some(kind.to_string());
+        async move {
+            send_prompt(&state, Mode::Design, "Analise os tokens".into(), None, None, None, kind, None, silent()).await
+        }
+    };
+
+    let error = request("tokens_configure").await.unwrap_err().to_string();
+    assert!(error.contains("chat de Code"), "{error}");
+    assert!(idle(&state));
+
+    let running = tokio::spawn(request("tokens_suggest"));
+    // The script holds the turn until it is cancelled, so there is time to look at the gate.
+    for _ in 0..100 {
+        assert!(!state.canvas_write.load(Ordering::Acquire), "an analysis must not edit the Canvas");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    cancel_turn(&state, Mode::Design).await.unwrap();
+    assert_eq!(running.await.unwrap().unwrap()["stopReason"], "cancelled");
+    assert!(idle(&state));
+    state.design.disconnect().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_agent_error_closes_the_canvas_and_frees_the_turn() {
     let repo = tempfile::tempdir().unwrap();
     let state = connected("refuse-prompt", repo.path()).await;

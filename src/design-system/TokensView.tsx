@@ -85,7 +85,7 @@ interface TokensViewProps {
   targetRepoPath: string | null;
   bundle: TokenExportBundle | null;
   frameIr: DesignIRDocument | null;
-  codeTurns: Turn[];
+  agentTurns: Turn[];
   agentOpen: boolean;
   agentBusy: boolean;
 }
@@ -157,7 +157,7 @@ export function TokensView({
   targetRepoPath,
   bundle,
   frameIr,
-  codeTurns,
+  agentTurns,
   agentOpen,
   agentBusy,
 }: TokensViewProps) {
@@ -287,17 +287,17 @@ export function TokensView({
     }
   }, [allTokens.length, observedTokens.length, filter]);
 
-  // Detect the latest valid ACP token proposal across Code turns
+  // Detect the latest valid ACP token proposal across the Canvas and Code chats
   const latestProposal = useMemo(() => {
-    for (let i = codeTurns.length - 1; i >= 0; i--) {
-      const turn = codeTurns[i];
+    for (let i = agentTurns.length - 1; i >= 0; i--) {
+      const turn = agentTurns[i];
       if (turn.error || dismissedTurnIds[turn.id]) continue;
       if (turn.result && turn.result.stopReason !== "end_turn") continue;
       const proposal = extractTokenProposal(turn.response);
       if (proposal) return { turnId: turn.id, proposal };
     }
     return null;
-  }, [codeTurns, dismissedTurnIds]);
+  }, [agentTurns, dismissedTurnIds]);
 
   const availableModes = useMemo(() => {
     const modes = new Set<string>();
@@ -677,10 +677,11 @@ export function TokensView({
       onToggleAgent();
       return;
     }
+    // Configured profiles only open the chat: writing to the code leaves this tab.
     if (savedConfig.mappings.length === 0) {
       triggerDevinSuggest();
     } else {
-      triggerDevinConfigure();
+      onToggleAgent();
     }
   };
 

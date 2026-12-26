@@ -56,7 +56,10 @@ export interface AgentPrefillOptions {
 interface Props {
   workspace: WorkspaceSnapshot;
   agent: AgentController;
-  contextArea?: "code" | "tokens";
+  /** The Canvas chat shown beside Canvas & IR → Tokens. */
+  tokensContext?: boolean;
+  /** Hands to Code a request that writes to the repository. */
+  onCodeTask?: (text: string, options: AgentPrefillOptions) => void;
   docId: string | null;
   frame: FigNode | null;
   selection: FigNode | null;
@@ -305,7 +308,8 @@ function TurnMessage({
 export function AgentPanel({
   workspace,
   agent,
-  contextArea = "code",
+  tokensContext = false,
+  onCodeTask,
   docId,
   frame,
   selection,
@@ -352,11 +356,11 @@ export function AgentPanel({
   const agentName = agentDisplayName(config, session);
   const mcp = session.connected ? session.mcpAttached : config.attachMcpServer;
   const design = mode === "design";
-  const tokensContext = !design && contextArea === "tokens";
-  const needsMcp = design && (!mcp || (session.connected && !session.mcpLive));
   const [draft, setDraft] = useState("");
   const [attach, updateAttach] = useState(true);
   const [pendingTaskKind, setPendingTaskKind] = useState<AgentTaskKind>("general");
+  // Reading the repository for tokens does not edit the Canvas, so it needs no live MCP.
+  const needsMcp = design && pendingTaskKind !== "tokens_suggest" && (!mcp || (session.connected && !session.mcpLive));
   const [previewModal, setPreviewModal] = useState<PreviewModalPayload | null>(null);
   function setAttach(value: boolean) {
     updateAttach(value);
@@ -501,7 +505,7 @@ export function AgentPanel({
     setPresets(false);
     setContext(false);
     const kind = pendingTaskKind === "multi_pass" && !tokensContext ? "multi_pass"
-      : design || pendingTaskKind === "multi_pass" || (!attach && pendingTaskKind === "design_diff") ? "general" : pendingTaskKind;
+      : (design && pendingTaskKind !== "tokens_suggest") || pendingTaskKind === "multi_pass" || (!attach && pendingTaskKind === "design_diff") ? "general" : pendingTaskKind;
     setPendingTaskKind("general");
     void agent.send(draft.trim(), attach ? target : null, mock, reference, kind);
     setDraft("");
@@ -515,6 +519,7 @@ export function AgentPanel({
       text: string;
       attach: boolean;
       taskKind: AgentTaskKind;
+      writes?: boolean;
     }[] = [
       {
         Icon: WandSparkles,
@@ -525,7 +530,8 @@ export function AgentPanel({
       },
       {
         Icon: SwatchBook,
-        name: "Configurar tokens no repositório",
+        name: "Configurar tokens no repositório (em Code)",
+        writes: true,
         text: `Configure os tokens do Figma nos arquivos reais de estilo/tema do repositório para o Design System ${dsName}, respeitando a stack e os modos do projeto. Preserve a compatibilidade do app e devolva a proposta estruturada atualizada ao final.`,
         attach: false,
         taskKind: "tokens_configure",
@@ -534,7 +540,8 @@ export function AgentPanel({
     if (node) {
       list.push({
         Icon: Layers,
-        name: "Revisar cores sem token no frame",
+        name: "Revisar cores sem token no frame (em Code)",
+        writes: true,
         text: "Revise os desvios de cor do frame em audit_ds_coverage. Aplique os tokens corretos à implementação, preserve os valores visuais e sinalize cores sem correspondência.",
         attach: true,
         taskKind: "general",
@@ -564,10 +571,15 @@ export function AgentPanel({
   const quickActions = (
     <div className="agent-suggestions">
       {tokensContext
-        ? tokenChoices.map(({ Icon, name, text, attach: attachOpt, taskKind }) => (
+        ? tokenChoices.map(({ Icon, name, text, attach: attachOpt, taskKind, writes }) => (
             <button
               key={name}
               onClick={() => {
+                if (writes) {
+                  setPresets(false);
+                  onCodeTask?.(text, { attach: attachOpt, taskKind });
+                  return;
+                }
                 setAttach(attachOpt);
                 edit(text, taskKind);
               }}
@@ -694,7 +706,7 @@ export function AgentPanel({
           className="flex shrink-0 items-center gap-1.5 border-b border-line bg-selected/60 px-3 py-1.5 text-[11px] font-medium text-accent"
         >
           <CodeXml className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="truncate">Sessão de Code · acesso ao repositório</span>
+          <span className="truncate">Canvas & IR · repositório somente para leitura</span>
         </div>
       )}
       {tab === "history" ? (
@@ -820,19 +832,19 @@ export function AgentPanel({
                     <path d="M11 2h6v6h-6zm44 0h6v6h-6zM11 35h6v6h-6z" fill="var(--color-panel)" />
                     <path d="m49 30 17 9-7 2 4 8-4 2-4-8-5 5z" fill="currentColor" />
                   </g>
-                  {design ? (
-                    <Paintbrush x="26" y="11" size={20} />
-                  ) : tokensContext ? (
+                  {tokensContext ? (
                     <SwatchBook x="26" y="11" size={20} />
+                  ) : design ? (
+                    <Paintbrush x="26" y="11" size={20} />
                   ) : (
                     <CodeXml x="26" y="11" size={20} />
                   )}
                 </svg>
                 <h2>
-                  {design
-                    ? "Crie e edite no Canvas"
-                    : tokensContext
-                      ? "Configure tokens com o agente"
+                  {tokensContext
+                    ? "Configure tokens com o agente"
+                    : design
+                      ? "Crie e edite no Canvas"
                       : browserOpen
                         ? "Revise o site em execução"
                         : node
@@ -840,7 +852,13 @@ export function AgentPanel({
                           : "Explore o projeto"}
                 </h2>
                 <p>
-                  {design ? (
+                  {tokensContext ? (
+                    <>
+                      {agentName} analisa o repositório via ACP e sugere os vínculos dos tokens do Figma para{" "}
+                      <strong>{ds?.name ?? "o Design System ativo"}</strong>. Para gravar no projeto, use{" "}
+                      <strong>Configurar tokens no repositório (em Code)</strong>, que leva o pedido ao chat de Code.
+                    </>
+                  ) : design ? (
                     mock ? (
                       "O simulador cria um frame de exemplo com o tema ativo. Você pode editá-lo e salvar o .fig."
                     ) : node ? (
@@ -851,11 +869,6 @@ export function AgentPanel({
                     ) : (
                       "Descreva uma tela para criar um frame editável neste projeto."
                     )
-                  ) : tokensContext ? (
-                    <>
-                      {agentName} analisa o repositório via ACP e sugere ou configura os tokens do Figma
-                      para <strong>{ds?.name ?? "o Design System ativo"}</strong> sem preenchimento manual.
-                    </>
                   ) : mock ? (
                     "O simulador gera uma prévia de exemplo. Para inspecionar o site com DevTools, conecte um agente local."
                   ) : browserOpen ? (
@@ -982,7 +995,7 @@ export function AgentPanel({
                 Anexar
               </label>
             </div>
-            {!design && pendingTaskKind !== "general" && pendingTaskKind !== "multi_pass" && (
+            {(!design || pendingTaskKind === "tokens_suggest") && pendingTaskKind !== "general" && pendingTaskKind !== "multi_pass" && (
               <div className="mb-1.5 flex items-center justify-between gap-2 rounded-md bg-selected px-2.5 py-1 text-[11px] text-accent">
                 <span className="flex items-center gap-1.5 font-medium">
                   <SwatchBook size={13} aria-hidden="true" />
@@ -1091,10 +1104,10 @@ export function AgentPanel({
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 placeholder={
-                  design
-                    ? "Descreva uma tela ou um ajuste na seleção…"
-                    : tokensContext
-                      ? "Descreva o ajuste de tokens ou escolha um passo acima…"
+                  tokensContext
+                    ? "Descreva o ajuste de tokens no Canvas ou escolha uma sugestão…"
+                    : design
+                      ? "Descreva uma tela ou um ajuste na seleção…"
                       : browserOpen
                         ? "O que precisa de correção no site?"
                         : "Peça uma implementação ou revisão…"

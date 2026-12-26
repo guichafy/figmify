@@ -128,6 +128,11 @@ export default function App() {
   const [canvasSidebarTab, setCanvasSidebarTab] = useState<CanvasSidebarTab>("chat");
   const [inspectorOpen, setInspectorOpen] = useState({ canvas: true, prototype: true });
   const [codePage, setCodePage] = useState<CodePage>("files");
+  // Code Connect stays mounted behind the chat it sent a request to, keeping its preview and instance.
+  const [connectHeld, setConnectHeld] = useState(false);
+  useEffect(() => {
+    if (codePage === "connect") setConnectHeld(false);
+  }, [codePage]);
   const [projectRevision, setProjectRevision] = useState(0);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
@@ -146,6 +151,7 @@ export default function App() {
   const [agentPrefillPrompt, setAgentPrefillPrompt] = useState<string | null>(null);
   const [agentPrefillOptions, setAgentPrefillOptions] = useState<AgentPrefillOptions | null>(null);
   const [codeAttached, setCodeAttached] = useState(true);
+  const [canvasPrefill, setCanvasPrefill] = useState<{ text: string; options: AgentPrefillOptions } | null>(null);
   const [codeBrowserShared, setCodeBrowserShared] = useState(false);
   const [inspectRequestNonce, setInspectRequestNonce] = useState(0);
   const [tokensChatOpen, setTokensChatOpen] = useState(false);
@@ -209,7 +215,12 @@ export default function App() {
   const inTokens = activeTab === "canvas" && canvasPage === "tokens";
   const inCanvasEditor = activeTab === "canvas" && canvasPage !== "tokens";
   const showInspector = canvasPage !== "tokens" && inspectorOpen[canvasPage];
-  const activeAgent = activeTab === "code" || inTokens ? code : canvas;
+  const activeAgent = activeTab === "code" ? code : canvas;
+  // A proposal can come from either chat; the one asked for last wins.
+  const tokenTurns = useMemo(
+    () => [...canvas.turns, ...code.turns].sort((a, b) => (a.sentAt ?? 0) - (b.sentAt ?? 0)),
+    [canvas.turns, code.turns],
+  );
   const lastCodeTurn = code.turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
   const devServer = useDevServer(projectPath, workspace?.targetRepoPath ?? null, activeTab === "code", lastCodeTurn, notify);
   const [entry, setEntry] = useState<ProjectEntry | null>(null);
@@ -230,9 +241,9 @@ export default function App() {
     setCodePage("browser");
   });
 
-  const showCodeChat =
-    (activeTab === "code" && (codePage === "files" || codePage === "browser")) ||
-    (inTokens && tokensChatOpen);
+  const showCodeChat = activeTab === "code" && (codePage === "files" || codePage === "browser");
+  // Tokens belongs to Canvas & IR: its side panel is the Canvas chat, never the Code one.
+  const showTokensChat = inTokens && tokensChatOpen;
   const [tokenFilter, setTokenFilter] = useState("");
   function openTokens(filter = "") {
     setTokenFilter(filter);
@@ -240,13 +251,19 @@ export default function App() {
     setActiveTab("canvas");
   }
 
-  function openArea(tab: StudioTab) {
-    if (tab === "canvas" && canvas.permissions.length) {
-      setCanvasPage("canvas");
-      setCanvasSidebarTab("chat");
-    } else if (tab === "canvas" && canvasPage === "tokens" && code.permissions.length) {
+  /** Tokens has the Canvas chat of its own, so a request for permission stays there. */
+  function showCanvasPermission(page: CanvasPage) {
+    if (page === "tokens") {
       setTokensChatOpen(true);
+      return;
     }
+    setCanvasPage("canvas");
+    setCanvasSidebarTab("chat");
+  }
+
+  // A sub-tab passes its own page, which the state does not hold yet.
+  function openArea(tab: StudioTab, page: CanvasPage = canvasPage) {
+    if (tab === "canvas" && canvas.permissions.length) showCanvasPermission(page);
     if (tab === "code" && code.permissions.length && (codePage === "connect" || codePage === "components")) setCodePage("files");
     setActiveTab(tab);
   }
@@ -261,20 +278,16 @@ export default function App() {
   }, [scope]);
 
   useEffect(() => {
-    if (canvas.permissions.length) {
-      setCanvasPage("canvas");
-      setCanvasSidebarTab("chat");
-    }
+    if (canvas.permissions.length) showCanvasPermission(canvasPage);
   }, [canvas.permissions.length]);
   useEffect(() => {
+    if (inTokens && canvas.permissions.length) setTokensChatOpen(true);
+  }, [inTokens]);
+  useEffect(() => {
     if (code.permissions.length) {
-      if (inTokens) {
-        setTokensChatOpen(true);
-      } else {
-        setCodePage((page) => (page === "connect" || page === "components" ? "files" : page));
-      }
+      setCodePage((page) => (page === "connect" || page === "components" ? "files" : page));
     }
-  }, [code.permissions.length, inTokens]);
+  }, [code.permissions.length]);
 
   const refreshTokens = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -703,6 +716,8 @@ export default function App() {
     setSelectedCodeConnectId(null);
     setAgentPrefillPrompt(null);
     setAgentPrefillOptions(null);
+    setCanvasPrefill(null);
+    setConnectHeld(false);
     setTokensChatOpen(false);
     setLastTokenEditedDocId(null);
     setTokensPendingCodeSync(false);
@@ -1128,7 +1143,6 @@ export default function App() {
     text: string,
     options?: {
       page?: CodePage;
-      stayInTokens?: boolean;
       attach?: boolean;
       taskKind?: AgentTaskKind;
     },
@@ -1138,11 +1152,6 @@ export default function App() {
       attach: options?.attach ?? true,
       taskKind: options?.taskKind ?? "general",
     });
-    if (options?.stayInTokens) {
-      setTokensChatOpen(true);
-      openTokens();
-      return;
-    }
     setCodePage(options?.page ?? (codeBrowserShared ? "browser" : "files"));
     setActiveTab("code");
   };
@@ -1311,7 +1320,7 @@ export default function App() {
   const canvasView = (page: CanvasPage) => {
     if (page === "tokens") setTokenFilter("");
     setCanvasPage(page);
-    openArea("canvas");
+    openArea("canvas", page);
   };
   const codeView = (page: CodePage) => {
     setTokenFilter("");
@@ -1431,7 +1440,6 @@ export default function App() {
           <CanvasToolbar
             page={canvasPage}
             onPage={canvasView}
-            pendingPermission={code.permissions.length > 0}
             profile={activeDesignSystem}
             tokenCount={tokensBundle?.tokens.length ?? activeDesignSystem?.referenceTokens.length ?? 0}
             onOpenDesignSystems={() => setDesignSystemsOpen(true)}
@@ -1462,7 +1470,8 @@ export default function App() {
         />
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <LayerTree
-            visible={inCanvasEditor}
+            visible={inCanvasEditor || showTokensChat}
+            chatOnly={inTokens}
             tab={canvasSidebarTab}
             onTabChange={setCanvasSidebarTab}
             needsPermission={!!canvas.permissions.length}
@@ -1472,8 +1481,18 @@ export default function App() {
                 {...chat}
                 agent={canvas}
                 busyElsewhere={code.busy}
-                visible={inCanvasEditor && canvasSidebarTab === "chat"}
+                visible={showTokensChat || (inCanvasEditor && canvasSidebarTab === "chat")}
                 onImplement={handleGenerateFromInspector}
+                tokensContext={inTokens}
+                prefill={canvasPrefill?.text}
+                prefillOptions={canvasPrefill?.options}
+                onClearPrefill={() => setCanvasPrefill(null)}
+                onCodeTask={(text, options) => {
+                  if (options.attach) setSelectedNodeId(selectedFrameId);
+                  prepareCodePrompt(text, options);
+                }}
+                onOpenTokens={inTokens ? undefined : () => openTokens()}
+                onClosePanel={inTokens ? () => setTokensChatOpen(false) : undefined}
               />
             }
             documents={workspace.documents}
@@ -1509,7 +1528,6 @@ export default function App() {
               key={projectScope}
               {...chat}
               agent={code}
-              contextArea={inTokens ? "tokens" : "code"}
               busyElsewhere={canvas.busy}
               blocked={installing ? "Aguarde a instalação das dependências." : ""}
               visible={showCodeChat}
@@ -1523,11 +1541,7 @@ export default function App() {
               onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleOpenBrowserOrInspect}
               browserOpen={codeBrowserShared}
               onMappings={openMappings}
-              onOpenTokens={inTokens ? undefined : () => {
-                setTokensChatOpen(true);
-                openTokens();
-              }}
-              onClosePanel={inTokens ? () => setTokensChatOpen(false) : undefined}
+              onOpenTokens={() => openTokens()}
             />
             </div>
           </CodeSidebar>
@@ -1634,9 +1648,15 @@ export default function App() {
                   "Revise os desvios de cor do frame em audit_ds_coverage. Aplique os tokens corretos à implementação, preserve os valores visuais e sinalize cores sem correspondência.",
                 );
               }}
-              onAskDevinTokens={(kind, text) =>
-                prepareCodePrompt(text, { stayInTokens: true, attach: false, taskKind: kind })
-              }
+              onAskDevinTokens={(kind, text) => {
+                // The Canvas session cannot write files, so configuring is Code's work.
+                if (kind === "tokens_configure") {
+                  prepareCodePrompt(text, { attach: false, taskKind: kind });
+                  return;
+                }
+                setCanvasPrefill({ text, options: { attach: false, taskKind: kind } });
+                setTokensChatOpen(true);
+              }}
               onToggleAgent={() => setTokensChatOpen((open) => !open)}
               onSelectRepo={handleSelectRepo}
               onOpenDesignSystems={() => setDesignSystemsOpen(true)}
@@ -1654,7 +1674,7 @@ export default function App() {
               targetRepoPath={workspace.targetRepoPath}
               bundle={tokensBundle}
               frameIr={frameIr}
-              codeTurns={code.turns}
+              agentTurns={tokenTurns}
               agentOpen={tokensChatOpen}
               agentBusy={agentBusy}
               onExportTokensFile={async (rel, content) => {
@@ -1713,8 +1733,8 @@ export default function App() {
             colorRevision={colorRevision}
             requestedFile={requestedCodeFile}
           >
-            {codePage === "connect" && (
-              <div className={activeTab === "code" ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
+            {(codePage === "connect" || connectHeld) && (
+              <div className={activeTab === "code" && codePage === "connect" ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
                 <CodeConnectView
                   key={catalogKey}
                   contextKey={`figmify.previewContext.${catalogKey}`}
@@ -1724,7 +1744,10 @@ export default function App() {
                   onCodeChanged={() => setColorRevision((n) => n + 1)}
                   onOpenTokens={openTokens}
                   onSaveTokenConfig={handleSaveTokenConfig}
-                  onAdjustColor={(text) => prepareCodePrompt(text, { attach: false, taskKind: "tokens_configure", stayInTokens: true })}
+                  onAdjustColor={(text) => {
+                    setConnectHeld(true);
+                    prepareCodePrompt(text, { attach: false, taskKind: "tokens_configure" });
+                  }}
                   selection={selectedNode}
                   onSelectRepo={handleSelectRepo}
                   onOpenLibrary={() => handleOpenFig("design_system")}

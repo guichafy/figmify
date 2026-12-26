@@ -1518,16 +1518,18 @@ async fn send_prompt(
     let cancel = state.client(mode).cancellation();
     let session = state.client(mode).status().await;
     let design = mode == agent_turn::Mode::Design;
-    let token_task = if design {
-        None
-    } else {
-        match task_kind.as_deref() {
-            Some("tokens_suggest") => Some(TokenTaskKind::Suggest),
-            Some("tokens_configure") => Some(TokenTaskKind::Configure),
-            _ => None,
+    let token_task = match task_kind.as_deref() {
+        Some("tokens_suggest") => Some(TokenTaskKind::Suggest),
+        Some("tokens_configure") if design => {
+            return Err(AppError::InvalidInput(
+                "Configurar tokens grava arquivos. Envie o pedido pelo chat de Code.".into(),
+            ));
         }
+        Some("tokens_configure") => Some(TokenTaskKind::Configure),
+        _ => None,
     };
-    if design && !session.mcp_live {
+    let edits_canvas = design && token_task.is_none();
+    if edits_canvas && !session.mcp_live {
         return Err(AppError::Acp(
             "Editar o Canvas requer o MCP ao vivo. Ative o MCP e reconecte o agente.".into(),
         ));
@@ -1558,7 +1560,9 @@ async fn send_prompt(
         if session.mcp_attached && !session.mcp_live {
             ws.write_mcp_snapshot_file()?;
         }
-        let plan = target.as_ref().and_then(|(_, ir)| {
+        // An analysis in Canvas & IR applies no learned check, so it records no run of one.
+        let analysis = design && token_task.is_some();
+        let plan = target.as_ref().filter(|_| !analysis).and_then(|(_, ir)| {
             skills::prepare(&ws, &ir.audit)
                 .map_err(|e| {
                     warnings.push(format!("Skills indisponíveis · {e}"));
@@ -1568,14 +1572,23 @@ async fn send_prompt(
         let preview = (!design && token_task.is_none() && session.devtools_attached)
             .then(|| agent_turn::Preview::new(repo));
         let incremental = !design && task_kind.as_deref() == Some("design_diff");
-        let mut enriched = agent_turn::prompt(
-            mode,
-            &prompt,
-            &ws.active_ds().build_acp_context_block(),
-            target.as_ref().filter(|_| !incremental).map(|(doc, ir)| (doc.as_str(), ir)),
-            &session.details.mcp_tools,
-            plan.as_ref().map_or("", |p| p.context.as_str()),
-        );
+        let ds_header = ws.active_ds().build_acp_context_block();
+        let mut enriched = if analysis {
+            agent_turn::analysis_prompt(
+                &prompt,
+                &ds_header,
+                target.as_ref().map(|(doc, ir)| (doc.as_str(), ir)),
+            )
+        } else {
+            agent_turn::prompt(
+                mode,
+                &prompt,
+                &ds_header,
+                target.as_ref().filter(|_| !incremental).map(|(doc, ir)| (doc.as_str(), ir)),
+                &session.details.mcp_tools,
+                plan.as_ref().map_or("", |p| p.context.as_str()),
+            )
+        };
         if incremental {
             let (doc, ir) = target.as_ref().ok_or_else(|| AppError::InvalidInput("Anexe o frame ao pedido de atualização.".into()))?;
             let diff = workspace::baseline::diff(&ws, doc, &ir.frame_id)?
@@ -1715,7 +1728,7 @@ async fn send_prompt(
     let diagnostics = if !design && session.devtools_attached {
         code_browser::diagnostic_cursor(&state.preview).await
     } else { None };
-    state.canvas_write.store(design, Ordering::Release);
+    state.canvas_write.store(edits_canvas, Ordering::Release);
     let access = CanvasAccess(&state.canvas_write);
     let visual_access = review
         .as_ref()

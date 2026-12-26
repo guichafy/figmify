@@ -98,16 +98,16 @@ test("scans repository tokens, requests agent ACP suggestion side-by-side in Tok
 
   // Trigger agent ACP guided flow side-by-side inside Canvas & IR -> Tokens
   await button(page, "Configurar com agente").click();
-  const chat = page.getByRole("region", { name: "Chat de Code" });
+  const chat = page.getByRole("region", { name: "Chat do Canvas" });
   await expect(chat).toBeVisible();
-  await expect(chat).toContainText("Sessão de Code · acesso ao repositório");
+  await expect(chat).toContainText("Canvas & IR · repositório somente para leitura");
   await expect(chat).toContainText("Configure tokens com o agente");
   await expect(chat).toContainText("Modo Tokens · Sugestão somente leitura");
   await expect(button(canvasTools(page), "Tokens")).toHaveAttribute("aria-current", "page");
   await chat.getByRole("button", { name: "Enviar pedido" }).click();
 
   expect(await page.evaluate(() => window.prompts.at(-1))).toMatchObject({
-    mode: "code",
+    mode: "design",
     taskKind: "tokens_suggest",
     attachFrameDocId: null,
   });
@@ -185,7 +185,7 @@ test("supports observed-layer fallback when .fig has no Variables or Styles", as
   await expect(page.getByText("#0F172A")).toBeVisible();
 
   await button(page, "Analisar e sugerir").click();
-  const chat = page.getByRole("region", { name: "Chat de Code" });
+  const chat = page.getByRole("region", { name: "Chat do Canvas" });
   await expect(chat).toContainText("Configure tokens com o agente");
   await chat.getByRole("button", { name: "Enviar pedido" }).click();
 
