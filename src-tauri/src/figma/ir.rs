@@ -91,6 +91,19 @@ pub struct DesignIRDocument {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<FontUse>,
     pub llm_markdown: String,
+    /// Parts to implement one at a time, only when the description is too long for one request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sections: Vec<IrSection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IrSection {
+    pub id: String,
+    pub name: String,
+    pub width: f64,
+    pub height: f64,
+    pub layers: usize,
 }
 
 /// A font of the visible texts of the frame.
@@ -214,6 +227,12 @@ pub fn build_design_ir_with_spec(
     let fonts = fonts_of(frame, missing_fonts);
     let llm_markdown = render_llm_markdown(frame, &root, &audit, &mappings, &fonts, &registry.styling);
 
+    let sections = if llm_markdown.len() > super::ir_outline::PROMPT_LIMIT {
+        super::ir_outline::sections(&root)
+    } else {
+        Vec::new()
+    };
+
     DesignIRDocument {
         frame_id: frame.id.clone(),
         frame_name: frame.name.clone(),
@@ -222,6 +241,7 @@ pub fn build_design_ir_with_spec(
         used_imports: mappings.imports.into_iter().collect(),
         fonts,
         llm_markdown,
+        sections,
     }
 }
 
@@ -552,6 +572,8 @@ fn radius_to_tailwind(r: f64) -> String {
     }
 }
 
+pub(super) const TREE_HEADING: &str = "## Semantic Component Tree\n";
+
 fn render_llm_markdown(
     frame: &FigNode,
     root: &DesignIRNode,
@@ -645,7 +667,7 @@ fn render_llm_markdown(
         out.push('\n');
     }
 
-    out.push_str("## Semantic Component Tree\n");
+    out.push_str(TREE_HEADING);
     write_tree_md(&mut out, root, 0, styling);
     out
 }

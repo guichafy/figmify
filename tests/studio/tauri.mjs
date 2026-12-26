@@ -862,6 +862,7 @@ export function installTauri() {
           audit: { frameId: args.nodeId, frameName: "Checkout", totalNodes: 1, mappedInstances: 0, totalInstances: 0,
             coveragePercent: null, unmappedComponents: [], driftFindings: [],
             boundTokensCount: 0, hardcodedValuesCount: 0, unmappedInstances: 0 },
+          sections: window.irSections?.[args.nodeId],
         };
         case "set_missing_fonts":
           window.missingFonts = args.families;

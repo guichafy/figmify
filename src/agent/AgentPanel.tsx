@@ -381,6 +381,9 @@ export function AgentPanel({
   const local = node?.id !== frame?.id;
   const ir = local ? childIr : frameIr;
   const audit = ir?.audit;
+  // A single layer, such as a background, is not worth a request of its own.
+  const parts = ir?.sections?.filter((section) => section.layers > 1) ?? [];
+  const largeScreen = !design && !tokensContext && attach && ir?.frameId === node?.id && parts.length > 1 ? parts : null;
   const [context, setContext] = useState(false);
   const last = turns.at(-1);
 
@@ -1016,7 +1019,7 @@ export function AgentPanel({
                   fixos
                 </p>
                 <p className="text-muted">
-                  A IR pode ser resumida no envio. Desmarcar Anexar retira a seleção do pedido e mantém o
+                  {ir.sections?.length ? "No envio, a IR é resumida: as repetições são descritas uma vez." : "A IR vai inteira no envio."} Desmarcar Anexar retira a seleção do pedido e mantém o
                   MCP configurado.
                 </p>
                 {onMappings && (
@@ -1025,7 +1028,33 @@ export function AgentPanel({
                     Abrir Code Connect
                   </button>
                 )}
-                <pre className="whitespace-pre-wrap">{ir.llmMarkdown.slice(0, 16000)}</pre>
+                <pre className="whitespace-pre-wrap">{ir.llmMarkdown}</pre>
+              </div>
+            )}
+            {largeScreen && docId && (
+              <div role="note" aria-label="Tela grande" className="mb-2 rounded-md border border-line bg-surface px-2.5 py-2 text-[11px] text-body">
+                <p>
+                  <strong>Esta tela é grande para um pedido só.</strong> O agente recebe a estrutura resumida
+                  {mcp ? " e consulta as medidas por MCP." : ", sem todas as medidas."} Por seções, ele recebe mais detalhes de cada parte.
+                </p>
+                <select
+                  aria-label="Implementar uma seção"
+                  className="mt-1.5 min-h-7 w-full rounded-md border border-line bg-panel px-2 text-[11px]"
+                  disabled={locked}
+                  value=""
+                  onChange={(e) => {
+                    const section = largeScreen.find((item) => item.id === e.target.value);
+                    if (!section) return;
+                    onSelect(docId, section.id);
+                    setAttach(true);
+                    edit(`Implemente a seção “${section.name}” da tela “${ir?.frameName}” em React e TypeScript usando os componentes e tokens do Design System ativo. Preserve as seções que já existem na página e confira o resultado nas dimensões originais.`);
+                  }}
+                >
+                  <option value="" disabled>Implementar uma seção…</option>
+                  {largeScreen.map((section) => (
+                    <option key={section.id} value={section.id}>{section.name} · {section.layers} camadas</option>
+                  ))}
+                </select>
               </div>
             )}
             {busyElsewhere && (

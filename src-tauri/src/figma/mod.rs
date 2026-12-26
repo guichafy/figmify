@@ -2,6 +2,7 @@ pub mod compat;
 pub(crate) mod css;
 pub mod exporter;
 pub mod ir;
+pub mod ir_outline;
 pub mod image_recovery;
 pub mod kiwi;
 pub mod parser;

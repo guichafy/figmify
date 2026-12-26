@@ -15,7 +15,7 @@ const report = () => ({
   codeConnect: { suggested: [] },
   screens: [
     { page: "Telas", frame: "Início", irNodes: 9, markdownBytes: 2048, agentGetsWholeMarkdown: true, mapped: 1, instances: 3, emptyInstances: 2, allInstances: 4, hardcoded: 0 },
-    { page: "Telas", frame: "Conta", irNodes: 8, markdownBytes: 1024, agentGetsWholeMarkdown: false, mapped: 0, instances: 2, emptyInstances: 1, allInstances: 2, hardcoded: 1 },
+    { page: "Telas", frame: "Conta", irNodes: 8, markdownBytes: 1024, agentGetsWholeMarkdown: false, agentGetsWholeStructure: true, mapped: 0, instances: 2, emptyInstances: 1, allInstances: 2, hardcoded: 1 },
   ],
   roundTrip: { nodes: [20, 20], images: [3, 3] },
 });
@@ -35,7 +35,9 @@ test("the summary adds up the screens and says when a reopened copy differs", ()
   assert.match(stable, /percurso inteiro: não medido/);
   assert.match(stable, /Instâncias vazias: 3 de 6, sendo 1 por causa/);
   assert.match(stable, /1 de 5 instâncias com vínculo/);
-  assert.match(stable, /Primeira tela aberta: Início/);
+  assert.match(stable, /Primeiro quadro do arquivo: Início/);
+  assert.match(stable, /\/ Início .* \| inteira \|/);
+  assert.match(stable, /\/ Conta .* \| resumida \|/);
   assert.match(stable, /Reabrir a cópia salva sem edições: mesmos IDs e ordem/);
   const unstable = report();
   unstable.document.repeatability.changedLayerIds = 12;

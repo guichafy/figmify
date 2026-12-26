@@ -3,6 +3,7 @@
 use crate::error::{AppError, AppResult};
 use crate::figma::{
     ir::{build_design_ir_with_spec, DesignIRDocument},
+    ir_outline::{self, Detail},
     parser::find_node,
     tokens::extract_design_tokens_with_config,
 };
@@ -230,19 +231,18 @@ pub fn prompt(
     }
     let _ = preview;
     // Keep the instruction and target intact even for very large screens.
-    let limit = if mcp { 16_384 } else { 64_000 };
-    let mut end = ir.llm_markdown.len().min(limit);
-    while !ir.llm_markdown.is_char_boundary(end) {
-        end -= 1;
+    let (outline, detail) = ir_outline::for_prompt(ir, if mcp { ir_outline::PROMPT_LIMIT } else { 64_000 });
+    let rest = if mcp {
+        "Implemente por seções e, em cada uma, consulte get_implementation_context com o ID dela para obter as medidas."
+    } else {
+        "Solicite uma seleção menor se precisar de medidas que não estão aqui."
+    };
+    match detail {
+        Detail::Full => {}
+        Detail::Summary => out.push_str(&format!("[IR resumida. A tela é grande: todas as camadas estão abaixo, com as repetições descritas uma vez. {rest}]\n")),
+        Detail::Partial => out.push_str(&format!("[IR parcial. A tela é grande: abaixo estão as seções e as camadas principais. {rest}]\n")),
     }
-    out.push_str(&ir.llm_markdown[..end]);
-    if end < ir.llm_markdown.len() {
-        out.push_str(if mcp {
-            "\n[IR parcial. Consulte o contexto via MCP.]"
-        } else {
-            "\n[IR parcial. Solicite uma seleção menor se necessário.]"
-        });
-    }
+    out.push_str(&outline);
     out
 }
 

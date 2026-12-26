@@ -385,6 +385,8 @@ export interface DesignIRDocument {
   usedImports: string[];
   fonts?: { family: string; weights: number[]; texts: number; missing: boolean }[];
   llmMarkdown: string;
+  /** Parts to implement one at a time, only when the description is too long for one request. */
+  sections?: { id: string; name: string; width: number; height: number; layers: number }[];
 }
 
 export type TokenSourceKind =
