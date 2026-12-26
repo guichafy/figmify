@@ -2,10 +2,10 @@ import { useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { BrowserAction, BrowserDiagnostic } from "./browser";
 
-export function BrowserDiagnostics({ entries, send, prepare, busy }: {
+export function BrowserDiagnostics({ entries, send, sendToAgent, busy }: {
   entries: BrowserDiagnostic[];
   send: (action: BrowserAction) => void;
-  prepare: (prompt: string) => void;
+  sendToAgent: (prompt: string) => void;
   busy: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -29,7 +29,7 @@ export function BrowserDiagnostics({ entries, send, prepare, busy }: {
             {lines.map((line, index) => <li className="py-1" key={index}>{line}</li>)}
             {!lines.length && <li>Nenhum erro registrado.</li>}
           </ol>
-          <p>Mensagens e endereços foram omitidos para proteger dados privados.</p>
+          <p>Envie ao chat de Code até 12 erros recentes, sem mensagens, endereços ou seleção do Canvas.</p>
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={include} onChange={(e) => {
               setInclude(e.target.checked);
@@ -40,7 +40,7 @@ export function BrowserDiagnostics({ entries, send, prepare, busy }: {
           <div className="flex items-center justify-between">
             <button type="button" disabled={!entries.length} onClick={() => send({ kind: "diagnostics", clear: true, include })}>Limpar</button>
             <button type="button" className="primary" disabled={!entries.length || busy} onClick={() => {
-              prepare(["Verifique estes erros da prévia com o Chrome DevTools MCP, corrija a causa no projeto e valide após o Fast Refresh. Preserve dados privados.", ...lines.slice(0, 12)].join("\n"));
+              sendToAgent(["Verifique estes erros da prévia com o Chrome DevTools MCP, corrija a causa no projeto e valide após o Fast Refresh. Preserve dados privados.", ...lines.slice(0, 12)].join("\n"));
               setOpen(false);
             }}>Enviar erros ao agente</button>
           </div>
