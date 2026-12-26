@@ -5,6 +5,8 @@
 //! - `decode_vector_network_blob`: decodes Figma's full non-planar Vector Network graph
 //!   (`vertices`, cubic Bézier `segments`, closed `regions`) — directly reusable in Level 3 M7 Pen Tool!
 
+use crate::figma::parser::EllipseArc;
+use std::f64::consts::TAU;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -647,6 +649,30 @@ fn fmt_coord(v: f32) -> String {
 
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
+}
+
+/// SVG path of a ring, a slice or an open arc. `arcPath` in `src/lib/figmaGeometry.ts` draws the same.
+pub fn arc_path(arc: &EllipseArc, width: f64, height: f64) -> String {
+    let (rx, ry) = (width / 2.0, height / 2.0);
+    let sweep = (arc.end - arc.start).clamp(-TAU, TAU);
+    let whole = sweep.abs() >= TAU - 0.001;
+    let point = |angle: f64, scale: f64| format!("{:.3} {:.3}", rx + rx * scale * angle.cos(), ry + ry * scale * angle.sin());
+    // Two halves, because one SVG arc cannot return to where it starts.
+    let trace = |from: f64, sweep: f64, scale: f64| -> String {
+        let flag = u8::from(sweep > 0.0);
+        [from + sweep / 2.0, from + sweep].map(|to| {
+            format!("A {:.3} {:.3} 0 0 {flag} {}", rx * scale, ry * scale, point(to, scale))
+        }).join(" ")
+    };
+    let hole = arc.inner_radius;
+    let outside = format!("M {} {}", point(arc.start, 1.0), trace(arc.start, sweep, 1.0));
+    if whole {
+        format!("{outside} Z M {} {} Z", point(arc.start, hole), trace(arc.start, sweep, hole))
+    } else if hole > 0.0 {
+        format!("{outside} L {} {} Z", point(arc.end, hole), trace(arc.end, -sweep, hole))
+    } else {
+        format!("{outside} L {rx:.3} {ry:.3} Z")
+    }
 }
 
 #[cfg(test)]

@@ -178,7 +178,16 @@ export interface FigNode {
   componentPropRefs?: Record<string, string>;
   interactions?: PrototypeLink[];
   flowStart?: FlowStart | null;
+  /** Only when the ellipse is a ring, a slice or an open arc. Angles in radians, clockwise from the right side. */
+  arc?: EllipseArc;
   children: FigNode[];
+}
+
+export interface EllipseArc {
+  start: number;
+  end: number;
+  /** Size of the hole in relation to the ellipse, from 0 to 1. */
+  innerRadius: number;
 }
 
 /** Mirrors `figma/prototype.rs`. */
@@ -320,6 +329,7 @@ export interface DesignIRNode {
   cornerRadius: number | null;
   text: string | null;
   typography: string | null;
+  shape?: string;
   codeConnect: MatchedCodeConnect | null;
   instanceResolution: string | null;
   componentKey: string | null;

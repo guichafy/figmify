@@ -200,6 +200,7 @@ pub fn create_blank_document(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        arc: None,
         children: vec![],
     };
 
@@ -242,6 +243,7 @@ pub fn create_blank_document(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        arc: None,
         children: vec![starter_frame],
     };
 

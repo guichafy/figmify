@@ -176,6 +176,33 @@ test("a pasted frame renders consistently in the canvas and SVG export", async (
       assert.match(svg, /stroke-linecap="round"/);
       assert.match(svg, /stroke-linejoin="round"/);
     });
+    await t.test("rings, slices and open arcs have the same outline in every renderer", async () => {
+      const { drawShape2D } = await vite.ssrLoadModule("/src/canvas/SkiaCanvasRenderer.tsx");
+      const { DomSvgRenderer } = await vite.ssrLoadModule("/src/canvas/DomSvgRenderer.tsx");
+      const { createElement } = await import("react");
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const color = { r: 0, g: 1, b: 0, a: 1 };
+      const traced = [];
+      globalThis.Path2D = class { constructor(data) { traced.push(data); } };
+      const ctx = { fill(_, rule) { assert.equal(rule, "evenodd"); }, stroke() {} };
+      const arcs = {
+        ring: [{ start: 0, end: Math.PI * 2, innerRadius: 0.8 }, /^M 100\.000 50\.000 .* Z M 90\.000 50\.000 .* Z$/],
+        slice: [{ start: 0, end: Math.PI / 2, innerRadius: 0 }, /^M 100\.000 50\.000 .* 50\.000 100\.000 L 50\.000 50\.000 Z$/],
+        open: [{ start: Math.PI, end: Math.PI * 1.5, innerRadius: 0.5 }, /^M 0\.000 50\.000 .* 50\.000 0\.000 L 50\.000 25\.000 .* 25\.000 50\.000 Z$/],
+      };
+      for (const [name, [arc, outline]] of Object.entries(arcs)) {
+        const node = { ...avatar, name, arc, x: 0, y: 0, width: 100, height: 100, effects: [],
+          fills: [{ visible: true, paintType: "SOLID", opacity: 1, color }] };
+        const svg = exportNodeToSvg(node);
+        const [, path] = /<path d="([^"]+)" fill-rule="evenodd" fill="rgba\(0, 255, 0, 1\)"/.exec(svg);
+        assert.match(path, outline, name);
+        assert.doesNotMatch(svg, /<ellipse/);
+        drawShape2D(ctx, node, 100, 100);
+        assert.equal(traced.at(-1), path);
+        const dom = renderToStaticMarkup(createElement(DomSvgRenderer, { rootFrame: node, pan: { x: 0, y: 0 }, zoom: 1, optimisticRect: null, editingTextNodeId: null }));
+        assert.ok(dom.includes(`d="${path}"`), name);
+      }
+    });
     await t.test("matching colors with different transforms keep distinct gradients", async () => {
       const cards = exportNodeToSvg({
         ...avatar, fills: [], nodeType: "FRAME",

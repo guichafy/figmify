@@ -33,6 +33,9 @@ pub struct DesignIRNode {
     pub corner_radius: Option<f64>,
     pub text: Option<String>,
     pub typography: Option<String>,
+    /// What the drawing of the layer has besides its box, such as a hole or a slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
     pub code_connect: Option<MatchedCodeConnect>,
     pub instance_resolution: Option<String>,
     pub component_key: Option<String>,
@@ -320,6 +323,10 @@ fn convert_node<'a>(
         corner_radius: (node.corner_radius > 0.0).then_some(node.corner_radius),
         text,
         typography,
+        shape: node.arc.as_ref().map(|arc| {
+            format!("arc {}deg to {}deg, inner radius {}%", arc.start.to_degrees().round(), arc.end.to_degrees().round(),
+                (arc.inner_radius * 100.0).round())
+        }),
         code_connect,
         instance_resolution,
         component_key,
@@ -602,6 +609,9 @@ fn write_tree_md(out: &mut String, node: &DesignIRNode, depth: usize, styling: &
     }
     if let Some(typo) = &node.typography {
         meta.push(format!("font=`{}`", typo));
+    }
+    if let Some(shape) = &node.shape {
+        meta.push(format!("shape=`{shape}`"));
     }
 
     if let Some(cc) = &node.code_connect {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { figmaBlendMode, linearGradientLine, splitAtMask, strokeCap, strokeJoin } from "../lib/figmaGeometry";
+import { figmaBlendMode, layerPaths, linearGradientLine, splitAtMask, strokeCap, strokeJoin } from "../lib/figmaGeometry";
 import { embedImages, embeddedImages, type FigImages } from "../lib/figImages";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import { exportNodeToSvg, layerBounds } from "./exporter";
@@ -212,8 +212,8 @@ function NodeSurface({
   }
 
   // Real `.fig` Vector Paths (`commandsBlob` / `vectorNetworkBlob`)
-  const hasVectors = (node.vectorPaths?.length ?? 0) > 0;
-  if (hasVectors && (node.nodeType === "VECTOR" || node.nodeType === "BOOLEAN_OPERATION")) {
+  const paths = layerPaths(node, width, height);
+  if (paths) {
     const gradPaint = node.fills.find(
       (p) => p.visible && p.paintType.startsWith("GRADIENT_") && (p.gradientStops?.length ?? 0) >= 2
     );
@@ -250,7 +250,7 @@ function NodeSurface({
             </linearGradient>
           </defs>
         )}
-        {node.vectorPaths!.map((vp, idx) => (
+        {paths.map((vp, idx) => (
           <path
             key={idx}
             d={vp.data}
@@ -260,7 +260,7 @@ function NodeSurface({
                 ? "none"
                 : gradPaint
                   ? `url(#${gradId})`
-                  : solidFill ?? "#94A3B8"
+                  : solidFill ?? "none"
             }
             stroke={vp.isStroke || borderColor ? borderColor ?? solidFill ?? "#94A3B8" : "none"}
             strokeWidth={vp.isStroke || borderColor ? Math.max(node.strokeWeight, 1.5) : 0}

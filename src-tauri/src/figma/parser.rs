@@ -296,7 +296,32 @@ pub struct FigNode {
     pub interactions: Vec<PrototypeLink>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow_start: Option<FlowStart>,
+    /// Only when the ellipse is a ring, a slice or an open arc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arc: Option<EllipseArc>,
     pub children: Vec<FigNode>,
+}
+
+/// Part of an ellipse. The angles are in radians, clockwise from the right side.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EllipseArc {
+    pub start: f64,
+    pub end: f64,
+    /// Size of the hole in relation to the ellipse, from 0 to 1.
+    pub inner_radius: f64,
+}
+
+pub(super) fn parse_arc(nc: &Value) -> Option<EllipseArc> {
+    let data = nc.get("arcData")?;
+    let number = |key: &str, default: f64| data[key].as_f64().filter(|n| n.is_finite()).unwrap_or(default);
+    let arc = EllipseArc {
+        start: number("startingAngle", 0.0),
+        end: number("endingAngle", std::f64::consts::TAU),
+        inner_radius: number("innerRadius", 0.0).clamp(0.0, 1.0),
+    };
+    let whole = (arc.end - arc.start).abs() >= std::f64::consts::TAU - 0.001;
+    (nc["type"] == "ELLIPSE" && !(whole && arc.inner_radius == 0.0)).then_some(arc)
 }
 
 pub fn default_layout_positioning() -> String {
@@ -1250,6 +1275,7 @@ fn build_document_from_message(
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            arc: None,
             children: virtual_children,
         };
         return Ok(ParsedFigDocument {
@@ -2146,6 +2172,7 @@ fn read_layer(
         component_prop_refs,
         interactions,
         flow_start: read_flow(nc),
+        arc: parse_arc(nc),
         children: Vec::new(),
     })
 }

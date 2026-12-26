@@ -322,6 +322,7 @@ pub(crate) fn build_components_page(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        arc: None,
         children: sets,
     }
 }

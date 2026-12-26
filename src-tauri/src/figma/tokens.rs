@@ -1029,6 +1029,7 @@ mod tests {
                 component_prop_refs: HashMap::new(),
                 interactions: vec![],
                 flow_start: None,
+                arc: None,
                 children: vec![FigNode {
                     id: "1:1".into(),
                     doc_id: "doc-1".into(),
@@ -1078,6 +1079,7 @@ mod tests {
                     component_prop_refs: HashMap::new(),
                     interactions: vec![],
                     flow_start: None,
+                    arc: None,
                     children: vec![],
                 }],
             }],

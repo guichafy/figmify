@@ -146,6 +146,13 @@ impl Page<'_> {
             "resolvedIcons":self.resolved_icons(node),
             "codeConnect":self.binding(node),
         });
+        if let Some(arc) = &node.arc {
+            // In degrees, as conic gradients and chart libraries expect them.
+            layer["arc"] = json!({
+                "startDegrees": arc.start.to_degrees().round(), "endDegrees": arc.end.to_degrees().round(),
+                "innerRadius": arc.inner_radius,
+            });
+        }
         if !node.vector_paths.is_empty() {
             // Inline small icons, defer complex artwork to a per-layer SVG call.
             if node.vector_paths.len() <= 64
