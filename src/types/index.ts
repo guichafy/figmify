@@ -1291,7 +1291,26 @@ export interface VisualComparison {
   measurements: number[];
 }
 
+export interface CodeChange {
+  path: string;
+  kind: "added" | "modified" | "deleted";
+}
+
+export interface CodeCheckpoint {
+  id: string;
+  files: CodeChange[];
+}
+
+export interface ExperimentStatus {
+  available: boolean;
+  active: boolean;
+  resume: boolean;
+  files: CodeChange[];
+  revision: string | null;
+}
+
 export interface AgentResult {
+  checkpoint?: CodeCheckpoint | null;
   comparison?: VisualComparison | null;
   model: string | null;
   appliedSkills: string[];

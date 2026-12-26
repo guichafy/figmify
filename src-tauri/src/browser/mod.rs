@@ -939,6 +939,7 @@ pub(crate) mod code_browser;
 mod comparison;
 pub(crate) mod inspect;
 mod diagnostics;
+pub(crate) mod viewports;
 pub(crate) mod visual_diff;
 pub(crate) mod visual_review;
 

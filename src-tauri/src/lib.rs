@@ -1704,6 +1704,11 @@ async fn send_prompt(
             }
         }
     }
+    let checkpoint = if design {
+        None
+    } else {
+        workspace::iteration::Checkpoint::begin(repo_path.clone()).await?
+    };
     let diagnostics = if !design && session.devtools_attached {
         code_browser::diagnostic_cursor(&state.preview).await
     } else { None };
@@ -1716,9 +1721,27 @@ async fn send_prompt(
     let result = state
         .client(mode)
         .send_prepared_prompt(enriched_prompt, emitter, &cancel)
-        .await?;
+        .await;
     drop(access);
     drop(visual_access);
+    let checkpoint = match checkpoint {
+        Some(point) => match point.complete().await {
+            Ok(report) => Some(report),
+            Err(_) => {
+                warnings.push("Não foi possível concluir o ponto de restauração do projeto.".into());
+                None
+            }
+        },
+        None => None,
+    };
+    let result = match result {
+        Ok(result) => result,
+        Err(error) if checkpoint.is_some() => {
+            warnings.push(error.to_string());
+            serde_json::json!({"stopReason":"error","figmify":{"completedTools":0,"failedTools":1,"filesWritten":[]}})
+        }
+        Err(error) => return Err(error),
+    };
     let applied_skills = plan.as_ref().map(|p| p.titles.clone()).unwrap_or_default();
     let mut capture = code_browser::TurnCapture::default();
     if result["stopReason"] == "end_turn" {
@@ -1754,6 +1777,7 @@ async fn send_prompt(
     Ok(serde_json::json!({
         "stopReason": result["stopReason"],
         "activity": result["figmify"],
+        "checkpoint": checkpoint,
         "model": session.details.model(),
         "appliedSkills": applied_skills,
         "inputTokens": result["usage"]["inputTokens"].as_u64(),
@@ -1986,6 +2010,9 @@ pub fn run() {
             design_systems::toolkit::install_design_skill,
             save_design_systems_to_repo,
             set_target_repository,
+            workspace::iteration::restore_code_checkpoint,
+            workspace::iteration::experiment::code_experiment_status,
+            workspace::iteration::experiment::switch_code_experiment,
             fast_refresh::inspect_fast_refresh,
             fast_refresh::configure_fast_refresh,
             dev_server::dev_server_state,
@@ -2019,6 +2046,7 @@ pub fn run() {
             browser::code_browser::share_code_browser,
             browser::code_browser::compare_code_browser,
             browser::code_browser::code_browser_action,
+            browser::code_browser::code_browser_viewports,
             browser::code_browser::capture_browser_to_canvas,
             browser::code_browser::inspect_code_browser_element,
             browser::code_browser::close_code_browser,

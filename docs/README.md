@@ -8,6 +8,9 @@
 - [guia-de-uso.md](guia-de-uso.md) — comportamento detalhado de projetos, templates, Canvas & IR, protótipos, copiar/colar com o Figma, Design Systems, Code Connect e Componentes.
 - [code-e-agente.md](code-e-agente.md) — fluxo em Code, navegador Chrome compartilhado, Fast Refresh, comparação visual 1×, skills, sessão ACP, agentes multi-provedor (**Devin CLI**, **Claude Code**, **Codex**), permissões e limites.
 - [cli-e-mcp.md](cli-e-mcp.md) — inspeção, auditoria e exportação de arquivos locais sem janela, acesso externo e histórico MCP.
+- [Da prévia local ao Canvas](codigo-para-canvas.md) — captura editável e sincronização por MCP no chat de Design.
+- [Inspeção e diagnósticos do Chrome](inspecao-e-diagnosticos.md) — seletor de elementos, congelamento e resumo de erros.
+- [Pontos de restauração, worktrees e prévias](iteracao-em-code.md) — reversão por pedido, experimentos isolados e grade responsiva.
 - [testes-e-qualidade.md](testes-e-qualidade.md) — suítes automatizadas, manutenção de fixtures/snapshots, Semgrep e testes de compatibilidade local.
 - [AGENTS.md](../AGENTS.md) — índice do harness de engenharia, regras globais, mapa de `AGENTS.md` por módulo e catálogo de skills em `.agents/skills/`.
 - [product-decisions.md](product-decisions.md) — decisões permanentes de produto e invariantes comportamentais que devem ser preservadas em evoluções futuras.

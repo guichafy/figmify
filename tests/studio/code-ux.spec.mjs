@@ -262,3 +262,56 @@ test("capturing the local page opens a dirty editable Canvas document", async ({
   await expect(page.getByRole("textbox", { name: "Nome da camada" })).toHaveValue("Captura local");
   await expect(page.getByRole("tab", {name: /^Layers/})).toHaveAttribute("aria-selected", "true");
 });
+
+test("live responsive previews keep the original browser viewport", async ({page}) => {
+  await button(areas(page), "Code").click();
+  await button(tools(page), "Navegador").click();
+  const browser = page.getByRole("region", { name: "Navegador local" });
+  await browser.getByLabel("URL do servidor local").fill("http://localhost:5173");
+  await button(browser, "Abrir").click();
+  await button(browser, "Prévias lado a lado").click();
+  await expect(browser.getByRole("img", { name: /Prévia em/ })).toHaveCount(3);
+  await browser.getByLabel("Largura · Desktop").fill("1280");
+  await button(browser, "Aplicar").click();
+  await expect(browser.getByRole("img", { name: /Desktop com 1280/ })).toBeVisible();
+  await button(browser, "Tela única").click();
+  await expect(browser.getByRole("img", {name: /Página interativa/})).toBeVisible();
+  expect(await page.evaluate(() => window.browserActions.includes("resize"))).toBe(false);
+  await expect.poll(() => page.evaluate(() => window.gridRequests.at(-1))).toEqual([]);
+});
+
+test("Code checkpoint confirmation lists the diff and respects cancellation", async ({page}) => {
+  await page.evaluate(() => {
+    window.confirmAnswer = false;
+    window.checkpoint = { id: "turn-one", files: [{path: "src/Buy.tsx", kind: "modified"}] };
+  });
+  await button(areas(page), "Code").click();
+  await prompt(page).fill("Ajuste a ação");
+  await prompt(page).press("Enter");
+  await button(page, "Restaurar ponto anterior").click();
+  await expect.poll(() => page.evaluate(() => window.confirmRequests[0]?.message)).toContain("Alterado · src/Buy.tsx");
+  expect(await page.evaluate(() => window.restoredCheckpoint)).toBeUndefined();
+  await page.evaluate(() => { window.confirmAnswer = true; });
+  await button(page, "Restaurar ponto anterior").click();
+  await expect(page.getByText("Arquivos restaurados.")).toBeVisible();
+  expect(await page.evaluate(() => window.restoredCheckpoint)).toBe("turn-one");
+});
+
+test("the isolated Code environment requires review to apply or discard", async ({page}) => {
+  await page.evaluate(() => {
+    window.gitEnabled = true;
+    window.experimentFiles = [{ path: "new.tsx", kind: "added" }];
+    window.confirmAnswer = true;
+  });
+  await button(areas(page), "Code").click();
+  await button(page, "Experimentar em worktree isolado").click();
+  await expect(button(page, "Descartar worktree")).toBeVisible();
+  await page.evaluate(() => { window.confirmAnswer = false; });
+  await button(page, "Descartar worktree").click();
+  await expect.poll(() => page.evaluate(() => window.confirmRequests.at(-1)?.message)).toContain("Criado · new.tsx");
+  expect(await page.evaluate(() => window.experimentActions)).toEqual(["start"]);
+  await page.evaluate(() => { window.confirmAnswer = true; });
+  await button(page, "Aplicar no projeto original").click();
+  await expect(button(page, "Experimentar em worktree isolado")).toBeVisible();
+  expect(await page.evaluate(() => window.experimentActions)).toEqual(["start", "apply"]);
+});

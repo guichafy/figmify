@@ -496,6 +496,23 @@ export function installTauri() {
           openRepository(repoPath);
           return structuredClone({ ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: repoPath });
         }
+        case "code_experiment_status":
+          return { available: !!window.gitEnabled, active: !!window.experiment, resume: false,
+            files: window.experimentFiles ?? [], revision: args.review ? "reviewed" : null };
+        case "switch_code_experiment": {
+          if (!args.confirmed || (args.action !== "start" && args.revision !== "reviewed")) break;
+          (window.experimentActions ??= []).push(args.action);
+          window.experiment = args.action === "start";
+          repoPath = window.experiment ? "/experiments/checkout" : path;
+          sessions.clear();
+          browser = undefined;
+          openRepository(repoPath);
+          return { workspace: structuredClone({ ...workspace, targetRepoPath: repoPath }), warning: null };
+        }
+        case "restore_code_checkpoint":
+          if (!args.confirmed || args.id !== window.checkpoint?.id) break;
+          window.restoredCheckpoint = args.id;
+          return;
         case "preview_fig_file":
           if (window.figPreviewError) throw window.figPreviewError;
           return window.figPreview ?? { bytes: 1_500_000, images: 0, thumbnail: null };
@@ -1258,6 +1275,7 @@ export function installTauri() {
           const stopped = await Promise.race([window.replyHold, cancelled]) === true;
           if (window.agentError) throw window.agentError;
           return {
+            checkpoint: mode === "code" ? window.checkpoint : null,
             model: "modelo-" + mode, appliedSkills: [], stopReason: stopped ? "cancelled" : "end_turn", warnings: [],
             activity: { completedTools: 0, failedTools: 0, filesWritten: [] }, screenshot: null,
             ...(current.devtoolsAttached && window.saveCapture ? {
@@ -1552,6 +1570,11 @@ export function installTauri() {
           } else if (args.action.kind === "back") index--;
           else if (args.action.kind === "forward") index++;
           return frame();
+        case "code_browser_viewports": {
+          if (!browser || args.id !== "browser-1") break;
+          (window.gridRequests ??= []).push(args.sizes);
+          return args.sizes.map((size) => ({ ...frame(), ...size }));
+        }
         case "capture_browser_to_canvas": {
           if (!browser || args.id !== "browser-1") break;
           const docId = "capture", frameId = "1:10";

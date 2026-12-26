@@ -1633,6 +1633,16 @@ export default function App() {
               setAgentPrefillPrompt(text);
             }}
             onSelectRepo={handleSelectRepo}
+            onSwitchRepository={(snapshot, warning) => {
+              if (warning) notify(warning);
+              setProjectRevision((revision) => revision + 1);
+              setRequestedCodeFile(null);
+              setDraftCodeConnect(null);
+              setSelectedCodeConnectId(null);
+              setAgentPrefillPrompt(null);
+              setWorkspace(snapshot);
+              void refreshTokens();
+            }}
             onCapture={({ workspace, docId, frameId, truncated }) => {
               setWorkspace(workspace);
               setSelectedDocId(docId);

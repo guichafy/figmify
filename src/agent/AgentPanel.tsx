@@ -1,3 +1,4 @@
+import { CheckpointCard } from "./CodeHistory";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUp,
@@ -261,6 +262,7 @@ function TurnMessage({
           {error} <button onClick={() => edit(turn.request)}>Editar pedido</button>
         </div>
       )}
+      {turn.mode === "code" && result?.checkpoint && <CheckpointCard point={result.checkpoint} />}
       {result && (
         <small>
           {result.stopReason === "end_turn"
