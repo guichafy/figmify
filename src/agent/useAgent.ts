@@ -3,7 +3,11 @@ import { api, isTauriRuntime } from "../lib/tauri";
 import type { AcpHarnessConfig, AcpUiEvent, AgentMode, AgentTaskKind, ChatSummary, ChatThread } from "../types";
 import { applyUpdate, buildHistoryContext, deriveChatTitle, type Target, type Turn } from "./turn";
 import { offline, sessionEvent } from "./session";
+import type { TurnOutcome } from "../lib/designStart";
 import type { VisualReference } from "./visualReview";
+
+/** The backend refuses a request while the libraries of the project are being installed. */
+const INSTALLING = "Aguarde a instalação das dependências";
 
 type Permission = Extract<AcpUiEvent, { eventType: "permission_request" }>;
 type Wire = Extract<AcpUiEvent, { eventType: "raw_wire_log" }>;
@@ -306,8 +310,8 @@ export function useAgent(
     mock: boolean,
     reference?: VisualReference,
     taskKind: AgentTaskKind = "general",
-  ) {
-    if (!request.trim() || active.current || busy) return;
+  ): Promise<TurnOutcome> {
+    if (!request.trim() || active.current || busy) return { kind: "waiting" };
     const priorTurns = turnsRef.current;
     const historyContext =
       needsHistoryContextRef.current && priorTurns.length > 0
@@ -356,11 +360,16 @@ export function useAgent(
         t.map((turn) => (turn.id === id ? { ...turn, result } : turn)),
       );
       await persistTurns(completedTurns);
+      if (result.stopReason === "end_turn") return { kind: "done" };
+      if (result.stopReason === "cancelled") return { kind: "cancelled" };
+      return { kind: "failed", message: `O agente parou antes de terminar: ${result.stopReason}.` };
     } catch (err) {
       const failedTurns = commitTurns((t) =>
         t.map((turn) => (turn.id === id ? { ...turn, error: String(err) } : turn)),
       );
       await persistTurns(failedTurns);
+      if (String(err).includes(INSTALLING)) return { kind: "waiting" };
+      return { kind: "failed", message: String(err) };
     } finally {
       active.current = null;
       setPermissions([]);

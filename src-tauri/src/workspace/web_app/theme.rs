@@ -12,6 +12,7 @@ pub(crate) const THEME_FILE: &str = "src/styles/theme.css";
 const DEFAULT_BRAND: &str = "#6366F1";
 const DEFAULT_PACKAGE: &str = "projeto-web";
 const MAX_PACKAGE_NAME: usize = 214;
+const SEPARATORS: [char; 3] = ['.', '_', '-'];
 const HEX: &str = "#(?:[0-9A-Fa-f]{3,4}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})";
 
 fn whole(pattern: &str) -> Regex {
@@ -79,8 +80,8 @@ pub(super) fn replaced_comment(replaced: &[String]) -> String {
     )
 }
 
-/// A valid npm name for a folder name, which may have accents, spaces or emoji.
-pub(crate) fn package_name(name: &str) -> String {
+/// Lower case letters without accents, digits, `.`, `_` and `-`. Empty when nothing else is left.
+pub(super) fn slug(name: &str) -> String {
     let mut package = String::new();
     for c in name.to_lowercase().chars() {
         let c = match c {
@@ -100,10 +101,14 @@ pub(crate) fn package_name(name: &str) -> String {
             package.push(c);
         }
     }
-    let separators = ['.', '_', '-'];
-    let mut package = package.trim_start_matches(separators).to_owned();
+    package.trim_matches(SEPARATORS).to_owned()
+}
+
+/// A valid npm name for a folder name, which may have accents, spaces or emoji.
+pub(crate) fn package_name(name: &str) -> String {
+    let mut package = slug(name);
     package.truncate(MAX_PACKAGE_NAME);
-    let package = package.trim_end_matches(separators);
+    let package = package.trim_end_matches(SEPARATORS);
     // npm refuses these two names.
     if matches!(package, "" | "node_modules" | "favicon.ico") {
         return DEFAULT_PACKAGE.into();

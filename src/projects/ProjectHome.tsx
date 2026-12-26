@@ -34,7 +34,8 @@ interface Props {
   workspace: WorkspaceSnapshot;
   currentPath: string | null;
   onResume: () => void;
-  onStarted: (workspace: WorkspaceSnapshot, created: boolean) => void;
+  /** `imported` is a new project with a design that came from a `.fig`. */
+  onStarted: (workspace: WorkspaceSnapshot, created: boolean, imported: boolean) => void;
   onSettings: () => void;
   onManageProfiles: () => void;
 }
@@ -168,7 +169,8 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
       if (request.kind === "create") setBusy(creationStatus(step, request.source.mode));
     });
     if (next.targetRepoPath) saveRecents([next.targetRepoPath, ...recents]);
-    onStarted(next, request.kind === "create");
+    const created = request.kind === "create";
+    onStarted(next, created, created && request.source.mode === "figma");
   }
 
   function openProject(recent?: string) {

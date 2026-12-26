@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { readdir, readFile, realpath } from "node:fs/promises";
+import { access, readdir, readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import { basename, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
@@ -13,6 +13,8 @@ assert(process.argv[4], "Uso: node scripts/test-web-app.mjs <pasta do app> <cor 
 const root = await realpath(process.argv[2]);
 const brand = process.argv[3];
 const background = process.argv[4];
+// An app made from the screens of a design opens a list of pages instead of the examples.
+const hasPages = await access(join(root, "src/routes.ts")).then(() => true, () => false);
 const env = { ...process.env, NO_COLOR: "1" };
 delete env.FORCE_COLOR;
 delete env.VITE_API_MODE;
@@ -354,13 +356,37 @@ async function checkCatalog(url) {
   await page.close();
 }
 
+// `names` and addresses of the test in web_app/tests.rs that writes the app.
+async function checkPages(page, url) {
+  const list = page.getByRole("navigation", { name: "Páginas" });
+  const links = await list.getByRole("link").evaluateAll((all) =>
+    all.map((link) => [link.querySelector("span").textContent, link.getAttribute("href")]),
+  );
+  assert.deepEqual(links, [["Sign In", "#/sign-in"], ["Configurações {da} <conta>", "#/configuracoes-da-conta"], ["Sign In", "#/sign-in-2"]]);
+  for (const [name, href] of links) {
+    await page.goto(new URL(href, url).href);
+    await page.getByRole("heading", { level: 1, name, exact: true }).waitFor();
+    await page.getByText("Falta implementar esta tela").waitFor();
+    await checkContrast(page);
+    // A link to a part of the page is not another page.
+    await page.evaluate(() => { window.location.hash = "parte"; });
+    await page.getByRole("heading", { level: 1, name, exact: true }).waitFor();
+    await page.getByRole("link", { name: "Ver todas as páginas" }).click();
+    await list.waitFor();
+  }
+  await page.goto(new URL("#/nao-existe", url).href);
+  await list.waitFor();
+  assert.deepEqual(page.errors, []);
+}
+
 async function checkBuild() {
   const files = await readdir(join(root, "dist"), { recursive: true, withFileTypes: true });
   const texts = files
     .filter((file) => file.isFile())
     .map((file) => readFile(join(file.parentPath, file.name), "utf8"));
   const dist = (await Promise.all(texts)).join("\n");
-  assert(dist.includes("/api/exemplo"), "dist/ não contém o código da página inicial.");
+  const home = hasPages ? "Falta implementar esta tela" : "/api/exemplo";
+  assert(dist.includes(home), "dist/ não contém o código da página inicial.");
   assert(!dist.includes(items[0].name), "dist/ contém as respostas de exemplo.");
   assert(!dist.includes("Sem resposta de exemplo"), "dist/ contém o código que simula a API.");
 }
@@ -408,25 +434,28 @@ try {
   }
   const shown = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--brand").trim());
   assert.equal(shown, brand, "Os estilos perderam a cor da marca.");
-  await checkMocks(page);
+  if (hasPages) await checkPages(page, url);
+  else await checkMocks(page);
   await checkContrast(page);
   await checkBackground(page);
   await page.close();
   await checkCatalog(url);
-  await checkBrokenMocks(url);
-  // The two servers would share Vite's dependency cache.
-  await stop(mocked);
+  if (!hasPages) {
+    await checkBrokenMocks(url);
+    // The two servers would share Vite's dependency cache.
+    await stop(mocked);
 
-  const realUrl = await devUrl(start(["run", "dev"], { VITE_API_MODE: "real" }));
-  const realPage = await openApp(realUrl);
-  await realPage.goto(realUrl.href);
-  await checkRealMode(realPage);
-  if (JSON.parse(before[0]).scripts.shadcn) {
+    const realUrl = await devUrl(start(["run", "dev"], { VITE_API_MODE: "real" }));
+    const realPage = await openApp(realUrl);
+    await realPage.goto(realUrl.href);
+    await checkRealMode(realPage);
+  }
+  if (!hasPages && JSON.parse(before[0]).scripts.shadcn) {
     // The CLI has to understand the app's components.json. A dry run writes nothing.
     await run(120, "run", "shadcn", "--", "add", "@shadcn/login-01", "--dry-run", "--yes");
     assert.deepEqual(await manifests(), before, "A simulação do shadcn alterou o projeto.");
   }
-  console.log(`App aberto em ${url.href}, com e sem respostas de exemplo`);
+  console.log(`App aberto em ${url.href}, ${hasPages ? "com uma página por tela" : "com e sem respostas de exemplo"}`);
 } finally {
   await browser?.close();
   await Promise.all([...running].map(stop));

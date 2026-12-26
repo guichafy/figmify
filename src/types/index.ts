@@ -428,6 +428,34 @@ export interface ObservedLayerToken {
   suggestedCssVar: string;
 }
 
+/** A screen of an imported design and the page that it can become. Mirrors `design_start.rs`. */
+export interface DesignScreen {
+  docId: string;
+  nodeId: string;
+  name: string;
+  /** Address after `#`, such as `/sign-in`. */
+  path: string;
+  file: string;
+}
+
+export interface DesignLook {
+  light: boolean;
+  colors: Record<string, string>;
+  css: string;
+  /** How many colors changed to be legible. */
+  adjusted: number;
+}
+
+export interface DesignPlan {
+  screens: DesignScreen[];
+  look: DesignLook | null;
+}
+
+export interface DesignStarted {
+  workspace: WorkspaceSnapshot;
+  screens: DesignScreen[];
+}
+
 export interface TokenExportBundle {
   tokens: DesignToken[];
   observedTokens?: ObservedLayerToken[];

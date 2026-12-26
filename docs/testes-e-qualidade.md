@@ -23,7 +23,7 @@ A suíte roda sem Figma Desktop, arquivos privados ou credenciais de agentes. Os
 | `pnpm test:figma` | Apenas o ciclo de salvar e reabrir, a recuperação de imagens e a importação do HTML da seleção |
 | `pnpm test:studio` | Build do frontend, navegação e protótipos no Chromium em 1100 × 700 e 1440 × 900, com IPC do Tauri simulado |
 | `pnpm test:fast-refresh` | Teste opcional com npm, pnpm, registro de pacotes e Chromium. Configura projetos temporários com Vite 8 e 6, edita um componente React e verifica o DOM, a rolagem, a animação e o estado do componente |
-| `pnpm test:template` | Teste opcional com npm, registro de pacotes e Chromium. Gera apps do shadcn/ui com Radix UI e com Base UI, de um perfil personalizado, com cores claras e com tokens exportados. Instala, compila e abre cada um em pastas com espaços no nome, algumas também com acentos, e com a porta 5173 ocupada. Confere os 20 componentes nas duas bases, testa caixas de seleção, interruptores, abas, seletores, diálogos, menus e dicas no Chromium e verifica o contraste, a marca, as respostas de exemplo, a ausência delas no build e o arquivo de travamento |
+| `pnpm test:template` | Teste opcional com npm, registro de pacotes e Chromium. Gera apps do shadcn/ui com Radix UI e com Base UI, de um perfil personalizado, com cores claras, com tokens exportados e com uma página por tela do design. Instala, compila e abre cada um em pastas com espaços no nome, algumas também com acentos, e com a porta 5173 ocupada. Confere os 20 componentes nas duas bases, testa caixas de seleção, interruptores, abas, seletores, diálogos, menus e dicas no Chromium e verifica o contraste, a marca, as respostas de exemplo, a ausência delas no build e o arquivo de travamento |
 | `pnpm test:ci` | `check:harness`, `test`, `test:studio`, `test:rust` e testes locais da ponte MCP |
 | `pnpm test:browser` | Testes opcionais com Chrome, servidor local temporário e DevTools MCP reais. Verificam navegação, comparação na origem com animações estabilizadas, restauração da página ao cancelar, suspensão de medições instáveis, prévias após edição pelo terminal, limpeza do perfil, recarga lenta e isolamento da referência 1× |
 
@@ -36,6 +36,8 @@ Os [testes do chat](../tests/studio/chat-history.spec.mjs) verificam o isolament
 Os [testes de Rodar projeto](../tests/studio/run-project.spec.mjs) usam IPC simulado para cobrir o botão da barra superior: confirmação com os comandos exibidos, espera pelo agente, cancelamento em cada fase, troca de projeto durante o pedido, falhas, ambiente incompleto, sessão de Code preservada e largura mínima da janela. A abertura no Chrome real continua em `pnpm test:browser`.
 
 Os [testes de projeto novo](../tests/studio/new-project.spec.mjs) cobrem, também com IPC simulado, a instalação em segundo plano e os cliques em **Rodar projeto** em cada momento dela, a área em que cada projeto abre, o envio bloqueado em **Code** e a confirmação ao trocar o Design System. Eles não instalam pacotes: isso fica com `pnpm test:template`.
+
+Os [testes dos primeiros passos de um design importado](../tests/studio/design-start.spec.mjs) cobrem a escolha de páginas e cores, pular sem gravar, a recusa quando um arquivo mudou e a sequência de telas no agente: espera pela instalação, parada, falha e continuação. As regras da sequência têm [testes próprios](../tests/designStart.test.mjs). Em Rust, `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib design_start` confere os arquivos gravados nas três bases.
 
 ### Comandos Rust opcionais
 

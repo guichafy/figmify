@@ -3,7 +3,10 @@ import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
 import { CodeSidebar } from "./agent/CodeSidebar";
 import { CodeToolbar, CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
+import { agentDisplayName } from "./agent/providers";
+import { ScreenQueueBar } from "./agent/ScreenQueueBar";
 import { useAgent } from "./agent/useAgent";
+import { useScreenQueue } from "./agent/useScreenQueue";
 import { buildInspectPrompt, type InspectedElement } from "./agent/browser";
 import { useDevServer } from "./agent/useDevServer";
 import { useRunProject } from "./agent/useRunProject";
@@ -30,6 +33,7 @@ import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, miss
 import { hideImageNotice, isImageNoticeHidden, unsavedDocuments } from "./lib/projects";
 import { nextScreenX, screenOf, screenParent, startingScreen } from "./lib/prototype";
 import { lastScreen, pickInitialSelection, rememberScreen, startFrame } from "./lib/startScreen";
+import { DesignStart } from "./projects/DesignStart";
 import { ProjectHome } from "./projects/ProjectHome";
 import { PrototypePanel } from "./prototype/PrototypePanel";
 import { PrototypePlayer } from "./prototype/PrototypePlayer";
@@ -48,18 +52,21 @@ import {
   pickFigFileDialog,
   pickSaveFigDialog,
 } from "./lib/tauri";
+import { suggestTokenMappings } from "./lib/tokenConfig";
 import type {
   AcpHarnessConfig,
   AgentTaskKind,
   CanvasPage,
   CodeConnectEntry,
   DesignIRDocument,
+  DesignPlan,
   EditorOp,
   FigNode,
   ParsedFigDocument,
   ScannedComponent,
   StudioTab,
   TokenExportBundle,
+  TokenMappingEntry,
   UpdateDsTokenConfigInput,
   VisualIssue,
   WorkspaceSnapshot,
@@ -110,6 +117,7 @@ const freshComponentState = (key: string): ComponentState =>
 export default function App() {
   const [showProjects, setShowProjects] = useState(true);
   const [projectPath, setProjectPath] = useState<string | null>(null);
+  const [designStart, setDesignStart] = useState<{ path: string | null; plan: DesignPlan; mappings: TokenMappingEntry[] } | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>("canvas");
   const [canvasPage, setCanvasPage] = useState<CanvasPage>("canvas");
   const [canvasSidebarTab, setCanvasSidebarTab] = useState<CanvasSidebarTab>("chat");
@@ -203,6 +211,13 @@ export default function App() {
     openArea("code");
     if (page) setCodePage(page);
   }, entry?.created ? entry : null);
+  const installing = devServer.snapshot.status === "installing" || (devServer.pending && !!devServer.pendingInstall());
+  const screenQueue = useScreenQueue(
+    code,
+    projectScope,
+    installing ? "Aguardando a instalação" : canvas.busy ? "Aguardando o agente do Canvas" : "",
+    code.session.connected ? code.session.isMock : workspace?.acpConfig.useMockAgent ?? false,
+  );
   const moved = showProjects || activeTab !== "canvas" || canvasPage !== "canvas" || codePage !== "files";
   useLanding(entry, devServer, workspace?.documents.length ?? 0, moved, () => {
     openArea("code");
@@ -626,7 +641,21 @@ export default function App() {
     }
   };
 
-  const enterProject = (snap: WorkspaceSnapshot, isNew: boolean) => {
+  /** Offers the pages and the colors of the design that was just imported. */
+  const planDesignStart = async (snap: WorkspaceSnapshot) => {
+    try {
+      const { tokens } = await api.getDesignTokens(false);
+      const profile = snap.designSystems.find((ds) => ds.id === snap.activeDesignSystemId);
+      const mappings = suggestTokenMappings(tokens, profile?.tokenConfig?.mappings ?? []);
+      const plan = await api.planDesignStart(mappings);
+      if (plan) setDesignStart({ path: snap.targetRepoPath, plan, mappings });
+    } catch (err) {
+      // The project is ready, and this step is optional.
+      notify(`Não foi possível ler as telas e as cores do design: ${String(err)}`);
+    }
+  };
+
+  const enterProject = (snap: WorkspaceSnapshot, isNew: boolean, imported = false) => {
     const init = pickInitialSelection(snap.documents, isNew ? null : lastScreen(snap.targetRepoPath));
     previousDocuments.current = [];
     setWorkspace(snap);
@@ -653,7 +682,9 @@ export default function App() {
     setToast(null);
     setActiveTab("canvas");
     setShowProjects(false);
+    setDesignStart(null);
     void refreshTokens();
+    if (imported) void planDesignStart(snap);
   };
 
   const handleDispatchOps = useCallback(
@@ -1412,14 +1443,15 @@ export default function App() {
             onDispatchOps={handleDispatchOps}
           />
           <CodeSidebar visible={showCodeChat}>
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <ScreenQueueBar controller={screenQueue} />
             <AgentPanel
               key={projectScope}
               {...chat}
               agent={code}
               contextArea={inTokens ? "tokens" : "code"}
               busyElsewhere={canvas.busy}
-              blocked={devServer.snapshot.status === "installing" || (devServer.pending && devServer.pendingInstall())
-                ? "Aguarde a instalação das dependências." : ""}
+              blocked={installing ? "Aguarde a instalação das dependências." : ""}
               visible={showCodeChat}
               prefill={agentPrefillPrompt}
               prefillOptions={agentPrefillOptions}
@@ -1437,6 +1469,7 @@ export default function App() {
               }}
               onClosePanel={inTokens ? () => setTokensChatOpen(false) : undefined}
             />
+            </div>
           </CodeSidebar>
           {inCanvasEditor && workspace && (
             <CanvasViewport
@@ -1759,6 +1792,28 @@ export default function App() {
         />
       )}
       {profileSwitch.dialog}
+
+      {workspace && designStart && !showProjects && designStart.path === projectPath && (
+        <DesignStart
+          plan={designStart.plan}
+          agentName={agentDisplayName(workspace.acpConfig)}
+          onSkip={() => setDesignStart(null)}
+          onApply={async ({ screens, colors, implement }) => {
+            const applied = await api.applyDesignStart(screens, colors ? designStart.mappings : null);
+            setWorkspace(applied.workspace);
+            setDesignStart(null);
+            if (colors) void refreshTokens();
+            if (implement) {
+              screenQueue.start(applied.screens);
+              setCodePage("files");
+              setActiveTab("code");
+            }
+            const pages = applied.screens.length;
+            notify(pages === 0 ? "O app agora usa as cores do design."
+              : `${pages === 1 ? "1 página criada" : `${pages} páginas criadas`} no app${colors ? ", com as cores do design" : ""}.`);
+          }}
+        />
+      )}
 
       {workspace && (
         <SettingsDialog

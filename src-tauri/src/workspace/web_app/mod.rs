@@ -1,9 +1,11 @@
 //! Renders the runnable React app written next to the design of a new project.
 //! The files come from `templates/web`, embedded in the binary. Later layers
-//! replace earlier ones: common, shared by some stacks, stack.
+//! replace earlier ones: common, shared by some stacks, stack, pages for the screens.
 pub(crate) mod color;
+mod design_colors;
 mod export;
 mod imports;
+mod pages;
 pub(crate) mod scheme;
 mod theme;
 
@@ -17,8 +19,10 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use theme::{brand, package_name, readable_on, theme_css};
 
+pub(crate) use design_colors::{look, with_design_colors, Look};
 pub(crate) use imports::unresolved_imports;
 pub(crate) use export::{complete_export, is_figmify_app};
+pub(crate) use pages::{pages_for, Page};
 pub(crate) use theme::THEME_FILE;
 
 static TEMPLATES: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/templates/web");
@@ -56,6 +60,11 @@ fn primitives(ds: &DesignSystemProfile) -> (&'static str, &'static str) {
 }
 
 pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebFile>> {
+    render_with(name, ds, &[])
+}
+
+/// The app with a page for each screen, or with its usual home page when there is none.
+pub(crate) fn render_with(name: &str, ds: &DesignSystemProfile, pages: &[Page]) -> AppResult<Vec<WebFile>> {
     let mut files = Files::new();
     add_layer(&mut files, "common");
     let stack = stack_for(ds);
@@ -70,6 +79,9 @@ pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebF
         let guide = files.get_mut("AGENTS.md").expect("template file");
         guide.extend(SHADCN_GUIDE.as_bytes());
         guide.extend(primitives(ds).1.as_bytes());
+    }
+    if !pages.is_empty() {
+        pages::add_pages(&mut files, pages);
     }
 
     let theme = scheme::theme(ds, stack);

@@ -15,6 +15,7 @@ Para **Criar projeto**, escolha uma das três opções, dê um nome ao projeto e
 - **Importar do Figma** usa uma cópia local `.fig`. O arquivo original permanece intacto. Ao escolher o arquivo, a tela mostra a miniatura salva pelo Figma, o tamanho e o número de imagens, sem abrir as camadas. O nome sugerido não traz “(Community)” e pode ser editado. Durante a criação, a etapa em andamento aparece ao lado do botão.
   - **Se você só tem o link:** a página de um template na Figma Community não baixa o arquivo. Cole o endereço em **Link da Community** e clique em **Abrir**. Ele abre no seu navegador, e a tela mostra as quatro etapas até o `.fig`: **Open in Figma**, `⌘/`, **Save local copy** e a seleção do arquivo aqui. O Figmify só confere o formato do endereço; não acessa o Figma nem baixa o arquivo.
   - **Crédito:** com o link, informe também o autor e a licença que aparecem na página. O `README.md` do projeto recebe a seção **Origem do design**, com o texto de atribuição pronto. A CC BY 4.0, comum em templates gratuitos, exige que o crédito apareça no que você publicar.
+  - **Primeiros passos:** com o projeto aberto, você pode levar [as páginas e as cores do arquivo](#começar-pelas-telas-do-design) para o app.
 
 Com **shadcn/ui**, basta criar o projeto. Os componentes iniciais usam **Radix UI** por padrão. Para começar com **Base UI**, abra **Opções avançadas → Biblioteca inicial**. Essa opção também aparece ao criar um template pessoal. Cada biblioteca mostra os templates salvos com ela.
 
@@ -30,7 +31,7 @@ Para que um arquivo ou uma colagem pequena não esgote a memória, o Figmify rec
 
 ### O app do projeto
 
-Todo projeto criado já é um app que roda. Ele começa com uma página inicial simples, feita para ser substituída. As telas do `.fig` não viram código sozinhas: use **Implementar** para pedir isso ao agente.
+Todo projeto criado já é um app que roda. Ele começa com uma página inicial simples, feita para ser substituída. As telas do `.fig` não viram código sozinhas: use **Implementar** para pedir isso ao agente. Em um design importado, o app também pode [começar com uma página por tela](#começar-pelas-telas-do-design).
 
 - **Instalação:** depois de criar, o Figmify baixa as bibliotecas do app em segundo plano, uma única vez. Isso usa a internet, e você pode editar o Canvas enquanto espera. Se faltar o Node.js ou a internet, o projeto continua criado, e a barra superior mostra **Tentar novamente**. Reabrir o projeto não instala nada: se faltar algo, a instalação acontece em **Rodar projeto**.
 - **Biblioteca nova com o app rodando:** ela só aparece depois de **Reiniciar**, no menu ao lado de **Ver app**, que pergunta antes de atualizar o projeto.
@@ -39,6 +40,16 @@ Todo projeto criado já é um app que roda. Ele começa com uma página inicial 
 - **Claro ou escuro:** nos apps com shadcn/ui, a página acompanha a cor de fundo do perfil e fica escura quando ele não tem uma. Nos demais, a página é clara. A tela em branco do Canvas começa escura em todos os perfis e não muda o app.
 - **Dados de exemplo:** enquanto você desenvolve, o app recebe respostas fictícias no lugar da API. Uma chamada sem resposta definida falha e aparece no console do navegador. O `README.md` do projeto mostra onde ficam as respostas e como usar uma API de verdade. A versão de produção não inclui os exemplos. WebSocket, EventSource e chamadas síncronas não recebem respostas de exemplo e vão à rede.
 - **Sem o Figmify:** em outro computador, bastam `npm install` e `npm run dev`. O `AGENTS.md` do projeto mostra a agentes e devs onde fica cada coisa, e o `CLAUDE.md` leva essas instruções ao Claude Code.
+
+#### Começar pelas telas do design
+
+Depois de importar um `.fig`, o Figmify mostra as telas e as cores que encontrou. Você escolhe o que levar para o app:
+
+- **Páginas:** cada tela marcada vira um arquivo em `src/pages/` e um endereço, como `#/sign-in`, em `src/routes.ts`. O app abre com a lista de páginas, e cada uma mostra o nome da tela e o aviso de que falta implementar. Isso não usa o agente. Telas são os quadros com tamanho de dispositivo, com a mesma regra de [**Tokens → Em uso**](#exportar-tokens-em-css-e-tailwind).
+- **Cores:** nos apps com shadcn/ui, a prévia mostra o resultado antes de gravar. O fundo vem da cor mais comum entre as telas e decide se o app é claro ou escuro. As demais cores vêm dos vínculos sugeridos pelos nomes, os mesmos de **Tokens**. O que o design não define recebe a cor padrão do app para aquele fundo, e um texto sem contraste é ajustado. As cores também passam para o Design System do projeto, e as próximas exportações as mantêm.
+- **Implementação:** o agente recebe um pedido por página, com o design da tela, e começa a próxima quando a anterior termina. O chat de **Code** mostra o progresso, como em `Implementando 2 de 7 · Tables`. **Parar** interrompe o pedido atual, e **Continuar** recomeça na mesma tela. Uma falha também para a sequência. Se as dependências ainda estiverem sendo instaladas, ela espera. Fechar o projeto encerra a sequência.
+
+**Pular** deixa o projeto como foi criado. O Figmify pergunta uma única vez, e só altera arquivos que ainda estão como ele os criou.
 
 **Ver detalhes**, abaixo de **Criar projeto**, lista as tecnologias e as pastas principais antes da criação.
 
