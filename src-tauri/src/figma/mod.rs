@@ -1,3 +1,4 @@
+pub(crate) mod compact;
 pub mod compat;
 pub(crate) mod css;
 pub mod exporter;

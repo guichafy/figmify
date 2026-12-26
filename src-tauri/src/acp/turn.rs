@@ -216,7 +216,7 @@ pub fn prompt(
     let ids = json!({"docId": doc_id, "nodeId": ir.frame_id});
     out.push_str(&format!("\nFigmify target: {ids}\n"));
     if mcp {
-        out.push_str("Consulte get_implementation_context com estes IDs e percorra nextOffset como offset até null. Priorize as medidas exatas sobre as classes aproximadas da IR. Use render_frame_svg como referência auxiliar e get_image_asset para imagens incorporadas.\n");
+        out.push_str("Consulte get_implementation_context com compact=true e estes IDs e percorra nextOffset como offset até null. Priorize as medidas exatas sobre as classes aproximadas da IR. Use render_frame_svg como referência auxiliar e get_image_asset para imagens incorporadas.\n");
     }
     if mode == Mode::Design {
         out.push_str("Use os vínculos como referência visual para o Canvas. Preserve as medidas de referência quando aplicáveis.\n");
@@ -231,7 +231,16 @@ pub fn prompt(
     }
     let _ = preview;
     // Keep the instruction and target intact even for very large screens.
-    let (outline, detail) = ir_outline::for_prompt(ir, if mcp { ir_outline::PROMPT_LIMIT } else { 64_000 });
+    let limit = if mcp { ir_outline::PROMPT_LIMIT } else { 64_000 };
+    if ir.llm_markdown.len() > limit {
+        let compact = ir.compact_context(false);
+        if compact.len() <= limit {
+            out.push_str("IR compacta. Combine cada nó com elements[template] e resolva referências style em styles.\n");
+            out.push_str(&compact);
+            return out;
+        }
+    }
+    let (outline, detail) = ir_outline::for_prompt(ir, limit);
     let rest = if mcp {
         "Implemente por seções e, em cada uma, consulte get_implementation_context com o ID dela para obter as medidas."
     } else {
