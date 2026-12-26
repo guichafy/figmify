@@ -87,7 +87,48 @@ pub struct DesignIRDocument {
     pub root: DesignIRNode,
     pub audit: DesignSystemAudit,
     pub used_imports: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fonts: Vec<FontUse>,
     pub llm_markdown: String,
+}
+
+/// A font of the visible texts of the frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontUse {
+    pub family: String,
+    pub weights: BTreeSet<u32>,
+    pub texts: usize,
+    /// The computer does not have it, so the Canvas shows the texts in the font of the system.
+    pub missing: bool,
+}
+
+fn fonts_of(frame: &FigNode, missing: &BTreeSet<String>) -> Vec<FontUse> {
+    let mut found: BTreeMap<&str, (BTreeSet<u32>, usize)> = BTreeMap::new();
+    let mut pending = vec![frame];
+    while let Some(node) = pending.pop() {
+        if !node.visible {
+            continue;
+        }
+        pending.extend(&node.children);
+        let Some(text) = &node.text else { continue };
+        let parts = text.styled_segments.iter().map(|part| {
+            (part.font_family.as_ref().unwrap_or(&text.font_family), part.font_weight.unwrap_or(text.font_weight))
+        });
+        let mut families = BTreeSet::new();
+        for (family, weight) in std::iter::once((&text.font_family, text.font_weight)).chain(parts) {
+            found.entry(family).or_default().0.insert(weight);
+            families.insert(family.as_str());
+        }
+        for family in families {
+            found.entry(family).or_default().1 += 1;
+        }
+    }
+    let mut fonts: Vec<_> = found.into_iter().map(|(family, (weights, texts))| FontUse {
+        family: family.to_owned(), weights, texts, missing: missing.contains(family),
+    }).collect();
+    fonts.sort_by(|a, b| b.texts.cmp(&a.texts).then_with(|| a.family.cmp(&b.family)));
+    fonts
 }
 
 #[derive(Default)]
@@ -110,7 +151,7 @@ pub fn build_design_ir(
     } else {
         ""
     };
-    build_design_ir_with_spec(frame, registry, tokens, inferred_spec)
+    build_design_ir_with_spec(frame, registry, tokens, inferred_spec, &BTreeSet::new())
 }
 
 pub fn build_design_ir_with_spec(
@@ -118,6 +159,7 @@ pub fn build_design_ir_with_spec(
     registry: &CodeConnectRegistry,
     tokens: &[DesignToken],
     ds_spec: &str,
+    missing_fonts: &BTreeSet<String>,
 ) -> DesignIRDocument {
     let mut total_nodes = 0usize;
     let mut total_instances = 0usize;
@@ -171,7 +213,8 @@ pub fn build_design_ir_with_spec(
         drift_findings,
     };
 
-    let llm_markdown = render_llm_markdown(frame, &root, &audit, &mappings, &registry.styling);
+    let fonts = fonts_of(frame, missing_fonts);
+    let llm_markdown = render_llm_markdown(frame, &root, &audit, &mappings, &fonts, &registry.styling);
 
     DesignIRDocument {
         frame_id: frame.id.clone(),
@@ -179,6 +222,7 @@ pub fn build_design_ir_with_spec(
         root,
         audit,
         used_imports: mappings.imports.into_iter().collect(),
+        fonts,
         llm_markdown,
     }
 }
@@ -515,6 +559,7 @@ fn render_llm_markdown(
     root: &DesignIRNode,
     audit: &DesignSystemAudit,
     mappings: &UsedMappings<'_>,
+    fonts: &[FontUse],
     styling: &str,
 ) -> String {
     let mut out = String::new();
@@ -543,6 +588,18 @@ fn render_llm_markdown(
         "- **Token Audit:** {} bound tokens, {} hardcoded values\n",
         audit.bound_tokens_count, audit.hardcoded_values_count
     ));
+    if !fonts.is_empty() {
+        let listed: Vec<_> = fonts.iter().map(|font| {
+            let weights: Vec<_> = font.weights.iter().map(u32::to_string).collect();
+            let missing = if font.missing { ", missing" } else { "" };
+            format!("`{}` {} ({} text layers{missing})", font.family, weights.join("/"), font.texts)
+        }).collect();
+        out.push_str(&format!("- **Fonts:** {}\n", listed.join("; ")));
+    }
+    if fonts.iter().any(|font| font.missing) {
+        // Installing uses the internet, so it is up to the person.
+        out.push_str("- **Missing fonts:** this computer does not have them, so the reference shows a system font and the width of the words may differ. The app has to load them itself: suggest a local package of each open font (such as `@fontsource-variable/inter`) and install it only if the person agrees.\n");
+    }
     out.push_str(&format!("- **Styling Target:** `{}`\n\n", styling));
 
     if !mappings.entries.is_empty() {

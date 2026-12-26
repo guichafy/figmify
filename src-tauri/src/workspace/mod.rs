@@ -83,6 +83,8 @@ pub struct WorkspaceState {
     pub component_libraries: ComponentLibraries,
     pub acp_config: AcpHarnessConfig,
     pub detected_agents: Vec<DetectedAgent>,
+    /// Fonts of the open files that the interface did not find on this computer.
+    pub missing_fonts: std::collections::BTreeSet<String>,
     sent: parking_lot::Mutex<sync::Sent>,
 }
 
@@ -227,6 +229,7 @@ impl WorkspaceState {
             component_libraries: ComponentLibraries::default(),
             acp_config,
             detected_agents,
+            missing_fonts: Default::default(),
             sent: Default::default(),
         }
     }

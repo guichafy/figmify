@@ -1,5 +1,5 @@
 import type { StyledTextSegment, TextStyle } from "../types";
-import { textRunsByLine } from "./figmaGeometry";
+import { textRunsByLine } from "./figmaGeometry.ts";
 
 export interface TextRun {
   text: string;

@@ -258,6 +258,7 @@ export const api = {
     invoke<FigmaClipboardExport>("export_figma_clipboard", { docId, nodeIds }),
   getFrameIr: (docId: string, nodeId: string) =>
     invoke<DesignIRDocument>("get_frame_ir", { docId, nodeId }),
+  setMissingFonts: (families: string[]) => invoke<void>("set_missing_fonts", { families }),
   getDesignTokens: () => invoke<TokenExportBundle>("get_design_tokens"),
   planLinkedStyles: (componentIds: string[]) => invoke<Record<string, ComponentStylePlan>>("plan_linked_styles", { componentIds }),
   applyLinkedStyles: (inputs: ComponentStyleChange[]) => invoke<string>("apply_linked_styles", { inputs }),

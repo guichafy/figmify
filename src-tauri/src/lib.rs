@@ -792,6 +792,13 @@ fn get_frame_ir(
     agent_turn::selection(&state.workspace.lock(), &doc_id, &node_id)
 }
 
+/// Only the interface can ask the system which fonts it draws. The agent reads the answer in the IR.
+#[tauri::command]
+fn set_missing_fonts(families: Vec<String>, state: State<'_, ManagedAppState>) {
+    state.workspace.lock().missing_fonts = families.into_iter()
+        .filter(|family| family.len() <= 200 && !family.contains(['`', '\n', '\r'])).take(200).collect();
+}
+
 #[tauri::command]
 fn get_design_tokens(state: State<'_, ManagedAppState>) -> AppResult<TokenExportBundle> {
     Ok(state.workspace.lock().design_tokens())
@@ -1920,6 +1927,7 @@ pub fn run() {
             save_fig_file,
             export_figma_clipboard,
             get_frame_ir,
+            set_missing_fonts,
             get_design_tokens,
             scan_repo_tokens,
             code_connect::styles::plan_component_styles,

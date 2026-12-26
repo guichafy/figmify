@@ -1232,3 +1232,20 @@ fn a_text_with_automatic_width_becomes_fixed_when_resized() {
     assert_eq!([sizing("5:1"), sizing("5:2"), sizing("5:3")], [json!("WIDTH_AND_HEIGHT"), json!("HEIGHT"), json!("WIDTH_AND_HEIGHT")]);
     assert!(!node(&opened, "5:2").text.as_ref().unwrap().auto_width);
 }
+
+#[test]
+fn the_ir_lists_the_fonts_and_the_ones_this_computer_lacks() {
+    let text = |id: &str, family: &str, style: &str| change(id, "5:0", "TEXT", id, json!({
+        "fontName": { "family": family, "style": style, "postscript": "" }, "textData": { "characters": "Olá" },
+    }));
+    let (doc, _) = file(vec![
+        change("5:0", "0:1", "FRAME", "Tela", json!({})),
+        text("5:1", "Geist", "Regular"), text("5:2", "Geist", "Bold"), text("5:3", "Inter", "Regular"),
+    ]);
+    let missing = ["Geist".to_string()].into();
+    let ir = |missing| crate::figma::ir::build_design_ir_with_spec(node(&doc, "5:0"), &Default::default(), &[], "", missing).llm_markdown;
+    let listed = ir(&missing);
+    assert!(listed.contains("- **Fonts:** `Geist` 400/700 (2 text layers, missing); `Inter` 400 (1 text layers)"), "{listed}");
+    assert!(listed.contains("only if the person agrees"));
+    assert!(!ir(&Default::default()).contains("**Missing fonts:**"));
+}

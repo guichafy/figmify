@@ -382,6 +382,7 @@ export interface DesignIRDocument {
   root: DesignIRNode;
   audit: DesignSystemAudit;
   usedImports: string[];
+  fonts?: { family: string; weights: number[]; texts: number; missing: boolean }[];
   llmMarkdown: string;
 }
 

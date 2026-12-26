@@ -10,6 +10,7 @@ Interface interativa da área **Canvas & IR**: manipulação direta no Canvas in
 - [CanvasToolbar.tsx](CanvasToolbar.tsx) — navegação entre **Canvas**, **Protótipo** e **Tokens**, controle do inspetor e indicador de cobertura do DS.
 - [InspectorPanel.tsx](InspectorPanel.tsx) — inspetor direito recolhível com identidade da camada e propriedades de **Design** ou interações de **Protótipo**.
 - [FrameAuditDialog.tsx](FrameAuditDialog.tsx) — modal **IR & Audit** do frame, seleção de camadas com pendências e cópia de Markdown ou JSON.
+- [MissingFontsDialog.tsx](MissingFontsDialog.tsx) — botão e lista das fontes do arquivo que faltam no computador. A detecção fica em [../lib/fonts.ts](../lib/fonts.ts), e `set_missing_fonts` leva a lista à IR.
 - [CodeConnectCard.tsx](CodeConnectCard.tsx) — cartão **Code Connect** da aba **Design**: componente vinculado à camada ou atalho para criar o vínculo.
 - [LayerTree.tsx](LayerTree.tsx) — sidebar esquerda unificada de **Canvas & IR** com alternância **Chat** | **Layers** | **Assets** (largura ajustável), criação de `.fig`, busca/filtro, aba **Assets** com `ComponentSet`s reais da biblioteca `.ds.fig` por categoria (arraste e `+`) e atalho para anexar `Biblioteca.ds.fig` shadcn/ui.
 - [LayersPanel.tsx](LayersPanel.tsx) — aba **Layers**: lista de páginas por arquivo (remoção segura de documentos), árvore da página ativa, revelação da seleção e cópia de página inteira para o Figma. A lógica pura fica em [../lib/layerTree.ts](../lib/layerTree.ts).

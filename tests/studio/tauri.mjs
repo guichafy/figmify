@@ -863,6 +863,9 @@ export function installTauri() {
             coveragePercent: 100, unmappedComponents: [], driftFindings: [],
             boundTokensCount: 0, hardcodedValuesCount: 0, unmappedInstances: 0 },
         };
+        case "set_missing_fonts":
+          window.missingFonts = args.families;
+          return null;
         case "list_templates":
         case "list_skills": return [];
         case "report_visual_issue":

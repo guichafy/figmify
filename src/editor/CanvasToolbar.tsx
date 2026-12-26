@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { Layers, PanelRightClose, PanelRightOpen, ShieldCheck, SwatchBook, Workflow } from "lucide-react";
 import type { CanvasPage, DesignIRDocument, DesignSystemProfile } from "../types";
+import type { FontUse } from "../lib/fonts";
 import { FrameAuditDialog } from "./FrameAuditDialog";
+import { MissingFontsButton } from "./MissingFontsDialog";
 
 const pages = [
   { id: "canvas", label: "Canvas", icon: Layers },
@@ -20,11 +22,14 @@ interface CanvasToolbarProps {
   onToggleInspector: () => void;
   frameIr: DesignIRDocument | null;
   onInspectNode: (id: string) => void;
+  /** Fonts of the file that this computer does not have. */
+  missingFonts: FontUse[];
+  onRevealLayer: (id: string) => void;
 }
 
 export function CanvasToolbar({
   page, onPage, pendingPermission, profile, tokenCount, onOpenDesignSystems,
-  inspectorOpen, onToggleInspector, frameIr, onInspectNode,
+  inspectorOpen, onToggleInspector, frameIr, onInspectNode, missingFonts, onRevealLayer,
 }: CanvasToolbarProps) {
   const label = page === "prototype" ? "Interações" : "Design";
   const toggle = `${inspectorOpen ? "Recolher" : "Mostrar"} painel de ${label}`;
@@ -64,6 +69,7 @@ export function CanvasToolbar({
         )}
         {page !== "tokens" && (
           <>
+            <MissingFontsButton fonts={missingFonts} onInspectNode={onRevealLayer} />
             {frameIr && <AuditButton frameIr={frameIr} onInspectNode={onInspectNode} />}
             <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
             <button

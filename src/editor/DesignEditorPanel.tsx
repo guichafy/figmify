@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { paintToHex } from "../lib/figmaGeometry";
+import { isFontMissing } from "../lib/fonts";
 import { resolveActiveCollectionModeId } from "../lib/shadcnAssets";
 import { ImagePicker, type ImportImages } from "./ImagePicker";
 import { InstancePropsEditor } from "./InstancePropsEditor";
@@ -117,6 +118,7 @@ export function DesignEditorPanel({
     setTextDraft(node.text?.characters ?? "");
   }, [node.id, node.name, node.text?.characters]);
 
+  const fontMissing = !!node.text && isFontMissing(node.text.fontFamily);
   const primaryFill = node.fills[0] ?? null;
   const primaryFillHex = primaryFill ? paintToHex(primaryFill) ?? "#6366F1" : "#6366F1";
   const primaryStroke = node.strokes[0] ?? null;
@@ -989,7 +991,7 @@ export function DesignEditorPanel({
               onChange={(e) => patchNode("Alterar fonte", { text: { fontFamily: e.target.value } })}
               className="rounded-md border border-line bg-workspace px-2 py-1 text-[11px] text-body"
             >
-              {["Inter", "SF Pro Display", "Roboto", "Plus Jakarta Sans", "JetBrains Mono", "System UI"].map(
+              {[...new Set([node.text.fontFamily, "Inter", "SF Pro Display", "Roboto", "Plus Jakarta Sans", "JetBrains Mono", "System UI"])].map(
                 (f) => (
                   <option key={f} value={f}>
                     {f}
@@ -1020,6 +1022,12 @@ export function DesignEditorPanel({
               <option value={700}>Bold (700)</option>
             </select>
           </div>
+
+          {fontMissing && (
+            <p className="text-[10px] leading-relaxed text-warning">
+              {node.text.fontFamily} não está neste computador. O Canvas usa a fonte do sistema.
+            </p>
+          )}
 
           <div className="grid grid-cols-3 gap-1.5">
             <ScrubNumberField
