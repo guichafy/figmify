@@ -235,7 +235,7 @@ test("Inspecionar e corrigir from the chat leaves an open comparison and starts 
   await expect(browser.getByText(/Clique em um componente na página/)).toBeVisible();
 });
 
-test("freezing selection releases on escape and diagnostics prepare a Code draft", async ({ page }) => {
+test("freezing releases on escape and failure, and sending diagnostics preserves the draft", async ({ page }) => {
   await button(areas(page), "Code").click();
   await button(tools(page), "Navegador").click();
   const browser = page.getByRole("region", { name: "Navegador local" });
@@ -254,9 +254,14 @@ test("freezing selection releases on escape and diagnostics prepare a Code draft
   await browser.getByRole("img", { name: /Chrome/ }).click();
   await expect.poll(() => page.evaluate(() => window.pickerFrozen)).toBe(false);
   await expect(button(browser, "Inspecionar e corrigir")).toHaveAttribute("aria-pressed", "false");
+  await prompt(page).fill("Meu próximo pedido");
   await button(browser, "Diagnósticos da prévia (1)").click();
   await button(browser, "Enviar erros ao agente").click();
-  await expect(prompt(page)).toHaveValue(/TypeError · linha 12, coluna 3/);
+  await expect.poll(() => page.evaluate(() => window.prompts)).toEqual([
+    expect.objectContaining({ mode: "code", attachFrameDocId: null, attachFrameNodeId: null,
+      prompt: expect.stringMatching(/TypeError · linha 12, coluna 3/) }),
+  ]);
+  await expect(prompt(page)).toHaveValue("Meu próximo pedido");
 });
 
 test("capturing the local page opens a dirty editable Canvas document", async ({page}) => {

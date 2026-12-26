@@ -63,7 +63,7 @@ interface Props {
   inspectRequestNonce?: number;
   onShared: (shared: boolean) => void;
   onCapture: (result: Awaited<ReturnType<typeof api.captureBrowserToCanvas>>) => void;
-  onPrepare: (request: string) => void;
+  onSendDiagnostics: (request: string) => void;
   onInspect: (element?: InspectedElement | null) => void;
   onIssue: (issue: VisualIssue) => void;
 }
@@ -82,7 +82,7 @@ export function CodeBrowser({
   inspectRequestNonce = 0,
   onShared,
   onCapture,
-  onPrepare,
+  onSendDiagnostics,
   onInspect,
   onIssue,
 }: Props) {
@@ -696,7 +696,8 @@ export function CodeBrowser({
         )}
         {browser?.devtools && (
           <BrowserDiagnostics key={browser.id} entries={browser.frame.diagnostics ?? []}
-            send={send} busy={busy} prepare={onPrepare} />
+            send={send} sendToAgent={onSendDiagnostics}
+            busy={busy || status === "installing" || Boolean(devServer.pending && devServer.pendingInstall())} />
         )}
         {browser && (
           <button
