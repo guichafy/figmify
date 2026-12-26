@@ -18,15 +18,16 @@ import type { Part } from "./design-system/ComponentTemplates";
 import { ShadcnThemeDialog } from "./design-system/ShadcnThemeDialog";
 import { TokensView, type FigmaVariableEditInput } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
-import { embedImages } from "./lib/figImages";
+import { embedImages, layersWithoutImage } from "./lib/figImages";
 import { fontsOfPages, isFontMissing } from "./lib/fonts";
 import { findFigmaNodeForPreview } from "./lib/figmaGeometry";
 import { readImageFile, type ImportImages } from "./editor/ImagePicker";
 import { CanvasToolbar } from "./editor/CanvasToolbar";
 import { InspectorPanel } from "./editor/InspectorPanel";
+import { FileImagesNotice, PastedImagesNotice } from "./editor/MissingImagesNotice";
 import { LayerTree, type CanvasSidebarTab } from "./editor/LayerTree";
-import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, missingImageCount } from "./lib/figmaClipboard";
-import { unsavedDocuments } from "./lib/projects";
+import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, missingImageCount, unlinkedImageCount } from "./lib/figmaClipboard";
+import { hideImageNotice, isImageNoticeHidden, unsavedDocuments } from "./lib/projects";
 import { nextScreenX, screenOf, screenParent, startingScreen } from "./lib/prototype";
 import { ProjectHome } from "./projects/ProjectHome";
 import { PrototypePanel } from "./prototype/PrototypePanel";
@@ -461,6 +462,15 @@ export default function App() {
   const missingFonts = useMemo(() => fontsOfPages(selectedDoc?.pages ?? []).filter((font) => isFontMissing(font.family)),
     [selectedDoc?.pages]);
   const missingImages = useMemo(() => selectedDoc ? missingImageCount(selectedDoc) : 0, [selectedDoc]);
+  const unlinkedImages = useMemo(() => selectedDoc ? unlinkedImageCount(selectedDoc) : 0, [selectedDoc]);
+  const [hiddenNotices, setHiddenNotices] = useState(0);
+  const imageNoticeHidden = useMemo(() => !!selectedDoc?.filePath && isImageNoticeHidden(projectPath ?? "", selectedDoc.filePath),
+    [projectPath, selectedDoc?.filePath, hiddenNotices]);
+  // Only what the person sees. A library inside the file may miss many images that no screen uses.
+  const imagePage = useMemo(() => selectedDoc?.pages.find((page) => page.children.some((frame) => frame.id === selectedFrameId)),
+    [selectedDoc, selectedFrameId]);
+  const layersMissingImage = useMemo(() => imagePage && selectedDoc ? layersWithoutImage(imagePage, selectedDoc.images) : [],
+    [imagePage, selectedDoc]);
   const reportRecovery = (snap: WorkspaceSnapshot) => {
     setWorkspace(snap);
     const doc = snap.documents.find(d => d.id === selectedDoc?.id);
@@ -1308,22 +1318,18 @@ export default function App() {
             onClick={() => setClipboardSourcePath(null)}>Voltar ao automático</button>
         </div>
       )}
-      {activeTab === "canvas" && missingImages > 0 && (
-        <div role="status" className="flex flex-wrap items-center justify-center gap-3 border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-xs text-body">
-          <span>
-            {missingImages === 1 ? "Falta uma imagem neste documento." : `Faltam ${missingImages} imagens neste documento.`}
-          </span>
-          <button
-            type="button"
-            className="shrink-0 rounded-md bg-action px-2.5 py-1 text-[11px] font-medium text-white hover:bg-action-hover disabled:opacity-60"
-            title="Escolha uma cópia local salva pelo Figma para recuperar as imagens sem abrir outro documento"
-            disabled={readingSource}
-            onClick={handleImageSource}
-          >
-            {readingSource ? "Lendo arquivo…" : "Usar .fig de origem"}
-          </button>
-        </div>
-      )}
+      {activeTab === "canvas" && (selectedDoc?.filePath ? (
+        !imageNoticeHidden && !!layersMissingImage.length && (
+          <FileImagesNotice key={imagePage?.id} layers={layersMissingImage} reading={readingSource} onSource={handleImageSource}
+            onReveal={(id) => revealLayer(selectedDoc.id, id)}
+            onHide={() => {
+              hideImageNotice(projectPath ?? "", selectedDoc.filePath!);
+              setHiddenNotices((count) => count + 1);
+            }} />
+        )
+      ) : missingImages + unlinkedImages > 0 && (
+        <PastedImagesNotice count={missingImages + unlinkedImages} reading={readingSource} onSource={handleImageSource} />
+      ))}
       {activeTab === "canvas" && !!selectedDoc?.closedInstances && (
         <p role="status" className="border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-center text-xs text-body">
           {selectedDoc.closedInstances === 1 ? "Um componente aparece" : `${selectedDoc.closedInstances.toLocaleString("pt-BR")} componentes aparecem`} em branco, porque o arquivo tem mais camadas do que o editor consegue abrir. O arquivo salvo não perde nada.

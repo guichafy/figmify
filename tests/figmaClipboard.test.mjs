@@ -57,6 +57,12 @@ test("image fills without a usable reference report missing data", () => {
   assert.equal(hasMissingImages({ pages, images: {} }), true);
 });
 
+test("the count leaves out the images that no file can supply, as the backend does", async () => {
+  const { missingImageCount, unlinkedImageCount } = await import("../src/lib/figmaClipboard.ts");
+  const pages = [{ children: [], fills: [{ paintType: "IMAGE", imageHash: null }, { paintType: "IMAGE", imageHash: "a" }], strokes: [] }];
+  assert.deepEqual([missingImageCount({ pages, images: {} }), unlinkedImageCount({ pages, images: {} })], [1, 1]);
+});
+
 test("the recovery prompt counts each missing original once across layers and strokes", async () => {
   const { missingImageCount } = await import("../src/lib/figmaClipboard.ts");
   const paint = imageHash => ({ paintType: "IMAGE", imageHash });

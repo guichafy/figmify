@@ -15,11 +15,17 @@ function installTemplate() {
   const layer = (id, name, extra = {}) => ({ ...base, id, name, ...extra });
   const text = (id, characters, fontFamily) => layer(id, characters, { nodeType: "TEXT", width: 200, height: 20,
     text: { characters, fontFamily, fontStyle: "Regular", fontWeight: 400, fontSize: 14, lineHeight: 20, letterSpacing: null, textAlign: "LEFT", styledSegments: [] } });
+  const photo = (imageHash, visible = true) => ({ paintType: "IMAGE", imageHash, imageScaleMode: "FILL", opacity: 1, visible });
   const page = (id, name, children = []) => layer(id, name, { nodeType: "CANVAS", children });
   window.prototypeDocument = {
-    id: "template", name: "Template.fig", role: "screen", filePath: "/tmp/Template.fig", images: {}, components: [], variables: [], variableCollections: [], nodeCount: 9,
+    id: "template", name: "Template.fig", role: "screen", filePath: "/tmp/Template.fig", images: { kept: "data:image/gif;base64,R0lGODlhAQABAAAAACw=" }, components: [], variables: [], variableCollections: [], nodeCount: 15,
+    internalSets: [layer("set", "Cartão", { fills: [photo("library")] })],
     pages: [
       page("first", "Início", [layer("home", "Painel", { children: [text("title", "Vendas do mês", "Fonte Que Não Existe"), text("note", "Atualizado hoje", "Fonte Que Não Existe")] })]),
+      page("second-images", "Galeria", [layer("gallery", "Galeria de fotos", { fills: [photo("lost", false)], children: [
+        layer("cover", "Capa", { fills: [photo("lost")] }), layer("avatar", "Avatar", { fills: [photo("lost")] }),
+        layer("kept", "Logo", { fills: [photo("kept")] }), layer("group", "Oculto", { visible: false, children: [layer("hidden", "Antiga", { fills: [photo("other")] })] }),
+      ] })]),
       page("second", "Outras", [layer("details", "Detalhes", { children: [text("other", "Resumo", "Outra Fonte Ausente"), text("generic", "Total", "System UI")] })]),
     ],
   };
@@ -50,4 +56,37 @@ test("the missing fonts are listed, reach the agent and lead to a text that uses
   const inspector = page.getByRole("complementary", { name: "Inspetor de propriedades" });
   await expect(inspector).toContainText("Outra Fonte Ausente não está neste computador. O Canvas usa a fonte do sistema.");
   await expect(inspector.getByRole("combobox", { name: "Família tipográfica" })).toHaveValue("Outra Fonte Ausente");
+});
+
+test("the warning about images appears only where they are used, leads to the layers and can be dismissed", async ({ page }) => {
+  const notice = page.getByRole("status").filter({ hasText: "no arquivo por quem o publicou" });
+  const inspector = page.getByRole("complementary", { name: "Inspetor de propriedades" });
+  await expect(page.getByText("Painel", { exact: true }).first()).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  const openGallery = async () => {
+    await page.getByRole("button", { name: /^Galeria/ }).first().click();
+    await expect(page.getByText("Galeria de fotos", { exact: true }).first()).toBeVisible();
+  };
+  await openGallery();
+  await expect(notice).toContainText("Uma imagem desta página não foi incluída no arquivo por quem o publicou.");
+  await button(notice, "Mostrar camadas (2)").click();
+  await expect(inspector.getByText("Capa", { exact: true })).toBeVisible();
+  await expect(button(inspector, "Trocar imagem")).toBeVisible();
+  await button(notice, "Mostrar próxima (2 de 2)").click();
+  await expect(inspector.getByText("Avatar", { exact: true })).toBeVisible();
+  await expect(button(notice, "Usar .fig de origem")).toBeVisible();
+
+  await button(notice, "Dispensar aviso de imagens").click();
+  await expect(notice).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("figmify.hidden-image-notices")))).toHaveLength(1);
+});
+
+test("a pasted selection still asks for the file it came from", async ({ page }) => {
+  await page.addInitScript(() => { window.prototypeDocument.filePath = null; });
+  await page.goto(origin);
+  await button(page, "Abrir projeto").click();
+  await button(page, "Criar tela em branco").click();
+  const notice = page.getByRole("status").filter({ hasText: "Faltam 3 imagens neste documento." });
+  await expect(button(notice, "Usar .fig de origem")).toBeVisible();
 });
