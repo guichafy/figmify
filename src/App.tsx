@@ -1020,12 +1020,14 @@ export default function App() {
   };
 
   const handleCreateMappingForNode = (node: FigNode) => {
-    const name = node.instanceRef?.componentName ?? node.name;
+    // A link for the set covers every variant, so the key of this one stays out.
+    const set = node.instanceRef?.setName;
+    const name = set ?? node.instanceRef?.componentName ?? node.name;
     patchComponents(() => ({ unsavedLink: null }));
     setSelectedCodeConnectId(null);
     setDraftCodeConnect({
       id: "",
-      figmaComponentKey: node.componentKey ?? node.instanceRef?.componentKey ?? "",
+      figmaComponentKey: set ? "" : node.componentKey ?? node.instanceRef?.componentKey ?? "",
       figmaNamePattern: name,
       componentName: "",
       importPath: "",

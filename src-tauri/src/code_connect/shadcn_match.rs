@@ -5,7 +5,7 @@ use crate::code_connect::{CodeConnectEntry, CodeConnectRegistry, PropMapping};
 use crate::figma::parser::{FigNode, ParsedFigDocument};
 use crate::storybook::ScannedComponent;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +223,9 @@ fn collect_node_prop_names(documents: &[ParsedFigDocument]) -> HashMap<String, V
                 if let Some(ref key) = node.component_key {
                     out.entry(format!("key:{key}")).or_default().extend(names.clone());
                 }
+                if let Some(set) = node.instance_ref.as_ref().and_then(|link| link.set_name.as_ref()) {
+                    out.entry(format!("name:{}", set.to_lowercase())).or_default().extend(names.clone());
+                }
                 out.entry(format!("name:{}", node.name.to_lowercase()))
                     .or_default()
                     .extend(names);
@@ -240,6 +243,17 @@ fn collect_node_prop_names(documents: &[ParsedFigDocument]) -> HashMap<String, V
     props_by_identity
 }
 
+/// Sets used on the pages but kept only in the hidden library of the file, out of the catalog.
+fn sets_in_use(doc: &ParsedFigDocument) -> BTreeSet<&str> {
+    let mut sets = BTreeSet::new();
+    let mut pending: Vec<_> = doc.pages.iter().collect();
+    while let Some(node) = pending.pop() {
+        pending.extend(&node.children);
+        sets.extend(node.instance_ref.as_ref().and_then(|link| link.set_name.as_deref()));
+    }
+    sets
+}
+
 /// Auto-discover Code Connect entries for community shadcn `.fig` kits against confirmed
 /// components in the repository / active profile without ever overwriting existing entries
 /// or fabricating non-existent components or props.
@@ -253,24 +267,28 @@ pub fn discover_shadcn_entries(
     let node_props = collect_node_prop_names(documents);
 
     for doc in documents {
-        for fc in &doc.components {
+        let catalog = doc.components.iter()
+            .map(|c| (c.name.as_str(), c.component_key.as_ref(), c.variant_properties.as_slice(), c.is_component_set));
+        for (name, key, variant_properties, is_set) in catalog.chain(sets_in_use(doc).into_iter().map(|set| (set, None, &[][..], true))) {
             if existing
-                .find_match(fc.component_key.as_deref(), &fc.name)
+                .find_match(key.map(String::as_str), name)
                 .is_some()
             {
                 continue;
             }
-            if fc
-                .component_key
-                .as_deref()
+            if key
                 .is_some_and(|k| k.starts_with("shadcn:icon/"))
             {
                 continue;
             }
-            let Some(normalized) = normalize_shadcn_figma_name(&fc.name) else {
+            let Some(normalized) = normalize_shadcn_figma_name(name) else {
                 continue;
             };
-            let norm_compact = compact_alnum(&normalized);
+            // Kits shorten the name of the control. Without states, "Check" is only an icon.
+            let norm_compact = match compact_alnum(&normalized).as_str() {
+                "check" if is_set => "checkbox".to_string(),
+                other => other.to_string(),
+            };
             if norm_compact.is_empty() {
                 continue;
             }
@@ -280,12 +298,12 @@ pub fn discover_shadcn_entries(
             else {
                 continue;
             };
-            if !seen_patterns.insert(fc.name.to_lowercase()) {
+            if !seen_patterns.insert(name.to_lowercase()) {
                 continue;
             }
 
-            let mut figma_props: Vec<String> = fc.variant_properties.clone();
-            if let Some(ref key) = fc.component_key {
+            let mut figma_props: Vec<String> = variant_properties.to_vec();
+            if let Some(key) = key {
                 if let Some(extra) = node_props.get(&format!("key:{key}")) {
                     for p in extra {
                         if !figma_props.iter().any(|x| x.eq_ignore_ascii_case(p)) {
@@ -294,7 +312,7 @@ pub fn discover_shadcn_entries(
                     }
                 }
             }
-            if let Some(extra) = node_props.get(&format!("name:{}", fc.name.to_lowercase())) {
+            if let Some(extra) = node_props.get(&format!("name:{}", name.to_lowercase())) {
                 for p in extra {
                     if !figma_props.iter().any(|x| x.eq_ignore_ascii_case(p)) {
                         figma_props.push(p.clone());
@@ -333,8 +351,8 @@ pub fn discover_shadcn_entries(
 
             suggestions.push(CodeConnectEntry {
                 id: format!("cc-shadcn-{}", &Uuid::new_v4().to_string()[..8]),
-                figma_component_key: fc.component_key.clone(),
-                figma_name_pattern: fc.name.clone(),
+                figma_component_key: key.cloned(),
+                figma_name_pattern: name.to_owned(),
                 component_name: rc.name.clone(),
                 import_path: rc.import_path.clone(),
                 export_type: rc.export_type.clone(),
@@ -386,6 +404,31 @@ mod tests {
     }
 
     #[test]
+    fn the_set_of_an_instance_from_a_hidden_library_is_suggested() {
+        let mut doc = create_blank_document("Tela.fig".into(), DocumentRole::Screen, None);
+        let mut inst = doc.pages[0].children[0].clone();
+        inst.node_type = "INSTANCE".into();
+        inst.variant_properties = HashMap::from([("State".into(), "On".into())]);
+        inst.instance_ref = Some(InstanceRef {
+            symbol_id: None,
+            component_key: None,
+            component_name: Some("State=On".into()),
+            set_name: Some("Check".into()),
+            resolution: "local".into(),
+            source_doc_id: None,
+            overrides: HashMap::new(),
+            component_prop_values: HashMap::new(),
+        });
+        doc.pages[0].children = vec![inst];
+        doc.components.clear();
+        let none = CodeConnectRegistry { entries: vec![], ..CodeConnectRegistry::sample_acme_registry() };
+        let checkbox = make_confirmed_comp("Checkbox", "@/components/ui/checkbox", &["checked"]);
+        let found = discover_shadcn_entries(&[doc], &none, &[checkbox]);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].figma_name_pattern.as_str(), found[0].component_name.as_str()), ("Check", "Checkbox"));
+    }
+
+    #[test]
     fn community_kits_auto_discover_confirmed_components_and_separate_obra_custom_and_missing_registry_items() {
         let mut doc = create_blank_document("CommunityKit.fig".into(), DocumentRole::DesignSystem, None);
         let base_node = doc.pages[0].children[0].clone();
@@ -402,6 +445,7 @@ mod tests {
                 symbol_id: None,
                 component_key: Some(key.into()),
                 component_name: Some(name.into()),
+                set_name: None,
                 resolution: "unresolved_external".into(),
                 source_doc_id: None,
                 overrides: HashMap::new(),

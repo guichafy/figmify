@@ -11,6 +11,7 @@ Mapeia `componentKey` e nomes canônicos do Figma para componentes reais do repo
 
 ## Invariantes críticos
 
+- **Nome do componente:** em um conjunto, `component_name` é a variante (`Style=Text, Icon=On`) e `set_name` é o nome que as pessoas usam (`Button`). Resolva vínculos com `component_identity` e `find_component` (no frontend, `findCodeConnectEntry`): chave, nome da variante e, por fim, o conjunto. Ícones e logos (`is_icon`) ficam fora da cobertura.
 - **Mesma prioridade em toda a stack:** a resolução de propriedades de instância deve manter a ordem idêntica na IR, no servidor MCP e no frontend (`src/lib/componentSnippet.ts`): **valor fixo > override > variante > valor padrão**. Na camada de variante, um mapeamento booleano também é ligado pelo eixo `state` com o mesmo nome (`state=disabled` → `disabled`). Os padrões declarados por um conjunto de variantes ficam abaixo da variante, logo antes do padrão do vínculo.
 - **Segurança de arquivo no repositório:** toda leitura e gravação de `figmify.connect.json` no repositório alvo deve respeitar as proteções de `crate::acp::files` (`scoped_entry` / `write_scoped_file`) para bloquear links simbólicos e gravações não atômicas.
 - **Exportação explícita:** `figmify.connect.json` é exportação de compatibilidade do perfil ativo; a fonte primária multi-perfil do projeto continua sendo `.figmify/design-systems.json`.

@@ -107,7 +107,8 @@ function AuditReport({ audit, inspect }: { audit: DesignSystemAudit; inspect: (i
             <h3 className="font-semibold">Cobertura do Code Connect</h3>
             <p className="mt-0.5 text-muted">{totalInstances
               ? `${mappedInstances} de ${totalInstances} instâncias com vínculo`
-              : "Este frame não contém instâncias."}</p>
+              : "Este frame não contém instâncias."}
+              {!!audit.iconInstances && ` ${audit.iconInstances === 1 ? "Um ícone ou logo não entra" : `${audit.iconInstances} ícones e logos não entram`} na conta.`}</p>
           </div>
           <span className="ml-auto text-muted">Vínculos com tokens <strong className="ml-1 text-ink">{audit.boundTokensCount}</strong></span>
         </div>
@@ -128,7 +129,9 @@ function AuditReport({ audit, inspect }: { audit: DesignSystemAudit; inspect: (i
               <button type="button" key={item.nodeId} onClick={() => inspect(item.nodeId)} className={row}>
                 <span className="min-w-0">
                   <span className="block truncate font-medium">{item.figmaName}</span>
-                  <span className="mt-1 block truncate font-mono text-[11px] text-muted">{item.nodeId}</span>
+                  <span className="mt-1 block truncate text-[11px] text-muted" title={item.variant ?? undefined}>
+                    {item.variant ?? <span className="font-mono">{item.nodeId}</span>}
+                  </span>
                 </span>
                 {arrow}
               </button>

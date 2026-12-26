@@ -1180,6 +1180,7 @@ fn build_ds_component_instance(
             symbol_id: None,
             component_key,
             component_name: Some(figma_name.to_string()),
+            set_name: None,
             resolution: "code_connect_only".into(),
             source_doc_id: None,
             overrides,

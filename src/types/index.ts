@@ -127,7 +127,10 @@ export interface ComponentPropDef {
 export interface InstanceRef {
   symbolId: string | null;
   componentKey: string | null;
+  /** The main component. In a set, this is the variant ("Style=Text, Icon=On"). */
   componentName: string | null;
+  /** The set of the variant ("Button"). */
+  setName?: string | null;
   resolution: "local" | "cross_file_ds" | "code_connect_only" | "unresolved_external" | string;
   sourceDocId: string | null;
   overrides: Record<string, unknown>;
@@ -324,6 +327,7 @@ export interface DesignIRNode {
 export interface UnmappedComponentReport {
   nodeId: string;
   figmaName: string;
+  variant?: string | null;
   componentKey: string | null;
   resolution: string;
   suggestedKind?: "obra_custom" | "shadcn_registry_item" | string | null;
@@ -347,6 +351,8 @@ export interface DesignSystemAudit {
   totalInstances: number;
   mappedInstances: number;
   unmappedInstances: number;
+  /** Icons and logos, which stay out of the coverage. */
+  iconInstances?: number;
   coveragePercent: number;
   unmappedComponents: UnmappedComponentReport[];
   boundTokensCount: number;

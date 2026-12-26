@@ -76,6 +76,7 @@ fn make_icon_slot(
         symbol_id: Some(icon_sym.id.clone()),
         component_key: icon_sym.component_key.clone(),
         component_name: Some(icon_sym.name.clone()),
+        set_name: None,
         resolution: "local".into(),
         source_doc_id: Some(doc_id.into()),
         overrides: HashMap::new(),

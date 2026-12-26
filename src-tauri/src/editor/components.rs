@@ -270,6 +270,16 @@ pub fn add_variant_to_component_set(
     Ok(new_id)
 }
 
+fn set_of(doc: &ParsedFigDocument, variant: &str) -> Option<String> {
+    fn find(node: &FigNode, variant: &str) -> Option<String> {
+        if node.is_component_set && node.children.iter().any(|child| child.id == variant) {
+            return Some(node.name.clone());
+        }
+        node.children.iter().find_map(|child| find(child, variant))
+    }
+    doc.pages.iter().chain(&doc.internal_sets).find_map(|root| find(root, variant))
+}
+
 /// Instantiate a Master `SYMBOL` (or first variant of a Component Set) as a live `INSTANCE`.
 pub fn instantiate_symbol_in_doc(
     doc: &mut ParsedFigDocument,
@@ -299,6 +309,7 @@ pub fn instantiate_symbol_in_doc(
         symbol_id: Some(actual_sym.id.clone()),
         component_key: actual_sym.component_key.clone(),
         component_name: Some(actual_sym.name.clone()),
+        set_name: symbol.is_component_set.then(|| symbol.name.clone()).or_else(|| set_of(doc, &actual_sym.id)),
         resolution: if source_doc_id == doc.id {
             "local".into()
         } else {
@@ -326,7 +337,7 @@ pub fn switch_instance_variant(
     target_props: &HashMap<String, String>,
 ) -> AppResult<()> {
     // 1. Inspect current instance's overrides, component properties, geometry, and linked symbol
-    let (saved_x, saved_y, saved_lp, saved_overrides, saved_comp_props, current_sym_id, current_key) = {
+    let (saved_x, saved_y, saved_lp, saved_overrides, saved_comp_props, saved_set, current_sym_id, current_key) = {
         let doc = &documents[doc_idx];
         let inst = crate::figma::parser::find_node(doc, node_id)
             .ok_or_else(|| AppError::NotFound(format!("Instance '{}' not found", node_id)))?;
@@ -350,6 +361,7 @@ pub fn switch_instance_variant(
             inst.layout_positioning.clone(),
             overrides,
             comp_props,
+            inst.instance_ref.as_ref().and_then(|r| r.set_name.clone()),
             inst.instance_ref.as_ref().and_then(|r| r.symbol_id.clone()),
             inst.component_key
                 .clone()
@@ -399,6 +411,7 @@ pub fn switch_instance_variant(
         symbol_id: Some(variant_sym.id.clone()),
         component_key: variant_sym.component_key.clone(),
         component_name: Some(variant_sym.name.clone()),
+        set_name: saved_set,
         resolution: if source_doc_id == doc.id {
             "local".into()
         } else {
@@ -693,6 +706,7 @@ pub fn set_instance_property(
                                 symbol_id: Some(target_sym.id.clone()),
                                 component_key: target_sym.component_key.clone(),
                                 component_name: Some(target_sym.name.clone()),
+                                set_name: None,
                                 resolution: if source_doc_id == doc_id {
                                     "local".into()
                                 } else {
@@ -1529,6 +1543,7 @@ mod prop_tests {
                 symbol_id: Some("1:300".into()),
                 component_key: Some("shadcn:icon/search".into()),
                 component_name: Some("search".into()),
+                set_name: None,
                 resolution: "local".into(),
                 source_doc_id: Some(doc.id.clone()),
                 overrides: HashMap::new(),

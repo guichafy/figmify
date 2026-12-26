@@ -46,6 +46,9 @@ pub struct DesignIRNode {
 pub struct UnmappedComponentReport {
     pub node_id: String,
     pub figma_name: String,
+    /// Which variant of the component, when it has any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
     pub component_key: Option<String>,
     pub resolution: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,6 +66,9 @@ pub struct DesignSystemAudit {
     pub total_instances: usize,
     pub mapped_instances: usize,
     pub unmapped_instances: usize,
+    /// Icons and logos. They have no component to link, so they stay out of the coverage.
+    #[serde(default)]
+    pub icon_instances: usize,
     pub coverage_percent: f64,
     pub unmapped_components: Vec<UnmappedComponentReport>,
     pub bound_tokens_count: usize,
@@ -113,6 +119,7 @@ pub fn build_design_ir_with_spec(
     let mut total_nodes = 0usize;
     let mut total_instances = 0usize;
     let mut mapped_instances = 0usize;
+    let mut icon_instances = 0usize;
     let mut unmapped_components = Vec::new();
     let mut mappings = UsedMappings::default();
 
@@ -123,6 +130,7 @@ pub fn build_design_ir_with_spec(
         &mut total_nodes,
         &mut total_instances,
         &mut mapped_instances,
+        &mut icon_instances,
         &mut unmapped_components,
         &mut mappings,
     );
@@ -152,6 +160,7 @@ pub fn build_design_ir_with_spec(
         total_instances,
         mapped_instances,
         unmapped_instances,
+        icon_instances,
         coverage_percent,
         unmapped_components,
         bound_tokens_count,
@@ -178,6 +187,7 @@ fn convert_node<'a>(
     total_nodes: &mut usize,
     total_instances: &mut usize,
     mapped_instances: &mut usize,
+    icon_instances: &mut usize,
     unmapped_components: &mut Vec<UnmappedComponentReport>,
     mappings: &mut UsedMappings<'a>,
 ) -> DesignIRNode {
@@ -232,14 +242,17 @@ fn convert_node<'a>(
     let instance_resolution = node.instance_ref.as_ref().map(|i| i.resolution.clone());
     let mut component_key = node.component_key.clone();
 
-    if let Some((name, key)) = component_identity(node) {
+    if let Some(identity) = component_identity(node) {
+        let (name, key) = (identity.component(), identity.key);
         // Icon primitives (`shadcn:icon/*`) are vector symbols, not UI components to map in Code Connect.
-        let is_icon = key.is_some_and(|k| k.starts_with("shadcn:icon/"));
+        let entry = registry.find_component(identity);
+        let is_icon = entry.is_none() && identity.is_icon(node);
+        *icon_instances += usize::from(is_icon);
         // Definitions can be implemented directly but aren't instances in the audit.
         let is_instance = !is_icon && (node.instance_ref.is_some() || node.node_type == "INSTANCE");
         *total_instances += usize::from(is_instance);
         component_key = key.map(str::to_owned);
-        if let Some(entry) = registry.find_match(key, name) {
+        if let Some(entry) = entry {
             *mapped_instances += usize::from(is_instance);
             if mappings.entries.insert(&entry.id, entry).is_none() {
                 let export = if entry.export_type == "default" {
@@ -253,14 +266,13 @@ fn convert_node<'a>(
             }
             code_connect = Some(resolve_code_connect_entry(entry, node));
         } else if is_instance {
-            let hint = if is_shadcn {
-                crate::code_connect::shadcn_match::classify_unmapped_shadcn_instance(name)
-            } else {
-                None
-            };
+            let hint = is_shadcn
+                .then(|| crate::code_connect::shadcn_match::classify_unmapped_shadcn_instance(name))
+                .flatten();
             unmapped_components.push(UnmappedComponentReport {
                 node_id: node.id.clone(),
                 figma_name: name.to_owned(),
+                variant: identity.variant().map(str::to_owned),
                 component_key: component_key.clone(),
                 resolution: instance_resolution
                     .clone()
@@ -283,6 +295,7 @@ fn convert_node<'a>(
                 total_nodes,
                 total_instances,
                 mapped_instances,
+                icon_instances,
                 unmapped_components,
                 mappings,
             )
@@ -548,8 +561,9 @@ fn render_llm_markdown(
     if !audit.unmapped_components.is_empty() {
         out.push_str("## Unmapped instances (check local equivalents)\n");
         for u in &audit.unmapped_components {
+            let variant = u.variant.as_ref().map(|v| format!(" · {v}")).unwrap_or_default();
             out.push_str(&format!(
-                "- `{}` (node `{}`, key: `{}`)\n",
+                "- `{}{variant}` (node `{}`, key: `{}`)\n",
                 u.figma_name,
                 u.node_id,
                 u.component_key.as_deref().unwrap_or("none")
