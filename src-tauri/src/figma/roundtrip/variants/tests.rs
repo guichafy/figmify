@@ -967,3 +967,35 @@ fn glyphs_calculated_by_figma_stay_only_while_the_text_looks_the_same() {
         assert!(!kept(json!({ "text": patch })), "{patch}");
     }
 }
+
+/// A hidden library where every component shows ten of the previous one, and a screen with one icon.
+fn screen_with_a_large_library() -> Vec<Value> {
+    let mut changes = vec![
+        change("6:1", "0:0", "CANVAS", "Internal Only Canvas", json!({ "internalOnly": true })),
+        change("6:2", "6:1", "SYMBOL", "sino", json!({})),
+        change("6:3", "6:2", "RECTANGLE", "Forma", json!({})),
+        change(USE, "0:1", "INSTANCE", "Ícone", of("6:2", json!([]))),
+    ];
+    for level in 1..5 {
+        let inner = if level == 1 { "6:2".to_string() } else { format!("{}:1", 6 + level) };
+        let id = format!("{}:1", 7 + level);
+        changes.push(change(&id, "6:1", "SYMBOL", "Grade", json!({})));
+        for item in 2..12 {
+            changes.push(change(&format!("{}:{item}", 7 + level), &id, "INSTANCE", "Item", of(&inner, json!([]))));
+        }
+    }
+    changes
+}
+
+#[test]
+fn a_large_library_does_not_leave_the_screens_empty() {
+    let (doc, raw) = file(screen_with_a_large_library());
+    fn total(nodes: &[FigNode]) -> usize {
+        nodes.iter().map(|node| 1 + total(&node.children)).sum()
+    }
+    assert!(total(&doc.internal_sets) > 20_000, "the library must pass the limit");
+    assert_eq!(node(&doc, USE).children[0].name, "Forma");
+    assert_eq!(doc.closed_instances, 0);
+    let (saved, _) = open(&save(&doc, &raw, &[]));
+    assert_eq!(node(&saved, USE).children[0].name, "Forma");
+}

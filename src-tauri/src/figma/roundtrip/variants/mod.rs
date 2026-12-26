@@ -890,8 +890,10 @@ fn sessions(value: &Value, out: &mut HashSet<u64>) {
 }
 
 /// Layers of nested instances multiply quickly and every undo step keeps a copy of the page.
-/// Past this number, only instances of variants placed directly on a page or component open.
-const LAYER_LIMIT: usize = 20_000;
+/// Past this number, only instances of variants placed directly on a page open.
+const PAGE_LAYERS: usize = 60_000;
+/// The hidden library has its own limit, so that a large kit does not leave the screens empty.
+const LIBRARY_LAYERS: usize = 20_000;
 
 type Edits<'a> = HashMap<String, Vec<&'a Value>>;
 
@@ -917,29 +919,46 @@ struct Expander<'a> {
     children: &'a HashMap<String, Vec<(String, String)>>,
     read: &'a dyn Fn(&str, &Value) -> Option<FigNode>,
     serial: usize,
+    /// Layers opened since the current limit started to count.
+    opened: usize,
+    limit: usize,
+    /// Instances left without layers by the limit.
+    closed: usize,
     /// Components being opened, to stop at one that contains itself.
     open: Vec<String>,
 }
 
 // Materialize the editable view only. Saving maps descendants back to their
 // override paths rather than making them independent children of INSTANCE.
-pub(in crate::figma) fn expand_instances<'n>(
-    roots: impl Iterator<Item = &'n mut FigNode>,
+/// Returns how many instances of the pages stayed empty because of the limit.
+pub(in crate::figma) fn expand_instances(
+    pages: &mut [FigNode],
+    library: &mut [FigNode],
     raw: &HashMap<String, &Value>,
     children: &HashMap<String, Vec<(String, String)>>,
     read: &dyn Fn(&str, &Value) -> Option<FigNode>,
-) {
-    let mut expander = Expander { raw, children, read, serial: 0, open: Vec::new() };
-    let mut pending: Vec<_> = roots.collect();
-    while let Some(node) = pending.pop() {
-        match raw.get(&node.id).filter(|c| node.children.is_empty() && c["type"] == "INSTANCE") {
-            Some(change) => expander.open_instance(node, change, &[]),
-            None => pending.extend(&mut node.children),
-        }
-    }
+) -> usize {
+    let mut expander =
+        Expander { raw, children, read, serial: 0, opened: 0, limit: PAGE_LAYERS, closed: 0, open: Vec::new() };
+    expander.expand(pages);
+    let closed = expander.closed;
+    (expander.opened, expander.limit) = (0, LIBRARY_LAYERS);
+    expander.expand(library);
+    closed
 }
 
 impl Expander<'_> {
+    /// In the order of the file, so the first screens are the last to reach the limit.
+    fn expand(&mut self, roots: &mut [FigNode]) {
+        let mut pending: Vec<_> = roots.iter_mut().rev().collect();
+        while let Some(node) = pending.pop() {
+            match self.raw.get(&node.id).copied().filter(|c| node.children.is_empty() && c["type"] == "INSTANCE") {
+                Some(change) => self.open_instance(node, change, &[]),
+                None => pending.extend(node.children.iter_mut().rev()),
+            }
+        }
+    }
+
     /// `outer` holds the changes made by the instances around this one, from the closest to the
     /// farthest, each with the path that leads here. The farthest has the last word.
     fn open_instance(&mut self, node: &mut FigNode, change: &Value, outer: &[(&Edits, String)]) {
@@ -950,7 +969,8 @@ impl Expander<'_> {
         }
         let in_set = guid_value_to_string(&symbol["parentIndex"]["guid"])
             .and_then(|parent| self.raw.get(&parent)).is_some_and(|parent| parent["isStateGroup"] == true);
-        if self.serial > LAYER_LIMIT && !(outer.is_empty() && in_set) {
+        if self.opened > self.limit && !(outer.is_empty() && in_set) {
+            self.closed += usize::from(self.children.contains_key(&id));
             return;
         }
         let Some(master) = (self.read)(&id, symbol) else { return };
@@ -1043,6 +1063,7 @@ impl Expander<'_> {
             node.children = self.layers(id, edits, texts);
         }
         crate::figma::parser::sync_visible_texts(&mut node, source);
+        self.opened += 1;
         loop {
             self.serial += 1;
             node.id = crate::figma::parser::instance_layer_id(self.serial);

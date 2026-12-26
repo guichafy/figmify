@@ -1298,6 +1298,11 @@ export default function App() {
           </button>
         </div>
       )}
+      {activeTab === "canvas" && !!selectedDoc?.closedInstances && (
+        <p role="status" className="border-b border-warning/25 bg-warning/10 px-4 py-1.5 text-center text-xs text-body">
+          {selectedDoc.closedInstances === 1 ? "Um componente aparece" : `${selectedDoc.closedInstances.toLocaleString("pt-BR")} componentes aparecem`} em branco, porque o arquivo tem mais camadas do que o editor consegue abrir. O arquivo salvo não perde nada.
+        </p>
+      )}
       {projectPath && <main key={projectPath} className="flex flex-1 flex-col overflow-hidden">
         {activeTab === "canvas" && (
           <CanvasToolbar

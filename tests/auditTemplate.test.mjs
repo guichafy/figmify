@@ -7,7 +7,7 @@ const report = () => ({
   ms: { createProject: 10, snapshotClone: 1, snapshotSerialize: 2, editOneLayer: 3, undo: 4, agentSnapshotFile: 5, save: 6 },
   payload: { snapshotBytes: 900, imageBytes: 100, agentSnapshotBytes: 800, images: 3, imagesUsed: 2, imagesUsedBytes: 90, imagesMissing: 1 },
   document: {
-    nodes: 20, variables: 2, fonts: { Inter: 1, Geist: 4 }, pages: [{ first: null }, { first: "Início" }],
+    nodes: 20, closedInstances: 1, variables: 2, fonts: { Inter: 1, Geist: 4 }, pages: [{ first: null }, { first: "Início" }],
     repeatability: { layers: [20, 20], changedLayerIds: 0, internalLayers: [7, 7], sameVariableOrder: true },
     unsupported: { mirrored: 1, arcs: 2, textStyleDiffers: 3, severalFills: 4 },
   },
@@ -33,7 +33,7 @@ test("peak memory is read in bytes on macOS and Linux, and stays empty elsewhere
 test("the summary adds up the screens and says when a reopened copy differs", () => {
   const stable = summary(report(), null);
   assert.match(stable, /percurso inteiro: não medido/);
-  assert.match(stable, /Instâncias vazias: 3 de 6/);
+  assert.match(stable, /Instâncias vazias: 3 de 6, sendo 1 por causa/);
   assert.match(stable, /1 de 5 instâncias com vínculo/);
   assert.match(stable, /Primeira tela aberta: Início/);
   assert.match(stable, /Reabrir a cópia salva sem edições: mesmos IDs e ordem/);

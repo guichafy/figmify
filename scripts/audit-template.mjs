@@ -31,6 +31,7 @@ const NOISE = 0.05;
 const STABLE = [
   ["Camadas nas telas", (r) => r.document.repeatability.layers[0]],
   ["Instâncias vazias", (r) => sum(r, "emptyInstances")],
+  ["Instâncias fechadas pelo limite", (r) => r.document.closedInstances],
   ["Instâncias com vínculo", (r) => sum(r, "mapped")],
   ["Bytes por comando", (r) => r.payload.snapshotBytes],
   ["Bytes do contexto do agente", (r) => r.payload.agentSnapshotBytes],
@@ -62,7 +63,7 @@ export function summary({ source, ms, payload, document, tokens, codeConnect, sc
     `- Fontes: ${list(document.fonts)}`,
     `- Tokens: ${tokens.total} (${list(tokens.bySource)}) · variáveis no arquivo: ${document.variables}`,
     `- Code Connect: ${total("mapped")} de ${total("instances")} instâncias com vínculo · ${codeConnect.suggested.length} sugestões`,
-    `- Instâncias vazias: ${total("emptyInstances")} de ${total("allInstances")}`,
+    `- Instâncias vazias: ${total("emptyInstances")} de ${total("allInstances")}, sendo ${document.closedInstances} por causa do limite de camadas`,
     `- Reabrir a cópia salva sem edições: ${same ? "mesmos IDs e ordem" : `resultado diferente (${twice.changedLayerIds} IDs de camadas mudaram, biblioteca interna com ${twice.internalLayers.join(" e ")} camadas)`}`,
     `- Recursos do Figma ainda não lidos: ${unsupported.mirrored} camadas espelhadas · ${unsupported.arcs} arcos · ${unsupported.textStyleDiffers} textos com estilo diferente do salvo na camada · ${unsupported.severalFills} camadas com mais de um preenchimento`,
     `- Salvar sem editar: ${ms.save} ms · camadas ${roundTrip.nodes.join(" → ")} · imagens ${roundTrip.images.join(" → ")}`,

@@ -402,6 +402,7 @@ pub(crate) fn generate_shadcn_template_screen(
         variables: vec![],
         styles: vec![],
         variable_collections: vec![],
+        closed_instances: 0,
         images: HashMap::new(),
         thumbnail_data_uri: None,
     };

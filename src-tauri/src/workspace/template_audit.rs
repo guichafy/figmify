@@ -325,6 +325,7 @@ fn community_template_journey() {
         },
         "document": {
             "nodes": doc.node_count,
+            "closedInstances": doc.closed_instances,
             "repeatability": repeatability,
             "unsupported": unsupported(&ws.raw_archives[&doc.id].raw_message),
             "pages": doc.pages.iter().map(|p| json!({

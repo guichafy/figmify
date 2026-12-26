@@ -274,6 +274,10 @@ pub fn default_layout_positioning() -> String {
     "AUTO".to_string()
 }
 
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 pub fn default_blend_mode() -> String {
     "NORMAL".to_string()
 }
@@ -358,6 +362,9 @@ pub struct ParsedFigDocument {
     pub styles: Vec<RawFigmaStyle>,
     #[serde(default)]
     pub variable_collections: Vec<VariableCollection>,
+    /// Instances of the pages shown without layers, because the file has more of them than the editor opens.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub closed_instances: usize,
     /// Image hash -> data URI (for preview / asset export)
     pub images: HashMap<String, String>,
     pub thumbnail_data_uri: Option<String>,
@@ -1225,6 +1232,7 @@ fn build_document_from_message(
             variables,
             styles,
             variable_collections,
+            closed_instances: 0,
             images,
             thumbnail_data_uri,
         });
@@ -1261,8 +1269,9 @@ fn build_document_from_message(
             }
         }
     }
-    super::roundtrip::variants::expand_instances(
-        pages.iter_mut().chain(&mut internal_sets),
+    let closed_instances = super::roundtrip::variants::expand_instances(
+        &mut pages,
+        &mut internal_sets,
         &raw_nodes,
         &children_by_parent,
         &|id, change| read_layer(id, change, &doc_id, &raw_nodes, &symbol_names, &var_name_by_id, &blobs),
@@ -1281,6 +1290,7 @@ fn build_document_from_message(
         variables,
         styles,
         variable_collections,
+        closed_instances,
         images,
         thumbnail_data_uri,
     })

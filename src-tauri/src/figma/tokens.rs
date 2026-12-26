@@ -1104,6 +1104,7 @@ mod tests {
                 style_type: "TEXT".into(),
                 value: json!({"css": "700 24px/32px \"Inter\""}),
             }],
+            closed_instances: 0,
             variable_collections: vec![VariableCollection {
                 id: "1:1".into(),
                 name: "Semantic".into(),
