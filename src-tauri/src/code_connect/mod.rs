@@ -104,6 +104,7 @@ impl CodeConnectEntry {
                         })
                         .map(|v| Value::String(v.clone()))
                 })
+                .or_else(|| state_flag(node, mapping))
                 .or_else(|| {
                     mapping.default_value.as_ref().map(|v| {
                         defaults.push(mapping.code_prop.as_str());
@@ -116,6 +117,18 @@ impl CodeConnectEntry {
         }
         (props, defaults)
     }
+}
+
+/// Figma kits often model a boolean such as `disabled` as one value of a `state` axis.
+fn state_flag(node: &FigNode, mapping: &PropMapping) -> Option<Value> {
+    if mapping.prop_type != "boolean" {
+        return None;
+    }
+    node.variant_properties
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("state"))
+        .filter(|(_, value)| value.eq_ignore_ascii_case(&mapping.figma_prop))
+        .map(|_| Value::String("true".into()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -466,6 +479,32 @@ impl CodeConnectRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_figma_state_axis_turns_on_the_boolean_prop_with_the_same_name() {
+        let doc = crate::editor::create_blank_document(
+            "Kit.ds.fig".into(),
+            crate::figma::parser::DocumentRole::DesignSystem,
+            None,
+        );
+        let mut node = doc.pages[0].children[0].clone();
+        let entry = CodeConnectEntry {
+            prop_mappings: vec![PropMapping {
+                figma_prop: "disabled".into(),
+                code_prop: "disabled".into(),
+                prop_type: "boolean".into(),
+                fixed_value: None,
+                default_value: Some("false".into()),
+            }],
+            ..CodeConnectRegistry::sample_acme_registry().entries.remove(0)
+        };
+        for (state, expected) in [("Disabled", "true"), ("default", "false")] {
+            node.variant_properties = [("state".into(), state.into())].into();
+            let (props, defaults) = entry.resolve_props(&node);
+            assert_eq!(props["disabled"], Value::String(expected.into()), "{state}");
+            assert_eq!(defaults.is_empty(), expected == "true");
+        }
+    }
 
     #[test]
     fn editing_the_returned_mapping_reuses_the_assigned_id() {

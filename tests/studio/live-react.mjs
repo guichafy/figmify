@@ -14,7 +14,13 @@ export async function withReactPreview(page, catalog, run) {
     const token = randomUUID();
     const component = catalog.localComponents.find((item) => item.name === "Button");
     const lazy = catalog.localComponents.filter((item) => item.filePath === "Lazy.tsx");
-    const components = [component, { ...component, id: "repo-other", filePath: "Other.tsx" }, ...lazy]
+    // A compound component that the app never renders, shaped like the shadcn Select.
+    const select = catalog.localComponents.find((item) => item.name === "Select");
+    // Sized as a Base UI checkbox is: a span, which only takes a size inside a flex parent.
+    const checkbox = catalog.localComponents.find((item) => item.name === "Checkbox");
+    const separator = catalog.localComponents.find((item) => item.name === "Separator");
+    const extra = [select, checkbox, separator].filter(Boolean);
+    const components = [component, { ...component, id: "repo-other", filePath: "Other.tsx" }, ...lazy, ...extra]
       .map(({ id, name, exportType, filePath, props }) => ({ id, name, exportType, filePath, props, modulePath: "/" + filePath }));
     await mkdir(join(dir, dirname(component.filePath)), { recursive: true });
     const manifest = join(temp, "manifest.json");
@@ -72,6 +78,48 @@ export async function withReactPreview(page, catalog, run) {
         }
       `);
     }
+    if (select) {
+      await writeFile(join(dir, select.filePath), `
+        import React from "react";
+        const Disabled = React.createContext(false);
+        // An export that is not a component, like buttonVariants, stops Fast Refresh from swapping the module.
+        export const selectSizes = ["default"];
+        export function Select({ disabled, children }) {
+          return <Disabled.Provider value={disabled}><select aria-hidden="true"
+            style={{ position: "absolute", width: 1, height: 1, opacity: 0 }} />{children}</Disabled.Provider>;
+        }
+        export function SelectTrigger(props) {
+          // Overlays move the focus when they open, as Radix and Base UI dialogs do.
+          return <button {...props} autoFocus disabled={React.useContext(Disabled)}
+            style={{ background: "#123456", color: "white", border: 0, width: 240, height: 36 }} />;
+        }
+        export function SelectValue({ placeholder }) { return <span>{placeholder}</span>; }
+      `);
+      // The app imports the component without showing it, so a hot update stops at this module.
+      await writeFile(join(dir, "Form.tsx"), `
+        import React from "react";
+        import * as Field from "./${select.filePath}";
+        export default function Form() { return <>{Object.keys(Field).length}</>; }
+      `);
+    }
+    if (checkbox) {
+      await writeFile(join(dir, checkbox.filePath), `
+        import React from "react";
+        export function Checkbox({ defaultChecked }) {
+          return <span role="checkbox" aria-checked={Boolean(defaultChecked)} style={{ width: 16, height: 16, background: "#123456" }} />;
+        }
+      `);
+    }
+    if (separator) {
+      // Stretches to its parent, as the shadcn Separator does with h-full.
+      await writeFile(join(dir, separator.filePath), `
+        import React from "react";
+        export function Separator({ orientation }) {
+          const vertical = orientation === "vertical";
+          return <div role="separator" style={{ background: "#123456", width: vertical ? 1 : "100%", height: vertical ? "100%" : 1 }} />;
+        }
+      `);
+    }
     await writeFile(join(dir, component.filePath), `
       import React from "react";
       export function Button({variant}) {
@@ -88,12 +136,17 @@ export async function withReactPreview(page, catalog, run) {
       import { createRoot } from "react-dom/client";
       import { Button } from "./${component.filePath}";
       import { Button as Other } from "./Other";
+      ${select ? 'import Form from "./Form"; window.Form = Form;' : ""}
+      ${checkbox ? `import { Checkbox } from "./${checkbox.filePath}";` : ""}
       document.documentElement.style.setProperty("--action", "#6366F1");
       const root = createRoot(document.getElementById("root"));
       window.renderButtons = (show) => root.render(<><Other />{show && <>
         <Button variant="secondary" /><Button variant="primary" />
       </>}</>);
       window.renderButtons(true);
+      // Written as most code is: no prop for the default look.
+      window.renderDefaultButton = () => root.render(<Button />);
+      ${checkbox ? 'window.renderCheckbox = (on) => root.render(<div style={{ display: "flex" }}><Checkbox defaultChecked={on} /></div>);' : ""}
     `);
     child = spawn(process.execPath, [resolve("src-tauri/src/storybook/workbench_runner.mjs"), manifest],
       { cwd: dir, stdio: ["pipe", "pipe", "ignore"] });
@@ -109,7 +162,8 @@ export async function withReactPreview(page, catalog, run) {
         window.workbenchPreviewBaseUrl = baseUrl;
         window.workbenchPreviewToken = token;
       }, { baseUrl, token });
-      await run(join(dir, component.filePath), join(dir, "Other.tsx"), join(dir, "Lazy.tsx"));
+      await run(join(dir, component.filePath), join(dir, "Other.tsx"), join(dir, "Lazy.tsx"),
+        select && join(dir, select.filePath));
       return;
     }
     throw new Error("Vite exited before becoming ready");

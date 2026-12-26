@@ -45,13 +45,22 @@ function figmaProperty(source: Record<string, unknown>, name: string) {
   return Object.entries(source).find(([key]) => key.toLowerCase() === lower)?.[1];
 }
 
+// Figma kits often model a boolean such as `disabled` as one value of a `state` axis.
+function stateFlag(variants: Record<string, string>, mapping: PropMapping) {
+  if (mapping.propType !== "boolean") return undefined;
+  const state = figmaProperty(variants, "state");
+  return String(state).toLowerCase() === mapping.figmaProp.toLowerCase() ? "true" : undefined;
+}
+
 // Keep the Inspector and Code Connect aligned with CodeConnectEntry::resolve_props.
 // Unmapped overrides describe layers, not necessarily props on the React export.
 export function mappedProps(
   mappings: PropMapping[],
   overrides: Record<string, unknown> = {},
   variants: Record<string, string> = {},
-  componentProps: Record<string, unknown> = {}
+  componentProps: Record<string, unknown> = {},
+  // Defaults declared by a component set describe no layer in particular, so the variant wins over them.
+  setDefaults: Record<string, unknown> = {}
 ) {
   const props: Record<string, string> = {};
   for (const mapping of mappings) {
@@ -60,6 +69,8 @@ export function mappedProps(
       ?? figmaProperty(overrides, mapping.figmaProp)
       ?? figmaProperty(componentProps, mapping.figmaProp)
       ?? figmaProperty(variants, mapping.figmaProp)
+      ?? stateFlag(variants, mapping)
+      ?? figmaProperty(setDefaults, mapping.figmaProp)
       ?? mapping.defaultValue;
     if (resolved != null) props[mapping.codeProp] = String(resolved);
   }

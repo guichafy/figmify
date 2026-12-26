@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ClipboardCheck, RefreshCw, SlidersHorizontal, Undo2, X } from "lucide-react";
 import type { CodeConnectEntry, ComponentStylePlan, DesignSystemProfile, DesignToken, FigNode, ParsedFigDocument, ScannedComponent } from "../types";
-import { findFigmaNodeForPreview } from "../editor/FigmaMiniPreview";
+import { findFigmaNodeForPreview } from "../lib/figmaGeometry";
+import { componentDefaults, figmaVariants } from "../lib/codeConnectVariants";
 import { mappedProps } from "../lib/componentSnippet";
-import { appearanceProps, isolatedProps, isRepoScannedComponent, type LinkedReading } from "../lib/componentWorkbench";
+import { appearanceProps, isolatedProps, isRepoScannedComponent, unwrittenDefaults, type LinkedReading } from "../lib/componentWorkbench";
 import { analyzeLinks, confirmedFixes, linkedSelection, type LinkedReport, type ReportRow } from "../lib/linkedStyles";
 import { providerKey, readContext, resolveContext, type PreviewContext } from "../lib/previewContext";
 import { PreviewContextForm } from "./PreviewContextForm";
@@ -84,17 +85,21 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
   async function scan(signal: AbortSignal, config: PreviewContext, verify = false): Promise<Result> {
     const runtime = resolveContext(config, catalog, true);
     const targets = entries.map((entry) => {
-      const node = (selectionId === entry.id && selection) ||
+      const layer = (selectionId === entry.id && selection) ||
         findFigmaNodeForPreview(documents, entry.figmaComponentKey, entry.figmaNamePattern)?.node;
+      // A set only frames its variants. Its first one stands for the link.
+      const node = figmaVariants(layer)[0]?.node ?? layer;
       const candidates = catalog.filter((c) => isRepoScannedComponent(c) && c.name === entry.componentName.trim()
         && c.importPath === entry.importPath.trim() && c.exportType === entry.exportType);
       const comp = candidates.length === 1 ? candidates[0] : undefined;
       const issue = !node ? "Camada não encontrada no Figma" : !comp ? candidates.length ? "Export ambíguo" : "TSX fora do catálogo"
         : !live.running ? "Inicie a prévia real" : undefined;
-      const props = mappedProps(entry.propMappings, node?.instanceRef?.overrides, node?.variantProperties);
+      const values = node?.instanceRef?.componentPropValues;
+      const props = mappedProps(entry.propMappings, node?.instanceRef?.overrides, node?.variantProperties, values,
+        values ? {} : componentDefaults(layer));
       return { id: entry.id, label: entry.figmaNamePattern || entry.componentName, component: entry.componentName,
         componentId: comp?.id, path: comp?.filePath, node, issue,
-        comparison: appearanceProps(props), props: comp ? isolatedProps(props, entry.propMappings, comp.props) : null };
+        comparison: appearanceProps(props), unwritten: unwrittenDefaults(entry.propMappings), props: comp ? isolatedProps(props, entry.propMappings, comp.props) : null };
     });
     const ids = new Set(targets.flatMap(({ componentId, issue }) => componentId && !issue ? [componentId] : []));
     const plans = ids.size ? await api.planLinkedStyles([...ids]) : {};
@@ -103,9 +108,9 @@ export function LinkedStylesReport({ entries, documents, catalog, selection, sel
       signal.throwIfAborted();
       // A disposable root imported the saved module afresh. Only live page
       // instances need HMR polling, which must not repeat isolated effects.
-      const pending = targets.flatMap(({ componentId, comparison, props, issue }, index) =>
+      const pending = targets.flatMap(({ componentId, comparison, unwritten, props, issue }, index) =>
         componentId && !issue && !(retry && readings[index]?.isolated)
-          ? [{ index, query: { componentId, comparison, props } }] : []);
+          ? [{ index, query: { componentId, comparison, unwritten, props } }] : []);
       if (pending.length) {
         const measure = live.measureRef.current;
         if (!measure) throw new Error("Aguarde a prévia real e analise novamente.");

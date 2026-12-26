@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  appearanceProps,
+  unwrittenDefaults,
   buildWorkbenchAppUrl,
   classifyWorkbenchComponent,
   computeInspectorTransform,
@@ -208,4 +210,21 @@ test("builds root app URL and computes stable context/focus transforms without i
   // Center of the focused rect should land at the horizontal center of the stage.
   const projectedCenterX = focus.translateX + (830 + 510 / 2) * focus.scale;
   assert.ok(Math.abs(projectedCenterX - 360) <= 2);
+});
+
+test("every visual variant axis takes part in picking the React instance", () => {
+  const props = { variant: "outline", checked: "true", orientation: "vertical", density: "compact",
+    active: "true", required: "true", value: "75", children: "Salvar", placeholder: "Nome" };
+  assert.deepEqual(appearanceProps(props), { variant: "outline", checked: "true", orientation: "vertical",
+    density: "compact", active: "true", required: "true", value: "75" });
+  // A textual value is content, not appearance.
+  assert.deepEqual(appearanceProps({ value: "R$ 24.890,50" }), {});
+});
+
+test("takes what an unwritten prop means from the link, except for a measured value", () => {
+  assert.deepEqual(unwrittenDefaults([
+    { codeProp: "variant", figmaProp: "variant", propType: "enum", defaultValue: "secondary" },
+    { codeProp: "value", figmaProp: "value", propType: "number", defaultValue: "50" },
+    { codeProp: "label", figmaProp: "label", propType: "string" },
+  ]), { variant: "secondary" });
 });

@@ -18,9 +18,20 @@ export type WorkbenchViewportPreset = "desktop" | "tablet" | "mobile";
 export type WorkbenchInspectViewMode = "context" | "focus";
 export type WorkbenchPreviewKind = "live" | "simulated" | "unavailable";
 
+const APPEARANCE_PROPS = ["variant", "size", "tone", "color", "disabled", "severity",
+  "checked", "orientation", "density", "active", "required"];
+
 export function appearanceProps(props: Record<string, string>) {
-  return Object.fromEntries(Object.entries(props).filter(([name, value]) =>
-    ["variant", "size", "tone", "color", "disabled", "severity"].includes(name) && value !== ""));
+  // `value` is text on a card and a measure on a progress bar. Only the number changes the look.
+  return Object.fromEntries(Object.entries(props).filter(([name, value]) => value !== "" &&
+    (APPEARANCE_PROPS.includes(name) || name === "value" && Number.isFinite(Number(value)))));
+}
+
+// What a prop means when the code leaves it out, as the link declares it. A measured `value` has
+// no such look: the link only offers a sample number.
+export function unwrittenDefaults(mappings: PropMapping[]) {
+  return Object.fromEntries(mappings.flatMap(({ codeProp, defaultValue }) =>
+    codeProp !== "value" && defaultValue != null ? [[codeProp, defaultValue]] : []));
 }
 
 type RenderProps = Record<string, string | number | boolean>;
@@ -52,6 +63,14 @@ export function isolatedProps(values: Record<string, string>, mappings: PropMapp
   return props;
 }
 
+export interface IsolatedExample {
+  props: RenderProps;
+  content: Record<string, unknown>;
+  width?: number;
+  height?: number;
+  context: ResolvedContext | null;
+}
+
 export type LinkedReading = Pick<InspectorStateSnapshot, "colors" | "metrics" | "evidence"> & {
   issue?: string;
   isolated?: boolean;
@@ -59,7 +78,7 @@ export type LinkedReading = Pick<InspectorStateSnapshot, "colors" | "metrics" | 
   insets?: Record<string, number>;
 };
 export type MeasureLinks = (
-  queries: { componentId: string; comparison: Record<string, string>; props: RenderProps | null }[],
+  queries: { componentId: string; comparison: Record<string, string>; unwritten: Record<string, string>; props: RenderProps | null }[],
   plans: Record<string, ComponentStylePlan>,
   context: ResolvedContext,
   signal: AbortSignal,
@@ -90,6 +109,9 @@ export interface InspectorStateSnapshot {
   metrics: MetricValues | null;
   evidence: StyleEvidence | null;
   propsMatch: boolean;
+  /** The component was mounted on its own, because no instance of the app looks like the variant. */
+  isolated?: boolean;
+  issue?: string;
   mountedCounts: Record<string, number>;
   currentPath: string;
 }

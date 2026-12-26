@@ -18,7 +18,7 @@ import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
 import { ShadcnThemeDialog } from "./design-system/ShadcnThemeDialog";
 import { TokensView, type FigmaVariableEditInput } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
-import { findFigmaNodeForPreview } from "./editor/FigmaMiniPreview";
+import { findFigmaNodeForPreview } from "./lib/figmaGeometry";
 import { readImageFile, type ImportImages } from "./editor/ImagePicker";
 import { InspectorPanel, type InspectorTab } from "./editor/InspectorPanel";
 import { LayerTree, type CanvasSidebarTab } from "./editor/LayerTree";
@@ -219,6 +219,11 @@ export default function App() {
     if (tab === "code" && code.permissions.length && (codePage === "connect" || codePage === "components")) setCodePage("files");
     setActiveTab(tab);
   }
+
+  // A link opened or saved earlier must not win over a layer chosen since then.
+  useEffect(() => {
+    setSelectedCodeConnectId(null);
+  }, [selectedDocId, selectedNodeId]);
 
   useEffect(() => {
     setCodeBrowserShared(false);

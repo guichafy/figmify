@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -19,16 +19,15 @@ import {
   Trash2,
 } from "lucide-react";
 import { componentJsx, mappedProps, withImport } from "../lib/componentSnippet";
-import { findCodeConnectEntry } from "../lib/figmaGeometry";
+import { componentDefaults, figmaVariants, unmappedVariantValues } from "../lib/codeConnectVariants";
+import { readContext, resolveContext } from "../lib/previewContext";
+import { findCodeConnectEntry, findFigmaNodeForPreview } from "../lib/figmaGeometry";
 import { useConnectColor, type ColorActions } from "./ConnectColor";
 import { LinkedStylesReport } from "./LinkedStylesReport";
-import { isRepoScannedComponent } from "../lib/componentWorkbench";
+import { isolatedProps, isRepoScannedComponent, unwrittenDefaults, type IsolatedExample } from "../lib/componentWorkbench";
 import { StyleChangeStatus } from "./ComponentStyleFix";
 import { useConnectPreview } from "./useConnectPreview";
-import {
-  FigmaMiniPreview,
-  findFigmaNodeForPreview,
-} from "../editor/FigmaMiniPreview";
+import { FigmaMiniPreview } from "../editor/FigmaMiniPreview";
 import type {
   CodeConnectEntry,
   CodeConnectRegistry,
@@ -231,6 +230,12 @@ export function CodeConnectView({
     return findFigmaNodeForPreview(documents, editing.figmaComponentKey, editing.figmaNamePattern);
   }, [documents, editing.figmaComponentKey, editing.figmaNamePattern, selection, matchesSelection]);
 
+  // A component set stands for all of its variants. One of them at a time is compared with React.
+  const variants = useMemo(() => figmaVariants(resolvedFigma?.node), [resolvedFigma]);
+  const [variantId, setVariantId] = useState("");
+  const variant = variants.find((item) => item.id === variantId) ?? variants[0];
+  const figmaNode = variant?.node ?? resolvedFigma?.node;
+
   const matchedScannedComp: ScannedComponent | null = useMemo(
     () =>
       componentCatalog.localComponents.find(
@@ -256,13 +261,24 @@ export function CodeConnectView({
     return existsInCatalog ? "draft_ready" : "draft_missing_in_repo";
   }, [isCurrentlyMapped, existsInCatalog, editing.componentName]);
 
+  // The texts and switches that the layer draws with: an instance's own values, or the set's defaults.
+  const setDefaults = useMemo(
+    () => figmaNode?.instanceRef?.componentPropValues ? {} : componentDefaults(resolvedFigma?.node),
+    [figmaNode, resolvedFigma]
+  );
   const previewProps = useMemo(
     () => mappedProps(
       editing.propMappings,
-      resolvedFigma?.node.instanceRef?.overrides,
-      resolvedFigma?.node.variantProperties
+      figmaNode?.instanceRef?.overrides,
+      figmaNode?.variantProperties,
+      figmaNode?.instanceRef?.componentPropValues,
+      setDefaults
     ),
-    [editing.propMappings, resolvedFigma]
+    [editing.propMappings, figmaNode, setDefaults]
+  );
+  const unmapped = useMemo(
+    () => unmappedVariantValues(editing.propMappings, matchedScannedComp?.props ?? [], variant?.node.variantProperties),
+    [editing.propMappings, matchedScannedComp, variant]
   );
 
   const liveJsxSnippet = useMemo(() => {
@@ -321,6 +337,20 @@ export function CodeConnectView({
       propMappings: nextMappings,
     }));
   };
+
+  // Choosing a layer elsewhere, as in the chat's context picker, opens its link. An edit in
+  // progress stays on screen.
+  const followed = useRef(selection ? `${selection.docId}/${selection.id}` : "");
+  useEffect(() => {
+    const id = selection ? `${selection.docId}/${selection.id}` : "";
+    if (id === followed.current) return;
+    followed.current = id;
+    if (!selectedMapping || selectedMapping.id === editing.id) return;
+    const saved = registry.entries.find((entry) => entry.id === editing.id);
+    if (saved ? JSON.stringify(saved) !== JSON.stringify(editing) : editing.componentName.trim()) return;
+    const item = catalogItems.find((item) => item.kind === "mapped" && item.entry?.id === selectedMapping.id);
+    if (item) selectCatalogItem(item);
+  }, [selection]);
 
   const addPropRow = () => {
     setEditing((prev) => ({
@@ -422,11 +452,21 @@ export function CodeConnectView({
   const unmappedCount = catalogItems.filter((i) => i.kind !== "mapped").length;
 
   const canCompare = Boolean(resolvedFigma && existsInCatalog);
+  // Read on each render: the report's dialog writes the providers to storage.
+  let context: IsolatedExample["context"] = null;
+  try { context = resolveContext(readContext(contextKey), componentCatalog.localComponents, true); } catch { /* No providers. */ }
+  const example = matchedScannedComp && figmaNode
+    ? isolatedProps(previewProps, editing.propMappings, matchedScannedComp.props) : null;
+  const exampleKey = example && JSON.stringify({ props: example, context, width: Math.round(figmaNode!.width),
+    height: Math.round(figmaNode!.height),
+    content: { ...setDefaults, ...figmaNode!.instanceRef?.componentPropValues, ...figmaNode!.instanceRef?.overrides, ...figmaNode!.variantProperties } });
+  const isolate = useMemo<IsolatedExample | null>(() => exampleKey ? JSON.parse(exampleKey) : null, [exampleKey]);
+  const unwritten = useMemo(() => unwrittenDefaults(editing.propMappings), [editing.propMappings]);
   const live = useConnectPreview(colorActions.active, matchedScannedComp, previewProps, compareMode === "overlay", onCodeChanged,
-    registry.entries.length ? componentCatalog.localComponents.find(isRepoScannedComponent) : undefined);
+    registry.entries.length ? componentCatalog.localComponents.find(isRepoScannedComponent) : undefined, isolate, unwritten);
   const panel = useConnectColor({
     measured: live.colors, metrics: live.metrics, changes: live.changes, evidence: live.evidence,
-    ...colorActions, node: resolvedFigma?.node, profile: activeDesignSystem,
+    ...colorActions, node: figmaNode, profile: activeDesignSystem,
     component: editing.componentName, importPath: editing.importPath, notify,
   });
   const showOverlay = canCompare && live.canMeasure && compareMode === "overlay";
@@ -703,8 +743,8 @@ export function CodeConnectView({
                       {editing.figmaNamePattern || "Camada do Figma"}
                     </div>
                     <div className="truncate font-mono text-[10px] text-muted">
-                      {resolvedFigma
-                        ? `${resolvedFigma.docName} · ${resolvedFigma.node.nodeType} · ${Math.round(resolvedFigma.node.width)}×${Math.round(resolvedFigma.node.height)}`
+                      {resolvedFigma && figmaNode
+                        ? `${resolvedFigma.docName} · ${figmaNode.nodeType} · ${Math.round(figmaNode.width)}×${Math.round(figmaNode.height)}`
                         : editing.figmaComponentKey || "Arquivo .fig"}
                     </div>
                   </div>
@@ -714,9 +754,24 @@ export function CodeConnectView({
                 </span>
               </div>
 
+              {variants.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2 border-b border-line px-3 py-1.5 text-[11px] text-body">
+                  <label className="flex min-w-0 items-center gap-2 font-medium">
+                    Variante
+                    <select aria-label="Variante do Figma" value={variant.id} onChange={(e) => setVariantId(e.target.value)}
+                      className="min-w-0 rounded-md border border-line bg-workspace px-2 py-1 font-mono text-[11px] text-body">
+                      {variants.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                    </select>
+                  </label>
+                  {unmapped.length > 0 && (
+                    <span role="status" className="text-warning">Sem equivalente no React: {unmapped.join(", ")}.</span>
+                  )}
+                </div>
+              )}
+
               <div className="figmify-canvas-grid flex min-h-56 flex-1 flex-col items-center justify-center gap-3 p-6">
                 <FigmaMiniPreview
-                  node={resolvedFigma?.node ?? null}
+                  node={figmaNode ?? null}
                   maxWidth={360}
                   maxHeight={170}
                   fallbackLabel={editing.figmaNamePattern}
@@ -795,7 +850,7 @@ export function CodeConnectView({
               <div className="figmify-canvas-grid relative flex min-h-56 flex-1 flex-col items-center justify-center gap-3">
                 {showOverlay && (
                   <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                    <FigmaMiniPreview node={resolvedFigma?.node ?? null} maxWidth={360} maxHeight={170} />
+                    <FigmaMiniPreview node={figmaNode ?? null} maxWidth={360} maxHeight={170} />
                   </div>
                 )}
                 <div key="react" className="relative flex w-full flex-1 justify-center"

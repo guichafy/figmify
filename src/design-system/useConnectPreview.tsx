@@ -1,12 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Play, RefreshCw, Square } from "lucide-react";
 import type { ScannedComponent } from "../types";
-import { appearanceProps, type MeasureLinks, isLivePreviewRunning, isRepoScannedComponent, type InspectorStateSnapshot } from "../lib/componentWorkbench";
+import { appearanceProps, type IsolatedExample, type MeasureLinks, isLivePreviewRunning, isRepoScannedComponent, type InspectorStateSnapshot } from "../lib/componentWorkbench";
 import { useStyleChanges } from "./ComponentStyleFix";
 import { LiveComponentPreview } from "./LiveComponentPreview";
 import { useWorkbenchPreview } from "./useWorkbenchPreview";
 
 const control = "inline-flex items-center gap-1.5 rounded-md border border-line bg-panel px-2 py-1.5 text-[11px] font-medium text-body hover:border-accent disabled:opacity-50";
+
+const ISOLATED_ISSUES: Record<string, string> = {
+  load: "A prévia isolada não carregou o arquivo do componente.",
+  render: "O componente falhou ao renderizar isolado. Configure os providers em Analisar todos → Contexto das prévias.",
+  context: "O componente falhou dentro dos providers configurados.",
+  provider: "Um provider configurado não está no catálogo atual.",
+  providerTimeout: "Os providers configurados não terminaram de renderizar.",
+  timeout: "O componente não terminou de renderizar isolado.",
+  root: "O componente isolado não desenhou um elemento único e visível.",
+};
 
 export function useConnectPreview(
   active: boolean,
@@ -15,6 +25,8 @@ export function useConnectPreview(
   overlay: boolean,
   onCodeChanged: () => void,
   fallback?: ScannedComponent,
+  isolate: IsolatedExample | null = null,
+  unwritten?: Record<string, string>
 ) {
   const local = component && isRepoScannedComponent(component) ? component : null;
   const measureRef = useRef<MeasureLinks>(null);
@@ -34,7 +46,8 @@ export function useConnectPreview(
   const [rescan, setRescan] = useState(0);
   const [timedOut, setTimedOut] = useState(false);
 
-  // Selecting a link only looks up appearance props. Isolated rendering is report-only.
+  // Selecting a link looks up the instance by its appearance props. The inspector mounts the
+  // variant on its own only when no instance of the app looks like it.
   const comparison = useMemo(() => local ? appearanceProps(props) : {}, [props, local]);
   const selection = JSON.stringify([local?.id, comparison]);
   useEffect(() => {
@@ -46,8 +59,9 @@ export function useConnectPreview(
   const instance = JSON.stringify([selection, current?.instanceIndex, current?.currentPath]);
   const changes = useStyleChanges(running && active ? local?.id : undefined, instance, onCodeChanged);
   const count = current?.instanceCount ?? 0;
-  const mismatch = count > 0 && !current?.propsMatch;
-  const canMeasure = !!current?.rect && count > 0 && !mismatch;
+  const isolated = current?.isolated === true;
+  const mismatch = !isolated && count > 0 && !current?.propsMatch;
+  const canMeasure = !!current?.rect && (isolated || count > 0 && !mismatch);
   useEffect(() => {
     setTimedOut(false);
     if (!running || current) return;
@@ -64,11 +78,11 @@ export function useConnectPreview(
             setSnapshot(null);
             setIndex(Number(event.target.value));
           }}>
-          <option value={-1}>Auto · {(current?.instanceIndex ?? 0) + 1}/{count}</option>
+          <option value={-1}>Auto · {isolated ? "isolado" : `${(current?.instanceIndex ?? 0) + 1}/${count}`}</option>
           {Array.from({ length: count }, (_, i) => <option key={i} value={i}>Instância {i + 1}</option>)}
         </select>
       )}
-      {!overlay && count > 0 && (
+      {!overlay && (count > 0 || isolated || context) && (
         <button className={control} aria-pressed={context} onClick={() => setContext(!context)}>
           {context ? "Focar" : "Na página"}
         </button>
@@ -92,6 +106,8 @@ export function useConnectPreview(
       component={host}
       measureRef={measureRef}
       comparison={comparison}
+      unwritten={unwritten}
+      isolate={local && !(context && !overlay) ? isolate : null}
       stylePlan={changes.plan}
       instanceIndex={index}
       viewport="desktop"
@@ -122,10 +138,12 @@ export function useConnectPreview(
     </div>
   );
 
+  const isolatedIssue = isolated && current?.issue
+    ? ISOLATED_ISSUES[current.issue] ?? "Não foi possível montar o componente isolado." : null;
   const notice = running && local && (
-    errorMsg || (timedOut ? "O inspetor não respondeu. Confira se o app carregou e reinspecione o componente."
+    errorMsg || isolatedIssue || (timedOut ? "O inspetor não respondeu. Confira se o app carregou e reinspecione o componente."
       : mismatch ? "As props visuais da instância não correspondem ao vínculo. Selecione outra instância ou revise as props."
-      : count > 0 && !current?.rect ? "A instância está oculta. Abra a página em que ela aparece."
+      : !isolated && count > 0 && !current?.rect ? "A instância está oculta. Abra a página em que ela aparece."
       : canMeasure && !current.colors ? "A comparação de cores requer um único elemento opaco." : null)
   );
 
