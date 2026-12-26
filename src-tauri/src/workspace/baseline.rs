@@ -107,6 +107,17 @@ fn flatten(snap: Snapshot) -> AppResult<Rows> {
                 }
             }
         }
+        if let Some(shared) = obj
+            .get_mut("text")
+            .and_then(|text| text.get_mut("sharedStyle"))
+        {
+            if let Some(name) = shared["name"]
+                .as_str()
+                .or_else(|| snap.names.get(shared["id"].as_str()?).map(String::as_str))
+            {
+                *shared = json!(name);
+            }
+        }
         if let Some(v) = obj.get_mut("activeModeId") {
             resolve(v, &snap.modes);
         }
@@ -295,11 +306,11 @@ mod tests {
     #[test]
     fn baseline_tracks_add_remove_move_order_and_resolved_style_fields() {
         let prev = fake(json!({"id":"1","name":"Card","children":[
-            {"id":"a","name":"Header","children":[{"id":"txt","name":"Title","text":{"characters":"a"},"boundVariables":{"fill":"a"},"activeModes":{"c":"1"},"children":[]}]},
+            {"id":"a","name":"Header","children":[{"id":"txt","name":"Title","text":{"characters":"a","sharedStyle":{"id":"1","name":"Caption"}},"boundVariables":{"fill":"a"},"activeModes":{"c":"1"},"children":[]}]},
             {"id":"b","name":"Body","children":[]},{"id":"gone","name":"gone","children":[]}
         ]}));
         let next = fake(json!({"id":"1","name":"Card","children":[
-            {"id":"b","name":"Body","children":[{"id":"txt","name":"Title","text":{"characters":"b"},"boundVariables":{"fill":"b"},"activeModes":{"c":"2"},"children":[]}]},
+            {"id":"b","name":"Body","children":[{"id":"txt","name":"Title","text":{"characters":"b","sharedStyle":{"id":"2","name":"Heading"}},"boundVariables":{"fill":"b"},"activeModes":{"c":"2"},"children":[]}]},
             {"id":"a","name":"Header","children":[]},{"id":"new","name":"New","children":[]}
         ]}));
         let report = compare(prev, next).unwrap();
@@ -313,6 +324,7 @@ mod tests {
             ("activeModes.Theme", "Day", "Night"),
             ("boundVariables.fill", "Primary/500", "Primary/600"),
             ("text.characters", "a", "b"),
+            ("text.sharedStyle", "Caption", "Heading"),
         ] {
             assert!(delta[2]["fields"]
                 .as_array()
