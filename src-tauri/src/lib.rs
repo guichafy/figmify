@@ -1852,7 +1852,7 @@ pub fn run() {
             let workspace = images.clone();
             // Another command may be holding the project, and this callback runs on the main thread.
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(image_protocol::respond(&workspace.lock(), &request));
+                responder.respond(image_protocol::serve(&workspace, &request));
             });
         })
         .setup(move |app| {
