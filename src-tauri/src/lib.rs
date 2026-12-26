@@ -134,6 +134,7 @@ fn get_workspace_state(state: State<'_, ManagedAppState>) -> AppResult<Workspace
 #[tauri::command]
 async fn start_project(
     request: project::ProjectRequest,
+    on_step: tauri::ipc::Channel<project::Step>,
     app: AppHandle,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceUpdate> {
@@ -143,7 +144,8 @@ async fn start_project(
     let profiles = state.workspace.lock().design_systems.clone();
     let creating = matches!(request, project::ProjectRequest::Create { .. });
     let mut workspace = tokio::task::spawn_blocking(move || {
-        let workspace = request.load(&profiles)?;
+        // The window may have closed. The project is created anyway.
+        let workspace = request.load_reporting(&profiles, &|step| drop(on_step.send(step)))?;
         if let Some(root) = workspace.target_repo_path.as_deref().filter(|_| creating) {
             // On failure the project still works: running it asks for confirmation.
             let _ = dev_server::trust_created_project(root);
@@ -1897,6 +1899,7 @@ pub fn run() {
             get_workspace_state,
             start_project,
             preview_template,
+            workspace::fig_preview::preview_fig_file,
             workspace::template_studio::list_templates,
             workspace::template_studio::prepare_template,
             workspace::template_studio::respond_template_permission,

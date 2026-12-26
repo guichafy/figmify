@@ -3,7 +3,7 @@ import test from "node:test";
 import { designSystemOptions, detectedLibraries } from "../src/lib/designSystems.ts";
 import { existsSync, readFileSync } from "node:fs";
 import {
-  appDetails, missingComponents, pathName, recentProjects, saveRecents, templateOptions, templateProfiles, unsavedDocuments,
+  appDetails, creationStatus, fileSize, missingComponents, pathName, recentProjects, saveRecents, suggestedName, templateOptions, templateProfiles, unsavedDocuments,
 } from "../src/lib/projects.ts";
 
 test("switching projects protects modified files and new documents without a path", () => {
@@ -131,4 +131,21 @@ test("detected libraries distinguish actual imports from packages and the shadcn
     { id: "base", label: "Base UI", sources: ["1 arquivo", "package.json", "components.json"], paths: ["Menu.tsx"] },
     { id: "aria", label: "React Aria", sources: ["package.json"], paths: [] },
   ]);
+});
+
+test("the suggested name leaves out what the Figma Community adds to the file", () => {
+  for (const [path, name] of [
+    ["/downloads/Material Dashboard Shadcn - Free Admin Template (Community).fig", "Material Dashboard Shadcn - Free Admin Template"],
+    ["/downloads/Loja (Community) (1).fig", "Loja"],
+    ["C:\\\\Downloads\\\\Kit (Comunidade).FIG", "Kit"],
+    ["/downloads/Site (v2).fig", "Site (v2)"],
+    ["/downloads/Community Hub.fig", "Community Hub"],
+    ["/downloads/.App: Painel..fig", "App Painel"],
+  ]) assert.equal(suggestedName(path), name);
+});
+
+test("the size and the step are written for a person", () => {
+  assert.deepEqual([269_620_138, 1_540_000, 24_400, 12].map(fileSize), ["270 MB", "1,5 MB", "24 KB", "1 KB"]);
+  assert.equal(creationStatus("reading", "figma"), "Lendo o arquivo do Figma… Etapa 1 de 4");
+  assert.equal(creationStatus("opening", "blank"), "Abrindo as telas… Etapa 4 de 4");
 });

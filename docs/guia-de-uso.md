@@ -12,7 +12,7 @@ Para **Criar projeto**, escolha uma das três opções, dê um nome ao projeto e
 
 - **Em branco** cria uma tela vazia para desktop, tablet ou celular.
 - **Usar template** permite selecionar um Design System e conferir a prévia de Login, Painel ou Checkout. Os templates usam a cor da marca e os componentes disponíveis no perfil. Use **Gerenciar** para configurar um perfil. Para criar um template com um perfil específico de outro projeto, abra esse projeto antes de voltar a **Projetos**.
-- **Importar do Figma** usa uma cópia local `.fig`. O arquivo original permanece intacto.
+- **Importar do Figma** usa uma cópia local `.fig`. O arquivo original permanece intacto. Ao escolher o arquivo, a tela mostra a miniatura salva pelo Figma, o tamanho e o número de imagens, sem abrir as camadas. O nome sugerido não traz “(Community)” e pode ser editado. Durante a criação, a etapa em andamento aparece ao lado do botão.
 
 Com **shadcn/ui**, basta criar o projeto. Os componentes iniciais usam **Radix UI** por padrão. Para começar com **Base UI**, abra **Opções avançadas → Biblioteca inicial**. Essa opção também aparece ao criar um template pessoal. Cada biblioteca mostra os templates salvos com ela.
 

@@ -1146,3 +1146,52 @@ test("external library and registry changes update an open manager without losin
   expect(await active(page)).toBe("shadcn-ui");
   expect(await read(page, "shadcnRequests")).toEqual([]);
 });
+
+test("a chosen .fig shows its thumbnail and size before anything is created", async ({ page }) => {
+  await page.evaluate(() => {
+    window.figPreview = {
+      bytes: 269_620_138, images: 341,
+      thumbnail: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='400' height='225'%3E%3Crect width='400' height='225' fill='teal'/%3E%3C/svg%3E",
+    };
+    window.dialogPath = "/downloads/Material Dashboard (Community).fig";
+  });
+  await page.getByRole("button", { name: /^Importar do Figma/ }).click();
+  const file = page.getByRole("button", { name: /^Arquivo do Figma/ });
+  await file.click();
+  await expect(page.getByRole("img", { name: "Miniatura de Material Dashboard (Community).fig" })).toBeVisible();
+  await expect(page.getByText("270 MB · 341 imagens")).toBeVisible();
+  const name = page.getByLabel("Nome do projeto");
+  await expect(name).toHaveValue("Material Dashboard");
+  expect(await commands(page)).toEqual([]);
+
+  // Another file replaces the suggestion, but not a name that the person wrote.
+  await page.evaluate(() => { window.dialogPath = "/downloads/Loja.fig"; window.figPreview = null; });
+  await file.click();
+  await expect(name).toHaveValue("Loja");
+  await expect(page.getByText("Este arquivo não traz miniatura.")).toBeVisible();
+  await name.fill("Minha loja");
+  await page.evaluate(() => { window.dialogPath = "/downloads/Outra.fig"; });
+  await file.click();
+  await expect(name).toHaveValue("Minha loja");
+
+  await page.evaluate(() => { window.figPreviewError = "Invalid input: Escolha uma cópia local do Figma com extensão .fig."; });
+  await file.click();
+  await expect(page.getByRole("alert")).toHaveText("Escolha uma cópia local do Figma com extensão .fig.");
+  await expect(file).toHaveAccessibleName("Arquivo do Figma Outra.fig");
+});
+
+test("the creation says which step it is in", async ({ page }) => {
+  await page.evaluate(() => {
+    window.creationStep = "copying";
+    window.creationGate = new Promise((resolve) => { window.finishCreation = resolve; });
+  });
+  await page.getByRole("button", { name: /^Em branco/ }).click();
+  await page.getByLabel("Nome do projeto").fill("Vitrine");
+  await page.getByLabel("Local da nova pasta").click();
+  await button(page, "Criar projeto").click();
+  const status = page.getByRole("status").filter({ hasText: "Etapa 3 de 4" });
+  await expect(status).toHaveText("Copiando os arquivos para a pasta… Etapa 3 de 4");
+  await expect(status).toBeInViewport();
+  await page.evaluate(() => window.finishCreation());
+  await expect(page.getByTitle(`Trocar repositório de código · ${vitrine}`)).toBeVisible();
+});

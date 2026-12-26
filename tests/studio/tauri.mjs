@@ -482,6 +482,10 @@ export function installTauri() {
         case "start_project": {
           const { kind, path: folder, parent, name, profileId } = args.request;
           const creating = kind === "create";
+          if (creating) {
+            args.onStep.onmessage(window.creationStep ?? "reading");
+            await window.creationGate;
+          }
           repoPath = creating ? `${parent}/${name}` : folder;
           Object.assign(workspace, { documents: [], history: {} }, creating
             ? { documents: [blankDocument(repoPath)], activeDesignSystemId: profileId } : window.projectDocuments);
@@ -489,6 +493,9 @@ export function installTauri() {
           openRepository(repoPath);
           return structuredClone({ ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: repoPath });
         }
+        case "preview_fig_file":
+          if (window.figPreviewError) throw window.figPreviewError;
+          return window.figPreview ?? { bytes: 1_500_000, images: 0, thumbnail: null };
         case "set_target_repository":
           repoPath = args.repoPath;
           openRepository(repoPath);

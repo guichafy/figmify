@@ -7,13 +7,13 @@ import {
 import { shadcnLibrary } from "../lib/designSystems";
 import { api, pickDirectoryDialog, pickFigFileDialog } from "../lib/tauri";
 import {
-  pathName, recentProjects, saveRecents, screenSizes, templateOptions, templateProfiles, unsavedDocuments,
-  type PersonalTemplate, type ProfileOption, type ProjectRequest, type ProjectSource, type ProjectTemplate, type TemplatePreview,
+  creationStatus, pathName, recentProjects, saveRecents, screenSizes, suggestedName, templateOptions, templateProfiles, unsavedDocuments,
+  type FigPreview, type PersonalTemplate, type ProfileOption, type ProjectRequest, type ProjectSource, type ProjectTemplate, type TemplatePreview,
 } from "../lib/projects";
 import type { WorkspaceSnapshot } from "../types";
 import { FigmifyBrand } from "../shell/TopBar";
 import { ThemeSwitch } from "../shell/ThemeSwitch";
-import { AppDetails, choice, DesignSystemSelect, label, PathField, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
+import { AppDetails, choice, DesignSystemSelect, FigFileCard, label, PathField, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
 import { TemplateBuilder } from "./TemplateBuilder";
 import { ProjectArt } from "./ProjectArt";
 import "./ProjectHome.css";
@@ -64,6 +64,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
   const [name, setName] = useState("");
   const [parent, setParent] = useState("");
   const [figmaPath, setFigmaPath] = useState("");
+  const [figPreview, setFigPreview] = useState<FigPreview | null>(null);
   const [preset, setPreset] = useState<Preset>("desktop");
   const [template, setTemplate] = useState("");
   const [building, setBuilding] = useState(false);
@@ -160,7 +161,9 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
       `Há arquivos sem salvar no projeto atual. Se continuar, as alterações serão perdidas.\n\n${unsaved.map(d => d.name).join("\n")}`,
       { title: "Trocar de projeto?", kind: "warning", okLabel: "Descartar e continuar", cancelLabel: "Cancelar" },
     )) return;
-    const next = await api.startProject(request);
+    const next = await api.startProject(request, step => {
+      if (request.kind === "create") setBusy(creationStatus(step, request.source.mode));
+    });
     if (next.targetRepoPath) saveRecents([next.targetRepoPath, ...recents]);
     onStarted(next, request.kind === "create");
   }
@@ -178,8 +181,11 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
     void run("Selecionando arquivo…", async () => {
       const path = await pickFigFileDialog("Importar cópia de um arquivo do Figma");
       if (!path) return;
+      const preview = await api.previewFigFile(path);
       setFigmaPath(path);
-      if (!name.trim()) setName(pathName(path).replace(/\.fig$/i, ""));
+      setFigPreview(preview);
+      // A name that came from the previous file gives way to the new one.
+      if (!name.trim() || name === suggestedName(figmaPath)) setName(suggestedName(path));
     });
   }
 
@@ -194,6 +200,12 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
       kind: "create", name: name.trim(), parent, profileId: profile.id, source,
     }));
   }
+
+  const status = (
+    <p role="status" className="flex min-w-0 items-center gap-2 text-sm text-body">
+      <LoaderCircle className="shrink-0 motion-safe:animate-spin" size={16} aria-hidden="true" />{busy}
+    </p>
+  );
 
   return (
     <dialog ref={dialog} className="project-home figmify-scroll" aria-labelledby="projects-title"
@@ -401,7 +413,8 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                   )}
                   <div className="flex items-center gap-2 pt-1">
                     <button type="submit" className={primary}>Criar projeto</button>
-                    <button type="button" className={secondary} onClick={() => navigate(null)}>Cancelar</button>
+                    {!busy && <button type="button" className={secondary} onClick={() => navigate(null)}>Cancelar</button>}
+                    {busy && status}
                   </div>
                   <AppDetails profile={mode === "template" && activeTemplate.personal ? null
                     : workspace.designSystems.find(p => p.id === profile.id) ?? null} />
@@ -414,16 +427,18 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                     <p className="mt-4 text-xs">{size.label} · {size.width} × {size.height} px</p>
                   </>}
                   {mode === "figma" && <>
-                    <ProjectArt mode="figma" />
-                    <p className="mt-2 max-w-[30ch] font-semibold text-ink">O arquivo original fica intacto.</p>
-                    <p className="mt-2 max-w-[33ch] text-[13px] leading-5">Salve uma cópia local no Figma e selecione o arquivo .fig. Você vai editar uma cópia na nova pasta.</p>
+                    {figPreview ? <FigFileCard path={figmaPath} preview={figPreview} /> : <ProjectArt mode="figma" />}
+                    <p className={`max-w-[30ch] font-semibold text-ink ${figPreview ? "mt-5" : "mt-2"}`}>O arquivo original fica intacto.</p>
+                    <p className="mt-2 max-w-[33ch] text-[13px] leading-5">
+                      {!figPreview && "Salve uma cópia local no Figma e selecione o arquivo .fig. "}Você vai editar uma cópia na nova pasta.
+                    </p>
                   </>}
                 </div>
               </form>
             </>
           )}
         </fieldset>
-        {busy && !building && <p role="status" className="mt-4 flex items-center gap-2 text-sm text-body"><LoaderCircle className="motion-safe:animate-spin" size={16} />{busy}</p>}
+        {busy && !building && !mode && <div className="mt-4">{status}</div>}
         {error && <p ref={errorRef} role="alert" className="mt-4 break-words rounded-lg border border-danger/25 bg-danger/5 px-4 py-3 text-sm text-danger">{error}</p>}
       </main>
     </dialog>

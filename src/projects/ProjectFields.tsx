@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, FileUp, FolderOpen } from "lucide-react";
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
 import { designSystemOptions, shadcnLibrary } from "../lib/designSystems";
-import { appDetails, pathName, type ProfileOption, type TemplatePreview } from "../lib/projects";
+import { appDetails, fileSize, pathName, type FigPreview, type ProfileOption, type TemplatePreview } from "../lib/projects";
 import type { DesignSystemProfile } from "../types";
 
 export const primary = "inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-action px-4 text-sm font-medium text-white enabled:hover:bg-action-hover";
@@ -121,5 +121,22 @@ export function TemplateCanvas({ preview }: { preview: TemplatePreview }) {
       </p>
       {pageCount > 1 && <p className="mt-1 text-center text-xs">Inclui todas as {pageCount} páginas.</p>}
     </div>
+  );
+}
+
+/** The thumbnail that Figma saved, so the person knows that this is the right file before importing it. */
+export function FigFileCard({ path, preview }: { path: string; preview: FigPreview }) {
+  const name = pathName(path);
+  const details = [fileSize(preview.bytes), preview.images > 0 && `${preview.images} ${preview.images === 1 ? "imagem" : "imagens"}`];
+  return (
+    <figure className="w-full max-w-[400px]">
+      {preview.thumbnail
+        ? <img src={preview.thumbnail} alt={`Miniatura de ${name}`} className="mx-auto max-h-60 rounded-lg border border-line bg-panel object-contain shadow-control" />
+        : <p className="rounded-lg border border-dashed border-edge bg-panel px-4 py-10 text-[13px]">Este arquivo não traz miniatura.</p>}
+      <figcaption className="mt-3">
+        <span className="line-clamp-2 break-words font-semibold text-ink">{name}</span>
+        <span className="mt-1 block text-xs">{details.filter(Boolean).join(" · ")}</span>
+      </figcaption>
+    </figure>
   );
 }

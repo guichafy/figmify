@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Bot, FileUp, LoaderCircle, RefreshCw, ShieldAlert, WandSparkles } from "lucide-react";
 import { PermissionActions } from "../agent/PermissionActions";
-import { pathName, type PersonalTemplate, type ProfileOption, type TemplateDraft, type TemplateInput } from "../lib/projects";
+import { pathName, suggestedName, type PersonalTemplate, type ProfileOption, type TemplateDraft, type TemplateInput } from "../lib/projects";
 import { api, pickFigFileDialog } from "../lib/tauri";
 import type { AcpUiEvent, WorkspaceSnapshot } from "../types";
 import { ProjectArt } from "./ProjectArt";
@@ -97,7 +97,7 @@ export function TemplateBuilder({ workspace, profiles, initialProfileId, busy, r
       setFile("");
       const next = await api.prepareTemplate(profile, { origin: "figma", path }, receive);
       setFile(path);
-      if (!name.trim()) setName(pathName(path).replace(/\.fig$/i, "").slice(0, 80));
+      if (!name.trim()) setName(suggestedName(path).slice(0, 80));
       setDraft(next);
     });
   }
