@@ -257,12 +257,20 @@ pub enum EditorOp {
         mode_id: String,
     },
     SetCollectionMode {
+        /// Disambiguate duplicate collection GUIDs in a reviewed workspace transaction.
+        #[serde(skip)]
+        library_id: Option<String>,
         #[serde(rename = "nodeId")]
         node_id: String,
         #[serde(rename = "collectionId")]
         collection_id: String,
         #[serde(rename = "modeId")]
         mode_id: String,
+    },
+    /// Generated from a validated kit definition. External callers cannot replace collections.
+    #[serde(skip)]
+    ExtendVariableCollection {
+        collection: crate::figma::parser::VariableCollection,
     },
     UpdateDocumentVariables {
         updates: Vec<VariableUpdate>,
@@ -371,6 +379,14 @@ pub(crate) fn own_instance_layers(doc: &mut ParsedFigDocument, node_id: &str) {
 pub fn apply_ops_to_document(
     doc: &mut ParsedFigDocument,
     ops: &[EditorOp],
+) -> AppResult<ApplyOpsOutcome> {
+    apply_ops_with_libraries(doc, ops, &[])
+}
+
+pub(super) fn apply_ops_with_libraries(
+    doc: &mut ParsedFigDocument,
+    ops: &[EditorOp],
+    libraries: &[ParsedFigDocument],
 ) -> AppResult<ApplyOpsOutcome> {
     let mut outcome = ApplyOpsOutcome::default();
 
@@ -950,11 +966,18 @@ pub fn apply_ops_to_document(
             }
 
             EditorOp::SetCollectionMode {
+                library_id,
                 node_id,
                 collection_id,
                 mode_id,
             } => {
-                let doc_snapshot = vec![doc.clone()];
+                let mut doc_snapshot = vec![doc.clone()];
+                if let Some(library) = libraries.iter().find(|d| {
+                    library_id.as_ref().is_none_or(|id| id == &d.id)
+                        && d.variable_collections.iter().any(|col| col.id == *collection_id)
+                }) {
+                    doc_snapshot.push(library.clone());
+                }
                 let mutated = crate::editor::modes::apply_collection_mode_to_node(
                     &doc_snapshot,
                     doc,
@@ -967,14 +990,29 @@ pub fn apply_ops_to_document(
                 outcome.primary_selected_id = Some(node_id.clone());
             }
 
+            EditorOp::ExtendVariableCollection { collection } => {
+                if let Some(current) = doc.variable_collections.iter_mut().find(|c| c.id == collection.id) {
+                    if current.name != collection.name || !collection.modes.starts_with(&current.modes) {
+                        return Err(AppError::InvalidInput("A coleção de variáveis mudou.".into()));
+                    }
+                    current.modes.clone_from(&collection.modes);
+                } else {
+                    doc.variable_collections.push(collection.clone());
+                }
+                outcome.mutated_node_ids.push(collection.id.clone());
+            }
+
             EditorOp::UpdateDocumentVariables {
                 updates,
                 create_missing,
             } => {
+                let before = doc.variables.clone();
+                let collections = doc.variable_collections.clone();
                 let var_ids = apply_document_variable_updates(doc, updates, *create_missing)?;
                 outcome.mutated_node_ids.extend(var_ids);
-                let snap = vec![doc.clone()];
-                let refreshed = crate::editor::modes::refresh_document_for_variables(&snap, doc, None);
+                let refreshed = crate::editor::modes::refresh_after_variable_change(
+                    doc, &before, &collections, None,
+                );
                 outcome.mutated_node_ids.extend(refreshed);
             }
 
@@ -1848,10 +1886,8 @@ fn apply_document_variable_updates(
     }
 
     for update in updates {
-        let col_idx = doc.variable_collections.iter().position(|c| {
-            c.name.eq_ignore_ascii_case(&update.collection_name)
-                || c.id == update.collection_name
-        });
+        let col_idx = doc.variable_collections.iter().position(|c| c.id == update.collection_name)
+            .or_else(|| doc.variable_collections.iter().position(|c| c.name.eq_ignore_ascii_case(&update.collection_name)));
         let col_idx = match col_idx {
             Some(idx) => idx,
             None if create_missing => {
@@ -1938,28 +1974,16 @@ fn apply_document_variable_updates(
             resolved_modes.insert(mode_id, raw_val.clone());
         }
 
-        let target_norm = update.variable_name.trim().to_lowercase();
-        let target_short = target_norm.trim_start_matches("color/").trim_start_matches("--");
-        let in_collection = |v: &RawFigmaVariable| {
-            v.collection_id == collection_id
-                || v.collection_name.eq_ignore_ascii_case(&collection_name)
-        };
-        let existing_idx = doc
-            .variables
-            .iter()
-            .position(|v| in_collection(v) && v.name.trim().to_lowercase() == target_norm)
-            .or_else(|| {
-                doc.variables.iter().position(|v| {
-                    let vnorm = v.name.trim().to_lowercase();
-                    let vshort = vnorm.trim_start_matches("color/").trim_start_matches("--");
-                    in_collection(v) && vshort == target_short
-                })
-            });
-
+        let existing_idx = super::modes::variable_index(
+            &doc.variables, &doc.variable_collections[col_idx], &update.variable_name,
+        );
         if let Some(idx) = existing_idx {
             let var = &mut doc.variables[idx];
             if var.collection_id.is_empty() {
                 var.collection_id = collection_id;
+            }
+            if resolved_modes.contains_key(&default_mode_id) {
+                var.alias_target = None;
             }
             for (mid, val) in resolved_modes {
                 super::color_formulas::assign(var, mid, val)?;
@@ -1972,8 +1996,6 @@ fn apply_document_variable_updates(
             {
                 var.value = primary;
             }
-            // Converting an aliased semantic variable to direct mode values clears its alias.
-            var.alias_target = None;
             if !mutated.contains(&var.id) {
                 mutated.push(var.id.clone());
             }

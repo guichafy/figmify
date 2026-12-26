@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
-export async function withReactPreview(page, catalog, run) {
+export async function withReactPreview(page, catalog, run, { themeButton = false } = {}) {
   // Resolve Vite and React from the existing workspace, with a disposable app root.
   const temp = await mkdtemp(resolve(".figmify-react-test-"));
   const dir = join(temp, "app");
@@ -20,11 +20,15 @@ export async function withReactPreview(page, catalog, run) {
     const checkbox = catalog.localComponents.find((item) => item.name === "Checkbox");
     const separator = catalog.localComponents.find((item) => item.name === "Separator");
     const extra = [select, checkbox, separator].filter(Boolean);
-    const components = [component, { ...component, id: "repo-other", filePath: "Other.tsx" }, ...lazy, ...extra]
-      .map(({ id, name, exportType, filePath, props }) => ({ id, name, exportType, filePath, props, modulePath: "/" + filePath }));
+    const components = [component, { ...component, id: "repo-other", filePath: "Other.tsx" }, ...lazy, ...extra];
     await mkdir(join(dir, dirname(component.filePath)), { recursive: true });
     const manifest = join(temp, "manifest.json");
-    await writeFile(manifest, JSON.stringify({ repoRoot: dir, projectRoot: dir, token, components }));
+    const updateManifest = (items) => writeFile(manifest, JSON.stringify({
+      repoRoot: dir, projectRoot: dir, token,
+      components: items.map(({ id, name, exportType, filePath, props }) =>
+        ({ id, name, exportType, filePath, props, modulePath: "/" + filePath })),
+    }));
+    await updateManifest(components);
     await writeFile(join(dir, "package.json"), '{"type":"module","private":true}');
     await writeFile(join(dir, "vite.config.mjs"), `
       import react from "@vitejs/plugin-react";
@@ -120,7 +124,15 @@ export async function withReactPreview(page, catalog, run) {
         }
       `);
     }
-    await writeFile(join(dir, component.filePath), `
+    await writeFile(join(dir, component.filePath), themeButton ? `
+      import React from "react";
+      export function Button({ children, variant }) {
+        return <button id={variant} style={{
+          height: 43, backgroundColor: "var(--primary, var(--action))", borderRadius: "var(--radius)",
+          boxShadow: "var(--shadow-md)", outline: "4px solid var(--primary, var(--action))"
+        }}>{children ?? variant}</button>;
+      }
+    ` : `
       import React from "react";
       export function Button({variant}) {
         return <button id={variant} style={{background: "var(--action)", color: "white", border: "1px solid black",
@@ -163,7 +175,7 @@ export async function withReactPreview(page, catalog, run) {
         window.workbenchPreviewToken = token;
       }, { baseUrl, token });
       await run(join(dir, component.filePath), join(dir, "Other.tsx"), join(dir, "Lazy.tsx"),
-        select && join(dir, select.filePath));
+        select && join(dir, select.filePath), updateManifest);
       return;
     }
     throw new Error("Vite exited before becoming ready");

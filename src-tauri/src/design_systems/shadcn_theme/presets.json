@@ -1,0 +1,110 @@
+{
+  "sourceVersion": "shadcn@4.24.1",
+  "official": [
+    {
+      "id": "shadcn-default",
+      "name": "Padrão do shadcn",
+      "source": "shadcn/preset.DEFAULT_PRESET_CONFIG",
+      "code": "b0"
+    }
+  ],
+  "styles": [
+    "nova",
+    "vega",
+    "maia",
+    "lyra",
+    "mira",
+    "luma",
+    "sera",
+    "rhea"
+  ],
+  "baseColors": [
+    "neutral",
+    "stone",
+    "zinc",
+    "gray",
+    "mauve",
+    "olive",
+    "mist",
+    "taupe"
+  ],
+  "colors": [
+    "neutral",
+    "stone",
+    "zinc",
+    "gray",
+    "amber",
+    "blue",
+    "cyan",
+    "emerald",
+    "fuchsia",
+    "green",
+    "indigo",
+    "lime",
+    "orange",
+    "pink",
+    "purple",
+    "red",
+    "rose",
+    "sky",
+    "teal",
+    "violet",
+    "yellow",
+    "mauve",
+    "olive",
+    "mist",
+    "taupe"
+  ],
+  "icons": [
+    "lucide",
+    "hugeicons",
+    "tabler",
+    "phosphor",
+    "remixicon"
+  ],
+  "fonts": [
+    "inter",
+    "noto-sans",
+    "nunito-sans",
+    "figtree",
+    "roboto",
+    "raleway",
+    "dm-sans",
+    "public-sans",
+    "outfit",
+    "jetbrains-mono",
+    "geist",
+    "geist-mono",
+    "lora",
+    "merriweather",
+    "playfair-display",
+    "noto-serif",
+    "roboto-slab",
+    "oxanium",
+    "manrope",
+    "space-grotesk",
+    "montserrat",
+    "ibm-plex-sans",
+    "source-sans-3",
+    "instrument-sans",
+    "eb-garamond",
+    "instrument-serif"
+  ],
+  "radii": [
+    "default",
+    "none",
+    "small",
+    "medium",
+    "large"
+  ],
+  "menuColors": [
+    "default",
+    "inverted",
+    "default-translucent",
+    "inverted-translucent"
+  ],
+  "menuAccents": [
+    "subtle",
+    "bold"
+  ]
+}

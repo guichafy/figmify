@@ -16,12 +16,14 @@ use crate::figma::parser::{
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
-const MAX_ALIAS_DEPTH: usize = 8;
+const MAX_ALIAS_DEPTH: usize = 64;
 
 /// Unilateral library -> screen variable propagation record (mirrors `ComponentChange`).
 #[derive(Debug, Clone)]
 pub struct VariableChange {
     library: String,
+    before_variables: Vec<RawFigmaVariable>,
+    before_collections: Vec<VariableCollection>,
     variables: Vec<RawFigmaVariable>,
     collections: Vec<VariableCollection>,
 }
@@ -39,6 +41,8 @@ impl VariableChange {
         }
         Some(Self {
             library: library.id.clone(),
+            before_variables: before_vars.to_vec(),
+            before_collections: before_cols.to_vec(),
             variables: library.variables.clone(),
             collections: library.variable_collections.clone(),
         })
@@ -55,29 +59,7 @@ impl VariableChange {
 
     /// Re-resolve every bound variable on `doc` against this library snapshot.
     pub(crate) fn apply(&self, doc: &mut ParsedFigDocument) -> Vec<String> {
-        let mut synthetic = ParsedFigDocument {
-            id: self.library.clone(),
-            name: String::new(),
-            file_path: None,
-            role: crate::figma::parser::DocumentRole::DesignSystem,
-            figma_version: 101,
-            magic: "fig-kiwi".into(),
-            node_count: 0,
-            pages: vec![].into(),
-            internal_sets: vec![],
-            components: vec![],
-            variables: self.variables.clone(),
-            styles: vec![],
-            variable_collections: self.collections.clone(),
-            closed_instances: 0,
-            images: HashMap::new(),
-            thumbnail_data_uri: None,
-        };
-        if synthetic.id == doc.id {
-            synthetic.id = format!("{}-lib", self.library);
-        }
-        let docs = vec![doc.clone(), synthetic];
-        refresh_document_for_variables(&docs, doc, None)
+        refresh_after_variable_change(doc, &self.before_variables, &self.before_collections, Some(self))
     }
 }
 
@@ -201,27 +183,57 @@ fn norm_token(raw: &str) -> String {
     raw.trim().to_lowercase()
 }
 
+// Preview, review and application must target the same variable, including CSS names.
+pub(crate) fn variable_index(
+    variables: &[RawFigmaVariable],
+    collection: &VariableCollection,
+    name: &str,
+) -> Option<usize> {
+    let target = norm_token(name);
+    let short = target.trim_start_matches("color/").trim_start_matches("--");
+    let mut fallback = None;
+    for (index, var) in variables.iter().enumerate() {
+        if var.collection_id != collection.id
+            && !(var.collection_id.is_empty() && var.collection_name.eq_ignore_ascii_case(&collection.name))
+        {
+            continue;
+        }
+        let full = norm_token(&var.name);
+        if full == target {
+            return Some(index);
+        }
+        if fallback.is_none() && full.trim_start_matches("color/").trim_start_matches("--") == short {
+            fallback = Some(index);
+        }
+    }
+    fallback
+}
+
 fn norm_mode(raw: &str) -> String {
     raw.trim().to_lowercase().replace(' ', "-")
 }
 
-struct VariableEnv<'a> {
+pub(crate) struct VariableEnv<'a> {
     collections: Vec<&'a VariableCollection>,
     by_id: HashMap<&'a str, &'a RawFigmaVariable>,
     by_name: HashMap<String, Vec<&'a RawFigmaVariable>>,
 }
 
 impl<'a> VariableEnv<'a> {
-    fn from_documents(documents: &'a [ParsedFigDocument]) -> Self {
+    pub(crate) fn from_documents(documents: &'a [ParsedFigDocument]) -> Self {
+        Self::from_sources(documents.iter().map(|doc| (doc.variables.as_slice(), doc.variable_collections.as_slice())))
+    }
+
+    fn from_sources(
+        sources: impl IntoIterator<Item = (&'a [RawFigmaVariable], &'a [VariableCollection])>,
+    ) -> Self {
         let mut collections = Vec::new();
         let mut by_id = HashMap::new();
         let mut by_name: HashMap<String, Vec<&'a RawFigmaVariable>> = HashMap::new();
-        for doc in documents {
-            for col in &doc.variable_collections {
-                collections.push(col);
-            }
-            for var in &doc.variables {
-                by_id.insert(var.id.as_str(), var);
+        for (variables, cols) in sources {
+            collections.extend(cols);
+            for var in variables {
+                by_id.entry(var.id.as_str()).or_insert(var);
                 let full = norm_token(&var.name);
                 by_name.entry(full.clone()).or_default().push(var);
                 let stripped = full.trim_start_matches("color/").trim_start_matches("--");
@@ -293,7 +305,7 @@ impl<'a> VariableEnv<'a> {
         self.by_name.get(stripped).and_then(|list| list.first().copied())
     }
 
-    fn resolve_value(
+    pub(crate) fn resolve_value(
         &self,
         token_ref: &str,
         active_modes: &HashMap<String, String>,
@@ -323,7 +335,11 @@ impl<'a> VariableEnv<'a> {
                     .or_else(|| active_modes.get(&c.name))
                     .map(String::as_str)
             })
-            .or(fallback_mode)
+            .or_else(|| fallback_mode.filter(|fallback| {
+                col.is_none_or(|c| c.modes.iter().any(|m| {
+                    m.mode_id == *fallback || norm_mode(&m.name) == norm_mode(fallback)
+                }))
+            }))
             .or_else(|| col.map(|c| c.default_mode_id.as_str()));
 
         let mut candidate_keys: Vec<String> = Vec::new();
@@ -348,6 +364,14 @@ impl<'a> VariableEnv<'a> {
             }
         }
 
+        // Same-collection aliases can point through a color into another, independently
+        // selected palette. Their cached literal only represents that palette's default.
+        for key in &candidate_keys {
+            if let Some(super::color_formulas::ColorFormula::Alias { base }) = var.color_formulas.get(key) {
+                let target = self.by_id.get(base.as_str()).copied()?;
+                return self.resolve_var_inner(target, active_modes, fallback_mode, visited, depth + 1);
+            }
+        }
         let raw_val = candidate_keys
             .iter()
             .find_map(|k| {
@@ -358,8 +382,19 @@ impl<'a> VariableEnv<'a> {
                         .find(|(mk, _)| norm_mode(mk) == kn)
                         .map(|(_, v)| v)
                 })
-            })
-            .unwrap_or(&var.value);
+            });
+        // Sparse Style variables use the selected kit preset, never another preset's value.
+        if raw_val.is_none() {
+            if let Some(styles) = col.filter(|c| c.name.eq_ignore_ascii_case("Style")) {
+                let mode = styles.modes.iter().find(|m| candidate_keys.contains(&m.mode_id));
+                if let Some(value) = mode.and_then(|m| {
+                    crate::figma::shadcn_kit::variables::style_variable_default(var, &m.name)
+                }) {
+                    return Some(value);
+                }
+            }
+        }
+        let raw_val = raw_val.unwrap_or(&var.value);
 
         if let Some(alias_id) = extract_variable_alias_guid(raw_val) {
             let target = self.by_id.get(alias_id.as_str()).copied()?;
@@ -373,61 +408,57 @@ impl<'a> VariableEnv<'a> {
     }
 }
 
+#[derive(Clone, Default)]
+struct ModeScope {
+    modes: HashMap<String, String>,
+    fallback: Option<String>,
+}
+
+impl ModeScope {
+    fn at(&self, node: &FigNode) -> Self {
+        let mut scope = self.clone();
+        scope.modes.extend(node.active_modes.clone());
+        if let Some(mode) = &node.active_mode_id {
+            scope.fallback = Some(mode.clone());
+        }
+        scope
+    }
+
+    fn color(&self, env: &VariableEnv<'_>, token: &str) -> Option<RgbaColor> {
+        env.resolve_value(token, &self.modes, self.fallback.as_deref())
+            .and_then(|v| parse_hex_color(v.as_str()?))
+    }
+}
+
 fn apply_resolved_modes_walk(
     node: &mut FigNode,
-    inherited_modes: &HashMap<String, String>,
-    fallback_mode: Option<&str>,
-    env: &VariableEnv<'_>,
+    before: (&VariableEnv<'_>, &ModeScope),
+    after: (&VariableEnv<'_>, &ModeScope),
     active_ds: Option<&DesignSystemProfile>,
     mutated: &mut Vec<String>,
 ) {
     let node = &mut **node;
-    let mut effective_modes = inherited_modes.clone();
-    for (col_id, mode_id) in &node.active_modes {
-        effective_modes.insert(col_id.clone(), mode_id.clone());
-    }
-    let effective_fallback = node.active_mode_id.as_deref().or(fallback_mode);
-
+    let (env, scope) = after;
     let mut changed = false;
 
-    for paint in &mut node.fills {
-        if let Some(ref token_name) = paint.bound_variable {
-            let resolved = env
-                .resolve_value(token_name, &effective_modes, effective_fallback)
-                .and_then(|v| v.as_str().and_then(parse_hex_color))
-                .or_else(|| {
-                    effective_fallback
-                        .and_then(|m| resolve_ds_aware_mode_color(m, token_name, active_ds))
-                });
-            if let Some(mut next_c) = resolved {
-                if let Some(ref prev) = paint.color {
-                    if prev.a < 0.95 {
-                        next_c.a = prev.a;
-                    }
-                }
-                if paint.color.as_ref() != Some(&next_c) {
-                    paint.color = Some(next_c);
-                    changed = true;
-                }
+    let fills = node.fills.iter_mut().map(|paint| (paint, true));
+    let strokes = node.strokes.iter_mut().map(|paint| (paint, false));
+    for (paint, fill) in fills.chain(strokes) {
+        let Some(token) = &paint.bound_variable else { continue };
+        let resolved = scope.color(env, token).or_else(|| {
+            scope.fallback.as_deref().and_then(|m| resolve_ds_aware_mode_color(m, token, active_ds))
+        });
+        let Some(mut next) = resolved else { continue };
+        // Older badges store their local tint in the fill's alpha, separate from
+        // paint opacity. Only keep a tint that did not come from the previous token.
+        if let Some(old) = paint.color.as_ref().filter(|c| fill && c.a < 0.95) {
+            if before.1.color(before.0, token).is_none_or(|c| (c.a - old.a).abs() > 1e-5) {
+                next.a = old.a;
             }
         }
-    }
-
-    for paint in &mut node.strokes {
-        if let Some(ref token_name) = paint.bound_variable {
-            let resolved = env
-                .resolve_value(token_name, &effective_modes, effective_fallback)
-                .and_then(|v| v.as_str().and_then(parse_hex_color))
-                .or_else(|| {
-                    effective_fallback
-                        .and_then(|m| resolve_ds_aware_mode_color(m, token_name, active_ds))
-                });
-            if let Some(next_c) = resolved {
-                if paint.color.as_ref() != Some(&next_c) {
-                    paint.color = Some(next_c);
-                    changed = true;
-                }
-            }
+        if paint.color.as_ref() != Some(&next) {
+            paint.color = Some(next);
+            changed = true;
         }
     }
 
@@ -438,7 +469,7 @@ fn apply_resolved_modes_walk(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     for (field, token_ref) in bindings {
-        let Some(val) = env.resolve_value(&token_ref, &effective_modes, effective_fallback) else {
+        let Some(val) = env.resolve_value(&token_ref, &scope.modes, scope.fallback.as_deref()) else {
             continue;
         };
         match field.as_str() {
@@ -531,14 +562,9 @@ fn apply_resolved_modes_walk(
         mutated.push(node.id.clone());
     }
     for ch in &mut node.children {
-        apply_resolved_modes_walk(
-            ch,
-            &effective_modes,
-            effective_fallback,
-            env,
-            active_ds,
-            mutated,
-        );
+        let old = before.1.at(ch);
+        let new = scope.at(ch);
+        apply_resolved_modes_walk(ch, (before.0, &old), (env, &new), active_ds, mutated);
     }
 }
 
@@ -566,8 +592,12 @@ pub fn apply_collection_mode_to_node(
             (collection_id.to_string(), mode_id.to_string(), true)
         };
 
+    // A frame inherits independent color and style modes from its page.
+    let page = doc.pages.iter().find(|p| p.children.iter().any(|child| child.id == node_id));
+    let inherited = page.map(|p| ModeScope::default().at(p)).unwrap_or_default();
     let root = find_node_mut(doc, node_id)
         .ok_or_else(|| AppError::NotFound(format!("Node '{}' not found", node_id)))?;
+    let old = inherited.at(root);
     root.active_modes
         .insert(canonical_col_id.clone(), canonical_mode_id.clone());
     if is_theme_like {
@@ -575,13 +605,10 @@ pub fn apply_collection_mode_to_node(
     }
 
     let mut mutated = vec![node_id.to_string()];
-    let inherited = root.active_modes.clone();
-    let fallback = root.active_mode_id.clone();
     apply_resolved_modes_walk(
         root,
-        &inherited,
-        fallback.as_deref(),
-        &env,
+        (&env, &old),
+        (&env, &inherited.at(root)),
         active_ds,
         &mut mutated,
     );
@@ -613,19 +640,32 @@ pub fn apply_variable_mode_to_node(
 
     let root = find_node_mut(doc, node_id)
         .ok_or_else(|| AppError::NotFound(format!("Node '{}' not found", node_id)))?;
+    let old = ModeScope::default().at(root);
     root.active_mode_id = Some(mode_id.to_string());
     let mut mutated = vec![node_id.to_string()];
-    let inherited = root.active_modes.clone();
     apply_resolved_modes_walk(
         root,
-        &inherited,
-        Some(mode_id),
-        &env,
+        (&env, &old),
+        (&env, &ModeScope::default().at(root)),
         active_ds,
         &mut mutated,
     );
     crate::editor::layout::recompute_document_layouts(doc);
     Ok(mutated)
+}
+
+fn refresh_pages(
+    pages: &mut crate::figma::parser::Pages,
+    before: &VariableEnv<'_>,
+    after: &VariableEnv<'_>,
+    active_ds: Option<&DesignSystemProfile>,
+) -> Vec<String> {
+    let mut mutated = Vec::new();
+    for page in pages {
+        let scope = ModeScope::default().at(page);
+        apply_resolved_modes_walk(page, (before, &scope), (after, &scope), active_ds, &mut mutated);
+    }
+    mutated
 }
 
 /// Re-resolve every node in `doc` against current variable definitions across `documents`.
@@ -634,12 +674,30 @@ pub fn refresh_document_for_variables(
     doc: &mut ParsedFigDocument,
     active_ds: Option<&DesignSystemProfile>,
 ) -> Vec<String> {
-    let env = VariableEnv::from_documents(documents);
-    let mut mutated = Vec::new();
-    let empty = HashMap::new();
-    for page in &mut doc.pages {
-        apply_resolved_modes_walk(page, &empty, None, &env, active_ds, &mut mutated);
+    let before = VariableEnv::from_sources([(doc.variables.as_slice(), doc.variable_collections.as_slice())]);
+    let after = VariableEnv::from_documents(documents);
+    let mutated = refresh_pages(&mut doc.pages, &before, &after, active_ds);
+    if !mutated.is_empty() {
+        crate::editor::layout::recompute_document_layouts(doc);
     }
+    mutated
+}
+
+/// Local variables take precedence over both snapshots of a propagating library.
+pub(super) fn refresh_after_variable_change(
+    doc: &mut ParsedFigDocument,
+    old_variables: &[RawFigmaVariable],
+    old_collections: &[VariableCollection],
+    library: Option<&VariableChange>,
+) -> Vec<String> {
+    let local = (doc.variables.as_slice(), doc.variable_collections.as_slice());
+    let before = VariableEnv::from_sources(
+        library.map(|_| local).into_iter().chain([(old_variables, old_collections)]),
+    );
+    let after = VariableEnv::from_sources(
+        std::iter::once(local).chain(library.map(|lib| (lib.variables.as_slice(), lib.collections.as_slice()))),
+    );
+    let mutated = refresh_pages(&mut doc.pages, &before, &after, None);
     if !mutated.is_empty() {
         crate::editor::layout::recompute_document_layouts(doc);
     }

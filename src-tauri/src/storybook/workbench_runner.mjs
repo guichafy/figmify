@@ -480,6 +480,30 @@ function readLinkedStyles(root, plan) {
   return { ...result, inherited, insets };
 }
 
+// Only the copy receives the draft, never the inspected page or a shared stylesheet.
+function applyThemePreview(mount, { mode, values }) {
+  if (mode !== "dark" && mode !== "light") throw new Error();
+  const colors = /^--(?:background|foreground|(?:card|popover|primary|secondary|muted|accent|destructive)(?:-foreground)?|border|input|ring|chart-[1-5]|sidebar(?:-(?:foreground|(?:primary|accent)(?:-foreground)?|border|ring))?)$/;
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value !== "string" || !(
+      (colors.test(name) && /^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(value)) ||
+      (name === "--radius" && /^\d+(?:\.\d+)?(?:rem|px)$/.test(value)) ||
+      (name === "--font-sans" && /^(?:Inter|JetBrains Mono|Arial|Georgia|system-ui)$/.test(value)) ||
+      (/^--shadow-(sm|md|lg)$/.test(name) && /^(?:none|0 \d+px \d+px rgb\(0 0 0 \/ 18%\))$/.test(value))
+    )) throw new Error();
+  }
+  for (let el = mount; el; el = el.parentElement) {
+    if (el === document.documentElement || el.matches(".dark, .light")) {
+      el.classList.toggle("dark", mode === "dark");
+      el.classList.toggle("light", mode === "light");
+    }
+    if (el.hasAttribute("data-theme")) el.setAttribute("data-theme", mode);
+    for (const [name, value] of Object.entries(values)) el.style.setProperty(name, value);
+  }
+  document.documentElement.style.colorScheme = mode;
+  document.documentElement.style.backgroundColor = "var(--background)";
+}
+
 // A compound component draws nothing useful by itself. Compose the shadcn ones from the exports of
 // the project's own module, and return the part that the Figma component represents.
 function composeExample(React, job, parts, ref) {
@@ -540,6 +564,7 @@ async function renderIsolated(job, React, createRoot) {
   HTMLElement.prototype.focus = () => {};
   try {
     mount = await copyProjectTheme();
+    if (job.themeOverrides) applyThemePreview(mount, job.themeOverrides);
     parts = await import(/* @vite-ignore */ job.path);
     Component = parts[job.exportName];
     if (!Component) throw new Error();
@@ -632,6 +657,7 @@ ${readComponentStyles.toString()}
 ${readLinkedStyles.toString()}
 ${collectHostMetrics.toString()}
 ${copyProjectTheme.toString()}
+${applyThemePreview.toString()}
 ${composeExample.toString()}
 ${renderIsolated.toString()}
 const job = window.frameElement?.figmifyJob;
@@ -714,7 +740,7 @@ function themeSignature() {
 }
 
 function syncPreview(component) {
-  const selection = JSON.stringify([component.id, state.isolate]);
+  const selection = JSON.stringify([component.id, state.isolate, state.themeOverrides?.revision]);
   const key = JSON.stringify([selection, themeSignature(), sourceRevision]);
   if (preview?.key === key) return preview;
   // While the same variant mounts again, the drawing it already has stays visible.
@@ -761,6 +787,7 @@ function syncPreview(component) {
       frame.style.background = background && background !== "rgba(0, 0, 0, 0)" ? background : "#fff";
       frame.figmifyJob = {
         ...moduleEntry(component), providers, keep: true,
+        themeOverrides: state.themeOverrides,
         props: state.isolate.props, content: state.isolate.content, width: state.isolate.width, height: state.isolate.height, finish: done,
       };
       current.timer = setTimeout(() => done({ issue: providers.length ? "providerTimeout" : "timeout" }), 8000);
@@ -1132,6 +1159,7 @@ function exportKey(comp) {
 }
 
 function indexManifest(components) {
+  state.manifestLoaded = true;
   state.components = components || [];
   state.byName = new Map();
   state.byExport = new Map();
@@ -1268,9 +1296,19 @@ function renderOverlayAndNotify(shouldScroll) {
   const count = instances.length;
   const matches = (instance) => matchesAppearance(instance, state.comparison, state.unwritten);
   const component = state.components.find((item) => item.id === compId);
+  // A theme request must never fall back to inspecting or scrolling a live instance.
+  if (state.themeOverrides && (!state.isolate || !component?.modulePath?.endsWith(".tsx") ||
+      exportKey(component) !== state.themeOverrides.componentKey)) {
+    clearPreview();
+    if (state.manifestLoaded) notifyParent({
+      type: "figmify:inspector-state", componentId: compId, isolated: true, issue: "load",
+      requestId: state.requestId, themeRevision: state.themeOverrides.revision,
+    });
+    return;
+  }
   // An instance picked by the person wins. Otherwise a mounted instance that looks like the variant.
-  if (state.comparison && state.isolate && state.selectedInstanceIndex < 0 && component?.modulePath?.endsWith(".tsx") &&
-      !instances.some((item) => matches(item) && collectHostMetrics(item.fiber).rect)) {
+  if (state.themeOverrides || (state.comparison && state.isolate && state.selectedInstanceIndex < 0 && component?.modulePath?.endsWith(".tsx") &&
+      !instances.some((item) => matches(item) && collectHostMetrics(item.fiber).rect))) {
     const { result, previous } = syncPreview(component);
     // Keep the last reading until the new drawing can be measured.
     if (!result && previous) return;
@@ -1281,6 +1319,7 @@ function renderOverlayAndNotify(shouldScroll) {
       instanceIndex: 0,
       instanceCount: count,
       isolated: true,
+      themeRevision: state.themeOverrides?.revision,
       issue: result?.issue,
       rect: reading?.rect || null,
       viewportWidth: window.innerWidth,
@@ -1477,8 +1516,10 @@ function onPickClick(event) {
   renderOverlayAndNotify(false);
 }
 
+let manifestRequest = 0;
 async function fetchManifest() {
   if (!TOKEN) return;
+  const id = ++manifestRequest;
   try {
     const res = await fetch(
       CONFIG.basePrefix +
@@ -1488,6 +1529,7 @@ async function fetchManifest() {
     );
     if (!res.ok) return;
     const data = await res.json();
+    if (id !== manifestRequest) return;
     indexManifest(data.components || []);
     scanMountedComponents();
     renderOverlayAndNotify(true);
@@ -1509,6 +1551,7 @@ window.addEventListener("message", (event) => {
     state.comparison = data.comparison || null;
     state.unwritten = data.unwritten || null;
     state.isolate = data.isolate || null;
+    state.themeOverrides = data.themeOverrides || null;
     state.stylePlan = data.stylePlan || null;
     state.requestId = data.requestId;
     const changedSelection =
@@ -1543,6 +1586,7 @@ import.meta.hot?.on("figmify:source-changed", () => {
 });
 
 window.addEventListener("scroll", scheduleOverlayOnly, true);
+window.addEventListener("pagehide", () => { if (state.themeOverrides) clearPreview(); });
 window.addEventListener("resize", scheduleOverlayOnly);
 document.addEventListener("mousemove", onPickMove, true);
 document.addEventListener("click", onPickClick, true);

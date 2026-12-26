@@ -12,7 +12,15 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [ComponentExplorer.tsx](ComponentExplorer.tsx) — visão **Componentes React** do Code Connect: lista agrupada do perfil e do projeto, props, prévia simulada ou real com inspetor e atalhos para vincular, usar no agente e adicionar ao template.
 - [ComponentCatalogView.tsx](ComponentCatalogView.tsx) e [ComponentTemplates.tsx](ComponentTemplates.tsx) — aba **Componentes** (**Registries**, **Templates** e **Skills e MCPs**, nessa ordem) e templates de JSX por repositório e perfil.
 - [ShadcnRegistries.tsx](ShadcnRegistries.tsx) — registries do projeto, seleção de itens, revisão e instalação pela CLI. As telas ficam em [RegistryCatalog.tsx](RegistryCatalog.tsx) (busca e detalhe do item), [RegistryDirectory.tsx](RegistryDirectory.tsx) (escolha de registries) e [RegistryProject.tsx](RegistryProject.tsx) (inicialização, configuração e registry próprio). [registryUi.tsx](registryUi.tsx) reúne os estilos e as ações comuns com `AgentToolkit`.
-- [ShadcnThemeDialog.tsx](ShadcnThemeDialog.tsx) — diálogo **Tema shadcn** com abas de presets `shadcn/ui Create` (8 estilos, 5 bases, 10 destaques) e importação segura de CSS `tweakcn`, prévia ao vivo Light/Dark, avisos WCAG/base e sincronização explícita com o código.
+- [ShadcnThemeDialog.tsx](ShadcnThemeDialog.tsx) — diálogo **Tema shadcn** com Temas prontos, Avançado, comparação do tema atual com a proposta, revisão e sincronização explícita com o código.
+- [ThemeAdvanced.tsx](ThemeAdvanced.tsx) — grupos de edição do tema, medidas do modo Style, cores por modo, tipografia, acessibilidade, importação e código.
+- [SavedThemes.tsx](SavedThemes.tsx) — aba **Meus temas**, com cópias da proposta, favoritos, renomeação e exclusão confirmada por projeto ou sessão.
+- [ThemeGallery.tsx](ThemeGallery.tsx) — miniaturas da biblioteca, sugestões locais e presets oficiais verificados do shadcn/ui, com limites da adaptação ao kit.
+- [useThemeDraft.ts](useThemeDraft.ts) e [themeDraft.ts](../lib/themeDraft.ts) — seleção e ajustes compartilhados pelas abas. Comparação e modo observado ficam fora da proposta enviada ao Rust.
+- [ThemeReview.tsx](ThemeReview.tsx) — lista arquivos e diferenças de código, explica impedimentos e permite voltar à aplicação apenas no Canvas.
+- [ThemeImport.tsx](ThemeImport.tsx) — revisão temporária da importação de CSS ou preset, mesclagem e substituição do rascunho.
+- [ThemeCanvasPreview.tsx](ThemeCanvasPreview.tsx) — amostra do cartão, etiqueta, campo com foco e botões do Canvas com medidas do modo Style e cores do modo visualizado.
+- [ThemeReactPreview.tsx](ThemeReactPreview.tsx) — prévia opcional de um export TSX instalado com os providers do perfil. Usa um iframe próprio do Workbench e envia apenas variáveis CSS normalizadas ao documento descartável, com uma revisão por amostra. Fechar o modal preserva o servidor e as outras prévias.
 - [AgentToolkit.tsx](AgentToolkit.tsx) — skills e MCPs do perfil ativo: instalação confirmada, conexão por sessão e personalização do conjunto.
 - [MetricComparison.tsx](MetricComparison.tsx) — medidas de tipografia, espaçamentos e raios agrupadas por propriedade e declaração no TSX.
 - [ComponentStyleFix.tsx](ComponentStyleFix.tsx) — sugestão de variáveis CSS medidas na instância React, revisão da troca, aplicação direta no TSX e reversão do último ajuste.
@@ -21,7 +29,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [StyleBatchReview.tsx](StyleBatchReview.tsx) — revisão das alterações do componente ativo, seleção parcial, bloqueio de prévia desatualizada e confirmação do lote.
 - [ConnectColor.tsx](ConnectColor.tsx) — comparação de fundo, texto e borda com a instância React e vínculo do fundo com tokens do código.
 - [TokensView.tsx](TokensView.tsx) — hub de gerenciamento de Design Tokens em **Canvas & IR → Tokens** (extração em 3 níveis: Variables com aliases/modes → Styles locais → valores observados das camadas), edição ao vivo de variáveis do `.fig` por modo (`COLOR`/`FLOAT`/`STRING`/`BOOLEAN`) com Undo/Redo, aviso de conversão de alias e indicador de reflexo pendente para o código, detecção estática do repositório, fluxo assistido por ACP (sugestão somente leitura no chat de `Canvas & IR`, ao lado, com diff revisável; configuração no projeto pelo chat de `Code`), edição de vínculos Figma → DS, gatilho **Tema shadcn**, exportação **shadcn / tweakcn (`@theme inline`)**, Tailwind v4 `@theme`, CSS e W3C DTCG e detector de drift.
-- [FormulaEditor.tsx](FormulaEditor.tsx) e [ThemeStudio.tsx](ThemeStudio.tsx) — fórmulas de cor, OKLCH, importação de CSS e contraste do tema.
+- [FormulaEditor.tsx](FormulaEditor.tsx) e [ThemeStudio.tsx](ThemeStudio.tsx) — fórmulas de cor, OKLCH e relatório de contraste recebido do motor, com correções reversíveis por modo.
 - [TokenSuggestions.tsx](TokenSuggestions.tsx) — revisão em lote dos vínculos que `suggestTokenMappings` propõe com os nomes do shadcn/ui. A lista de Tokens começa pelos usados nas telas (`inUse`, calculado no Rust) e sempre traz todos; só os formatos exportados mudam com `getDesignTokens(everything)`.
 
 ## Invariantes críticos

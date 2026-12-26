@@ -1,4 +1,5 @@
 //! Mode-local dependencies are evaluated on the complete batch, before refreshing bound layers.
+use super::modes::VariableEnv;
 use super::ops::parse_hex_color;
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{ParsedFigDocument, RawFigmaVariable, RgbaColor};
@@ -44,6 +45,7 @@ pub(super) fn assign(var: &mut RawFigmaVariable, mode: String, value: Value) -> 
 }
 
 struct Evaluation<'a> {
+    env: VariableEnv<'a>,
     vars: HashMap<&'a str, &'a RawFigmaVariable>,
     cache: HashMap<(&'a str, &'a str), RgbaColor>,
     visiting: HashSet<(&'a str, &'a str)>,
@@ -92,12 +94,11 @@ impl<'a> Evaluation<'a> {
                 }
             }
             Some(ColorFormula::Alias { base }) => self.resolve(base, mode, collection)?,
-            None => var
-                .mode_values
-                .get(mode)
-                .unwrap_or(&var.value)
-                .as_str()
-                .and_then(parse_hex_color)
+            // A native alias may leave this collection. Cache the default color here,
+            // leaving the alias intact for per-frame resolution by VariableEnv.
+            None => self.env
+                .resolve_value(id, &HashMap::from([(collection.to_owned(), mode.to_owned())]), None)
+                .and_then(|value| parse_hex_color(value.as_str()?))
                 .ok_or_else(invalid)?,
         };
         self.visiting.remove(&key);
@@ -111,6 +112,7 @@ pub(super) fn recompute(doc: &mut ParsedFigDocument, mutated: &mut Vec<String>) 
         return Ok(());
     }
     let mut state = Evaluation {
+        env: VariableEnv::from_documents(std::slice::from_ref(doc)),
         vars: doc.variables.iter().map(|v| (v.id.as_str(), v)).collect(),
         cache: HashMap::new(),
         visiting: HashSet::new(),

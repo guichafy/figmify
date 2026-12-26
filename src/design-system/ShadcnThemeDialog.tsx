@@ -1,13 +1,17 @@
-import { ThemeChanges, ThemeReport, ThemeStudio } from "./ThemeStudio";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Check, Copy, Palette, Sparkles, X } from "lucide-react";
+import { useThemeImport } from "./ThemeImport";
+import { ContrastSummary } from "./ThemeStudio";
+import { SavedThemes } from "./SavedThemes";
+import { ThemeGallery } from "./ThemeGallery";
+import { useThemeDraft } from "./useThemeDraft";
+import { ThemeCanvasPreview } from "./ThemeCanvasPreview";
+import { ThemeReactPreview } from "./ThemeReactPreview";
+import { ThemeReview } from "./ThemeReview";
+import { ThemeAdvanced } from "./ThemeAdvanced";
+import { isFontMissing } from "../lib/fonts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { AlertTriangle, LayoutGrid, Moon, Palette, SlidersHorizontal, Star, Sun, X } from "lucide-react";
 import { api } from "../lib/tauri";
 import {
-  SHADCN_ACCENT_THEMES,
-  SHADCN_BASE_COLORS,
-  SHADCN_ICON_LIBRARIES,
-  SHADCN_RADIUS_OPTIONS,
-  SHADCN_STYLE_OPTIONS,
   buildThemeInput,
   formatThemePreviewCss,
   type ShadcnThemeDraft,
@@ -15,7 +19,8 @@ import {
 import type {
   ApplyShadcnThemeResult,
   DesignSystemProfile,
-  DetectedShadcnConfig,
+  ThemeContext,
+  WorkspaceSnapshot,
   ShadcnThemePreview,
 } from "../types";
 
@@ -23,190 +28,172 @@ interface ShadcnThemeDialogProps {
   open: boolean;
   onClose: () => void;
   activeDesignSystem: DesignSystemProfile | null;
-  detectedShadcn?: DetectedShadcnConfig | null;
-  hasRepo: boolean;
-  isFigmifyApp?: boolean;
-  currentColorMode?: "dark" | "light";
+  docId?: string;
+  frameId?: string;
+  repoPath: string | null;
+  catalog: WorkspaceSnapshot["componentCatalog"]["localComponents"];
+  contextKey: string;
+  documents: WorkspaceSnapshot["documents"];
+  closeState: RefObject<"editing" | "applying" | null>;
   onApplied: (res: ApplyShadcnThemeResult) => void;
   notify: (message: string) => void;
 }
 
-function parseInitialStyle(detected?: DetectedShadcnConfig | null): string {
-  const raw = detected?.style?.trim().toLowerCase() ?? "";
-  const cleaned = raw.replace(/^(radix|base)-/, "");
-  const hit = SHADCN_STYLE_OPTIONS.find((s) => s.id === cleaned);
-  return hit?.id ?? "vega";
-}
-
-function parseInitialBase(detected?: DetectedShadcnConfig | null, primitives?: string): "radix" | "base" {
-  const raw = detected?.base?.toLowerCase() || detected?.style?.toLowerCase() || primitives || "";
-  return raw.startsWith("base") ? "base" : "radix";
-}
-
-function ThemeModeCard({
-  label,
-  tokens,
-  styleTokens,
-  radius,
-}: {
-  label: string;
-  tokens: Record<string, string>;
-  styleTokens: Record<string, string>;
-  radius: string;
+function ThemeModal({ children, close, label = "Tema shadcn/ui", full = false }: {
+  children: ReactNode; close: () => void; label?: string; full?: boolean;
 }) {
-  const bg = tokens["--background"] ?? "#09090B";
-  const fg = tokens["--foreground"] ?? "#FAFAFA";
-  const card = tokens["--card"] ?? bg;
-  const cardFg = tokens["--card-foreground"] ?? fg;
-  const primary = tokens["--primary"] ?? "#18181B";
-  const primaryFg = tokens["--primary-foreground"] ?? "#FAFAFA";
-  const secondary = tokens["--secondary"] ?? "#27272A";
-  const secondaryFg = tokens["--secondary-foreground"] ?? fg;
-  const mutedFg = tokens["--muted-foreground"] ?? fg;
-  const border = tokens["--border"] ?? "#27272A";
-  const destructive = tokens["--destructive"] ?? "#EF4444";
-
+  const modal = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = modal.current!;
+    node.showModal();
+    node.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    return () => node.close();
+  }, []);
   return (
-    <div
-      className="rounded-xl border p-3 transition-colors"
-      style={{ backgroundColor: bg, color: fg, borderColor: border, fontFamily: styleTokens?.["--font-sans"] }}
-    >
-      <div className="mb-2 flex items-center justify-between text-[10px] font-semibold">
-        <span>{label}</span>
-        <span className="font-mono opacity-70">{radius}</span>
-      </div>
-      <div
-        className="space-y-2 border p-2.5"
-        style={{
-          backgroundColor: card,
-          boxShadow: styleTokens?.["--shadow-md"],
-          color: cardFg,
-          borderColor: border,
-          borderRadius: radius,
-        }}
-      >
-        <div className="text-xs font-semibold">Resumo da conta</div>
-        <div className="text-[10px]" style={{ color: mutedFg }}>
-          Prévia em tempo real dos tokens semânticos.
-        </div>
-        <div className="flex items-center gap-1.5 pt-1">
-          <span
-            className="inline-flex items-center px-2.5 py-1 text-[10px] font-semibold"
-            style={{
-              backgroundColor: primary,
-              color: primaryFg,
-              borderRadius: radius,
-            }}
-          >
-            Salvar
-          </span>
-          <span
-            className="inline-flex items-center border px-2 py-1 text-[10px] font-medium"
-            style={{
-              backgroundColor: secondary,
-              color: secondaryFg,
-              borderColor: border,
-              borderRadius: radius,
-            }}
-          >
-            Secundário
-          </span>
-          <span
-            className="ml-auto inline-block h-3.5 w-3.5 rounded-full"
-            title="--destructive"
-            style={{ backgroundColor: destructive }}
-          />
-        </div>
-      </div>
-    </div>
+    <dialog ref={modal} aria-label={label} aria-modal="true" onCancel={(e) => { e.stopPropagation(); e.preventDefault(); close(); }}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (e.target !== e.currentTarget) return;
+        const box = e.currentTarget.getBoundingClientRect();
+        if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) close();
+      }}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        const root = e.currentTarget;
+        if (e.key === "Tab") {
+          const items = [...root.querySelectorAll<HTMLElement>("button, input, select, textarea, summary, [tabindex]")]
+            .filter((item) => item.tabIndex >= 0 && !item.matches(":disabled") && !item.closest("[inert]") &&
+              item.getClientRects().length && getComputedStyle(item).visibility !== "hidden");
+          const start = e.shiftKey ? items[0] : items.at(-1);
+          if (!start || e.target === start || e.target === root) {
+            e.preventDefault();
+            (e.shiftKey ? items.at(-1) : items[0])?.focus();
+          }
+        }
+        if (e.target instanceof HTMLElement && e.target.role === "tab" && ["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+          e.preventDefault();
+          const tabs = [...e.target.parentElement!.querySelectorAll<HTMLElement>('[role="tab"]')];
+          const index = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 :
+            (tabs.indexOf(e.target) + (e.key === "ArrowLeft" ? -1 : 1) + tabs.length) % tabs.length;
+          tabs[index]?.focus();
+          tabs[index]?.click();
+        }
+      }}
+      className={`m-auto overflow-hidden rounded-2xl border border-line bg-panel text-body shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-xs
+        ${full ? "h-[min(730px,94vh)] w-[min(1040px,96vw)] open:flex open:flex-col" : "max-w-sm p-5 text-sm"}`}>
+      {children}
+    </dialog>
   );
 }
 
-export function ShadcnThemeDialog({
-  open,
-  onClose,
-  activeDesignSystem,
-  detectedShadcn,
-  hasRepo,
-  isFigmifyApp = true,
-  currentColorMode = "dark",
-  onApplied,
-  notify,
-}: ShadcnThemeDialogProps) {
-  const [draft, setDraft] = useState<ShadcnThemeDraft>(() => ({
-    mode: "presets",
-    style: parseInitialStyle(detectedShadcn),
-    baseColor: "neutral",
-    accentTheme: "default",
-    radius: "0.5rem",
-    iconLibrary: detectedShadcn?.iconLibrary || "lucide",
-    base: parseInitialBase(detectedShadcn, activeDesignSystem?.primitives),
-    activeColorMode: currentColorMode,
-    syncToCode: false,
-    css: "",
-    presetText: "",
-  }));
+export function ShadcnThemeDialog(props: ShadcnThemeDialogProps) {
+  return props.open ? <OpenThemeDialog {...props} /> : null;
+}
 
-  const [preview, setPreview] = useState<ShadcnThemePreview | null>(null);
+function OpenThemeDialog(props: ShadcnThemeDialogProps) {
+  const [context, setContext] = useState<ThemeContext>();
+  const [error, setError] = useState<string>();
+  const { onClose } = props;
+  const [opener] = useState(() => document.activeElement);
+  // Closing both dialogs together can leave focus on a removed discard prompt.
+  useEffect(() => () => {
+    if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+  }, [opener]);
+  // Capture the opening selection only. Catalog updates must not replace a draft.
+  const [{ docId, frameId }] = useState(() => ({ docId: props.docId, frameId: props.frameId }));
+  useEffect(() => {
+    let current = true;
+    api.getShadcnThemeContext(docId, frameId).then(
+      (value) => { if (current) setContext(value); },
+      (err) => { if (current) setError(String(err)); },
+    );
+    return () => {
+      current = false;
+    };
+  }, [docId, frameId]);
+
+  if (context) return <ThemeEditor {...props} context={context} />;
+  return <ThemeModal close={onClose}>
+    <p role={error ? "alert" : "status"}>{error ?? "Lendo tema atual…"}</p>
+    <button className="mt-3 text-accent" onClick={onClose}>Cancelar</button>
+  </ThemeModal>;
+}
+
+function ThemeEditor({
+  context: original, onClose: close, activeDesignSystem, onApplied, notify, documents, closeState, repoPath, catalog, contextKey,
+}: ShadcnThemeDialogProps & { context: ThemeContext }) {
+  const editor = useThemeDraft(original);
+  const { state, dispatch, setDraft } = editor;
+  const { source: context, draft, mode, view, selection } = state;
+  const [react, setReact] = useState(false);
+  const [tab, setTab] = useState("Temas prontos");
+  const advanced = tab === "Avançado";
+  const saved = tab === "Meus temas";
+  const controls = useRef<HTMLDivElement>(null);
+  const showTab = (name: string) => {
+    setTab(name);
+    controls.current?.scrollTo(0, 0);
+  };
+  const reviewPanel = useRef<HTMLDivElement>(null);
+  const [token, setToken] = useState("--primary");
+  const [discard, setDiscard] = useState(false);
+  const accessibility = useRef<HTMLDetailsElement>(null);
+  const writing = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const detectedStyle = context.detectedShadcn?.style;
+  const legacy = detectedStyle && ["default", "new-york", "new-york-v4"].includes(detectedStyle);
+  const session = useThemeImport(draft);
+  const [sliderDraft, setSliderDraft] = useState<ShadcnThemeDraft>();
+  const [lastPreview, setPreview] = useState<ShadcnThemePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [reviewed, setReviewed] = useState<ReturnType<typeof buildThemeInput>>();
   const [applying, setApplying] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const busy = applying || saving;
   const [copiedCss, setCopiedCss] = useState(false);
   const reqIdRef = useRef(0);
-  const openerRef = useRef<HTMLElement | null>(null);
+  const proposal = session.state ? session.candidate : draft;
+  const invalidMeasure = Object.values(proposal?.metricOverrides ?? {}).some((value) => !Number.isFinite(value) || value < 0);
+  const densityError = invalidMeasure ? "Informe uma medida finita e não negativa." :
+    error?.includes("alturas positivas") ? error : undefined;
+  // Workspace changes invalidate the review while preserving all draft fields.
+  const themeInput = useMemo(() => !invalidMeasure && proposal ? buildThemeInput(proposal) : undefined,
+    [proposal, invalidMeasure, documents, activeDesignSystem?.id]);
 
-  // Capture trigger element on open and restore focus on close
+  const loadingPreview = !!themeInput && reviewed !== themeInput;
+  const preview = themeInput && !loadingPreview && !error ? lastPreview : null;
+  // Slider edits already supply the full color. Keep focus during their debounce only.
+  const editingSlider = loadingPreview && sliderDraft === draft;
+  const shown = view === "current" && !session.state && !densityError ? context : preview;
+  const dirty = !!session.state || editor.customized || selection.id !== "current" || draft.syncToCode || !!draft.activeColorMode;
+  useLayoutEffect(() => {
+    closeState.current = busy ? "applying" : dirty ? "editing" : null;
+    return () => { closeState.current = null; };
+  }, [closeState, busy, dirty]);
+  const onClose = () => {
+    if (writing.current) return;
+    if (dirty) setDiscard(true);
+    else close();
+  };
   useEffect(() => {
-    if (open) {
-      openerRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-      return;
-    }
-    openerRef.current?.focus();
-    openerRef.current = null;
-  }, [open]);
-
-  // A live components.json update must not replace a draft while the dialog is open.
-  const wasOpen = useRef(false);
-  useEffect(() => {
-    const opening = open && !wasOpen.current;
-    wasOpen.current = open;
-    if (!opening) return;
-    setError(null);
-    setPreview(null);
-    setDraft({
-      mode: "presets",
-      style: parseInitialStyle(detectedShadcn),
-      baseColor: "neutral",
-      accentTheme: "default",
-      radius: "0.5rem",
-      iconLibrary: detectedShadcn?.iconLibrary || "lucide",
-      base: parseInitialBase(detectedShadcn, activeDesignSystem?.primitives),
-      activeColorMode: currentColorMode,
-      syncToCode: false,
-      css: "",
-      presetText: "",
-    });
-  }, [open, detectedShadcn, activeDesignSystem?.primitives, hasRepo, isFigmifyApp, currentColorMode]);
-
-  // Close on Escape
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  const themeInput = useMemo(() => buildThemeInput(draft), [draft]);
-
-  const loadingPreview = reviewed !== themeInput;
-
+    if (!state.reviewed) return;
+    reviewPanel.current?.scrollIntoView({ block: "center" });
+    reviewPanel.current?.focus({ preventScroll: true });
+  }, [state.reviewed]);
   // Live preview debounce
   useEffect(() => {
-    if (!open) return;
     const id = ++reqIdRef.current;
+    dispatch({ type: "review" });
+    setError(null);
+    if (!themeInput) {
+      setSliderDraft(undefined);
+      setReviewed(undefined);
+      return;
+    }
     const timer = window.setTimeout(async () => {
       try {
         const res = await api.previewShadcnTheme(themeInput);
@@ -221,51 +208,80 @@ export function ShadcnThemeDialog({
       }
     }, 120);
     return () => { ++reqIdRef.current; window.clearTimeout(timer); };
-  }, [open, themeInput]);
+  }, [themeInput]);
 
-  if (!open) return null;
+  const fileCount = preview?.codeReview?.files.length ?? 0;
+  const blocked = draft.syncToCode && !preview?.codeReview?.compatible;
+  const ready = !state.pending && !session.state && !busy && !blocked && preview && preview.reviewId &&
+    (preview.changes.length > 0 || preview.profileChanges.length > 0 || fileCount > 0);
+  const needsReview = ready && preview?.requiresReview && state.reviewed !== preview;
 
-  const isLyra = draft.style.toLowerCase() === "lyra";
-  const effectiveRadius = preview?.radius ?? (isLyra ? "0rem" : draft.radius);
+  const refresh = async () => {
+    const id = ++reqIdRef.current;
+    try {
+      const next = await api.getShadcnThemeContext(context.docId ?? undefined, context.frameId ?? undefined);
+      if (reqIdRef.current !== id) return;
+      dispatch({ type: "refresh", source: next });
+    } catch (err) {
+      if (reqIdRef.current === id) setError(String(err));
+    }
+  };
 
   const handleCopyCss = async () => {
-    if (!preview) return;
+    if (!preview || session.state) return;
     try {
       await navigator.clipboard.writeText(formatThemePreviewCss(preview));
+      if (!mounted.current) return;
       setCopiedCss(true);
       notify("CSS do tema (`:root`, `.dark` e `@theme inline`) copiado.");
       window.setTimeout(() => setCopiedCss(false), 1500);
     } catch {
-      notify("Não foi possível copiar o CSS para a área de transferência.");
+      if (mounted.current) notify("Não foi possível copiar o CSS para a área de transferência.");
     }
   };
 
   const handleApply = async () => {
-    if (applying || error || loadingPreview) return;
+    if (writing.current || !ready || !preview || !themeInput) return;
+    if (needsReview) {
+      dispatch({ type: "review", preview });
+      return;
+    }
+    writing.current = true;
     setApplying(true);
     try {
-      const res = await api.applyShadcnTheme(themeInput);
+      const res = await api.applyShadcnTheme(themeInput, preview.reviewId);
+      if (!mounted.current) return;
       onApplied(res);
-      onClose();
+      close();
     } catch (err) {
+      dispatch({ type: "review" });
       setError(String(err));
     } finally {
+      writing.current = false;
       setApplying(false);
     }
   };
 
+  const canvas = <>
+    {shown ? (
+      <ThemeCanvasPreview preview={shown} mode={mode} token={advanced ? token : undefined} />
+    ) : (
+      <div className="flex min-h-[min(42vh,360px)] items-center justify-center rounded-xl border border-line p-6 text-center text-xs text-muted">
+        {densityError ? "Confira as medidas em Aparência." : error ? "Prévia indisponível." : session.state && !session.candidate
+          ? "Conclua a leitura ou cancele a importação para ver a prévia." : "Carregando prévia do tema…"}
+      </div>
+    )}
+    {shown && <div className="space-y-1 text-xs text-muted">
+      <p className="font-medium text-body">
+        <span>Prévia ao vivo</span> · {shown.style} · Botões de {shown.metrics.sizeControlMd} px · {shown.metrics.fontSans}
+      </p>
+      {shown.metrics.fontSans !== "system-ui" && shown.metrics.fontSans !== "Inter" && isFontMissing(shown.metrics.fontSans) &&
+        <p className="break-words text-warning">{shown.metrics.fontSans} indisponível. A amostra usa {shown.metrics.fontSans === "JetBrains Mono" ? "a fonte monoespaçada do sistema" : "Figmify Inter"}.</p>}
+      <p>Os modos Claro e Escuro mudam só a prévia.</p>
+    </div>}
+  </>;
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      onClick={onClose}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="shadcn-theme-dialog-title"
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl"
-      >
+    <ThemeModal close={onClose} full>
         {/* Header */}
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -275,18 +291,22 @@ export function ShadcnThemeDialog({
             <div>
               <h2
                 id="shadcn-theme-dialog-title"
-                className="text-sm font-semibold text-ink"
+                className="text-base font-semibold text-ink"
               >
                 Tema shadcn/ui
               </h2>
-              <p className="text-[11px] text-muted">
-                {activeDesignSystem?.name ?? "shadcn/ui"} · Presets oficiais ou CSS do{" "}
-                <code className="font-mono text-body">tweakcn</code>
+              <p className="text-xs text-muted">
+                {activeDesignSystem?.name ?? "shadcn/ui"} · {context.themeCollectionId
+                  ? context.targetName : context.targetName ? `Sem biblioteca · Criar coleções em ${context.targetName}` : "Sem biblioteca · Perfil atual"}
+                {context.mixedModes && " · Vários modos nas telas"}
+                {legacy && ` · Estilo legado no código (${detectedStyle})`}
+                {legacy && !context.styleCollectionId && ` · Amostra em ${preview?.style ?? context.style}`}
               </p>
             </div>
           </div>
           <button
             type="button"
+            disabled={busy}
             onClick={onClose}
             aria-label="Fechar diálogo de tema shadcn"
             className="rounded-lg p-1.5 text-muted hover:bg-hover hover:text-ink"
@@ -295,376 +315,138 @@ export function ShadcnThemeDialog({
           </button>
         </div>
 
-        {/* Mode Tabs */}
-        <div className="flex items-center justify-between border-b border-line bg-workspace px-5 py-2">
-          <div role="tablist" aria-label="Origem do tema shadcn" className="flex gap-1">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={draft.mode === "presets"}
-              onClick={() => {
-                setError(null);
-                setDraft((d) => ({ ...d, mode: "presets" }));
-              }}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                draft.mode === "presets"
-                  ? "bg-panel text-ink shadow-control"
-                  : "text-muted hover:text-body"
-              }`}
-            >
-              <Sparkles className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
-              Presets (shadcn/ui Create)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={draft.mode === "css"}
-              onClick={() => {
-                setError(null);
-                setDraft((d) => ({ ...d, mode: "css" }));
-              }}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                draft.mode === "css"
-                  ? "bg-panel text-ink shadow-control"
-                  : "text-muted hover:text-body"
-              }`}
-            >
-              Importar tweakcn CSS
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1.5 text-[11px] text-muted">
-            <span>Modo padrão:</span>
-            <select
-              aria-label="Modo de cor padrão"
-              value={draft.activeColorMode}
-              onChange={(e) =>
-                setDraft((d) => ({
-                  ...d,
-                  activeColorMode: e.target.value as "dark" | "light",
-                }))
-              }
-              className="rounded-md border border-line bg-panel px-2 py-0.5 text-[11px] text-ink"
-            >
-              <option value="dark">Dark</option>
-              <option value="light">Light</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Body */}
-        <div className="figmify-scroll grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-5 md:grid-cols-12">
-          {/* Left Controls */}
-          <div className="space-y-4 md:col-span-7">
-            {draft.mode === "presets" ? (
-              <>
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-body">
-                    Estilo visual (8 estilos oficiais)
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                    {SHADCN_STYLE_OPTIONS.map((opt) => {
-                      const active = draft.style === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() =>
-                            setDraft((d) => ({
-                              ...d,
-                              style: opt.id,
-                              radius: opt.lockedRadius ?? d.radius,
-                            }))
-                          }
-                          className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                            active
-                              ? "border-accent bg-selected text-accent"
-                              : "border-line bg-workspace text-body hover:border-edge hover:text-ink"
-                          }`}
-                        >
-                          <div className="text-xs font-semibold">{opt.label}</div>
-                          <div className="mt-0.5 line-clamp-1 text-[9px] text-muted">
-                            {opt.description}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-body">Cor base</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {SHADCN_BASE_COLORS.map((c) => {
-                      const active = draft.baseColor === c.id;
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setDraft((d) => ({ ...d, baseColor: c.id }))}
-                          className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium ${
-                            active
-                              ? "border-accent bg-selected text-accent"
-                              : "border-line bg-workspace text-body hover:border-edge"
-                          }`}
-                        >
-                          <span
-                            className="h-3 w-3 rounded-full border border-white/20"
-                            style={{ backgroundColor: c.hex }}
-                          />
-                          {c.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold text-body">Cor de destaque</div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {SHADCN_ACCENT_THEMES.map((c) => {
-                      const active = draft.accentTheme === c.id;
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => setDraft((d) => ({ ...d, accentTheme: c.id }))}
-                          className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium ${
-                            active
-                              ? "border-accent bg-selected text-accent"
-                              : "border-line bg-workspace text-body hover:border-edge"
-                          }`}
-                        >
-                          <span
-                            className="h-3 w-3 rounded-full border border-white/20"
-                            style={{ backgroundColor: c.hex }}
-                          />
-                          {c.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="shadcn-radius-select"
-                      className="block text-[11px] font-semibold text-body"
-                    >
-                      Raio de borda
-                    </label>
-                    <select
-                      id="shadcn-radius-select"
-                      disabled={isLyra}
-                      value={isLyra ? "0rem" : draft.radius}
-                      onChange={(e) =>
-                        setDraft((d) => ({ ...d, radius: e.target.value }))
-                      }
-                      className="w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 text-xs text-ink disabled:opacity-60"
-                    >
-                      {SHADCN_RADIUS_OPTIONS.map((r) => (
-                        <option key={r.value} value={r.value}>
-                          {r.label}
-                        </option>
-                      ))}
-                    </select>
-                    {isLyra && (
-                      <p className="text-[10px] text-muted">
-                        O estilo Lyra fixa o raio em 0rem.
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1">
-                    <label
-                      htmlFor="shadcn-icon-lib-select"
-                      className="block text-[11px] font-semibold text-body"
-                    >
-                      Biblioteca de ícones
-                    </label>
-                    <select
-                      id="shadcn-icon-lib-select"
-                      value={draft.iconLibrary}
-                      onChange={(e) =>
-                        setDraft((d) => ({ ...d, iconLibrary: e.target.value }))
-                      }
-                      className="w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 text-xs text-ink"
-                    >
-                      {SHADCN_ICON_LIBRARIES.map((lib) => (
-                        <option key={lib.id} value={lib.id}>
-                          {lib.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="shadcn-preset-text"
-                    className="block text-[11px] font-semibold text-body"
-                  >
-                    URL ou flags do shadcn/ui Create (opcional, leitura offline)
-                  </label>
-                  <input
-                    id="shadcn-preset-text"
-                    type="text"
-                    value={draft.presetText}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, presetText: e.target.value }))
-                    }
-                    placeholder={"Ex.: ?style=nova&theme=blue&radius=0.5rem ou --style lyra"}
-                    className="w-full rounded-lg border border-line bg-workspace px-2.5 py-1.5 font-mono text-[11px] text-ink placeholder:text-muted focus:border-accent focus:outline-none"
-                  />
-                </div>
-              </>
-            ) : (
-              <div className="space-y-2">
-                <label
-                  htmlFor="tweakcn-css-input"
-                  className="block text-[11px] font-semibold text-body"
+        <div inert={busy} className="grid min-h-0 flex-1 grid-cols-[45%_55%]">
+          <div className="flex min-h-0 min-w-0 flex-col border-r border-line">
+            <div role="tablist" aria-label="Personalização do tema" className="mx-5 mt-4 grid grid-cols-[1.15fr_1fr_1fr] rounded-lg bg-surface p-1">
+              {([["Temas prontos", LayoutGrid], ["Avançado", SlidersHorizontal], ["Meus temas", Star]] as const).map(([title, Icon]) =>
+                <button role="tab" type="button" key={title} aria-selected={tab === title} tabIndex={tab === title ? 0 : -1} onClick={() => showTab(title)}
+                  className="flex items-center justify-center gap-1.5 rounded-md px-1 py-2 text-[13px] font-medium text-muted hover:text-ink aria-selected:bg-panel aria-selected:text-ink aria-selected:shadow-control">
+                  <Icon className="size-4" aria-hidden="true" />{title}
+                </button>)}
+            </div>
+            <div ref={controls} role="tabpanel" aria-label={tab}
+              className="figmify-scroll min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              {!advanced && !saved && <>
+                {session.state && <p className="text-xs text-body">Volte a Avançado para concluir ou cancelar a importação.</p>}
+                <div inert={!!session.state}><ThemeGallery editor={editor} preview={preview} /></div>
+              </>}
+              {saved && session.state && <p className="text-xs text-body">Volte a Avançado para concluir ou cancelar a importação.</p>}
+              <div hidden={!saved} inert={!!session.state}>
+                <SavedThemes editor={editor} preview={preview} active={saved} lock={(value) => {
+                  writing.current = value;
+                  setSaving(value);
+                }} />
+              </div>
+              <div hidden={!advanced}>
+                <ThemeAdvanced editor={editor} session={session} preview={preview} lastPreview={lastPreview}
+                  colorReady={!session.state && (!!preview || editingSlider)} token={token} select={setToken}
+                  accessibility={accessibility} error={densityError} copied={copiedCss} copy={() => void handleCopyCss()}
+                  change={(patch) => {
+                    if (patch.previewMode) return dispatch({ type: "mode", mode: patch.previewMode });
+                    if (patch.swatches) {
+                      const next = { ...draft, ...patch };
+                      setSliderDraft(next);
+                      setDraft(next);
+                    } else dispatch({ type: "editField", patch });
+                  }} />
+              </div>
+              {preview && <div hidden={!advanced && !preview.codeReview && !state.reviewed}
+                ref={reviewPanel} tabIndex={-1}>
+                <ThemeReview preview={preview} canvasOnly={() => setDraft((d) => ({ ...d, syncToCode: false }))} />
+              </div>}
+              {/* Validation and base mismatch */}
+              {error && !densityError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-danger/40 bg-danger/10 p-3 text-xs text-danger"
                 >
-                  Cole o CSS de <code className="font-mono text-ink">:root</code> e{" "}
-                  <code className="font-mono text-ink">.dark</code> (OKLCH, HSL, RGB ou HEX)
-                </label>
-                <textarea
-                  id="tweakcn-css-input"
-                  aria-label="CSS do tema tweakcn ou shadcn"
-                  rows={12}
-                  value={draft.css}
-                  onChange={(e) => setDraft((d) => ({ ...d, css: e.target.value, swatches: {} }))}
-                  placeholder={`:root {\n  --background: oklch(1 0 0);\n  --foreground: oklch(0.145 0 0);\n  --primary: oklch(0.55 0.22 260);\n  --primary-foreground: oklch(0.985 0 0);\n  --radius: 0.5rem;\n}\n\n.dark {\n  --background: oklch(0.145 0 0);\n  --foreground: oklch(0.985 0 0);\n}`}
-                  className="figmify-scroll w-full rounded-xl border border-line bg-workspace p-3 font-mono text-[11px] leading-relaxed text-ink placeholder:text-muted focus:border-accent focus:outline-none"
-                />
-                <p className="text-[10px] text-muted">
-                  Apenas blocos <code className="font-mono">:root</code>,{" "}
-                  <code className="font-mono">.dark</code> e{" "}
-                  <code className="font-mono">@theme inline</code> com custom properties{" "}
-                  <code className="font-mono">--*</code> são aceitos (sem{" "}
-                  <code className="font-mono">@import</code> ou{" "}
-                  <code className="font-mono">url()</code>).
-                </p>
-              </div>
-            )}
-
-            {preview && <ThemeStudio draft={draft} preview={preview} change={(patch) => setDraft((d) => ({ ...d, ...patch }))} />}
-            {preview && !loadingPreview && !error && <ThemeChanges preview={preview} />}
-
-            {/* Alerts (Validation, WCAG Contrast, Base Mismatch) */}
-            {error && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-xl border border-danger/40 bg-danger/10 p-3 text-xs text-danger"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{error}</span>
-              </div>
-            )}
-
-            {preview?.baseMismatchWarning && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{preview.baseMismatchWarning}</span>
-              </div>
-            )}
-
-            {preview && preview.contrastWarnings.length > 0 && (
-              <div
-                role="alert"
-                className="space-y-1 rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
-              >
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Avisos de contraste WCAG ({preview.contrastWarnings.length})</span>
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{error}</span>
+                  <button className="font-semibold underline" onClick={() => void refresh()}>Atualizar revisão</button>
                 </div>
-                <ul className="list-disc space-y-0.5 pl-4 text-[11px]">
-                  {preview.contrastWarnings.slice(0, 4).map((w, idx) => (
-                    <li key={idx}>{w}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-          </div>
-
-          {/* Right Live Preview */}
-          <div className="self-start space-y-3 md:sticky md:top-0 md:col-span-5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-body">
-                Prévia ao vivo {loadingPreview && "…"}
-              </span>
-              {preview && (
-                <span className="rounded bg-selected px-1.5 py-0.5 font-mono text-[10px] text-accent">
-                  {preview.style}
-                </span>
+              )}
+              {preview?.baseMismatchWarning && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{preview.baseMismatchWarning}</span>
+                </div>
               )}
             </div>
-
-            {preview ? (
-              <div className="space-y-2.5">
-                <ThemeModeCard
-                  label="Dark"
-                  tokens={preview.darkTokens}
-                  styleTokens={preview.styleTokens}
-                  radius={effectiveRadius}
-                />
-                <ThemeModeCard
-                  label="Light"
-                  tokens={preview.lightTokens}
-                  styleTokens={preview.styleTokens}
-                  radius={effectiveRadius}
-                />
-                <ThemeReport preview={preview} />
-              </div>
-            ) : (
-              <div className="rounded-xl border border-line bg-workspace p-6 text-center text-xs text-muted">
-                Carregando prévia do tema…
-              </div>
-            )}
           </div>
+          <section aria-label={react ? "Prévia React do projeto" : "Prévia do Canvas"} className="figmify-scroll min-w-0 space-y-2.5 overflow-y-auto bg-workspace px-6 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div role="group" aria-label="Origem da prévia" className="flex gap-1 rounded-lg border border-line bg-panel p-1">
+                {["Canvas", "React do projeto"].map((name, index) =>
+                  <button key={name} type="button" aria-pressed={react === !!index} onClick={() => setReact(!!index)}
+                    className="rounded-md px-2.5 py-1 text-xs font-medium text-muted hover:text-ink aria-pressed:bg-selected aria-pressed:text-accent">
+                    {name}
+                  </button>)}
+              </div>
+              <div role="group" aria-label="Modo da prévia" className="flex gap-1 rounded-lg border border-line bg-panel p-1">
+                {([["light", "Claro", Sun], ["dark", "Escuro", Moon]] as const).map(([value, title, Icon]) =>
+                  <button key={value} type="button" aria-pressed={mode === value} onClick={() => dispatch({ type: "mode", mode: value })}
+                    className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted hover:text-ink aria-pressed:bg-selected aria-pressed:text-accent">
+                    <Icon className="size-3.5" aria-hidden="true" />{title}
+                  </button>)}
+              </div>
+            </div>
+            <div role="group" aria-label="Comparar temas" className="flex gap-1 rounded-lg bg-hover/70 p-1">
+              {([["current", "Atual"], ["proposal", "Proposta"]] as const).map(([value, label]) =>
+                <button key={value} type="button" aria-pressed={view === value} onClick={() => dispatch({ type: "compare", view: value })}
+                  className="flex-1 rounded-md py-1.5 text-xs font-medium text-muted hover:text-ink aria-pressed:bg-panel aria-pressed:text-ink aria-pressed:shadow-control">
+                  {label}
+                </button>)}
+            </div>
+            {preview && (view === "proposal" || session.state ? <ContrastSummary preview={preview} open={() => {
+              const issue = preview.contrastPairs.find((pair) => pair.grade === "fail");
+              if (issue) {
+                dispatch({ type: "mode", mode: issue.mode });
+                setToken(issue.foreground);
+              }
+              showTab("Avançado");
+              if (accessibility.current) accessibility.current.open = true;
+              requestAnimationFrame(() => {
+                const heading = accessibility.current?.querySelector("summary");
+                heading?.focus();
+                heading?.scrollIntoView({ block: "start" });
+                accessibility.current?.querySelector("button")?.scrollIntoView({ block: "nearest" });
+              });
+            }} /> : <p className="rounded-lg border border-line bg-panel px-3 py-2 text-xs text-muted">
+              Volte à Proposta para conferir o contraste dos ajustes.
+            </p>)}
+            {react ? (
+              <ThemeReactPreview key={contextKey} repoPath={repoPath} catalog={catalog} contextKey={contextKey}
+                mode={mode} sample={shown ?? (loadingPreview ? lastPreview : null)} pending={!shown}>
+                {canvas}
+              </ThemeReactPreview>
+            ) : canvas}
+          </section>
         </div>
 
-        {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-workspace px-5 py-3">
-          <label
-            className={`flex items-center gap-2 text-xs ${
-              hasRepo ? "cursor-pointer text-body" : "cursor-not-allowed text-muted opacity-60"
-            }`}
-          >
-            <input
-              type="checkbox"
-              disabled={!hasRepo}
-              checked={hasRepo && draft.syncToCode}
-              onChange={(e) =>
-                setDraft((d) => ({ ...d, syncToCode: e.target.checked }))
-              }
-              className="accent-action"
-            />
-            <span>Sincronizar com o código do projeto</span>
-          </label>
-
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-3">
+          <div className="min-w-0 text-xs text-muted" role="status">
+            <p className="font-semibold text-ink">
+              {editor.customized ? "Personalizado · " : ""}{selection.name} · {draft.syncToCode ? "Canvas e código" : "Somente no Canvas"}
+            </p>
+            {preview ? <>
+              {preview.changes.length || preview.profileChanges.length || fileCount
+                ? <>
+                  {preview.changes.length} {preview.changes.length === 1 ? "alteração" : "alterações"} no Canvas
+                  {" · "}{preview.affectedFrames.length} {preview.affectedFrames.length === 1 ? "camada" : "camadas"}
+                  {" · "}{preview.profileChanges.length} no perfil
+                </>
+                : "Nenhuma alteração para aplicar"}
+              {fileCount > 0 && ` · ${fileCount} em disco · Desfazer no Canvas não reverte os arquivos.`}
+              {blocked && <span role="alert" className="text-warning"> · {preview.codeReview?.warnings[0]}</span>}
+            </> : loadingPreview ? "Atualizando prévia…" : "Revise os ajustes antes de aplicar."}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              disabled={!preview || loadingPreview || Boolean(error)}
-              onClick={() => void handleCopyCss()}
-              className="flex items-center gap-1.5 rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-body hover:border-edge hover:text-ink disabled:opacity-40"
-            >
-              {copiedCss ? (
-                <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-              ) : (
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>{copiedCss ? "Copiado" : "Copiar CSS"}</span>
-            </button>
-            <button
-              type="button"
+              disabled={busy}
               onClick={onClose}
               className="rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-body hover:border-edge hover:text-ink"
             >
@@ -672,15 +454,22 @@ export function ShadcnThemeDialog({
             </button>
             <button
               type="button"
-              disabled={applying || loadingPreview || Boolean(error) || !preview || (draft.mode === "css" && !draft.css.trim())}
+              disabled={!ready}
               onClick={() => void handleApply()}
-              className="rounded-lg bg-action px-4 py-1.5 text-xs font-semibold text-white hover:bg-action-hover disabled:opacity-40"
+              className="rounded-lg bg-action px-4 py-2.5 text-[13px] font-semibold text-white hover:bg-action-hover disabled:opacity-40"
             >
-              {applying ? "Aplicando…" : "Aplicar tema"}
+              {saving ? "Salvando…" : applying ? "Aplicando…" : needsReview ? "Revisar alterações" : "Aplicar tema"}
             </button>
           </div>
         </div>
-      </div>
-    </div>
+        {discard && <ThemeModal close={() => setDiscard(false)} label="Descartar ajustes?">
+          <h3 className="font-semibold text-ink">Descartar ajustes?</h3>
+          <p className="mt-2 text-xs text-muted">Ao fechar, você perde as alterações que ainda não aplicou.</p>
+          <div className="mt-4 flex gap-2 text-xs font-medium">
+            <button className="rounded-lg border border-line px-3 py-2 hover:bg-hover" onClick={() => setDiscard(false)}>Continuar editando</button>
+            <button className="rounded-lg bg-danger px-3 py-2 text-white" onClick={close}>Descartar ajustes</button>
+          </div>
+        </ThemeModal>}
+    </ThemeModal>
   );
 }

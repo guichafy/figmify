@@ -87,6 +87,9 @@ pub struct WorkspaceState {
     pub history: EditorHistoryStore,
     pub target_repo_path: Option<PathBuf>,
     pub design_systems: DesignSystemStore,
+    /// Theme reference edits live in this workspace until their profile has been saved.
+    pub(crate) pending_theme_references: crate::design_systems::shadcn_theme::PendingThemeReferences,
+    pub(crate) session_themes: crate::design_systems::shadcn_theme::saved::SessionThemes,
     pub detected_shadcn: Option<DetectedShadcnConfig>,
     pub repo_scanned_components: Vec<ScannedComponent>,
     pub component_libraries: ComponentLibraries,
@@ -146,12 +149,15 @@ impl Repository {
             if base == Some("base") {
                 fresh.set_active("shadcn-base-ui").expect("built-in profile");
             }
+            ws.pending_theme_references.clear();
+            ws.session_themes = Default::default();
             ws.design_systems = fresh;
         }
         ws.target_repo_path = Some(self.path);
         ws.detected_shadcn = self.shadcn;
         ws.set_repository_catalog(self.catalog);
         if let Some(store) = self.profiles {
+            ws.pending_theme_references.clear();
             ws.design_systems = store;
         } else if let Some(mappings) = self.mappings {
             ws.active_ds_mut().code_connect = mappings;
@@ -236,6 +242,8 @@ impl WorkspaceState {
             history: EditorHistoryStore::default(),
             target_repo_path: None,
             design_systems: DesignSystemStore::with_builtin_presets(),
+            pending_theme_references: Default::default(),
+            session_themes: Default::default(),
             detected_shadcn: None,
             repo_scanned_components: vec![],
             component_libraries: ComponentLibraries::default(),

@@ -1609,6 +1609,23 @@ pub(crate) fn extract_variable_alias_guid(val: &Value) -> Option<String> {
         .or_else(|| alias.as_str().map(str::to_owned))
 }
 
+// Keep live dimensions and independently selected palettes for VariableEnv.
+// Flattening a dimension here disconnects it from future edits of the target.
+fn preserve_mode_alias(source: &RawFigmaVariable, target: &RawFigmaVariable) -> bool {
+    if source.doc_id != target.doc_id {
+        return false;
+    }
+    if source.value_type == "FLOAT" && target.value_type == "FLOAT" {
+        return true;
+    }
+    source.value_type == "COLOR"
+        && target.value_type == "COLOR"
+        && !source.collection_id.is_empty()
+        && !target.collection_id.is_empty()
+        && source.collection_id != target.collection_id
+        && target.mode_values.len() > 1
+}
+
 fn resolve_variable_aliases(variables: &mut [RawFigmaVariable]) {
     let snapshot: HashMap<String, RawFigmaVariable> = variables
         .iter()
@@ -1655,7 +1672,12 @@ fn resolve_variable_aliases(variables: &mut [RawFigmaVariable]) {
                 let (resolved_mode, alias_name) =
                     follow(&raw_mode_val, Some(&mode_key), &snapshot, &mut mode_visited);
                 if alias_name.is_some() {
-                    var.mode_values.insert(mode_key, resolved_mode);
+                    let independent = extract_variable_alias_guid(&raw_mode_val)
+                        .and_then(|id| snapshot.get(&id))
+                        .is_some_and(|target| preserve_mode_alias(var, target));
+                    if !independent {
+                        var.mode_values.insert(mode_key, resolved_mode);
+                    }
                     if var.alias_target.is_none() {
                         var.alias_target = alias_name;
                     }
@@ -2760,17 +2782,21 @@ pub fn resolve_cross_file_references(documents: &mut [ParsedFigDocument]) {
         }
     }
 
-    // Resolve variable aliases that reference another open document (e.g. Library.ds.fig).
-    let mut all_vars: HashMap<String, RawFigmaVariable> = HashMap::new();
-    for doc in documents.iter() {
-        for v in &doc.variables {
-            all_vars.entry(v.id.clone()).or_insert_with(|| v.clone());
+    // GUIDs are local to each file. Only an absent local target can refer to another library.
+    let snapshots: Vec<HashMap<String, RawFigmaVariable>> = documents.iter().map(|doc| {
+        doc.variables.iter().map(|v| (v.id.clone(), v.clone())).collect()
+    }).collect();
+    let mut all_vars = HashMap::new();
+    for local in &snapshots {
+        for (id, var) in local {
+            all_vars.entry(id.as_str()).or_insert(var);
         }
     }
-    for doc in documents.iter_mut() {
+    for (doc, local) in documents.iter_mut().zip(&snapshots) {
+        let lookup = |id: &str| local.get(id).or_else(|| all_vars.get(id).copied());
         for var in &mut doc.variables {
             if let Some(target_id) = extract_variable_alias_guid(&var.value) {
-                if let Some(target) = all_vars.get(&target_id) {
+                if let Some(target) = lookup(&target_id) {
                     if extract_variable_alias_guid(&target.value).is_none() {
                         var.value = target.value.clone();
                         var.alias_target = Some(target.name.clone());
@@ -2781,7 +2807,10 @@ pub fn resolve_cross_file_references(documents: &mut [ParsedFigDocument]) {
             for mode_key in keys {
                 if let Some(raw_val) = var.mode_values.get(&mode_key).cloned() {
                     if let Some(target_id) = extract_variable_alias_guid(&raw_val) {
-                        if let Some(target) = all_vars.get(&target_id) {
+                        if let Some(target) = lookup(&target_id) {
+                            if preserve_mode_alias(var, target) {
+                                continue;
+                            }
                             let resolved = target
                                 .mode_values
                                 .get(&mode_key)
@@ -2990,6 +3019,14 @@ mod limit_tests {
                 alias_target: None,
             },
         ];
+        let mut independent = vars.clone();
+        let alias = independent[1].mode_values["m1"].clone();
+        independent[0].mode_values.insert("m2".into(), serde_json::json!("#0000FF"));
+        resolve_variable_aliases(&mut independent);
+        assert_eq!(independent[1].mode_values["m1"], alias);
+        assert_eq!(independent[1].value, serde_json::json!("#4F46E5"));
+        assert_eq!(independent[1].alias_target.as_deref(), Some("palette/indigo-600"));
+
         resolve_variable_aliases(&mut vars);
         assert_eq!(vars[1].value, Value::String("#4F46E5".into()));
         assert_eq!(vars[1].alias_target.as_deref(), Some("palette/indigo-600"));

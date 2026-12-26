@@ -13,6 +13,13 @@ import { paddingKeys, readMetrics, textKeys } from "../lib/connectMetrics";
 import { readInspectorColors, readEvidence } from "../lib/connectColor";
 import type { ComponentStylePlan, ScannedComponent } from "../types";
 
+export interface ThemePreviewOverrides {
+  mode: "light" | "dark";
+  values: Record<string, string>;
+  revision: string;
+  componentKey: string;
+}
+
 interface LiveComponentPreviewProps {
   baseUrl: string;
   token: string;
@@ -29,6 +36,7 @@ interface LiveComponentPreviewProps {
   unwritten?: Record<string, string>;
   /** Draws the variant on its own when the app has no instance that looks like it. */
   isolate?: IsolatedExample | null;
+  themeOverrides?: ThemePreviewOverrides;
   stylePlan?: ComponentStylePlan | null;
   onReset?: () => void;
   inspectorState: InspectorStateSnapshot | null;
@@ -49,6 +57,7 @@ export function LiveComponentPreview({
   comparison,
   unwritten,
   isolate,
+  themeOverrides,
   measureRef,
   stylePlan,
   onReset,
@@ -79,12 +88,13 @@ export function LiveComponentPreview({
   // never reloads the application or loses route/provider state.
   const appUrl = useMemo(() => buildWorkbenchAppUrl(baseUrl, token), [baseUrl, token]);
 
-  const latestCmdRef = useRef<Record<string, unknown>>({});
+  const latestCmdRef = useRef<Record<string, unknown> & { themeOverrides?: ThemePreviewOverrides }>({});
   latestCmdRef.current = {
     componentId: component.id,
     comparison,
     unwritten,
     isolate,
+    themeOverrides,
     stylePlan,
     instanceIndex,
     highlight,
@@ -190,10 +200,12 @@ export function LiveComponentPreview({
         setIframeLoaded(true);
         sendUpdate();
       } else if (data.type === "figmify:inspector-state") {
+        const theme = latestCmdRef.current.themeOverrides;
+        if (theme && (data.themeRevision !== theme.revision || data.isolated !== true)) return;
+        if ((theme || latestCmdRef.current.comparison) &&
+            (data.requestId !== requestId.current || data.componentId !== latestCmdRef.current.componentId)) return;
         readyRef.current = true;
         setIframeLoaded(true);
-        if (latestCmdRef.current.comparison &&
-            (data.requestId !== requestId.current || data.componentId !== latestCmdRef.current.componentId)) return;
         callbacks.current.onInspectorState({
           colors: readInspectorColors(data.colors),
           metrics: readMetrics(data.metrics),
@@ -233,7 +245,7 @@ export function LiveComponentPreview({
     if (!readyRef.current) return;
     sendUpdate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison, unwritten, isolate, stylePlan]);
+  }, [component.id, instanceIndex, highlight, viewMode, pickMode, targetOrigin, token, comparison, unwritten, isolate, stylePlan, themeOverrides]);
 
   useEffect(() => {
     if (rescanNonce === 0) return;
@@ -255,17 +267,23 @@ export function LiveComponentPreview({
     rect: activeRect,
   });
 
-  // Use the same size ceiling as FigmaMiniPreview without stretching either side.
-  const crop = comparison && viewMode === "focus" && activeRect ? activeRect : null;
+  // Keep Code Connect aligned with FigmaMiniPreview. The theme also shows outer rings and shadows.
+  const margin = themeOverrides ? 40 : 0;
+  const crop = (comparison || themeOverrides) && viewMode === "focus" && activeRect ? {
+    left: activeRect.left - margin, top: activeRect.top - margin,
+    width: activeRect.width + 2 * margin, height: activeRect.height + 2 * margin,
+  } : null;
   if (crop) {
-    transform.scale = Math.min(1, Math.min(stageSize.width, 360) / crop.width, 170 / crop.height);
+    const width = themeOverrides ? stageSize.width : Math.min(stageSize.width, 360);
+    const height = themeOverrides ? stageSize.height : 170;
+    transform.scale = Math.min(1, width / crop.width, height / crop.height);
     transform.translateX = stageSize.width / 2 - (crop.left + crop.width / 2) * transform.scale;
     transform.translateY = stageSize.height / 2 - (crop.top + crop.height / 2) * transform.scale;
   }
 
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col">
-      {isolated && (
+      {isolated && !themeOverrides && (
         <div role="status" className="shrink-0 border-b border-accent/30 bg-selected px-4 py-1.5 text-xs text-accent">
           <strong>Isolado via Vite</strong> · o app não mostra <code>&lt;{component.name} /&gt;</code> com esta aparência agora.
         </div>
@@ -290,7 +308,8 @@ export function LiveComponentPreview({
       )}
       <div
         ref={stageRef}
-        className={comparison ? "relative min-h-56 w-full flex-1 overflow-hidden" : "relative min-h-[380px] w-full flex-1 overflow-hidden bg-workspace"}
+        className={themeOverrides ? "relative min-h-0 w-full flex-1 overflow-hidden" :
+          comparison ? "relative min-h-56 w-full flex-1 overflow-hidden" : "relative min-h-[380px] w-full flex-1 overflow-hidden bg-workspace"}
       >
         {!iframeLoaded && (
           <div
@@ -302,7 +321,9 @@ export function LiveComponentPreview({
         )}
         <iframe
           ref={iframeRef}
-          title={`Prévia real do app: ${component.name}`}
+          title={themeOverrides ? `Prévia do tema: ${component.name}` : `Prévia real do app: ${component.name}`}
+          inert={!!themeOverrides}
+          tabIndex={themeOverrides ? -1 : undefined}
           src={appUrl}
           onLoad={() => {
             setIframeLoaded(true);

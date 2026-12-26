@@ -1,6 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { withReactPreview } from "./live-react.mjs";
-import { test, expect, origin, serveApp } from "./app.mjs";
+import { test, expect, holdAnswer, origin, readPixels, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
 
 const button = (container, name) => container.getByRole("button", { name, exact: true });
@@ -1897,4 +1898,182 @@ test("shows ambiguous exports, missing props, native scales and SVG contracts", 
   await expect(page.getByText(/Nativo do Tailwind/)).toBeVisible();
   await page.getByText("Ícones (1)").click();
   await expect(page.getByText(/img não herda/)).toBeVisible();
+});
+
+test("react_theme_preview_is_transient", async ({ page }) => {
+  await setupColorProject(page);
+  const catalog = sampleCatalog();
+  catalog.localComponents.push({ id: "repo-provider", name: "ThemeProvider", filePath: "Lazy.tsx",
+    importPath: "@/Lazy", exportType: "named", props: [], description: null, sourcePreview: "" });
+  await page.evaluate(({ catalog, plan }) => {
+    window.workbenchPreviewPlan = plan;
+    window.projectDocuments.componentCatalog = catalog;
+    localStorage.setItem('figmify.previewContext.["/projects/Loja","shadcn"]', JSON.stringify({
+      isolated: false, providers: [{ key: '["Lazy.tsx","ThemeProvider","named"]', props: '{"theme":"dark"}' }],
+    }));
+  }, { catalog, plan: samplePreviewPlan() });
+  await withReactPreview(page, catalog, async (file) => {
+    await startPreview(page);
+    const original = await readFile(file, "utf8");
+    const shared = page.frameLocator('iframe[title="Prévia real do app: Button"]');
+    const primary = shared.locator("#primary");
+    await expect(primary).toHaveCSS("background-color", "rgb(99, 102, 241)", { timeout: 12000 });
+    await primary.evaluate(() => {
+      history.pushState(null, "", "#loja");
+      document.documentElement.classList.add("dark");
+    });
+    await button(areas(page), "Canvas & IR").click();
+    await button(page, "Tema shadcn").first().click();
+    const modal = page.getByRole("dialog", { name: "Tema shadcn/ui" });
+    await expect(button(modal, "Canvas")).toHaveAttribute("aria-pressed", "true", { timeout: 2500 });
+    await expect(modal.locator("iframe")).toHaveCount(0);
+    await button(modal, "Claro").click();
+    await button(modal, "Verde").click();
+    const react = button(modal, "React do projeto");
+    await react.click();
+    const host = modal.frameLocator("iframe");
+    const isolated = host.locator("#__figmify-inspector-host iframe").last().contentFrame();
+    const real = isolated.locator("button");
+    await expect(real).toHaveCSS("background-color", "rgb(22, 163, 74)", { timeout: 12000 });
+    await expect(modal.locator("iframe")).toBeVisible();
+    await expect(modal.getByRole("group", { name: "Amostra do Canvas" })).toHaveCount(0);
+    await expect(real).toHaveCSS("height", "43px");
+    await expect(real).toHaveCSS("border-radius", "8px");
+    await expect(isolated.getByText("Outside the component")).toBeAttached();
+    await expect(host.locator("#primary")).toHaveCSS("background-color", "rgb(99, 102, 241)");
+    await expect(react).toBeFocused();
+    await button(modal, "Escuro").click();
+    await expect(real).toHaveCSS("background-color", "rgb(34, 197, 94)");
+    await expect(isolated.locator("html")).toHaveClass(/dark/);
+    await button(modal, "Atual").click();
+    await expect(real).toHaveCSS("background-color", "rgb(250, 250, 250)");
+    await button(modal, "Proposta").click();
+    await button(modal, "Azul").click();
+    await expect(real).toHaveCSS("background-color", "rgb(59, 130, 246)");
+    expect(await readFile(file, "utf8")).toBe(original);
+    await writeFile(file, original.replace("height: 43", "height: 47"));
+    await expect(real).toHaveCSS("height", "47px", { timeout: 12000 });
+    await expect(real).toHaveCSS("background-color", "rgb(59, 130, 246)");
+    await expect(button(modal, "Azul")).toBeFocused();
+    await page.keyboard.press("Escape");
+    await button(modal, "Descartar ajustes").click();
+    await expect(modal).toHaveCount(0);
+    await button(areas(page), "Code").click();
+    await expect(primary).toHaveCSS("background-color", "rgb(99, 102, 241)");
+    expect(await primary.evaluate(() => [location.hash, document.documentElement.className])).toEqual(["#loja", "dark"]);
+    expect(await page.evaluate(() => window.workbenchPreviewRequests.map((r) => r.command))).toEqual(["start_workbench_preview"]);
+    expect(await page.evaluate(() => window.applyShadcnThemeRequests ?? [])).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe(original.replace("height: 43", "height: 47"));
+  }, { themeButton: true });
+});
+
+test("theme preview checks the manifest and keeps Canvas available on missing exports", async ({ page }) => {
+  await setupColorProject(page);
+  const catalog = sampleCatalog();
+  await page.evaluate((plan) => { window.workbenchPreviewPlan = plan; }, samplePreviewPlan());
+  await withReactPreview(page, catalog, async () => {
+    await button(page, "Abrir projeto").click();
+    await button(page, "Tema shadcn").first().click();
+    const modal = page.getByRole("dialog", { name: "Tema shadcn/ui" });
+    await button(modal, "React do projeto").click({ timeout: 2500 });
+    await modal.getByLabel("Componente do projeto").selectOption("repo-textlayer-3");
+    await button(modal, "Iniciar prévia real").click();
+    await button(page.getByRole("dialog", { name: /Iniciar prévia real/ }), "Confiar e iniciar").click();
+    await expect(modal).toContainText("Prévia React indisponível");
+    await expect(modal.getByLabel("Componente do projeto")).toBeFocused();
+    await expect(modal.getByRole("group", { name: "Amostra do Canvas" })).toBeVisible();
+    await modal.getByLabel("Componente do projeto").selectOption("repo-button-1");
+    await expect(modal.frameLocator("iframe").locator("#__figmify-inspector-host iframe").last()
+      .contentFrame().locator("button")).toHaveCSS("height", "43px", { timeout: 12000 });
+    await page.evaluate(() => window.emitWorkspaceUpdate({ targetRepoPath: "/projects/Outro" }));
+    await expect(modal).toHaveCount(0);
+    await expect(page.locator("iframe")).toHaveCount(0);
+  }, { themeButton: true });
+});
+
+async function openThemeReact(page) {
+  await button(page, "Abrir projeto").click();
+  await button(page, "Tema shadcn").first().click();
+  const modal = page.getByRole("dialog", { name: "Tema shadcn/ui" });
+  await button(modal, "React do projeto").click();
+  await button(modal, "Iniciar prévia real").click();
+  await button(page.getByRole("dialog", { name: /Iniciar prévia real/ }), "Confiar e iniciar").click();
+  const frame = modal.locator("iframe");
+  const doc = frame.contentFrame().locator("#__figmify-inspector-host iframe").last().contentFrame();
+  await expect(frame).toBeVisible({ timeout: 12000 });
+  return { modal, frame, doc };
+}
+
+for (const change of ["reindexed", "renamed"]) {
+  test(`theme preview reads the refreshed manifest after an export is ${change}`, async ({ page }) => {
+    await setupColorProject(page);
+    const source = sampleCatalog().localComponents.find((item) => item.name === "Button");
+    const catalog = { localComponents: [source, { ...source, name: "Badge", id: "repo-badge", filePath: "Badge.tsx" }] };
+    await page.evaluate(({ plan, catalog }) => {
+      window.workbenchPreviewPlan = plan;
+      window.projectDocuments.componentCatalog = catalog;
+    }, { plan: samplePreviewPlan(), catalog });
+    await withReactPreview(page, catalog, async (_, other, _lazy, _select, updateManifest) => {
+      const badge = join(dirname(other), "Badge.tsx");
+      await writeFile(badge, 'import React from "react"; export function Badge() { return <span>Etiqueta</span>; }');
+      await updateManifest(catalog.localComponents);
+      const { modal, frame, doc } = await openThemeReact(page);
+      const picker = modal.getByLabel("Componente do projeto");
+      await expect(doc.locator("button")).toHaveText("Continuar");
+      const app = await frame.elementHandle();
+      const next = structuredClone(catalog);
+      if (change === "reindexed") {
+        await writeFile(join(dirname(other), "Card.tsx"), 'import React from "react"; export function Card() { return <article />; }');
+        next.localComponents[0].id = "repo-button-2";
+        next.localComponents.push({ ...source, name: "Card", id: "repo-card", filePath: "Card.tsx" });
+      } else {
+        next.localComponents[1].name = "Label";
+        await writeFile(badge,
+          'import React from "react"; export function Label() { return <label>Nova etiqueta</label>; }');
+      }
+      // Workbench refreshes its external manifest before the state request resolves.
+      const gate = await holdAnswer(page, "workbench_preview_state");
+      await page.evaluate((componentCatalog) => window.emitCatalogUpdate({ componentCatalog }), next);
+      await gate.held();
+      await updateManifest(next.localComponents);
+      await gate.release();
+      if (change === "reindexed") {
+        await expect(picker).toHaveValue("repo-button-2");
+        await expect(doc.locator("button")).toHaveText("Continuar");
+      } else {
+        await picker.selectOption("repo-badge");
+        await expect(doc.locator("label")).toHaveText("Nova etiqueta");
+      }
+      await expect(frame).toBeVisible();
+      expect(await app.evaluate((el) => el.isConnected)).toBe(true);
+    }, { themeButton: true });
+  });
+}
+
+test("the real theme preview shows the outline and shadow outside the button", async ({ page }) => {
+  await setupColorProject(page);
+  await page.evaluate((plan) => { window.workbenchPreviewPlan = plan; }, samplePreviewPlan());
+  await withReactPreview(page, sampleCatalog(), async () => {
+    const { modal, frame, doc } = await openThemeReact(page);
+    await button(modal, "Claro").click();
+    await button(modal, "Verde").click();
+    await modal.getByRole("tab", { name: "Avançado" }).click();
+    await modal.getByText("Tipografia e efeitos", { exact: true }).click();
+    await modal.getByLabel("Sombras", { exact: true }).selectOption("3");
+    await expect(doc.locator("button")).toHaveCSS("box-shadow", /6px 18px/);
+    await expect(frame).toBeVisible();
+    const stage = frame.locator("..");
+    const { height } = await stage.boundingBox();
+    // The unscaled TSX button is 43 px tall. Read its outer ring and the blur below that.
+    const edges = async () => readPixels(page, (await stage.screenshot()).toString("base64"), [
+      [0.5, 0.5 + 23 / height], [0.5, 0.5 + 29 / height],
+    ]);
+    const [outline, shadow] = await edges();
+    expect(outline).toBe("22,163,74");
+    expect(shadow).not.toBe("255,255,255");
+    await modal.getByLabel("Sombras", { exact: true }).selectOption("0");
+    await expect(doc.locator("button")).toHaveCSS("box-shadow", "none");
+    await expect(frame).toBeVisible();
+    expect(await edges()).toEqual([outline, "255,255,255"]);
+  }, { themeButton: true });
 });

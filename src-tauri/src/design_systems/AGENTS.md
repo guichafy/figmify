@@ -9,14 +9,20 @@ Gerencia perfis de Design System (embutidos e locais), persistência em `.figmif
 - [mod.rs](mod.rs) — modelagem em 3 camadas, `DesignSystemTokenConfig` / `TokenMappingEntry`, perfis incluídos (`shadcn-ui`, em Radix, e `shadcn-base-ui`, derivado dele), persistência, migração e contexto ACP.
 - [registry.rs](registry.rs) — detecção de `components.json` (incluindo `tailwind.css` e `cssVariables`) e importação de `registry.json` (incluindo registries privados).
 - [shadcn.rs](shadcn.rs) — diretório sob demanda, escolha, cadastro e remoção de registries em `components.json`, atualização do catálogo e contexto ACP/MCP sem endereços das origens.
-- [shadcn_theme.rs](shadcn_theme.rs) — motor dinâmico de temas shadcn/ui: parser seguro offline de CSS `tweakcn` (`:root`, `.dark`, `@theme inline`, OKLCH/HSL/RGB/HEX), presets `shadcn/ui Create` (8 estilos, 5 bases, 10 destaques), alertas de contraste WCAG, proteção da base dos componentes locais (Radix UI ou Base UI), atualização desfazível das variáveis do Canvas e sincronização explícita 1:1 com `src/styles/theme.css`, `index.html` e `components.json` (`allow_disk_sync`).
+- [shadcn_theme.rs](shadcn_theme.rs) — motor de temas shadcn/ui. Usa o mesmo resultado para a prévia, o CSS e a aplicação. As alterações passam pelo histórico por documento. A sincronização com o código preserva a base instalada e exige revisão pela interface.
 - [shadcn_cli.rs](shadcn_cli.rs) — único lugar que executa a CLI do shadcn (`PACKAGE` fixa a versão): busca paginada, detalhe de um item (`view`), revisão (`--dry-run`), instalação, `init` e `build`. Testes em [shadcn_cli/tests.rs](shadcn_cli/tests.rs), com `npx` falso.
 - [npx.rs](npx.rs) — execução de um pacote npm em pasta neutra, com `PATH` fora do repositório, limite de tempo e resposta "não" contínua às perguntas.
 - [own_registry.rs](own_registry.rs) — leitura do `registry.json` que o projeto publica, incluindo `include` e problemas.
 - [toolkit.rs](toolkit.rs) — catálogo fixo de skills e servidores MCP, conjunto de cada perfil (`agentToolkit`), instalação de skills e orientação ao agente.
 - [tokens_scanner.rs](tokens_scanner.rs) — detecção estática segura de tokens no repositório (CSS `:root`/`@theme`/`.dark`, `components.json` e JSON DTCG) e pareamento determinístico inicial.
 - [token_agent.rs](token_agent.rs) — preparação de prompts especializados (`tokens_suggest` somente leitura e `tokens_configure`) para o agente ACP e simulação determinística offline de `figmify-token-proposal`. O agente responde só com as diferenças: `TokenBaseline` guarda o que ele viu, e `src/lib/tokenConfig.ts` completa a proposta. Ao mudar o prompt, não deixe perguntas sem resposta nem dados contraditórios: cada dúvida vira minutos de raciocínio. Vínculos salvos por uma pessoa ficam com `codeToken` nulo no baseline.
-- [shadcn_theme/studio.rs](shadcn_theme/studio.rs) — ajustes de fonte, raio e sombra usados na prévia e na aplicação explícita do tema.
+- [shadcn_theme/current.rs](shadcn_theme/current.rs) — origem, modos herdados, valores efetivos, revisão do tema e amostras locais da galeria na abertura do diálogo.
+- [shadcn_theme/import.rs](shadcn_theme/import.rs) — leitura offline de parâmetros do Create e de CSS, com validação dos literais e diagnóstico de campos incompatíveis.
+- [shadcn_theme/presets.rs](shadcn_theme/presets.rs) e [presets.json](shadcn_theme/presets.json) — decodificação offline do Create e catálogo de origem verificada. Ao atualizar a versão da CLI, confira as tabelas e os exemplos de `shadcn/preset`.
+- [shadcn_theme/plan.rs](shadcn_theme/plan.rs) — transações por documento, diferenças de modos e variáveis, fórmulas, perfil e validação de `reviewId` antes de publicar o estado.
+- [shadcn_theme/saved.rs](shadcn_theme/saved.rs) — valida temas e favoritos por projeto, confere a revisão e grava o catálogo ou mantém a coleção na sessão.
+- [shadcn_theme/sync.rs](shadcn_theme/sync.rs) — valida o destino do projeto, monta a revisão dos arquivos e recupera gravações próprias se a sincronização explícita falhar.
+- [shadcn_theme/studio.rs](shadcn_theme/studio.rs) — ajustes de densidade, fonte, raio e sombra e análise dos onze pares de contraste por modo, com sugestões para texto.
 
 ## Invariantes críticos
 

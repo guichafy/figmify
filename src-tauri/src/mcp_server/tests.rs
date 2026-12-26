@@ -1043,6 +1043,78 @@ fn mcp_design_agent_can_list_sets_compose_nested_shadcn_screen_and_switch_modes_
 }
 
 #[test]
+fn mcp_shadcn_theme_color_edits_preserve_missing_and_aliased_style_values() {
+    for linked in [false, true] {
+        let (mut ws, _, _) = shadcn_workspace_with_library();
+        let library = &mut ws.documents[0];
+        let font = library
+            .variables
+            .iter()
+            .find(|v| v.name == "font/sans")
+            .unwrap()
+            .clone();
+        library.variables.retain(|v| v.name != "font/sans");
+        let mode = crate::figma::shadcn_kit::shadcn_style_values("Vega")
+            .unwrap()
+            .mode_id;
+        let mut add = |id: &str, name: &str, value: Value| {
+            let mut var = font.clone();
+            var.id = id.into();
+            var.name = name.into();
+            var.value = value.clone();
+            var.mode_values = [(mode.to_string(), value)].into();
+            library.variables.push(var);
+        };
+        if linked {
+            add("source-font", "brand/font", json!("Georgia"));
+            add(&font.id, "font/sans", json!({"alias": "source-font"}));
+        }
+        add(
+            "source-shadow",
+            "brand/shadow",
+            json!("0 1px 3px rgb(0 0 0 / 18%)"),
+        );
+        add("shadow", "shadow/sm", json!({"alias": "source-shadow"}));
+        // The parser stores resolved mode values with the alias in a separate field.
+        resolve_cross_file_references(&mut ws.documents);
+        let (response, mutated) = dispatch(
+            &mut ws,
+            "apply_shadcn_theme",
+            &json!({"accentTheme": "green"}),
+            Access::Canvas,
+        )
+        .unwrap();
+        assert!(mutated);
+        let preview = &serde_json::from_str::<Value>(&response).unwrap()["preview"];
+        assert_eq!(
+            preview["metrics"]["fontSans"],
+            if linked { "Georgia" } else { "Inter" }
+        );
+        assert_eq!(
+            preview["styleTokens"]["--shadow-md"],
+            "0 2px 6px rgb(0 0 0 / 18%)"
+        );
+        let variable = |name: &str| ws.documents[0].variables.iter().find(|v| v.name == name);
+        if linked {
+            let font = variable("font/sans").unwrap();
+            assert_eq!(font.alias_target.as_deref(), Some("brand/font"));
+            assert_eq!(font.mode_values[mode], "Georgia");
+        } else {
+            assert!(variable("font/sans").is_none());
+        }
+        let shadow = variable("shadow/sm").unwrap();
+        assert_eq!(shadow.alias_target.as_deref(), Some("brand/shadow"));
+        assert_eq!(shadow.mode_values[mode], "0 1px 3px rgb(0 0 0 / 18%)");
+        assert!(variable("shadow/md").is_none());
+        assert!(variable("shadow/lg").is_none());
+        assert!(!preview["changes"].as_array().unwrap().iter().any(|item| {
+            let token = item["token"].as_str().unwrap();
+            token.starts_with("--font-") || token.starts_with("--shadow-")
+        }));
+    }
+}
+
+#[test]
 fn mcp_enforces_canvas_only_theme_depth_128_limit_no_oneof_and_code_readonly_isolation() {
     let parent = tempfile::tempdir().unwrap();
     let store = crate::design_systems::DesignSystemStore::with_builtin_presets();
@@ -1060,8 +1132,11 @@ fn mcp_enforces_canvas_only_theme_depth_128_limit_no_oneof_and_code_readonly_iso
     let theme_before = std::fs::read_to_string(root.join("src/styles/theme.css")).unwrap();
     let comp_before = std::fs::read_to_string(root.join("components.json")).unwrap();
 
-    // 1. apply_shadcn_theme in Design NEVER writes theme.css or components.json even if syncToCode=true
-    let (_, m_theme) = dispatch(
+    let profile = root.join(crate::design_systems::PROFILES_FILE);
+    let profile_before = std::fs::read(&profile).ok();
+    let html_before = std::fs::read(root.join("index.html")).unwrap();
+    // All disk targets must remain untouched, even with syncToCode=true.
+    let (response, m_theme) = dispatch(
         &mut ws,
         "apply_shadcn_theme",
         &json!({
@@ -1073,6 +1148,11 @@ fn mcp_enforces_canvas_only_theme_depth_128_limit_no_oneof_and_code_readonly_iso
     )
     .unwrap();
     assert!(m_theme);
+    let result = serde_json::from_str::<Value>(&response).unwrap();
+    assert_eq!(result["canvasOnly"], true);
+    assert!(!result["preview"]["changes"].as_array().unwrap().is_empty());
+    assert_eq!(std::fs::read(&profile).ok(), profile_before);
+    assert_eq!(std::fs::read(root.join("index.html")).unwrap(), html_before);
     assert_eq!(std::fs::read_to_string(root.join("src/styles/theme.css")).unwrap(), theme_before);
     assert_eq!(std::fs::read_to_string(root.join("components.json")).unwrap(), comp_before);
     // Verify MCP apply_shadcn_theme records neutral agent label + ai_mcp source in history

@@ -2,8 +2,9 @@
 //! 3-tier Figma token resolver (Variables -> Styles -> Observed layers), and Drift Detector.
 
 use crate::design_systems::{DesignSystemTokenConfig, TokenMappingEntry};
+use crate::editor::modes::VariableEnv;
 use crate::figma::css::{css_value, is_length, is_name};
-use crate::figma::parser::{FigNode, ParsedFigDocument, RgbaColor};
+use crate::figma::parser::{extract_variable_alias_guid, FigNode, ParsedFigDocument, RgbaColor};
 use crate::workspace::web_app::color::Color;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -170,19 +171,33 @@ pub fn extract_design_tokens_with_config(
     // Tier 1: Real Figma Variables decoded from open `.fig` documents (with aliases & modes).
     for doc in documents {
         let mode_names = build_mode_name_map(doc);
+        let mut aliases = None;
         for var in &doc.variables {
             let css_var = normalize_css_var(&var.name);
             if !seen_vars.insert(css_var.clone()) {
                 continue;
             }
-            let (token_type, value) = format_variable_value(&var.value_type, &var.value);
+            let mut display_value = |raw: &Value, mode: Option<&str>| {
+                let resolved = extract_variable_alias_guid(raw).and_then(|_| {
+                    let env = aliases
+                        .get_or_insert_with(|| VariableEnv::from_documents(std::slice::from_ref(doc)));
+                    // No frame is selected here. Other collections use their own defaults.
+                    let mut modes = HashMap::new();
+                    if let Some(id) = mode {
+                        modes.insert(var.collection_id.clone(), id.to_owned());
+                    }
+                    env.resolve_value(&var.id, &modes, None)
+                });
+                format_variable_value(&var.value_type, resolved.as_ref().unwrap_or(raw))
+            };
+            let (token_type, value) = display_value(&var.value, None);
             let mut mode_values = BTreeMap::new();
             for (raw_mode_id, raw_val) in &var.mode_values {
                 let mode_label = mode_names
                     .get(raw_mode_id)
                     .cloned()
                     .unwrap_or_else(|| raw_mode_id.clone());
-                let (_, formatted) = format_variable_value(&var.value_type, raw_val);
+                let (_, formatted) = display_value(raw_val, Some(raw_mode_id));
                 mode_values.insert(mode_label, formatted);
             }
             let mapping = find_token_mapping(mappings, &var.name, &css_var);

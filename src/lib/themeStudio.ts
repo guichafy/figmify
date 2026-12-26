@@ -24,32 +24,20 @@ export function toOklch(hex: string): Oklch {
   };
 }
 
-export function swatchCss(swatches: Swatches = {}) {
+export type ThemeLiterals = Partial<Record<"light" | "dark", Record<string, string>>>;
+
+export function swatchCss(swatches: Swatches = {}, literals: ThemeLiterals = {}, fixes: ThemeLiterals = {}) {
   return (["light", "dark"] as const).map((mode) => {
-    const lines = Object.entries(swatches[mode] ?? {}).map(([key, { l, c, h, a }]) =>
-      `${key}: oklch(${l} ${c} ${h} / ${a});`);
+    const values = { ...literals[mode] };
+    for (const [key, { l, c, h, a }] of Object.entries(swatches[mode] ?? {})) {
+      values[key] = `oklch(${l} ${c} ${h} / ${a})`;
+    }
+    Object.assign(values, fixes[mode]);
+    const lines = Object.entries(values).map(([key, value]) => `${key}: ${value};`);
     return lines.length ? `${mode === "light" ? ":root" : ".dark"} { ${lines.join(" ")} }` : "";
   }).join("\n").trim();
 }
 
-export const contrastPairs = ["background", "primary", "card", "destructive", "muted"];
-
-export function contrastFor(tokens: Record<string, string>, key: string) {
-  const bg = tokens[`--${key}`];
-  const fg = tokens[key === "background" ? "--foreground" : `--${key}-foreground`];
-  if (!bg || !fg) return null;
-  const over = (hex: string, base: number[]) => {
-    const rgba = channels(hex);
-    return base.map((v, i) => rgba[i] * rgba[3] + v * (1 - rgba[3]));
-  };
-  const luminance = (rgb: number[]) => {
-    const [r, g, b] = rgb.map(linear);
-    return .2126 * r + .7152 * g + .0722 * b + .05;
-  };
-  const canvas = over(tokens["--background"] ?? "#ffffff", [1, 1, 1]);
-  const surface = key === "background" ? canvas : over(bg, canvas);
-  const a = luminance(surface);
-  const b = luminance(over(fg, surface));
-  const ratio = Math.max(a, b) / Math.min(a, b);
-  return { ratio, grade: ratio >= 7 ? "AAA" : ratio >= 4.5 ? "AA" : "Falha" };
+export function formatContrast(ratio: number) {
+  return ratio.toFixed(2).replace(".", ",") + "∶1";
 }

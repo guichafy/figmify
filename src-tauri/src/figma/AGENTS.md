@@ -10,7 +10,7 @@ Domínio responsável por decodificar, inspecionar, exportar e gravar arquivos `
 - [cli.rs](cli.rs) e [query.rs](query.rs) — comandos sem janela para arquivos locais e consultas estruturais paginadas.
 - [kiwi.rs](kiwi.rs) — codec binário dinâmico Kiwi (varint, ZigZag, float32 rotacionado, descompressão Zstd/DEFLATE/Zlib) e extração `fig-kiwi`.
 - [shared.rs](shared.rs) — ponteiros compartilhados com cópia na escrita para páginas, camadas e conjuntos de IDs do histórico.
-- [parser.rs](parser.rs) — leitura de `.fig` (ZIP + `canvas.fig`) e clipboard, preservação de `RawFigArchive` e resolução cruzada entre documentos.
+- [parser.rs](parser.rs) — leitura de `.fig` (ZIP + `canvas.fig`) e clipboard, preservação de `RawFigArchive` e resolução cruzada entre documentos. `preserve_mode_alias` mantém vínculos de medidas no documento e de cores entre coleções locais com vários modos no destino.
 - [roundtrip/mod.rs](roundtrip/mod.rs) e [roundtrip/variants/mod.rs](roundtrip/variants/mod.rs) — gravação lossless de `.fig` e exportação para clipboard do Figma, incluindo instâncias aninhadas e caminhos de override.
 - [compat.rs](compat.rs) — SHA-1 de imagens, codificador PNG puro, `meta.json` e normalização de `NodeChange` para importação real no Figma Desktop/Web.
 - [prototype/mod.rs](prototype/mod.rs) — leitura e gravação de `prototypeInteractions` e `flowStartingPoints`.

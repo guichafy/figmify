@@ -55,10 +55,14 @@ pub(super) fn read_config(repo: &Path) -> Option<Value> {
     let file = std::fs::File::open(scoped_entry(repo, "components.json").ok()?).ok()?;
     let mut raw = Vec::new();
     file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut raw).ok()?;
+    parse_config(&raw)
+}
+
+pub(super) fn parse_config(raw: &[u8]) -> Option<Value> {
     if raw.len() as u64 > MAX_CONFIG_BYTES {
         return None;
     }
-    let config: Value = serde_json::from_slice(&raw).ok()?;
+    let config: Value = serde_json::from_slice(raw).ok()?;
     (config["aliases"].is_object()
         || config["tailwind"].is_object()
         || config["registries"].is_object())

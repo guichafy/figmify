@@ -5,7 +5,7 @@ Expõe o estado do Figmify ao agente ACP via MCP stdio e ponte HTTP loopback aut
 ## Mapa do módulo
 
 - [code_context.rs](code_context.rs) — consultas adicionais exclusivas da ponte ao vivo de Code.
-- [mod.rs](mod.rs) — servidor JSON-RPC 2.0 MCP, despacho de ferramentas, ponte loopback autenticada (`start_guarded_mcp_bridge`, `start_code_mcp_bridge`) e snapshot somente leitura de contingência.
+- [mod.rs](mod.rs) — servidor JSON-RPC 2.0 MCP, despacho de ferramentas, ponte loopback autenticada (`start_guarded_mcp_bridge`, `start_code_mcp_bridge`) e snapshot somente leitura de contingência. Ao desfazer uma edição do Canvas, `reconcile_theme_history` atualiza as referências pendentes do tema em memória.
 - [external.rs](external.rs) — sessão de leitura local iniciada explicitamente e cliente stdio da CLI.
 - [activity.rs](activity.rs) — histórico limitado por projeto com parâmetros filtrados.
 - [batch.rs](batch.rs) — atualizações de até 128 camadas em uma única transação.

@@ -25,6 +25,7 @@
 
 ## Especificações e planos
 
+- [Tema shadcn/ui com escolha guiada e personalização avançada](superpowers/specs/2026-12-26-tema-shadcn-design.md) e [plano de implementação](superpowers/plans/2026-12-26-tema-shadcn.md) — decisões e validação da prévia, escolha e personalização de temas, favoritos e componentes reais.
 - [RFC de colaboração P2P](colaboracao-p2p.md) — proposta de sincronização de operações entre editores.
 
 - [Seleção de contexto no chat do agente](superpowers/specs/2026-12-25-selecao-contexto-agente-design.md) — busca e navegação por categorias na `Biblioteca.ds.fig` e nos demais arquivos abertos.

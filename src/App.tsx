@@ -160,7 +160,8 @@ export default function App() {
   const [colorRevision, setColorRevision] = useState(0);
   const [requestedCodeFile, setRequestedCodeFile] = useState<RequestedRepositoryFile | null>(null);
   const [designSystemsOpen, setDesignSystemsOpen] = useState(false);
-  const [shadcnThemeOpen, setShadcnThemeOpen] = useState(false);
+  const [themeScope, setThemeScope] = useState<string>();
+  const themeCloseState = useRef<"editing" | "applying" | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [clipboardOpen, setClipboardOpen] = useState(false);
   const [playFrom, setPlayFrom] = useState<string | null>(null);
@@ -185,6 +186,7 @@ export default function App() {
       return { ...current, ...patch(current) };
     });
   const projectScope = JSON.stringify([projectRevision, projectPath, workspace?.targetRepoPath]);
+  useEffect(() => { setThemeScope(undefined); }, [projectScope]);
   const sessionScope = JSON.stringify([
     workspace?.acpConfig.provider,
     workspace?.acpConfig.binary,
@@ -361,12 +363,14 @@ export default function App() {
   useEffect(() => {
     let asking = false;
     const subscription = api.listenCloseRequested(async () => {
-      if (asking) return false;
+      const theme = themeCloseState.current;
+      if (asking || theme === "applying") return false;
       const unsaved = latestWorkspace.current ? unsavedDocuments(latestWorkspace.current) : [];
-      if (!unsaved.length) return true;
+      if (!unsaved.length && !theme) return true;
       asking = true;
       try {
-        return await api.confirmDiscard(unsaved.map((d) => d.name), "Fechar o Figmify?", "Descartar e fechar");
+        const confirmed = await api.confirmDiscard(unsaved.map((d) => d.name), "Fechar o Figmify?", "Descartar e fechar", theme === "editing");
+        return confirmed && themeCloseState.current === theme;
       } finally {
         asking = false;
       }
@@ -1340,7 +1344,7 @@ export default function App() {
     resume: showProjects && Boolean(projectPath) && (() => setShowProjects(false)),
     settings: !agentBusy && (() => setSettingsOpen(true)),
     systems: !agentBusy && (() => setDesignSystemsOpen(true)),
-    theme: inProject && !agentBusy && activeDesignSystem?.spec === "shadcn-registry" && (() => setShadcnThemeOpen(true)),
+    theme: inProject && !agentBusy && activeDesignSystem?.spec === "shadcn-registry" && (() => setThemeScope(projectScope)),
     play: inProject && !!selectedDoc && !!selectedNode && (() => setPlayFrom(startingScreen(selectedDoc, selectedNode.id))),
     open: inProject && !agentBusy && (() => void handleOpenFig("screen")),
     library: inProject && !agentBusy && (() => void handleOpenFig("design_system")),
@@ -1572,7 +1576,7 @@ export default function App() {
               onApplyCollectionMode={(nid, cid, mid) =>
                 void handleApplyCollectionMode(nid, cid, mid)
               }
-              onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
+              onOpenShadcnTheme={() => setThemeScope(projectScope)}
               onInstantiateComponentAt={(sdoc, snode, pid, x, y) =>
                 handleInstantiateComponentAt(sdoc, snode, pid, x, y)
               }
@@ -1628,7 +1632,7 @@ export default function App() {
               onApplyCollectionMode={(nid, cid, mid) =>
                 void handleApplyCollectionMode(nid, cid, mid)
               }
-              onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
+              onOpenShadcnTheme={() => setThemeScope(projectScope)}
               onInstantiateComponent={(sdoc, snode) =>
                 void handleInstantiateComponent(sdoc, snode)
               }
@@ -1660,7 +1664,7 @@ export default function App() {
               onToggleAgent={() => setTokensChatOpen((open) => !open)}
               onSelectRepo={handleSelectRepo}
               onOpenDesignSystems={() => setDesignSystemsOpen(true)}
-              onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
+              onOpenShadcnTheme={() => setThemeScope(projectScope)}
               onSaveTokenConfig={handleSaveTokenConfig}
               onSyncFigmaToDs={handleSyncFigmaTokensToDs}
               onUpdateVariable={handleUpdateFigmaVariable}
@@ -1951,25 +1955,21 @@ export default function App() {
 
       {workspace && (
         <ShadcnThemeDialog
-          open={shadcnThemeOpen}
-          onClose={() => setShadcnThemeOpen(false)}
+          open={themeScope === projectScope}
+          repoPath={workspace.targetRepoPath}
+          catalog={workspace.componentCatalog.localComponents}
+          contextKey={`figmify.previewContext.${catalogKey}`}
+          closeState={themeCloseState}
+          documents={workspace.documents}
+          onClose={() => setThemeScope(undefined)}
           activeDesignSystem={activeDesignSystem}
-          detectedShadcn={workspace.detectedShadcn}
-          hasRepo={Boolean(workspace.targetRepoPath)}
-          isFigmifyApp={Boolean(workspace.isFigmifyApp)}
-          currentColorMode={
-            rootFrame?.activeModeId?.toLowerCase().includes("light") ||
-            Object.values(rootFrame?.activeModes ?? {}).some(
-              (m) => m === "10:10" || m.toLowerCase() === "light"
-            )
-              ? "light"
-              : "dark"
-          }
+          docId={selectedDoc?.id}
+          frameId={rootFrame?.id}
           notify={notify}
           onApplied={(res) => {
             setWorkspace(res.workspace);
             void refreshTokens();
-            if (res.syncedFiles.length > 0) {
+            if (res.preview.codeReview?.compatible) {
               setTokensPendingCodeSync(false);
             } else {
               const libDoc = res.workspace.documents.find((d) => d.role === "design_system");

@@ -58,8 +58,13 @@ import type {
   SaveFigResponse,
   ScannedComponent,
   ApplyShadcnThemeResult,
+  SavedThemeCatalog,
+  SavedThemeOperation,
+  ThemeContext,
   ShadcnThemeInput,
   ShadcnThemePreview,
+  ThemeImportKind,
+  ThemeImportResult,
   TokenExportBundle,
   TokenMappingEntry,
   TransactionRequest,
@@ -251,10 +256,19 @@ export const api = {
   setInstanceProperty: (docId: string, nodeId: string, propName: string, value: unknown) =>
     invokeWorkspace("set_instance_property", { docId, nodeId, propName, value }),
   attachShadcnLibrary: () => invokeWorkspace("attach_shadcn_library"),
+  // Official gallery samples and pasted codes share the same normalized import fields.
+  listSavedShadcnThemes: () => invoke<SavedThemeCatalog>("list_saved_shadcn_themes"),
+  updateSavedShadcnThemes: (input: { revision: string; operation: SavedThemeOperation }) =>
+    invoke<SavedThemeCatalog>("update_saved_shadcn_themes", input),
+  getShadcnThemeContext: (docId?: string, frameId?: string) =>
+    invoke<ThemeContext>("get_shadcn_theme_context", { docId, frameId }),
+  parseShadcnThemeImport: (input: { kind: ThemeImportKind; text: string }) =>
+    invoke<ThemeImportResult>("parse_shadcn_theme_import", input),
+  // Both calls return contrastPairs for the staged Canvas colors, including formula results.
   previewShadcnTheme: (input: ShadcnThemeInput) =>
     invoke<ShadcnThemePreview>("preview_shadcn_theme", { input }),
-  applyShadcnTheme: (input: ShadcnThemeInput) =>
-    invokeWithWorkspace<ApplyShadcnThemeResult>("apply_shadcn_theme", { input }),
+  applyShadcnTheme: (input: ShadcnThemeInput, reviewId: string) =>
+    invokeWithWorkspace<ApplyShadcnThemeResult>("apply_shadcn_theme", { input, reviewId }),
   applyVariableMode: (docId: string, nodeId: string, modeId: string) =>
     invokeWorkspace("apply_variable_mode", { docId, nodeId, modeId }),
   applyCollectionMode: (docId: string, nodeId: string, collectionId: string, modeId: string) =>
@@ -473,8 +487,11 @@ export const api = {
     return listen<AcpUiEvent>(`acp:${mode}`, (event) => cb(event.payload));
   },
   /** Ask before throwing away the unsaved changes of these files. */
-  confirmDiscard: (names: string[], title: string, okLabel: string) => confirm(
-    `Há arquivos sem salvar. Se continuar, as alterações serão perdidas.\n\n${names.join("\n")}`,
+  confirmDiscard: (names: string[], title: string, okLabel: string, theme = false) => confirm(
+    [
+      theme && "Se fechar, os ajustes do tema shadcn que você ainda não aplicou serão perdidos.",
+      names.length > 0 && `Há arquivos sem salvar. Se continuar, as alterações serão perdidas.\n\n${names.join("\n")}`,
+    ].filter(Boolean).join("\n\n"),
     { title, kind: "warning", okLabel, cancelLabel: "Cancelar" },
   ),
   /** The window only closes when `canClose` resolves to true. */

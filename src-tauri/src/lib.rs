@@ -27,7 +27,7 @@ use crate::design_systems::registry::load_shadcn_registry_source;
 use crate::design_systems::token_agent::{build_token_task_instructions, TokenTaskKind};
 use crate::design_systems::tokens_scanner::{scan_repository_tokens, RepoTokensScan};
 use crate::design_systems::{
-    CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput, UpdateDsTokenConfigInput,
+    shadcn_theme, CreateDesignSystemInput, DesignSystemStore, UpdateDesignSystemInput, UpdateDsTokenConfigInput,
 };
 use crate::editor::components::{
     instantiate_symbol_in_doc, switch_instance_variant,
@@ -554,22 +554,76 @@ async fn attach_shadcn_library(
 #[serde(rename_all = "camelCase")]
 struct ApplyShadcnThemeResult {
     workspace: WorkspaceUpdate,
-    preview: design_systems::shadcn_theme::ShadcnThemePreview,
+    // Keep the reviewed contrast pairs and CSS literals together through publication.
+    preview: shadcn_theme::ShadcnThemePreview,
     synced_files: Vec<String>,
 }
 
 #[tauri::command]
-fn preview_shadcn_theme(
-    input: design_systems::shadcn_theme::ShadcnThemeInput,
+async fn get_shadcn_theme_context(
+    doc_id: Option<String>,
+    frame_id: Option<String>,
     state: State<'_, ManagedAppState>,
-) -> AppResult<design_systems::shadcn_theme::ShadcnThemePreview> {
-    let ws = state.workspace.lock();
-    design_systems::shadcn_theme::preview_theme(&ws, &input)
+) -> AppResult<shadcn_theme::ThemeDialogContext> {
+    let ws = state.workspace.clone();
+    tokio::task::spawn_blocking(move || {
+        // Resolve both local and verified presets against the same snapshot as style measurements.
+        shadcn_theme::theme_dialog_context(&ws.lock(), doc_id.as_deref(), frame_id.as_deref())
+    })
+    .await
+    .map_err(|error| AppError::InvalidInput(error.to_string()))?
+}
+
+#[tauri::command]
+async fn list_saved_shadcn_themes(
+    state: State<'_, ManagedAppState>,
+) -> AppResult<shadcn_theme::saved::SavedThemeCatalog> {
+    let ws = state.workspace.clone();
+    tokio::task::spawn_blocking(move || shadcn_theme::saved::list(&ws.lock()))
+        .await
+        .map_err(|_| AppError::InvalidInput("Não foi possível ler os temas salvos.".into()))?
+}
+
+#[tauri::command]
+async fn update_saved_shadcn_themes(
+    revision: String,
+    operation: shadcn_theme::saved::Operation,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<shadcn_theme::saved::SavedThemeCatalog> {
+    let _turn = state.reserve_turn()?;
+    let ws = state.workspace.clone();
+    tokio::task::spawn_blocking(move || shadcn_theme::saved::update(&mut ws.lock(), &revision, operation))
+        .await
+        .map_err(|_| AppError::InvalidInput("Não foi possível atualizar os temas salvos.".into()))?
+}
+
+#[tauri::command]
+async fn parse_shadcn_theme_import(
+    kind: shadcn_theme::ThemeImportKind,
+    text: String,
+) -> AppResult<shadcn_theme::ThemeImportResult> {
+    tokio::task::spawn_blocking(move || shadcn_theme::parse_theme_import(kind, &text))
+        .await
+        .map_err(|error| AppError::InvalidInput(error.to_string()))?
+}
+
+#[tauri::command]
+async fn preview_shadcn_theme(
+    input: shadcn_theme::ShadcnThemeInput,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<shadcn_theme::ShadcnThemePreview> {
+    let ws = state.workspace.clone();
+    tokio::task::spawn_blocking(move || {
+        shadcn_theme::preview_theme(&ws.lock(), &input)
+    })
+    .await
+    .map_err(|error| AppError::InvalidInput(error.to_string()))?
 }
 
 #[tauri::command]
 async fn apply_shadcn_theme(
-    input: design_systems::shadcn_theme::ShadcnThemeInput,
+    review_id: String,
+    input: shadcn_theme::ShadcnThemeInput,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<ApplyShadcnThemeResult> {
     let _turn = if input.sync_to_code {
@@ -577,14 +631,23 @@ async fn apply_shadcn_theme(
     } else {
         None
     };
-    let mut ws = state.workspace.lock();
-    let (preview, synced_files) =
-        design_systems::shadcn_theme::apply_theme_to_workspace(&mut ws, &input, true)?;
-    Ok(ApplyShadcnThemeResult {
-        workspace: ws.to_update(),
-        preview,
-        synced_files,
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut ws = workspace.lock();
+        let (preview, synced_files) =
+            shadcn_theme::apply_reviewed_theme(&mut ws, &input, &review_id)?;
+        if synced_files.iter().any(|path| path == "components.json") {
+            ws.detected_shadcn = ws.target_repo_path.as_deref()
+                .and_then(design_systems::registry::detect_shadcn_components_json);
+        }
+        Ok(ApplyShadcnThemeResult {
+            workspace: ws.to_update(),
+            preview,
+            synced_files,
+        })
     })
+    .await
+    .map_err(|error| AppError::InvalidInput(error.to_string()))?
 }
 
 #[tauri::command]
@@ -692,6 +755,7 @@ fn undo_document_edit(
         documents, history, ..
     } = &mut *ws;
     undo_in_workspace(documents, history, &doc_id)?;
+    shadcn_theme::reconcile_theme_history(&mut ws, &doc_id);
     Ok(ws.to_update())
 }
 
@@ -705,6 +769,7 @@ fn redo_document_edit(
         documents, history, ..
     } = &mut *ws;
     redo_in_workspace(documents, history, &doc_id)?;
+    shadcn_theme::reconcile_theme_history(&mut ws, &doc_id);
     Ok(ws.to_update())
 }
 
@@ -854,6 +919,7 @@ async fn update_ds_token_config(
             "O projeto ou Design System mudou durante o salvamento dos tokens. Tente novamente.".into(),
         ));
     }
+    ws.pending_theme_references.clear();
     ws.design_systems = next_store;
     let active = ws.active_ds().clone();
     refresh_active_modes_for_design_system(&mut ws.documents, &active);
@@ -897,6 +963,7 @@ async fn sync_figma_tokens_to_ds(state: State<'_, ManagedAppState>) -> AppResult
             "O projeto ou Design System mudou durante a sincronização de tokens. Tente novamente.".into(),
         ));
     }
+    ws.pending_theme_references.clear();
     ws.design_systems = next_store;
     let active = ws.active_ds().clone();
     refresh_active_modes_for_design_system(&mut ws.documents, &active);
@@ -941,6 +1008,7 @@ async fn unresolved_profile_imports(
 fn commit_design_systems(ws: &mut WorkspaceState, next: DesignSystemStore) -> AppResult<()> {
     if let Some(repo) = &ws.target_repo_path {
         next.save_to_path(repo)?;
+        ws.pending_theme_references.clear();
     }
     ws.design_systems = next;
     Ok(())
@@ -1075,13 +1143,14 @@ async fn import_shadcn_registry(
 
 #[tauri::command]
 fn save_design_systems_to_repo(state: State<'_, ManagedAppState>) -> AppResult<String> {
-    let ws = state.workspace.lock();
+    let mut ws = state.workspace.lock();
     let repo = ws.target_repo_path.as_ref().ok_or_else(|| {
         AppError::InvalidInput(
             "Selecione um repositório alvo antes de salvar perfis de Design System".into(),
         )
     })?;
     let path = ws.design_systems.save_to_path(repo)?;
+    ws.pending_theme_references.clear();
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -1140,14 +1209,16 @@ fn delete_code_connect(
 
 #[tauri::command]
 fn save_code_connect_to_repo(state: State<'_, ManagedAppState>) -> AppResult<String> {
-    let ws = state.workspace.lock();
+    let mut ws = state.workspace.lock();
     let repo = ws.target_repo_path.as_ref().ok_or_else(|| {
         AppError::InvalidInput(
             "Selecione um repositório antes de exportar figmify.connect.json".into(),
         )
     })?;
     ws.design_systems.save_to_path(repo)?;
-    ws.active_ds().code_connect.save_to_repo(repo)
+    let saved = ws.active_ds().code_connect.save_to_repo(repo);
+    ws.pending_theme_references.clear();
+    saved
 }
 
 #[tauri::command]
@@ -1993,6 +2064,10 @@ pub fn run() {
             switch_variant,
             set_instance_property,
             attach_shadcn_library,
+            get_shadcn_theme_context,
+            list_saved_shadcn_themes,
+            update_saved_shadcn_themes,
+            parse_shadcn_theme_import,
             preview_shadcn_theme,
             apply_shadcn_theme,
             apply_variable_mode,
