@@ -1571,9 +1571,8 @@ async fn send_prompt(
             &prompt,
             &ws.active_ds().build_acp_context_block(),
             target.as_ref().filter(|_| !incremental).map(|(doc, ir)| (doc.as_str(), ir)),
-            session.mcp_attached,
+            &session.details.mcp_tools,
             plan.as_ref().map_or("", |p| p.context.as_str()),
-            None,
         );
         if incremental {
             let (doc, ir) = target.as_ref().ok_or_else(|| AppError::InvalidInput("Anexe o frame ao pedido de atualização.".into()))?;

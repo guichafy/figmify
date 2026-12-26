@@ -128,7 +128,7 @@ async fn generate(
     let request = agent_turn::prompt(
         agent_turn::Mode::Design,
         &format!("{}\n\nCrie o template no documento Telas.fig existente. Use apenas esse documento e o Design System selecionado.", prompt.trim()),
-        &ds.build_acp_context_block(), None, true, "", None,
+        &ds.build_acp_context_block(), None, &session.details.mcp_tools, "",
     );
     gate.store(true, Ordering::Release);
     let access = CanvasAccess(&gate);
