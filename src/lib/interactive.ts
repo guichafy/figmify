@@ -5,7 +5,7 @@ import type { FigNode, ParsedFigDocument, PrototypeLink } from "../types";
  * its history and the `.fig` never change. The layers of a swapped instance get the ID
  * `<instance>/<layer of the variant>`, so the same variant always produces the same IDs.
  */
-export type Components = Pick<ParsedFigDocument, "pages" | "internalSets">;
+export type Components = Pick<ParsedFigDocument, "pages" | "internalSets"> & Partial<Pick<ParsedFigDocument, "variables" | "variableCollections">>;
 /** Instance ID -> ID of the variant on screen. */
 export type Variants = Readonly<Record<string, string>>;
 
@@ -108,7 +108,8 @@ function swapped(host: FigNode, variant: FigNode, current: FigNode | null): FigN
     x: host.x + shift(host.constraints?.horizontal, look.width - host.width),
     y: host.y + shift(host.constraints?.vertical, look.height - host.height),
     constraints: host.constraints, layoutPositioning: host.layoutPositioning, isMask: host.isMask,
-    instanceRef: { ...host.instanceRef!, symbolId: variant.id, componentName: variant.name },
+    liveControl: host.liveControl,
+    instanceRef: { ...host.instanceRef!, symbolId: variant.id, componentName: variant.name, componentKey: variant.componentKey ?? host.instanceRef!.componentKey },
     children: current ? carryChildren(host, current, variant, host.id) : variant.children.map((child) => carry(null, null, child, host.id)),
   };
 }

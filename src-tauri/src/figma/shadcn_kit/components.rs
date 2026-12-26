@@ -291,6 +291,8 @@ pub(crate) fn build_components_page(
         visible: true,
         locked: false,
         clips_content: false,
+        grid: None,
+        live_control: None,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
         rotation: 0.0,

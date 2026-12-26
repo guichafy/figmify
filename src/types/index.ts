@@ -34,6 +34,23 @@ export interface Effect {
   color: RgbaColor | null;
 }
 
+export interface GridTrack {
+  id: string;
+  kind: "FIXED" | "FLEX" | "HUG";
+  value: number;
+}
+
+export interface Grid {
+  columns: GridTrack[];
+  rows: GridTrack[];
+  columnGap: number;
+  rowGap: number;
+  columnAnchor?: string | null;
+  rowAnchor?: string | null;
+  columnSpan: number;
+  rowSpan: number;
+}
+
 export interface AutoLayout {
   mode: string;
   spacing: number;
@@ -150,6 +167,8 @@ export interface FigNode {
   visible: boolean;
   locked?: boolean;
   clipsContent?: boolean;
+  grid?: Grid;
+  liveControl?: boolean;
   layoutPositioning?: "AUTO" | "ABSOLUTE" | string;
   opacity: number;
   rotation?: number;
@@ -1032,6 +1051,8 @@ export interface CreateNodeSpec {
   autoLayout?: AutoLayout | null;
   text?: TextStyle | null;
   clipsContent?: boolean | null;
+  grid?: Grid;
+  liveControl?: boolean;
   layoutPositioning?: string | null;
   componentKey?: string | null;
   instanceRef?: InstanceRef | null;
@@ -1054,6 +1075,8 @@ export interface NodePatch {
   visible?: boolean;
   locked?: boolean;
   clipsContent?: boolean;
+  grid?: Grid;
+  liveControl?: boolean;
   layoutPositioning?: string;
   opacity?: number;
   rotation?: number;

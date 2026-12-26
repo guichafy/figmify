@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Copy, Play, Plus, Trash2 } from "lucide-react";
+import { hasStateActions } from "../lib/prototypeState";
+import { controlKind } from "./LiveControls";
 import { layerTrail, variantsFor } from "../lib/interactive";
 import { BACK, DEFAULT_WAIT, NAVIGATE, SWAP, flowsOf, isEditable, linkedLayers, newLink, screenOf, screensOf, targetsOf, triggersFor } from "../lib/prototype";
 import type { EditorOp, FigNode, NodePatch, ParsedFigDocument, PrototypeLink } from "../types";
@@ -117,6 +119,18 @@ export function PrototypePanel({ doc, node, onDispatchOps, onSelectNode, onAddSc
         </div>
       </section>
 
+      {controlKind(node) && (
+        <section className="space-y-2 p-3.5">
+          <label className="flex items-center gap-2 font-medium text-body">
+            <input type="checkbox" checked={!!node.liveControl}
+              onChange={(e) => patch("Alternar controle interativo", { liveControl: e.target.checked })} />
+            Controle interativo
+          </label>
+          <p className="text-[11px] text-muted">O valor existe durante a reprodução e volta ao inicial quando você reinicia o fluxo.</p>
+          {controlKind(node) === "select" && <p className="text-[11px] text-muted">Separe as opções no texto da instância. Exemplo “Cidade | Recife | Curitiba”.</p>}
+        </section>
+      )}
+
       {screen?.id === node.id && (
         <section className="space-y-2 p-3.5" aria-label="Fluxo">
           <h3 className="text-[11px] font-semibold text-body">Fluxo</h3>
@@ -230,7 +244,7 @@ function LinkEditor({ index, link, targets, variants, triggers, missing, onEdit,
           <p className="leading-relaxed text-body">
             {TRIGGERS[link.trigger] ?? "Outro gatilho"}: <strong className="font-semibold">{FIGMA_ACTIONS[link.action] ?? "Outra ação"}</strong>
             <br />
-            <span className="text-muted">Criada no Figma. Fica preservada no arquivo, mas ainda não é reproduzida aqui.</span>
+            <span className="text-muted">{hasStateActions(link) ? "Usa o estado local da reprodução. O arquivo original fica preservado." : "Criada no Figma. Fica preservada no arquivo, mas ainda não é reproduzida aqui."}</span>
           </p>
         )}
         {onRemove && (

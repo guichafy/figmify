@@ -888,7 +888,7 @@ pub fn fractional_position(index: usize) -> String {
     format!("!{}{}{}", d2, d1, d0)
 }
 
-fn parse_guid_to_value(id: &str) -> Value {
+pub(super) fn parse_guid_to_value(id: &str) -> Value {
     if let Some((s, l)) = id.split_once(':') {
         let session = s.parse::<u64>().unwrap_or(1);
         let local = l.parse::<u64>().unwrap_or(1);
@@ -899,7 +899,7 @@ fn parse_guid_to_value(id: &str) -> Value {
     }
 }
 
-fn guid_value_to_string(v: &Value) -> Option<String> {
+pub(super) fn guid_value_to_string(v: &Value) -> Option<String> {
     let obj = v.as_object()?;
     let s = obj.get("sessionID")?.as_u64()?;
     let l = obj.get("localID")?.as_u64()?;
@@ -1337,6 +1337,12 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     }
 
     obj.extend(stack_fields(node.auto_layout.as_ref(), schema));
+    super::grid::write(obj, node.grid.as_deref(),
+        node.auto_layout.as_ref().is_some_and(|al| al.mode == "GRID"),
+        schema_enum_supports(schema, "StackMode", "GRID") && schema_message_has_field(schema, "NodeChange", "gridColumnsSizing"));
+    if let Some(live) = node.live_control {
+        set_figmify_plugin_data(obj, "liveControl", if live { "true" } else { "false" });
+    }
 
     if let Some(ref ts) = node.text {
         let mut td = obj

@@ -3,6 +3,7 @@ pub mod cli;
 pub mod compat;
 pub(crate) mod css;
 pub mod exporter;
+pub mod grid;
 pub mod ir;
 pub mod ir_outline;
 pub mod image_recovery;

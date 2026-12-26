@@ -26,6 +26,8 @@ import { paintToHex } from "../lib/figmaGeometry";
 import { isFontMissing } from "../lib/fonts";
 import { resolveActiveCollectionModeId } from "../lib/shadcnAssets";
 import { ImagePicker, type ImportImages } from "./ImagePicker";
+import { GridCell, GridEditor, initialGrid } from "./GridEditor";
+import { layerTrail } from "../lib/interactive";
 import { InstancePropsEditor } from "./InstancePropsEditor";
 import type {
   AutoLayout,
@@ -119,6 +121,8 @@ export function DesignEditorPanel({
   }, [node.id, node.name, node.text?.characters]);
 
   const fontMissing = !!node.text && isFontMissing(node.text.fontFamily);
+  const parent = parentHasAutoLayout && documents.find((d) => d.id === node.docId)?.pages
+    .flatMap((page) => layerTrail(page, node.id)).at(-2);
   const primaryFill = node.fills[0] ?? null;
   const primaryFillHex = primaryFill ? paintToHex(primaryFill) ?? "#6366F1" : "#6366F1";
   const primaryStroke = node.strokes[0] ?? null;
@@ -297,6 +301,10 @@ export function DesignEditorPanel({
               </button>
             </div>
           </div>
+        )}
+
+        {parent && parent.autoLayout?.mode === "GRID" && parent.grid && node.layoutPositioning !== "ABSOLUTE" && (
+          <GridCell parent={parent.grid} node={node} update={(grid) => patchNode("Editar célula da grade", { grid })} />
         )}
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -645,8 +653,16 @@ export function DesignEditorPanel({
                 >
                   <ArrowDown className="h-3 w-3" /> Col
                 </button>
+                <button type="button"
+                  onClick={() => patchNode("Organizar em grade", {
+                    autoLayout: { ...node.autoLayout!, mode: "GRID", wrap: false, primarySizing: "FIXED", counterSizing: "FIXED" },
+                    grid: initialGrid(node),
+                  })}
+                  aria-pressed={node.autoLayout.mode === "GRID"}
+                  className="flex-1 rounded py-1 text-[10px] font-medium text-muted hover:text-body aria-pressed:bg-action aria-pressed:text-white"
+                >Grid</button>
               </div>
-              <button
+              {node.autoLayout.mode !== "GRID" && <button
                 type="button"
                 onClick={() => updateAutoLayout({ wrap: !node.autoLayout!.wrap })}
                 className={`rounded-md border px-2 py-1 text-[10px] font-medium ${
@@ -656,11 +672,12 @@ export function DesignEditorPanel({
                 }`}
               >
                 Wrap
-              </button>
+              </button>}
             </div>
 
-            {/* 3x3 Visual Alignment Matrix + Spacing */}
-            <div className="flex items-start gap-2.5">
+            {node.autoLayout.mode === "GRID" ? (
+              <GridEditor node={node} update={(grid) => patchNode("Editar grade", { grid })} />
+            ) : <div className="flex items-start gap-2.5">
               <AutoLayoutAlignMatrix
                 autoLayout={node.autoLayout}
                 onSelect={(primaryAlign, counterAlign) =>
@@ -696,7 +713,7 @@ export function DesignEditorPanel({
                   Space Between
                 </button>
               </div>
-            </div>
+            </div>}
 
             {/* Padding */}
             <div className="grid grid-cols-4 gap-1">

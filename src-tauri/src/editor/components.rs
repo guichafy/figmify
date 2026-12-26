@@ -146,6 +146,8 @@ pub fn create_component_set_from_node(
         visible: true,
         locked: false,
         clips_content: false,
+        grid: None,
+        live_control: None,
         layout_positioning: "AUTO".into(),
         opacity: 1.0,
         rotation: 0.0,
@@ -448,6 +450,14 @@ pub fn switch_instance_variant(
                     }
                 }
             }
+        }
+        swapped.live_control = target.live_control;
+        if let Some(cell) = target.grid.as_deref() {
+            let grid = swapped.grid.get_or_insert_with(Default::default);
+            grid.column_anchor.clone_from(&cell.column_anchor);
+            grid.row_anchor.clone_from(&cell.row_anchor);
+            grid.column_span = cell.column_span;
+            grid.row_span = cell.row_span;
         }
         if target.interactions.iter().any(|link| !link.inherited) {
             swapped.interactions.clone_from(&target.interactions);
@@ -1489,6 +1499,8 @@ mod prop_tests {
             visible: true,
             locked: false,
             clips_content: false,
+            grid: None,
+            live_control: None,
             layout_positioning: "AUTO".into(),
             opacity: 1.0,
             rotation: 0.0,
@@ -1577,6 +1589,8 @@ mod prop_tests {
                 visible: true,
                 locked: false,
                 clips_content: false,
+                grid: None,
+                live_control: None,
                 layout_positioning: "AUTO".into(),
                 opacity: 1.0,
                 rotation: 0.0,
@@ -1646,6 +1660,8 @@ mod prop_tests {
                 visible: true,
                 locked: false,
                 clips_content: true,
+                grid: None,
+                live_control: None,
                 layout_positioning: "AUTO".into(),
                 opacity: 1.0,
                 rotation: 0.0,
@@ -1718,6 +1734,8 @@ mod prop_tests {
             visible: true,
             locked: false,
             clips_content: false,
+            grid: None,
+            live_control: None,
             layout_positioning: "AUTO".into(),
             opacity: 1.0,
             rotation: 0.0,

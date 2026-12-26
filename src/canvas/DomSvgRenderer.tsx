@@ -7,7 +7,7 @@ import { exportNodeToSvg, layerBounds } from "./exporter";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
 
 /** Layer ID -> accessible label. Only the prototype player passes it, making layers receive clicks. */
-type Hotspots = ReadonlyMap<string, { label: string }>;
+type Hotspots = ReadonlyMap<string, { label: string; control?: ReactNode }>;
 
 export function rgbaToCss(c: RgbaColor, opacity = 1): string {
   const r = Math.round(c.r * 255);
@@ -322,6 +322,12 @@ function NodeSurface({
     overflow: node.clipsContent ? "hidden" : undefined,
     boxSizing: "border-box",
   };
+
+  if (hotspot?.control) {
+    return <div data-fig-layer={node.id} data-live-control="" style={{ ...style, border: stroke, overflow: "visible" }}>
+      {hotspot.control}
+    </div>;
+  }
 
   const isEditingThisText = editingTextNodeId === node.id;
 

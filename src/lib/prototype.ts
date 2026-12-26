@@ -1,3 +1,4 @@
+import { applyLocalState, executeActions, hasStateActions, type LocalState } from "./prototypeState.ts";
 import { displacement, layerTrail, materialize, successor, swapHost, type Components, type Variants } from "./interactive.ts";
 import type { FigNode, ParsedFigDocument, PrototypeLink } from "../types";
 
@@ -108,7 +109,7 @@ function actionsAt(screen: FigNode, node: FigNode, trigger: string, doc: Compone
       return hostId ? [{ ...action, hostId }] : [];
     }
     if (TEMPORARY.includes(trigger)) return [];
-    const known = link.action === BACK || (link.action === NAVIGATE && screensOf(doc).some((item) => item.id === link.destinationId));
+    const known = hasStateActions(link) || link.action === BACK || (link.action === NAVIGATE && screensOf(doc).some((item) => item.id === link.destinationId));
     return known ? [action] : [];
   });
 }
@@ -123,7 +124,7 @@ export function hotspotsOf(screen: FigNode, screens: FigNode[], doc: Components 
     const action = node.interactions?.length && actionsAt(screen, node, "ON_CLICK", doc)[0];
     if (!action) continue;
     const { link } = action;
-    const target = link.action === BACK ? "Voltar"
+    const target = hasStateActions(link) ? "Executar ação do protótipo" : link.action === BACK ? "Voltar"
       : link.action === SWAP ? `Trocar para ${nameOf(doc, link.destinationId!)}`
         : `Ir para ${screens.find((item) => item.id === link.destinationId)!.name}`;
     spots.set(node.id, { link, label: `${node.name}. ${target}` });
@@ -159,6 +160,7 @@ interface Held {
 
 /** Playback lives only in memory. Reproducing a prototype never edits the document. */
 export interface Playback {
+  local?: LocalState;
   current: string;
   history: { screenId: string; link: PrototypeLink }[];
   motion: Motion | null;
@@ -215,7 +217,7 @@ export function follow(state: Playback, link: PrototypeLink): Playback {
 /** The current screen with the variants chosen so far. */
 export function shownScreen(doc: Components, state: Playback): FigNode | null {
   const screen = screensOf(doc).find((item) => item.id === state.current);
-  return screen ? materialize(screen, doc, state.variants) : null;
+  return screen ? applyLocalState(materialize(screen, doc, state.variants), doc, state.local) : null;
 }
 
 function show(state: Playback, doc: Components, before: FigNode, variants: Record<string, string>, held: Held[], hostId: string, link: PrototypeLink): Playback {
@@ -240,6 +242,20 @@ function layerIds(node: FigNode): string[] {
 }
 
 function run(state: Playback, doc: Components, screen: FigNode, { layerId, link, hostId }: Action): Playback {
+  if (hasStateActions(link)) {
+    const modes = Object.assign({}, ...layerTrail(screen, layerId).map((node) => node.activeModes));
+    const result = executeActions(doc, link, state.local, modes);
+    if (!result) return state;
+    const next = { ...state, local: result.state };
+    const nav = result.navigation;
+    if (!nav) return next;
+    if (nav.action === SWAP) {
+      const host = swapHost(screen, layerId, nav.destinationId!, doc);
+      return host ? run(next, doc, screen, { layerId, link: nav, hostId: host }) : next;
+    }
+    if (nav.action === NAVIGATE && !screensOf(doc).some((s) => s.id === nav.destinationId)) return next;
+    return follow(next, nav);
+  }
   if (!hostId) return follow(state, link);
   const to = link.destinationId!;
   if (layerTrail(screen, hostId).at(-1)!.instanceRef?.symbolId === to) return state;
