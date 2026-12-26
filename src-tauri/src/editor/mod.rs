@@ -42,6 +42,21 @@ pub struct TransactionResponse {
     pub history: HistoryStatus,
 }
 
+// A broad propagation (such as a variable mode change) can visit nodes through
+// mutable references without changing their values. Reuse these branches too.
+fn retain_unchanged(before: &[FigNode], after: &mut [FigNode]) {
+    for (old, new) in before.iter().zip(after) {
+        if old.shared_with(new) || old.id != new.id {
+            continue;
+        }
+        if old == new {
+            *new = old.clone();
+        } else {
+            retain_unchanged(&old.children, &mut new.children);
+        }
+    }
+}
+
 /// Execute a transactional batch of `EditorOp`s against `doc`, recording an Undo/Redo entry.
 pub fn execute_transaction(
     doc: &mut ParsedFigDocument,
@@ -71,6 +86,9 @@ pub fn execute_transaction(
     };
     let mut changed_ids = outcome.mutated_node_ids.clone();
     changed_ids.extend(components::follow_edited_components(&before_pages, doc, &outcome));
+    if !doc.pages.shared_with(&before_pages) {
+        retain_unchanged(&before_pages, &mut doc.pages);
+    }
     let after_pages = doc.pages.clone();
     let vars_changed = doc.variables != before_variables || doc.variable_collections != before_collections;
 
@@ -147,7 +165,7 @@ pub fn create_blank_document(
         _ => ("Desktop / 1440×900", 1440.0, 900.0),
     };
 
-    let starter_frame = FigNode {
+    let starter_frame = FigNode::new(crate::figma::parser::Layer {
         id: "1:10".into(),
         doc_id: doc_id.clone(),
         name: frame_name.into(),
@@ -208,9 +226,9 @@ pub fn create_blank_document(
         arc: None,
         conversions: Default::default(),
         children: vec![],
-    };
+    });
 
-    let page = FigNode {
+    let page = FigNode::new(crate::figma::parser::Layer {
         id: "0:1".into(),
         doc_id: doc_id.clone(),
         name: "Page 1".into(),
@@ -256,7 +274,7 @@ pub fn create_blank_document(
         arc: None,
         conversions: Default::default(),
         children: vec![starter_frame],
-    };
+    });
 
     ParsedFigDocument {
         id: doc_id,
@@ -270,7 +288,7 @@ pub fn create_blank_document(
         figma_version: 20,
         magic: "fig-kiwi".into(),
         node_count: 3,
-        pages: vec![page],
+        pages: vec![page].into(),
         internal_sets: Vec::new(),
         components: vec![],
         variables: vec![],

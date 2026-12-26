@@ -107,7 +107,7 @@ pub(crate) fn make_frame(
         }
         None => vec![],
     };
-    FigNode {
+    FigNode::new(crate::figma::parser::Layer {
         id,
         doc_id: doc_id.into(),
         name: name.into(),
@@ -153,7 +153,7 @@ pub(crate) fn make_frame(
         arc: None,
         conversions: Default::default(),
         children: vec![],
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -179,7 +179,7 @@ pub(crate) fn make_text(
     if let Some(tok) = color_token {
         bound_variables.insert("fill".into(), tok.into());
     }
-    FigNode {
+    FigNode::new(crate::figma::parser::Layer {
         id,
         doc_id: doc_id.into(),
         name: name.into(),
@@ -238,7 +238,7 @@ pub(crate) fn make_text(
         arc: None,
         conversions: Default::default(),
         children: vec![],
-    }
+    })
 }
 
 /// Generate the complete offline binary `.fig` archive for `Biblioteca.ds.fig` (`ShadcnUI.ds.fig`).
@@ -259,7 +259,7 @@ pub fn generate_shadcn_design_system_fig() -> AppResult<Vec<u8>> {
         figma_version: 101,
         magic: "fig-kiwi".into(),
         node_count: 0,
-        pages: vec![page_tokens, page_icons, page_components],
+        pages: vec![page_tokens, page_icons, page_components].into(),
         internal_sets: vec![],
         components: vec![],
         variables,

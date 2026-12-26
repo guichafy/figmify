@@ -271,6 +271,9 @@ impl InstanceRef {
     }
 }
 
+pub type FigNode = super::shared::Shared<Layer>;
+pub type Pages = super::shared::Shared<Vec<FigNode>>;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Conversion {
@@ -339,7 +342,7 @@ fn read_conversions(nc: &Value) -> Option<Box<HashMap<String, Conversion>>> {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FigNode {
+pub struct Layer {
     pub id: String,
     pub doc_id: String,
     pub name: String,
@@ -580,7 +583,7 @@ pub struct ParsedFigDocument {
     pub figma_version: u32,
     pub magic: String,
     pub node_count: usize,
-    pub pages: Vec<FigNode>,
+    pub pages: Pages,
     /// Native components and variant sets carried on the internal Figma canvas.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) internal_sets: Vec<FigNode>,
@@ -1423,7 +1426,7 @@ fn build_document_from_message(
                 virtual_children.push(node);
             }
         }
-        let page = FigNode {
+        let page = FigNode::new(crate::figma::parser::Layer {
             id: format!("{}:page-0", doc_id),
             doc_id: doc_id.clone(),
             name: "Clipboard Canvas".into(),
@@ -1469,7 +1472,7 @@ fn build_document_from_message(
             arc: None,
             conversions: Default::default(),
             children: virtual_children,
-        };
+        });
         return Ok(ParsedFigDocument {
             id: doc_id,
             name: doc_name,
@@ -1478,7 +1481,7 @@ fn build_document_from_message(
             figma_version,
             magic,
             node_count: raw_nodes.len(),
-            pages: vec![page],
+            pages: vec![page].into(),
             internal_sets: Vec::new(),
             components,
             variables,
@@ -1536,7 +1539,7 @@ fn build_document_from_message(
         figma_version,
         magic,
         node_count: raw_nodes.len(),
-        pages,
+        pages: pages.into(),
         internal_sets,
         components,
         variables,
@@ -1855,6 +1858,7 @@ pub(super) fn sync_visible_texts(node: &mut FigNode, nc: &Value) {
     if nc["type"] != "FRAME" || !has_instance_metadata(nc) {
         return;
     }
+    let node = &mut **node;
     let Some(instance) = &mut node.instance_ref else { return };
     for child in &node.children {
         if let Some(text) = &child.text {
@@ -2317,7 +2321,7 @@ fn read_layer(
         _ => read_links(nc),
     };
 
-    Some(FigNode {
+    Some(FigNode::new(crate::figma::parser::Layer {
         id: id.to_string(),
         doc_id: doc_id.to_string(),
         name,
@@ -2363,7 +2367,7 @@ fn read_layer(
         conversions: read_conversions(nc),
         color_styles: color_styles(nc, raw_nodes),
         children: Vec::new(),
-    })
+    }))
 }
 
 fn strip_figma_prop_id_suffix(raw: &str) -> String {
@@ -2734,8 +2738,10 @@ pub fn resolve_cross_file_references(documents: &mut [ParsedFigDocument]) {
 
     for doc in documents.iter_mut() {
         let current_doc_id = doc.id.clone();
-        for page in &mut doc.pages {
-            resolve_node_refs(page, &current_doc_id, &by_key, &by_name);
+        for i in 0..doc.pages.len() {
+            if let Some(page) = resolve_node_refs(&doc.pages[i], &current_doc_id, &by_key, &by_name) {
+                doc.pages[i] = page;
+            }
         }
     }
 
@@ -2780,49 +2786,33 @@ pub fn resolve_cross_file_references(documents: &mut [ParsedFigDocument]) {
 }
 
 fn resolve_node_refs(
-    node: &mut FigNode,
+    node: &FigNode,
     current_doc_id: &str,
     by_key: &HashMap<String, (String, String)>,
     by_name: &HashMap<String, (String, String, Option<String>)>,
-) {
-    if let Some(ref mut inst) = node.instance_ref {
-        if inst.resolution == "unresolved_external" {
-            if let Some(key) = &inst.component_key {
-                if let Some((src_doc, cname)) = by_key.get(key) {
-                    inst.component_name = Some(cname.clone());
-                    inst.source_doc_id = Some(src_doc.clone());
-                    inst.resolution = if src_doc == current_doc_id {
-                        "local".into()
-                    } else {
-                        "cross_file_ds".into()
-                    };
-                }
-            }
-            if inst.resolution == "unresolved_external" {
-                let candidate = inst
-                    .component_name
-                    .as_deref()
-                    .unwrap_or(&node.name)
-                    .to_lowercase();
-                if let Some((src_doc, cname, ckey)) = by_name.get(&candidate) {
-                    inst.component_name = Some(cname.clone());
-                    if inst.component_key.is_none() {
-                        inst.component_key = ckey.clone();
-                    }
-                    inst.source_doc_id = Some(src_doc.clone());
-                    inst.resolution = if src_doc == current_doc_id {
-                        "local".into()
-                    } else {
-                        "cross_file_ds".into()
-                    };
-                }
-            }
+) -> Option<FigNode> {
+    let mut out = node.clone();
+    if let Some(inst) = node.instance_ref.as_ref().filter(|i| i.resolution == "unresolved_external") {
+        let matched = inst.component_key.as_ref().and_then(|key| by_key.get(key))
+            .map(|(doc, name)| (doc, name, None))
+            .or_else(|| {
+                let name = inst.component_name.as_deref().unwrap_or(&node.name);
+                by_name.get(&name.to_lowercase()).map(|(doc, name, key)| (doc, name, key.clone()))
+            });
+        if let Some((src_doc, name, key)) = matched {
+            let inst = out.instance_ref.as_mut().unwrap();
+            inst.component_name = Some(name.clone());
+            if inst.component_key.is_none() {inst.component_key = key;}
+            inst.source_doc_id = Some(src_doc.clone());
+            inst.resolution = if src_doc == current_doc_id { "local" } else { "cross_file_ds" }.into();
         }
     }
-
-    for child in &mut node.children {
-        resolve_node_refs(child, current_doc_id, by_key, by_name);
+    for (i, child) in node.children.iter().enumerate() {
+        if let Some(updated) = resolve_node_refs(child, current_doc_id, by_key, by_name) {
+            out.children[i] = updated;
+        }
     }
+    (!out.shared_with(node)).then_some(out)
 }
 
 /// Find a node by ID across all pages of a document.

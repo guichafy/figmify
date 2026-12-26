@@ -94,7 +94,7 @@ pub(crate) fn build_icons_page(
         let x = 40.0 + col * 64.0;
         let y = 40.0 + row * 64.0;
         let key = format!("shadcn:icon/{slug}");
-        let icon = FigNode {
+        let icon = FigNode::new(crate::figma::parser::Layer {
             id: id_gen.next(),
             doc_id: doc_id.into(),
             name: (*slug).into(),
@@ -146,12 +146,12 @@ pub(crate) fn build_icons_page(
             arc: None,
             conversions: Default::default(),
             children: vec![],
-        };
+        });
         by_slug.insert((*slug).to_string(), icon.clone());
         children.push(icon);
     }
 
-    let page = FigNode {
+    let page = FigNode::new(crate::figma::parser::Layer {
         id: "0:2".into(),
         doc_id: doc_id.into(),
         name: "Icons (Lucide)".into(),
@@ -197,6 +197,6 @@ pub(crate) fn build_icons_page(
         arc: None,
         conversions: Default::default(),
         children,
-    };
+    });
     (page, by_slug)
 }

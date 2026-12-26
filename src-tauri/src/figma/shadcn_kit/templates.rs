@@ -346,7 +346,7 @@ pub(crate) fn generate_shadcn_template_screen(
         }
     }
 
-    let page = FigNode {
+    let page = FigNode::new(crate::figma::parser::Layer {
         id: "0:1".into(),
         doc_id: doc_id.clone(),
         name: "Telas".into(),
@@ -392,7 +392,7 @@ pub(crate) fn generate_shadcn_template_screen(
         arc: None,
         conversions: Default::default(),
         children: vec![root],
-    };
+    });
 
     let screen = ParsedFigDocument {
         id: doc_id,
@@ -402,7 +402,7 @@ pub(crate) fn generate_shadcn_template_screen(
         figma_version: 101,
         magic: "fig-kiwi".into(),
         node_count: 1,
-        pages: vec![page],
+        pages: vec![page].into(),
         internal_sets: vec![],
         components: vec![],
         variables: vec![],

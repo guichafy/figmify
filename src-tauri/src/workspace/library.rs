@@ -70,7 +70,7 @@ pub(crate) fn preview(bytes: &[u8]) -> AppResult<Preview> {
     let frame = doc
         .pages
         .into_iter()
-        .flat_map(|p| p.children)
+        .flat_map(|p| p.into_inner().children)
         .find(|n| n.visible && n.width > 0. && n.height > 0.)
         .ok_or_else(|| invalid("O template precisa ter ao menos uma camada visível."))?;
     // Only transfer images used by the preview. The full archive stays in Rust.

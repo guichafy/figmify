@@ -63,7 +63,7 @@ impl VariableChange {
             figma_version: 101,
             magic: "fig-kiwi".into(),
             node_count: 0,
-            pages: vec![],
+            pages: vec![].into(),
             internal_sets: vec![],
             components: vec![],
             variables: self.variables.clone(),
@@ -381,6 +381,7 @@ fn apply_resolved_modes_walk(
     active_ds: Option<&DesignSystemProfile>,
     mutated: &mut Vec<String>,
 ) {
+    let node = &mut **node;
     let mut effective_modes = inherited_modes.clone();
     for (col_id, mode_id) in &node.active_modes {
         effective_modes.insert(col_id.clone(), mode_id.clone());

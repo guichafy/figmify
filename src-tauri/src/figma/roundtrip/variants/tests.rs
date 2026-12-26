@@ -838,7 +838,7 @@ fn every_property_of_the_panel_is_saved_and_copied() {
     let check = |name: &str, top: &str, find: &dyn Fn(&ParsedFigDocument) -> FigNode, patches: &[Value]| {
         for patch in patches {
             let mut doc = doc.clone();
-            let id = find(&doc).id;
+            let id = find(&doc).id.clone();
             let edited = run(&mut doc, json!({ "op": "update_node", "nodeId": id, "patch": patch })).unwrap().mutated_node_ids;
             let shown = find(&doc);
             for (way, other) in [("save", open(&save(&doc, &raw, &edited)).0), ("copy", copy(&doc, &raw, top).0)] {

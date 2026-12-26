@@ -25,6 +25,8 @@ import type {
   AcpSessionInfo,
   AcpUiEvent,
   CodeConnectEntry,
+  DesignDiff,
+  DesignGrounding,
   ComponentStyleChange,
   ComponentStylePlan,
   CreateDesignSystemInput,

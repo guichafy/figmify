@@ -1024,6 +1024,7 @@ impl Expander<'_> {
         self.open.push(id.clone());
         node.children = self.layers(&id, &edits, &mut texts);
         self.open.pop();
+        let node = &mut **node;
         if let Some(link) = &mut node.instance_ref {
             link.component_key.clone_from(&node.component_key);
             link.component_name = Some(master.name.clone());
@@ -1032,7 +1033,7 @@ impl Expander<'_> {
         }
         let first = self.children.get(&id).filter(|list| list.len() == 1).and_then(|list| self.raw.get(&list[0].1));
         if first.is_some_and(|c| c["stackChildPrimaryGrow"].as_f64() == Some(1.))
-            && centered_label(&FigNode { children: node.children.clone(), ..master }).is_some()
+            && centered_label(&FigNode::new(crate::figma::parser::Layer { children: node.children.clone(), ..master.into_inner() })).is_some()
         {
             if let Some(layout) = &node.auto_layout {
                 let label = &mut node.children[0];

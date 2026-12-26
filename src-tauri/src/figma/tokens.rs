@@ -1091,7 +1091,7 @@ mod tests {
             figma_version: 20,
             magic: "fig-kiwi".into(),
             node_count: 2,
-            pages: vec![FigNode {
+            pages: vec![FigNode::new(crate::figma::parser::Layer {
                 id: "0:1".into(),
                 doc_id: "doc-1".into(),
                 name: "Page".into(),
@@ -1136,7 +1136,7 @@ mod tests {
                 mirror: None,
                 arc: None,
                 conversions: Default::default(),
-                children: vec![FigNode {
+                children: vec![FigNode::new(crate::figma::parser::Layer {
                     id: "1:1".into(),
                     doc_id: "doc-1".into(),
                     name: "Primary Button".into(),
@@ -1192,8 +1192,8 @@ mod tests {
                     arc: None,
                     conversions: Default::default(),
                     children: vec![],
-                }],
-            }],
+                })],
+            })].into(),
             internal_sets: vec![],
             components: vec![],
             variables: vec![RawFigmaVariable {

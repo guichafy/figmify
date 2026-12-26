@@ -6,6 +6,7 @@ Implementa os renderizadores visuais do documento `.fig` (DOM/SVG e Skia/CanvasK
 
 - [DomSvgRenderer.tsx](DomSvgRenderer.tsx) — renderizador DOM/SVG usado no Canvas, nas miniaturas de projetos, na reprodução de protótipos e na geração da referência visual 1× para `visual_review`.
 - [SkiaCanvasRenderer.tsx](SkiaCanvasRenderer.tsx) — renderizador acelerado por `canvaskit-wasm` (Skia).
+- [tiles.ts](tiles.ts) — cache de tiles do Skia, invalidação por região, limite de memória e retomada após zoom.
 - [renderer.ts](renderer.ts) — tipos e seleção/fallback de renderizador.
 - [exporter.ts](exporter.ts) — exportação SVG/PNG a partir da árvore `FigNode` (usado também nos testes SSR via Vite em `tests/figmaClipboard.test.mjs`).
 - [smartGuides.ts](smartGuides.ts) — cálculo de guias inteligentes de alinhamento ao mover/redimensionar camadas.

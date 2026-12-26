@@ -60,7 +60,6 @@ use crate::workspace::sync::WorkspaceUpdate;
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -733,7 +732,7 @@ fn save_fig_file(
         .by_doc
         .get(&doc_id)
         .map(|st| (st.mutated_node_ids.clone(), st.deleted_node_ids.clone()))
-        .unwrap_or_else(|| (HashSet::new(), HashSet::new()));
+        .unwrap_or_default();
 
     let res = save_document_to_fig_file_with_thumbnail(
         &ws.documents[doc_idx],

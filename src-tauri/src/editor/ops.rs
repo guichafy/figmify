@@ -606,7 +606,7 @@ pub fn apply_ops_to_document(
                     m.y = round2(m.y - min_y);
                 }
                 let group_id = allocate_next_guid(doc);
-                let group_node = FigNode {
+                let group_node = FigNode::new(crate::figma::parser::Layer {
                     id: group_id.clone(),
                     doc_id: doc.id.clone(),
                     name: name.clone().unwrap_or_else(|| "Group".into()),
@@ -652,7 +652,7 @@ pub fn apply_ops_to_document(
                     arc: None,
                     conversions: Default::default(),
                     children: members,
-                };
+                });
                 insert_child_node(doc, &parent_id, Some(first_idx), group_node)?;
                 outcome.created_node_ids.push(group_id.clone());
                 outcome.mutated_node_ids.push(group_id.clone());
@@ -673,7 +673,7 @@ pub fn apply_ops_to_document(
                 let gx = group.x;
                 let gy = group.y;
                 let mut offset = 0usize;
-                for mut child in group.children {
+                for mut child in group.into_inner().children {
                     child.x = round2(child.x + gx);
                     child.y = round2(child.y + gy);
                     let cid = child.id.clone();
@@ -828,7 +828,7 @@ pub fn apply_ops_to_document(
 
             EditorOp::CreatePage { name } => {
                 let page_id = allocate_next_guid(doc);
-                let page = FigNode {
+                let page = FigNode::new(crate::figma::parser::Layer {
                     id: page_id.clone(),
                     doc_id: doc.id.clone(),
                     name: name.clone(),
@@ -874,7 +874,7 @@ pub fn apply_ops_to_document(
                     arc: None,
                     conversions: Default::default(),
                     children: vec![],
-                };
+                });
                 doc.pages.push(page);
                 outcome.created_node_ids.push(page_id.clone());
                 outcome.mutated_node_ids.push(page_id);
@@ -1110,7 +1110,7 @@ fn build_ds_component_instance(
     let w = width.unwrap_or(def_w);
     let h = height.unwrap_or(def_h);
 
-    let child_text = FigNode {
+    let child_text = FigNode::new(crate::figma::parser::Layer {
         id: label_id,
         doc_id: doc_id.clone(),
         name: "Label".into(),
@@ -1187,7 +1187,7 @@ fn build_ds_component_instance(
         arc: None,
         conversions: Default::default(),
         children: vec![],
-    };
+    });
 
     let mut overrides = HashMap::new();
     overrides.insert("Label".into(), Value::String(text_str));
@@ -1197,7 +1197,7 @@ fn build_ds_component_instance(
         bound_variables.insert("fill".into(), tk.clone());
     }
 
-    FigNode {
+    FigNode::new(crate::figma::parser::Layer {
         id: inst_id,
         doc_id,
         name: figma_name.to_string(),
@@ -1288,7 +1288,7 @@ fn build_ds_component_instance(
         arc: None,
         conversions: Default::default(),
         children: vec![child_text],
-    }
+    })
 }
 
 pub(crate) fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> FigNode {
@@ -1408,7 +1408,7 @@ pub(crate) fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNode
         spec.corner_radius
     };
 
-    FigNode {
+    FigNode::new(crate::figma::parser::Layer {
         id,
         doc_id,
         name: spec
@@ -1465,13 +1465,14 @@ pub(crate) fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNode
         arc: None,
         conversions: Default::default(),
         children: vec![],
-    }
+    })
 }
 
 /// A text whose box followed the words keeps the width that the person chose.
 fn choose_width(node: &mut FigNode, width: f64) {
     let width = round2(width.max(1.0));
-    if let Some(text) = node.text.as_mut().filter(|_| (node.width - width).abs() > 0.01) {
+    let resized = (node.width - width).abs() > 0.01;
+    if let Some(text) = node.text.as_mut().filter(|_| resized) {
         text.auto_width = false;
     }
     node.width = width;
@@ -1620,23 +1621,21 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
 }
 
 pub fn find_node_mut<'a>(doc: &'a mut ParsedFigDocument, node_id: &str) -> Option<&'a mut FigNode> {
-    fn walk<'a>(node: &'a mut FigNode, target: &str) -> Option<&'a mut FigNode> {
-        if node.id == target {
-            return Some(node);
+    // Resolve the path without taking mutable references to unrelated
+    // branches: a mutable dereference would detach them from history.
+    fn path(nodes: &[FigNode], target: &str, indices: &mut Vec<usize>) -> bool {
+        for (i,node) in nodes.iter().enumerate() {
+            indices.push(i);
+            if node.id == target || path(&node.children,target,indices) {return true;}
+            indices.pop();
         }
-        for child in &mut node.children {
-            if let Some(found) = walk(child, target) {
-                return Some(found);
-            }
-        }
-        None
+        false
     }
-    for page in &mut doc.pages {
-        if let Some(found) = walk(page, node_id) {
-            return Some(found);
-        }
-    }
-    None
+    let mut indices = Vec::new();
+    if !path(&doc.pages, node_id, &mut indices) {return None;}
+    let mut node = &mut doc.pages[indices[0]];
+    for &i in &indices[1..] {node = &mut node.children[i];}
+    Some(node)
 }
 
 fn parent_has_auto_layout(doc: &ParsedFigDocument, node_id: &str) -> bool {

@@ -283,7 +283,7 @@ pub(crate) fn build_components_page(
     // 20. Tooltip (2 sides)
     place(build_tooltip_set(doc_id, id_gen, 40.0, 0.0), 90.0);
 
-    FigNode {
+    FigNode::new(crate::figma::parser::Layer {
         id: "0:3".into(),
         doc_id: doc_id.into(),
         name: "Components".into(),
@@ -329,7 +329,7 @@ pub(crate) fn build_components_page(
         arc: None,
         conversions: Default::default(),
         children: sets,
-    }
+    })
 }
 
 fn build_button_set(

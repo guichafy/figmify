@@ -493,7 +493,7 @@ pub(crate) fn build_tokens_page(doc_id: &str, id_gen: &mut IdGen) -> FigNode {
     }
     board.children.push(style_row);
 
-    FigNode {
+    FigNode::new(crate::figma::parser::Layer {
         id: "0:1".into(),
         doc_id: doc_id.into(),
         name: "Tokens & Styles".into(),
@@ -539,5 +539,5 @@ pub(crate) fn build_tokens_page(doc_id: &str, id_gen: &mut IdGen) -> FigNode {
         arc: None,
         conversions: Default::default(),
         children: vec![board],
-    }
+    })
 }
