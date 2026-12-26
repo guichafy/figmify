@@ -1089,6 +1089,7 @@ dependencies = [
  "dirs",
  "flate2",
  "futures-util",
+ "imagesize",
  "include_dir",
  "node-semver",
  "notify",

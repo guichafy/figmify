@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json"] }
+imagesize = "0.13"
 resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"

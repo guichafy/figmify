@@ -1,9 +1,11 @@
 //! Multi-format native asset exporter (PNG, SVG, PDF 1.4) and pure-Rust SVG preview generator
 //! for Devin MCP `render_frame_svg`.
 
+mod paints;
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{flat_color, FigNode, Mirror};
 use base64::Engine;
+use paints::Definitions;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -42,7 +44,9 @@ pub fn save_exported_asset(
         "pdf" => {
             let jpeg_bytes = base64::engine::general_purpose::STANDARD
                 .decode(payload.trim())
-                .map_err(|e| AppError::InvalidInput(format!("Invalid JPEG base64 for PDF: {}", e)))?;
+                .map_err(|e| {
+                    AppError::InvalidInput(format!("Invalid JPEG base64 for PDF: {}", e))
+                })?;
             build_single_page_jpeg_pdf(
                 &jpeg_bytes,
                 width_pt.max(16.0),
@@ -76,7 +80,14 @@ pub fn build_single_page_jpeg_pdf(
     pixel_width: u32,
     pixel_height: u32,
 ) -> Vec<u8> {
-    single_page_pdf(jpeg, "DCTDecode", width_pt, height_pt, pixel_width, pixel_height)
+    single_page_pdf(
+        jpeg,
+        "DCTDecode",
+        width_pt,
+        height_pt,
+        pixel_width,
+        pixel_height,
+    )
 }
 
 pub(super) fn single_page_pdf(
@@ -156,8 +167,14 @@ pub(super) fn single_page_pdf(
 
 /// Pure-Rust SVG serializer for headless Devin MCP `render_frame_svg` visual inspection.
 pub fn render_node_to_svg_rust(root: &FigNode) -> String {
-    let mut defs: Vec<String> = Vec::new();
-    let mut seq = 1usize;
+    render_with_images(root, None).expect("without images there is no raster budget")
+}
+
+pub(crate) fn render_with_images(
+    root: &FigNode,
+    images: Option<&std::collections::HashMap<String, String>>,
+) -> Result<String, String> {
+    let mut defs = Definitions::new(images);
 
     fn esc(s: &str) -> String {
         s.replace('&', "&amp;")
@@ -166,9 +183,9 @@ pub fn render_node_to_svg_rust(root: &FigNode) -> String {
             .replace('"', "&quot;")
     }
 
-    fn walk(node: &FigNode, is_root: bool, defs: &mut Vec<String>, seq: &mut usize) -> String {
-        if !node.visible {
-            return String::new();
+    fn walk(node: &FigNode, is_root: bool, defs: &mut Definitions<'_>) -> Result<String, String> {
+        if !node.visible || node.opacity <= 0. {
+            return Ok(String::new());
         }
         let x = if is_root { 0.0 } else { node.x };
         let y = if is_root { 0.0 } else { node.y };
@@ -181,7 +198,11 @@ pub fn render_node_to_svg_rust(root: &FigNode) -> String {
         }
         if node.rotation.abs() > 0.01 {
             // A layer turns around its corner. Only the exported one stays centered.
-            let (cx, cy) = if is_root { (w / 2.0, h / 2.0) } else { (0.0, 0.0) };
+            let (cx, cy) = if is_root {
+                (w / 2.0, h / 2.0)
+            } else {
+                (0.0, 0.0)
+            };
             tf.push(format!("rotate({:.2} {:.1} {:.1})", node.rotation, cx, cy));
         }
         match node.mirror {
@@ -195,95 +216,123 @@ pub fn render_node_to_svg_rust(root: &FigNode) -> String {
             format!(" transform=\"{}\"", tf.join(" "))
         };
 
-        let fill_hex = flat_color(&node.fills).map_or_else(|| "none".into(), |c| c.to_css());
+        let mut fills = defs.fills(node, w, h)?;
+        if fills.is_empty() {
+            fills.push("none".to_string());
+        }
         let stroke_hex = flat_color(&node.strokes).map(|c| c.to_css());
         let stroke_attr = match stroke_hex {
             Some(c) if node.stroke_weight > 0.0 => {
-                format!(" stroke=\"{}\" stroke-width=\"{:.1}\"", c, node.stroke_weight.max(1.0))
+                format!(
+                    " stroke=\"{}\" stroke-width=\"{:.1}\"",
+                    c,
+                    node.stroke_weight.max(1.0)
+                )
             }
             _ => String::new(),
         };
 
         let mut body = String::new();
-        if node.node_type == "VECTOR" && !node.vector_paths.is_empty() {
-            for vp in &node.vector_paths {
+        for (index, fill_hex) in fills.iter().enumerate() {
+            let stroke_attr = if index + 1 == fills.len() {
+                &stroke_attr[..]
+            } else {
+                ""
+            };
+            if node.node_type == "VECTOR" && !node.vector_paths.is_empty() {
+                for vp in &node.vector_paths {
+                    body.push_str(&format!(
+                        "<path d=\"{}\" fill-rule=\"{}\" fill=\"{}\"{} />",
+                        esc(&vp.data),
+                        esc(&vp.winding_rule),
+                        if vp.is_stroke {
+                            "none"
+                        } else {
+                            fill_hex.as_str()
+                        },
+                        stroke_attr
+                    ));
+                }
+            } else if node.node_type == "TEXT" {
+                if let Some(ref ts) = node.text {
+                    let col = if fill_hex == "none" {
+                        "#F1F5F9"
+                    } else {
+                        fill_hex.as_str()
+                    };
+                    body.push_str(&format!(
+                        "<text x=\"0\" y=\"{:.1}\" fill=\"{}\" font-family=\"{}, sans-serif\" font-size=\"{:.1}\" font-weight=\"{}\">{}</text>",
+                        ts.font_size, col, esc(&ts.font_family), ts.font_size, ts.font_weight, esc(&ts.characters)
+                    ));
+                }
+            } else if let Some(arc) = &node.arc {
                 body.push_str(&format!(
-                    "<path d=\"{}\" fill-rule=\"{}\" fill=\"{}\"{} />",
-                    esc(&vp.data),
-                    vp.winding_rule,
-                    if vp.is_stroke { "none" } else { &fill_hex },
+                    "<path d=\"{}\" fill-rule=\"evenodd\" fill=\"{}\"{} />",
+                    crate::figma::vectors::arc_path(arc, w, h),
+                    fill_hex,
                     stroke_attr
                 ));
-            }
-        } else if node.node_type == "TEXT" {
-            if let Some(ref ts) = node.text {
-                let col = if fill_hex == "none" { "#F1F5F9" } else { &fill_hex };
+            } else if node.node_type == "ELLIPSE" {
                 body.push_str(&format!(
-                    "<text x=\"0\" y=\"{:.1}\" fill=\"{}\" font-family=\"{}, sans-serif\" font-size=\"{:.1}\" font-weight=\"{}\">{}</text>",
-                    ts.font_size, col, esc(&ts.font_family), ts.font_size, ts.font_weight, esc(&ts.characters)
+                    "<ellipse cx=\"{:.1}\" cy=\"{:.1}\" rx=\"{:.1}\" ry=\"{:.1}\" fill=\"{}\"{} />",
+                    w / 2.0,
+                    h / 2.0,
+                    w / 2.0,
+                    h / 2.0,
+                    fill_hex,
+                    stroke_attr
+                ));
+            } else {
+                let rx = node.corner_radius.min(w.min(h) / 2.0);
+                body.push_str(&format!(
+                    "<rect width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"{}\"{} />",
+                    w, h, rx, fill_hex, stroke_attr
                 ));
             }
-        } else if let Some(arc) = &node.arc {
-            body.push_str(&format!(
-                "<path d=\"{}\" fill-rule=\"evenodd\" fill=\"{}\"{} />",
-                crate::figma::vectors::arc_path(arc, w, h), fill_hex, stroke_attr
-            ));
-        } else if node.node_type == "ELLIPSE" {
-            body.push_str(&format!(
-                "<ellipse cx=\"{:.1}\" cy=\"{:.1}\" rx=\"{:.1}\" ry=\"{:.1}\" fill=\"{}\"{} />",
-                w / 2.0,
-                h / 2.0,
-                w / 2.0,
-                h / 2.0,
-                fill_hex,
-                stroke_attr
-            ));
-        } else {
-            let rx = node.corner_radius.min(w.min(h) / 2.0);
-            body.push_str(&format!(
-                "<rect width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" fill=\"{}\"{} />",
-                w, h, rx, fill_hex, stroke_attr
-            ));
         }
 
         let mut children_xml = String::new();
         for c in &node.children {
-            children_xml.push_str(&walk(c, false, defs, seq));
+            children_xml.push_str(&walk(c, false, defs)?);
         }
 
         if node.clips_content && !children_xml.is_empty() {
-            let cid = format!("clip-{}", *seq);
-            *seq += 1;
+            let cid = format!("clip-{}", defs.parts.len());
             let rx = node.corner_radius.min(w.min(h) / 2.0);
-            defs.push(format!(
+            defs.parts.push(format!(
                 "<clipPath id=\"{}\"><rect width=\"{:.1}\" height=\"{:.1}\" rx=\"{:.1}\" /></clipPath>",
                 cid, w, h, rx
             ));
             children_xml = format!("<g clip-path=\"url(#{})\">{}</g>", cid, children_xml);
         }
 
-        format!(
-            "<g data-id=\"{}\" data-name=\"{}\"{}>{}{}</g>",
+        let opacity = if node.opacity < 1. {
+            format!(r#" opacity="{}""#, node.opacity)
+        } else {
+            String::new()
+        };
+        Ok(format!(
+            "<g data-id=\"{}\" data-name=\"{}\"{}{opacity}>{}{}</g>",
             esc(&node.id),
             esc(&node.name),
             tf_attr,
             body,
             children_xml
-        )
+        ))
     }
 
     let w = root.width.max(1.0);
     let h = root.height.max(1.0);
-    let inner = walk(root, true, &mut defs, &mut seq);
-    let defs_block = if defs.is_empty() {
+    let inner = walk(root, true, &mut defs)?;
+    let defs_block = if defs.parts.is_empty() {
         String::new()
     } else {
-        format!("<defs>{}</defs>", defs.join(""))
+        format!("<defs>{}</defs>", defs.parts.join(""))
     };
-    format!(
+    Ok(format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{:.0}\" height=\"{:.0}\" viewBox=\"0 0 {:.0} {:.0}\">{}{}</svg>",
         w, h, w, h, defs_block, inner
-    )
+    ))
 }
 
 #[cfg(test)]

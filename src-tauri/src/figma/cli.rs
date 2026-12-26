@@ -144,7 +144,7 @@ pub fn run(args: &[String]) -> Result<Value, String> {
                             .find(|c| c.visible),
                     }
                     .ok_or("Camada não encontrada.")?;
-                    render(node, format)?
+                    render(node, &doc.images, format)?
                 }
                 _ => return Err("Use um destino .svg, .png, .pdf, .css ou .json.".into()),
             };
@@ -155,9 +155,13 @@ pub fn run(args: &[String]) -> Result<Value, String> {
     }
 }
 
-fn render(node: &FigNode, format: &str) -> Result<Vec<u8>, String> {
+fn render(
+    node: &FigNode,
+    images: &std::collections::HashMap<String, String>,
+    format: &str,
+) -> Result<Vec<u8>, String> {
     use resvg::{tiny_skia, usvg};
-    let svg = exporter::render_node_to_svg_rust(node);
+    let svg = exporter::render_with_images(node, Some(images))?;
     if format == "svg" {
         return Ok(svg.into_bytes());
     }
@@ -205,4 +209,71 @@ fn render(node: &FigNode, format: &str) -> Result<Vec<u8>, String> {
         width,
         height,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::figma::{
+        parser::{GradientStop, RgbaColor},
+        shadcn_kit::make_frame,
+    };
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use resvg::tiny_skia::{Color, Pixmap};
+    use std::collections::HashMap;
+
+    #[test]
+    fn headless_export_preserves_embedded_raster_and_translucent_gradient_order() {
+        let mut node = make_frame(
+            "1".into(),
+            "d",
+            "Screen",
+            0.,
+            0.,
+            32.,
+            32.,
+            Some("#000000"),
+            None,
+        );
+        let mut image = Pixmap::new(32, 32).unwrap();
+        image.fill(Color::WHITE);
+        let uri = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(image.encode_png().unwrap())
+        );
+        let mut images = HashMap::from([("asset".to_owned(), uri)]);
+        let mut photo = node.fills[0].clone();
+        photo.paint_type = "IMAGE".into();
+        photo.image_hash = Some("asset".into());
+        photo.color = None;
+        let mut gradient = photo.clone();
+        gradient.paint_type = "GRADIENT_LINEAR".into();
+        gradient.gradient_transform = Some([1., 0., 0., 0., 1., 0.]);
+        gradient.opacity = 0.5;
+        gradient.gradient_stops = [0., 1.]
+            .into_iter()
+            .map(|position| GradientStop {
+                position,
+                color: RgbaColor {
+                    r: 1. - position,
+                    g: 0.,
+                    b: position,
+                    a: 1.,
+                },
+            })
+            .collect();
+        node.fills.extend([photo, gradient]);
+        let png = render(&node, &images, "png").unwrap();
+        let pixels = Pixmap::decode_png(&png).unwrap();
+        let left = &pixels.data()[4 * (16 * 32 + 4)..][..4];
+        let right = &pixels.data()[4 * (16 * 32 + 28)..][..4];
+        assert!(
+            left[0] > 220 && right[2] > 220 && (125..=130).contains(&left[1]),
+            "{left:?} {right:?}"
+        );
+        assert!(!exporter::render_node_to_svg_rust(&node).contains("data:image"));
+        images.insert("asset".to_owned(), "file:local".into());
+        let svg = String::from_utf8(render(&node, &images, "svg").unwrap()).unwrap();
+        assert!(!svg.contains("<image") && !svg.contains("file:local"));
+    }
 }
