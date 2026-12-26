@@ -133,6 +133,13 @@ export function imageDrawRect(
   return [(width - w) / 2, (height - h) / 2, w, h];
 }
 
+/** Scale and offset that flip a mirrored layer inside its own box: `[scaleX, scaleY, x, y]`. */
+export function mirrorTransform(node: FigNode, width: number, height: number): [number, number, number, number] | null {
+  if (node.mirror === "HORIZONTAL") return [-1, 1, width, 0];
+  if (node.mirror === "VERTICAL") return [1, -1, 0, height];
+  return null;
+}
+
 export interface NodeBounds {
   id: string;
   x: number;
@@ -144,6 +151,8 @@ export interface NodeBounds {
   parentId: string | null;
   depth: number;
   node: FigNode;
+  /** Axes on which the content of the layer runs backwards, because it or a parent is mirrored. */
+  flipped: { x: boolean; y: boolean };
 }
 
 export interface RedlineSegment {
@@ -175,6 +184,15 @@ export interface FrameGeometryIndex {
   orderedNodes: NodeBounds[];
 }
 
+/** Corner of a box of the screen in the coordinates of its container, which may be mirrored. */
+export function localPosition(container: NodeBounds | null, x: number, y: number, width: number, height: number) {
+  if (!container) return { x, y };
+  return {
+    x: container.flipped.x ? container.right - x - width : x - container.x,
+    y: container.flipped.y ? container.bottom - y - height : y - container.y,
+  };
+}
+
 /**
  * Walk a decoded Figma root frame once and compute exact absolute bounding boxes
  * (in root-frame local coordinates) and breadcrumb ancestor paths for every visible node.
@@ -190,17 +208,15 @@ export function buildFrameGeometryIndex(rootFrame: FigNode | null): FrameGeometr
 
   const walk = (
     node: FigNode,
-    originX: number,
-    originY: number,
-    parentId: string | null,
+    parent: NodeBounds | null,
     depth: number,
     ancestors: FigNode[]
   ) => {
     if (!node.visible) return;
-    const x = depth === 0 ? 0 : originX + node.x;
-    const y = depth === 0 ? 0 : originY + node.y;
     const width = Math.max(node.width, 1);
     const height = Math.max(node.height, 1);
+    const x = !parent ? 0 : parent.flipped.x ? parent.right - node.x - width : parent.x + node.x;
+    const y = !parent ? 0 : parent.flipped.y ? parent.bottom - node.y - height : parent.y + node.y;
     const bounds: NodeBounds = {
       id: node.id,
       x,
@@ -209,9 +225,13 @@ export function buildFrameGeometryIndex(rootFrame: FigNode | null): FrameGeometr
       height,
       right: x + width,
       bottom: y + height,
-      parentId,
+      parentId: parent?.id ?? null,
       depth,
       node,
+      flipped: {
+        x: (parent?.flipped.x ?? false) !== (node.mirror === "HORIZONTAL"),
+        y: (parent?.flipped.y ?? false) !== (node.mirror === "VERTICAL"),
+      },
     };
     const trail = [...ancestors, node];
     boundsById.set(node.id, bounds);
@@ -219,11 +239,11 @@ export function buildFrameGeometryIndex(rootFrame: FigNode | null): FrameGeometr
     orderedNodes.push(bounds);
 
     for (const child of node.children) {
-      walk(child, x, y, node.id, depth + 1, trail);
+      walk(child, bounds, depth + 1, trail);
     }
   };
 
-  walk(rootFrame, 0, 0, null, 0, []);
+  walk(rootFrame, null, 0, []);
   return { boundsById, pathById, orderedNodes };
 }
 

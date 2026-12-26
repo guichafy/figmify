@@ -39,6 +39,7 @@ import {
   computeRedlineMeasurements,
   findCodeConnectEntry,
   isComponentLike,
+  localPosition,
   type NodeBounds,
 } from "../lib/figmaGeometry";
 import { resolveActiveCollectionModeId } from "../lib/shadcnAssets";
@@ -210,8 +211,7 @@ export function CanvasViewport({
   const [drawDraft, setDrawDraft] = useState<{
     tool: CanvasTool;
     parentId: string;
-    parentAbsX: number;
-    parentAbsY: number;
+    container: NodeBounds | null;
     startX: number;
     startY: number;
     currX: number;
@@ -236,8 +236,6 @@ export function CanvasViewport({
     siblings: NodeBounds[];
     startCanvasX: number;
     startCanvasY: number;
-    origLocalX: number;
-    origLocalY: number;
     origAbsX: number;
     origAbsY: number;
     width: number;
@@ -247,11 +245,10 @@ export function CanvasViewport({
 
   const resizeDragRef = useRef<{
     nodeId: string;
+    parentBounds: NodeBounds | null;
     handle: ResizeHandle;
     startCanvasX: number;
     startCanvasY: number;
-    origLocalX: number;
-    origLocalY: number;
     origAbsX: number;
     origAbsY: number;
     origW: number;
@@ -515,12 +512,14 @@ export function CanvasViewport({
           const step = e.shiftKey ? 10 : 1;
           const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
           const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+          const parent = b.parentId ? geometry.boundsById.get(b.parentId) : null;
+          const towards = { x: parent?.flipped.x ? -dx : dx, y: parent?.flipped.y ? -dy : dy };
           void onDispatchOps(
             "Mover com setas",
             [
               {
                 op: "move_nodes",
-                moves: [{ nodeId: b.id, x: b.node.x + dx, y: b.node.y + dy }],
+                moves: [{ nodeId: b.id, x: b.node.x + towards.x, y: b.node.y + towards.y }],
               },
             ],
             `nudge:${b.id}`
@@ -750,11 +749,10 @@ export function CanvasViewport({
     const { canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
     resizeDragRef.current = {
       nodeId: selectedBounds.id,
+      parentBounds: selectedBounds.parentId ? geometry.boundsById.get(selectedBounds.parentId) ?? null : null,
       handle,
       startCanvasX: canvasX,
       startCanvasY: canvasY,
-      origLocalX: selectedBounds.node.x,
-      origLocalY: selectedBounds.node.y,
       origAbsX: selectedBounds.x,
       origAbsY: selectedBounds.y,
       origW: selectedBounds.width,
@@ -800,14 +798,11 @@ export function CanvasViewport({
     if (CREATION_TOOLS.has(effectiveTool)) {
       const container = hitTestContainerAt(canvasX, canvasY);
       const parentId = container?.id ?? rootFrame.id;
-      const parentAbsX = container?.x ?? 0;
-      const parentAbsY = container?.y ?? 0;
       e.currentTarget.setPointerCapture(e.pointerId);
       setDrawDraft({
         tool: effectiveTool,
         parentId,
-        parentAbsX,
-        parentAbsY,
+        container,
         startX: Math.round(canvasX),
         startY: Math.round(canvasY),
         currX: Math.round(canvasX),
@@ -851,8 +846,6 @@ export function CanvasViewport({
         siblings,
         startCanvasX: canvasX,
         startCanvasY: canvasY,
-        origLocalX: target.node.x,
-        origLocalY: target.node.y,
         origAbsX: target.x,
         origAbsY: target.y,
         width: target.width,
@@ -920,8 +913,6 @@ export function CanvasViewport({
       const dy = canvasY - r.startCanvasY;
       let nextW = r.origW;
       let nextH = r.origH;
-      let nextLocalX = r.origLocalX;
-      let nextLocalY = r.origLocalY;
       let nextAbsX = r.origAbsX;
       let nextAbsY = r.origAbsY;
 
@@ -930,13 +921,11 @@ export function CanvasViewport({
       if (r.handle.includes("w") && !r.isRoot) {
         const clampedDx = Math.min(dx, r.origW - 8);
         nextW = Math.max(8, r.origW - clampedDx);
-        nextLocalX = r.origLocalX + clampedDx;
         nextAbsX = r.origAbsX + clampedDx;
       }
       if (r.handle.includes("n") && !r.isRoot) {
         const clampedDy = Math.min(dy, r.origH - 8);
         nextH = Math.max(8, r.origH - clampedDy);
-        nextLocalY = r.origLocalY + clampedDy;
         nextAbsY = r.origAbsY + clampedDy;
       }
 
@@ -945,10 +934,11 @@ export function CanvasViewport({
         nextH = Math.max(8, nextW / ratio);
       }
 
+      const local = localPosition(r.parentBounds, nextAbsX, nextAbsY, nextW, nextH);
       setOptimisticRect({
         nodeId: r.nodeId,
-        localX: Math.round(nextLocalX),
-        localY: Math.round(nextLocalY),
+        localX: Math.round(local.x),
+        localY: Math.round(local.y),
         width: Math.round(nextW),
         height: Math.round(nextH),
         absX: Math.round(nextAbsX),
@@ -969,6 +959,7 @@ export function CanvasViewport({
 
       const rawAbsX = m.origAbsX + dx;
       const rawAbsY = m.origAbsY + dy;
+      const local = localPosition(m.parentBounds, rawAbsX, rawAbsY, m.width, m.height);
 
       const inAutoLayoutFlow =
         !!m.parentAutoLayoutMode && !m.isAbsoluteChild && !!m.parentBounds;
@@ -988,8 +979,8 @@ export function CanvasViewport({
         setSmartGuides([]);
         setOptimisticRect({
           nodeId: m.nodeId,
-          localX: Math.round(m.origLocalX + dx),
-          localY: Math.round(m.origLocalY + dy),
+          localX: Math.round(local.x),
+          localY: Math.round(local.y),
           width: m.width,
           height: m.height,
           absX: Math.round(rawAbsX),
@@ -1006,6 +997,9 @@ export function CanvasViewport({
           )
           .map((c) => geometry.boundsById.get(c.id))
           .filter((b): b is NodeBounds => !!b);
+        // In a mirrored parent the first child is the last one on the screen.
+        const backwards = isVerticalStack ? m.parentBounds.flipped.y : m.parentBounds.flipped.x;
+        if (backwards) orderedFlow.reverse();
 
         const cursorCenterX = rawAbsX + m.width / 2;
         const cursorCenterY = rawAbsY + m.height / 2;
@@ -1021,6 +1015,7 @@ export function CanvasViewport({
         }
 
         const pb = m.parentBounds;
+        const dropIndex = backwards ? orderedFlow.length - insertIndex : insertIndex;
         if (isVerticalStack) {
           const lineY =
             insertIndex === 0
@@ -1030,7 +1025,7 @@ export function CanvasViewport({
                 : (orderedFlow[insertIndex - 1].bottom + orderedFlow[insertIndex].y) / 2;
           setAutoLayoutDrop({
             parentId: pb.id,
-            insertIndex,
+            insertIndex: dropIndex,
             orientation: "horizontal",
             x1: pb.x + 12,
             y1: lineY,
@@ -1046,7 +1041,7 @@ export function CanvasViewport({
                 : (orderedFlow[insertIndex - 1].right + orderedFlow[insertIndex].x) / 2;
           setAutoLayoutDrop({
             parentId: pb.id,
-            insertIndex,
+            insertIndex: dropIndex,
             orientation: "vertical",
             x1: lineX,
             y1: pb.y + 8,
@@ -1064,8 +1059,8 @@ export function CanvasViewport({
         setSmartGuides([]);
         setOptimisticRect({
           nodeId: m.nodeId,
-          localX: Math.round(m.origLocalX + dx),
-          localY: Math.round(m.origLocalY + dy),
+          localX: Math.round(local.x),
+          localY: Math.round(local.y),
           width: m.width,
           height: m.height,
           absX: Math.round(rawAbsX),
@@ -1082,13 +1077,12 @@ export function CanvasViewport({
           m.parentBounds,
           zoom
         );
-        const snapDeltaX = snap.x - m.origAbsX;
-        const snapDeltaY = snap.y - m.origAbsY;
+        const snapped = localPosition(m.parentBounds, snap.x, snap.y, m.width, m.height);
         setSmartGuides(snap.guides);
         setOptimisticRect({
           nodeId: m.nodeId,
-          localX: Math.round(m.origLocalX + snapDeltaX),
-          localY: Math.round(m.origLocalY + snapDeltaY),
+          localX: Math.round(snapped.x),
+          localY: Math.round(snapped.y),
           width: m.width,
           height: m.height,
           absX: snap.x,
@@ -1150,8 +1144,9 @@ export function CanvasViewport({
       const cfg = defaults[d.tool] ?? defaults.rectangle;
       const width = isClick ? cfg.w : Math.max(rawW, 12);
       const height = d.tool === "line" ? 2 : isClick ? cfg.h : Math.max(rawH, 12);
-      const localX = Math.round(minX - d.parentAbsX);
-      const localY = Math.round(minY - d.parentAbsY);
+      const local = localPosition(d.container, minX, minY, width, height);
+      const localX = Math.round(local.x);
+      const localY = Math.round(local.y);
 
       const brandHex = activeDesignSystem?.brandColor;
       const brandColor = brandHex ? hexToRgba(brandHex) : null;
@@ -1276,14 +1271,13 @@ export function CanvasViewport({
         const { canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
         const container = hitTestContainerAt(canvasX, canvasY);
         const parentId = container?.id ?? rootFrame.id;
-        const localX = Math.round(canvasX - (container?.x ?? 0) - 40);
-        const localY = Math.round(canvasY - (container?.y ?? 0) - 18);
+        const at = localPosition(container, canvasX - 40, canvasY - 18, 80, 36);
         await onInstantiateComponentAt(
           payload.symbolDocId,
           payload.symbolNodeId,
           parentId,
-          Math.max(0, localX),
-          Math.max(0, localY)
+          Math.max(0, Math.round(at.x)),
+          Math.max(0, Math.round(at.y))
         );
       } catch {
         // ignore invalid drag payload
@@ -1298,8 +1292,7 @@ export function CanvasViewport({
       const { canvasX, canvasY } = clientToCanvas(e.clientX, e.clientY);
       const container = hitTestContainerAt(canvasX, canvasY);
       const parentId = container?.id ?? rootFrame.id;
-      const localX = Math.round(canvasX - (container?.x ?? 0) - 80);
-      const localY = Math.round(canvasY - (container?.y ?? 0) - 20);
+      const at = localPosition(container, canvasX - 80, canvasY - 20, 160, 40);
       await onDispatchOps(`Inserir <${payload.componentName} />`, [
         {
           op: "insert_ds_component",
@@ -1307,8 +1300,8 @@ export function CanvasViewport({
           componentName: payload.componentName,
           figmaName: payload.figmaName,
           componentKey: payload.componentKey ?? null,
-          x: Math.max(0, localX),
-          y: Math.max(0, localY),
+          x: Math.max(0, Math.round(at.x)),
+          y: Math.max(0, Math.round(at.y)),
           primaryHex: payload.primaryHex ?? activeDesignSystem?.brandColor ?? "#6366F1",
           labelText: payload.labelText ?? null,
           tokenName: payload.tokenName ?? null,

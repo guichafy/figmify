@@ -16,7 +16,7 @@ use crate::figma::compat::{
 };
 use crate::figma::kiwi::{encode_binary_schema, encode_message, KiwiSchema};
 use crate::figma::parser::{
-    find_node, letter_spacing_px, line_height_px, parse_arc, parse_effects, AutoLayout, Effect, EllipseArc, FigNode, Paint, ParsedFigDocument, RawFigArchive,
+    find_node, letter_spacing_px, line_height_px, parse_arc, parse_effects, AutoLayout, Effect, EllipseArc, FigNode, Paint, ParsedFigDocument, Placement, RawFigArchive,
 };
 use crate::figma::prototype;
 use crate::figma::sample::{
@@ -1197,17 +1197,8 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
     }
     obj.insert("size".into(), json!({ "x": node.width, "y": node.height }));
 
-    // Write 2D affine transform (rotation + translation)
-    let rad = node.rotation.to_radians();
-    let (cos_r, sin_r) = (rad.cos(), rad.sin());
-    let mut tf = Map::new();
-    tf.insert("m00".into(), json!(cos_r));
-    tf.insert("m01".into(), json!(-sin_r));
-    tf.insert("m02".into(), json!(node.x));
-    tf.insert("m10".into(), json!(sin_r));
-    tf.insert("m11".into(), json!(cos_r));
-    tf.insert("m12".into(), json!(node.y));
-    obj.insert("transform".into(), Value::Object(tf));
+    let matrix = Placement::of(node).matrix(node.width, node.height);
+    obj.insert("transform".into(), matrix.into_iter().map(|(key, value)| (key.to_string(), json!(value))).collect::<Map<_, _>>().into());
 
     if matches!(
         curr_type.as_str(),

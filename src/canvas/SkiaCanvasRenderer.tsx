@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
-import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, layerPaths, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 import { imagesOf } from "../lib/figImages";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
@@ -372,6 +372,11 @@ function paintNodeSkia(
   if (node.rotation && Math.abs(node.rotation) > 0.01) {
     canvas.rotate(node.rotation, isRoot ? w / 2 : 0, isRoot ? h / 2 : 0);
   }
+  const mirror = mirrorTransform(node, w, h);
+  if (mirror) {
+    canvas.translate(mirror[2], mirror[3]);
+    canvas.scale(mirror[0], mirror[1]);
+  }
 
   // Drop Shadows
   for (const ef of node.effects) {
@@ -559,6 +564,8 @@ function paintNodeOverlay2D(
     ctx.rotate((node.rotation * Math.PI) / 180);
     if (isRoot) ctx.translate(-w / 2, -h / 2);
   }
+  const mirror = mirrorTransform(node, w, h);
+  if (mirror) ctx.transform(mirror[0], 0, 0, mirror[1], mirror[2], mirror[3]);
 
   // Fallback shape drawing if WebGL2 Skia was unavailable
   if (drawFallbackShapes && node.nodeType !== "TEXT") {

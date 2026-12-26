@@ -538,14 +538,12 @@ fn bind<'a>(
         let mut layout = saved.filter(|entry| resolved || entry.get("size").is_none()).cloned()
             .unwrap_or_else(|| json!({ "guidPath": path }));
         layout["size"] = size.clone();
-        layout["transform"]["m02"] = json!(child.x);
-        layout["transform"]["m12"] = json!(child.y);
-        // A saved matrix may also mirror the layer, so it stays while the angle is the same.
-        let turned = layout["transform"]["m10"].as_f64().zip(layout["transform"]["m00"].as_f64())
-            .is_none_or(|(sin, cos)| (sin.atan2(cos).to_degrees() - child.rotation).abs() > 0.01);
-        if turned {
-            let (sin, cos) = child.rotation.to_radians().sin_cos();
-            for (key, value) in [("m00", cos), ("m01", -sin), ("m10", sin), ("m11", cos)] {
+        let placed = Placement::of(child);
+        let shown = Placement::read(layout.get("transform"), child.width, child.height);
+        // The angle read from the file is rounded, so the saved matrix stays while it is the same.
+        let turned = layout["transform"]["m00"].is_null() || (shown.rotation, shown.mirror) != (placed.rotation, placed.mirror);
+        for (key, value) in placed.matrix(child.width, child.height) {
+            if turned || matches!(key, "m02" | "m12") {
                 layout["transform"][key] = json!(value);
             }
         }

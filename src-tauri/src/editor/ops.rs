@@ -579,6 +579,7 @@ pub fn apply_ops_to_document(
                     component_prop_refs: HashMap::new(),
                     interactions: vec![],
                     flow_start: None,
+                    mirror: None,
                     arc: None,
                     children: members,
                 };
@@ -796,6 +797,7 @@ pub fn apply_ops_to_document(
                     component_prop_refs: HashMap::new(),
                     interactions: vec![],
                     flow_start: None,
+                    mirror: None,
                     arc: None,
                     children: vec![],
                 };
@@ -1104,6 +1106,7 @@ fn build_ds_component_instance(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        mirror: None,
         arc: None,
         children: vec![],
     };
@@ -1200,6 +1203,7 @@ fn build_ds_component_instance(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        mirror: None,
         arc: None,
         children: vec![child_text],
     }
@@ -1372,6 +1376,7 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        mirror: None,
         arc: None,
         children: vec![],
     }

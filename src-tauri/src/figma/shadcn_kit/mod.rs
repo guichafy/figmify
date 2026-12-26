@@ -146,6 +146,7 @@ pub(crate) fn make_frame(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        mirror: None,
         arc: None,
         children: vec![],
     }
@@ -226,6 +227,7 @@ pub(crate) fn make_text(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        mirror: None,
         arc: None,
         children: vec![],
     }

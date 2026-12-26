@@ -2,7 +2,7 @@
 //! optimized for AI coding agents (Devin CLI over ACP/MCP).
 
 use crate::code_connect::{component_identity, CodeConnectEntry, CodeConnectRegistry};
-use crate::figma::parser::{AutoLayout, FigNode};
+use crate::figma::parser::{AutoLayout, FigNode, Mirror};
 use crate::figma::tokens::{detect_token_drift, DesignToken, TokenDriftFinding};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -323,10 +323,7 @@ fn convert_node<'a>(
         corner_radius: (node.corner_radius > 0.0).then_some(node.corner_radius),
         text,
         typography,
-        shape: node.arc.as_ref().map(|arc| {
-            format!("arc {}deg to {}deg, inner radius {}%", arc.start.to_degrees().round(), arc.end.to_degrees().round(),
-                (arc.inner_radius * 100.0).round())
-        }),
+        shape: shape(node),
         code_connect,
         instance_resolution,
         component_key,
@@ -337,6 +334,20 @@ fn convert_node<'a>(
             .unwrap_or_default(),
         children,
     }
+}
+
+/// What a box with a background does not show: an arc of an ellipse or a flip.
+fn shape(node: &FigNode) -> Option<String> {
+    let arc = node.arc.as_ref().map(|arc| {
+        format!("arc {}deg to {}deg, inner radius {}%", arc.start.to_degrees().round(), arc.end.to_degrees().round(),
+            (arc.inner_radius * 100.0).round())
+    });
+    let mirror = node.mirror.map(|mirror| match mirror {
+        Mirror::Horizontal => "mirrored left to right".to_string(),
+        Mirror::Vertical => "mirrored top to bottom".to_string(),
+    });
+    let said: Vec<_> = arc.into_iter().chain(mirror).collect();
+    (!said.is_empty()).then(|| said.join(", "))
 }
 
 fn resolve_code_connect_entry(entry: &CodeConnectEntry, node: &FigNode) -> MatchedCodeConnect {

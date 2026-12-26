@@ -203,6 +203,33 @@ test("a pasted frame renders consistently in the canvas and SVG export", async (
         assert.ok(dom.includes(`d="${path}"`), name);
       }
     });
+    await t.test("a mirrored layer stays inside its box in every renderer", async () => {
+      const { buildFrameGeometryIndex, localPosition } = await vite.ssrLoadModule("/src/lib/figmaGeometry.ts");
+      const { DomSvgRenderer } = await vite.ssrLoadModule("/src/canvas/DomSvgRenderer.tsx");
+      const { createElement } = await import("react");
+      const { renderToStaticMarkup } = await import("react-dom/server");
+      const box = (id, x, y, width, height, extra = {}) => ({ ...avatar, id, name: id, x, y, width, height, fills: [], effects: [], children: [], ...extra });
+      const group = box("group", 100, 50, 200, 100, { mirror: "HORIZONTAL", children: [box("start", 10, 20, 30, 40)] });
+      const screen = box("screen", 0, 0, 400, 300, { children: [group, box("turned", 0, 200, 60, 40, { mirror: "VERTICAL", rotation: 30 })] });
+
+      const svg = exportNodeToSvg(screen);
+      assert.match(svg, /translate\(100 50\) translate\(200 0\) scale\(-1 1\)/);
+      assert.match(svg, /translate\(0 200\) rotate\(30\) translate\(0 40\) scale\(1 -1\)/);
+      const dom = renderToStaticMarkup(createElement(DomSvgRenderer, { rootFrame: screen, pan: { x: 0, y: 0 }, zoom: 1, optimisticRect: null, editingTextNodeId: null }));
+      assert.match(dom, /transform:translate\(200px, 0px\) scale\(-1, 1\)/);
+      assert.match(dom, /transform:rotate\(30deg\) translate\(0px, 40px\) scale\(1, -1\)/);
+      // The exported layer itself keeps its flip.
+      assert.match(exportNodeToSvg(group), /transform="translate\(200 0\) scale\(-1 1\)"/);
+
+      // On the screen, the child that starts at the left is at the right end.
+      const { boundsById } = buildFrameGeometryIndex(screen);
+      const child = boundsById.get("start");
+      assert.deepEqual([child.x, child.y], [260, 70]);
+      const container = boundsById.get("group");
+      assert.deepEqual(localPosition(container, child.x, child.y, child.width, child.height), { x: 10, y: 20 });
+      assert.deepEqual(localPosition(container, child.x + 5, child.y + 5, child.width, child.height), { x: 5, y: 25 });
+      assert.deepEqual(localPosition(boundsById.get("screen"), 105, 50, 200, 100), { x: 105, y: 50 });
+    });
     await t.test("matching colors with different transforms keep distinct gradients", async () => {
       const cards = exportNodeToSvg({
         ...avatar, fills: [], nodeType: "FRAME",

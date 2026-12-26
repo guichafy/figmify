@@ -1150,3 +1150,58 @@ fn rings_and_slices_are_read_saved_and_duplicated() {
     let path = crate::figma::vectors::arc_path(&slice, 100.0, 100.0);
     assert!(path.starts_with("M 100.000 50.000 A 50.000") && path.ends_with("50.000 100.000 L 50.000 50.000 Z"), "{path}");
 }
+
+/// `[m00, m01, m02, m10, m11, m12]`.
+fn matrix(change: &Value) -> [f64; 6] {
+    ["m00", "m01", "m02", "m10", "m11", "m12"].map(|key| change["transform"][key].as_f64().unwrap())
+}
+
+fn transform(m: [f64; 6]) -> Value {
+    json!({ "m00": m[0], "m01": m[1], "m02": m[2], "m10": m[3], "m11": m[4], "m12": m[5] })
+}
+
+#[test]
+fn mirrored_layers_keep_their_flip() {
+    use crate::figma::parser::Mirror::{Horizontal, Vertical};
+    let (sin, cos) = 30_f64.to_radians().sin_cos();
+    // Box, saved matrix and where the upright box starts.
+    let cases = [
+        ("5:1", [-1., 0., 1440., 0., 1., 0.], (0., 0., 0., Some(Horizontal))),
+        ("5:2", [1., 0., 10., 0., -1., 70.], (10., 30., 0., Some(Vertical))),
+        ("5:3", [cos, sin, 5., sin, -cos, 5.], (5. + 40. * sin, 5. - 40. * cos, 30., Some(Vertical))),
+        ("5:4", [-1., 0., 9., 0., -1., 9.], (9., 9., 180., None)),
+        ("5:5", [cos, -sin, 7., sin, cos, 7.], (7., 7., 30., None)),
+    ];
+    let size = |id: &str| if id == "5:1" { (1440., 1024.) } else { (80., 40.) };
+    let (mut doc, raw) = file(cases.iter().map(|(id, m, _)| {
+        let (x, y) = size(id);
+        change(id, "0:1", "RECTANGLE", id, json!({ "transform": transform(*m), "size": { "x": x, "y": y } }))
+    }).collect());
+    for (id, _, (x, y, rotation, mirror)) in &cases {
+        let layer = node(&doc, id);
+        assert!((layer.x - x).abs() < 1e-3 && (layer.y - y).abs() < 1e-3, "{id}: {} {}", layer.x, layer.y);
+        assert_eq!((layer.rotation, layer.mirror), (*rotation, *mirror), "{id}");
+    }
+    let near = |a: [f64; 6], b: [f64; 6]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3);
+    // Saving another layer leaves the matrices as they were.
+    let other = apply(&mut doc, vec![update("5:5", NodePatch { opacity: Some(0.5), ..Default::default() })]);
+    let (_, saved) = open(&save(&doc, &raw, &other));
+    for (id, m, _) in &cases {
+        assert!(near(matrix(&raw_change(&saved, id)), *m), "{id}");
+    }
+    // Moved and resized, the flip stays inside the new box.
+    let edited = cases.map(|(id, ..)| {
+        let (x, y) = (node(&doc, id).x + 10., node(&doc, id).y);
+        apply(&mut doc, vec![serde_json::from_value(json!({ "op": "resize_node", "nodeId": id, "x": x, "y": y, "width": 100., "height": 50. })).unwrap()])
+    }).concat();
+    let (opened, saved) = open(&save(&doc, &raw, &edited));
+    assert!(near(matrix(&raw_change(&saved, "5:1")), [-1., 0., 110., 0., 1., 0.]));
+    assert!(near(matrix(&raw_change(&saved, "5:2")), [1., 0., 20., 0., -1., 80.]));
+    for (id, _, (_, _, rotation, mirror)) in &cases {
+        let (layer, before) = (node(&opened, id), node(&doc, id));
+        assert_eq!((layer.rotation, layer.mirror, layer.width), (*rotation, *mirror, 100.), "{id}");
+        assert!((layer.x - before.x).abs() < 1e-2 && (layer.y - before.y).abs() < 1e-2, "{id}");
+    }
+    let svg = crate::figma::exporter::render_node_to_svg_rust(node(&doc, "5:2"));
+    assert!(svg.contains("translate(0 50.0) scale(1 -1)"), "{svg}");
+}

@@ -139,6 +139,7 @@ pub(crate) fn build_icons_page(
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            mirror: None,
             arc: None,
             children: vec![],
         };
@@ -185,6 +186,7 @@ pub(crate) fn build_icons_page(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        mirror: None,
         arc: None,
         children,
     };

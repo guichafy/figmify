@@ -2,7 +2,7 @@
 //! for Devin MCP `render_frame_svg`.
 
 use crate::error::{AppError, AppResult};
-use crate::figma::parser::FigNode;
+use crate::figma::parser::{FigNode, Mirror};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -169,7 +169,14 @@ pub fn render_node_to_svg_rust(root: &FigNode) -> String {
             tf.push(format!("translate({:.1} {:.1})", x, y));
         }
         if node.rotation.abs() > 0.01 {
-            tf.push(format!("rotate({:.1} {:.1} {:.1})", node.rotation, w / 2.0, h / 2.0));
+            // A layer turns around its corner. Only the exported one stays centered.
+            let (cx, cy) = if is_root { (w / 2.0, h / 2.0) } else { (0.0, 0.0) };
+            tf.push(format!("rotate({:.2} {:.1} {:.1})", node.rotation, cx, cy));
+        }
+        match node.mirror {
+            Some(Mirror::Horizontal) => tf.push(format!("translate({w:.1} 0) scale(-1 1)")),
+            Some(Mirror::Vertical) => tf.push(format!("translate(0 {h:.1}) scale(1 -1)")),
+            None => {}
         }
         let tf_attr = if tf.is_empty() {
             String::new()

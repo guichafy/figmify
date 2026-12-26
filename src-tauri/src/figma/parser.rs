@@ -299,7 +299,71 @@ pub struct FigNode {
     /// Only when the ellipse is a ring, a slice or an open arc.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arc: Option<EllipseArc>,
+    /// Flip inside the box of the layer, applied before the rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<Mirror>,
     pub children: Vec<FigNode>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Mirror {
+    Horizontal,
+    Vertical,
+}
+
+/// Where a layer stands in its parent. `x` and `y` are the corner of the box before it is
+/// flipped, so a mirrored layer moves and resizes like any other.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub x: f64,
+    pub y: f64,
+    pub rotation: f64,
+    pub mirror: Option<Mirror>,
+}
+
+impl Placement {
+    pub(super) fn read(transform: Option<&Value>, width: f64, height: f64) -> Self {
+        let m = |key: &str, default: f64| transform.and_then(|t| t[key].as_f64()).unwrap_or(default);
+        let (m00, m10) = (m("m00", 1.0), m("m10", 0.0));
+        let flipped = m00 * m("m11", 1.0) - m("m01", 0.0) * m10 < 0.0;
+        // A flip on one axis is a flip on the other one turned upside down. Keep the smaller angle.
+        let (mirror, radians) = match flipped {
+            false => (None, m10.atan2(m00)),
+            true if m00 > 0.0 => (Some(Mirror::Vertical), m10.atan2(m00)),
+            true => (Some(Mirror::Horizontal), (-m10).atan2(-m00)),
+        };
+        let degrees = radians.to_degrees();
+        let rotation = if degrees.abs() < 0.01 { 0.0 } else { (degrees * 100.0).round() / 100.0 };
+        let (dx, dy) = Self::corner(mirror, radians, width, height);
+        Self { x: m("m02", 0.0) - dx, y: m("m12", 0.0) - dy, rotation, mirror }
+    }
+
+    pub(super) fn of(node: &FigNode) -> Self {
+        Self { x: node.x, y: node.y, rotation: node.rotation, mirror: node.mirror }
+    }
+
+    /// Distance from the corner of the box to the point the matrix of the Figma starts from.
+    fn corner(mirror: Option<Mirror>, radians: f64, width: f64, height: f64) -> (f64, f64) {
+        let (sin, cos) = radians.sin_cos();
+        match mirror {
+            None => (0.0, 0.0),
+            Some(Mirror::Horizontal) => (width * cos, width * sin),
+            Some(Mirror::Vertical) => (-height * sin, height * cos),
+        }
+    }
+
+    pub(super) fn matrix(&self, width: f64, height: f64) -> [(&'static str, f64); 6] {
+        let radians = self.rotation.to_radians();
+        let (sin, cos) = radians.sin_cos();
+        let (dx, dy) = Self::corner(self.mirror, radians, width, height);
+        let across = if self.mirror == Some(Mirror::Horizontal) { -1.0 } else { 1.0 };
+        let down = if self.mirror == Some(Mirror::Vertical) { -1.0 } else { 1.0 };
+        [
+            ("m00", cos * across), ("m01", -sin * down), ("m02", self.x + dx),
+            ("m10", sin * across), ("m11", cos * down), ("m12", self.y + dy),
+        ]
+    }
 }
 
 /// Part of an ellipse. The angles are in radians, clockwise from the right side.
@@ -1275,6 +1339,7 @@ fn build_document_from_message(
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            mirror: None,
             arc: None,
             children: virtual_children,
         };
@@ -1744,17 +1809,7 @@ fn read_layer(
         .and_then(|s| s.get("y"))
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0);
-    let tf = nc.get("transform");
-    let x = tf.and_then(|t| t.get("m02")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let y = tf.and_then(|t| t.get("m12")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let m00 = tf.and_then(|t| t.get("m00")).and_then(|v| v.as_f64()).unwrap_or(1.0);
-    let m10 = tf.and_then(|t| t.get("m10")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let raw_rot = m10.atan2(m00).to_degrees();
-    let rotation = if raw_rot.abs() < 0.01 {
-        0.0
-    } else {
-        (raw_rot * 100.0).round() / 100.0
-    };
+    let Placement { x, y, rotation, mirror } = Placement::read(nc.get("transform"), width, height);
 
     let corner_radius = nc
         .get("cornerRadius")
@@ -2173,6 +2228,7 @@ fn read_layer(
         interactions,
         flow_start: read_flow(nc),
         arc: parse_arc(nc),
+        mirror,
         children: Vec::new(),
     })
 }
