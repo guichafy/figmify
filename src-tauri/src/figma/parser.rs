@@ -954,6 +954,7 @@ fn build_document_from_message(
         }
     }
     let mut raw_nodes: HashMap<String, &Value> = HashMap::new();
+    let mut file_order: Vec<String> = Vec::new();
     let mut children_by_parent: HashMap<String, Vec<(String, String)>> = HashMap::new();
     let mut variable_sets: HashMap<String, String> = HashMap::new();
     let mut variable_collections: Vec<VariableCollection> = Vec::new();
@@ -1028,11 +1029,15 @@ fn build_document_from_message(
             }
         }
 
-        raw_nodes.insert(id, nc);
+        if raw_nodes.insert(id.clone(), nc).is_none() {
+            file_order.push(id);
+        }
     }
+    // The map changes order on each read. Ids, tokens and the library must come out the same every time.
+    let ordered: Vec<(&String, &Value)> = file_order.iter().map(|id| (id, raw_nodes[id])).collect();
 
     // Second pass: extract Figma variables
-    for (id, nc) in &raw_nodes {
+    for &(id, nc) in &ordered {
         let node_type = nc.get("type").and_then(|v| v.as_str()).unwrap_or("");
         if node_type == "VARIABLE" {
             let name = nc
@@ -1100,7 +1105,7 @@ fn build_document_from_message(
     }
 
     resolve_variable_aliases(&mut variables);
-    let styles = extract_local_styles(&raw_nodes, &doc_id);
+    let styles = extract_local_styles(&ordered, &doc_id);
 
     // Sort children lexicographically by Figma fractional position string
     for list in children_by_parent.values_mut() {
@@ -1115,7 +1120,7 @@ fn build_document_from_message(
 
     // Find DOCUMENT root(s) or top-level CANVAS nodes (skip internalOnly canvases from visible pages!)
     let mut canvas_ids: Vec<String> = Vec::new();
-    for (id, nc) in &raw_nodes {
+    for &(id, nc) in &ordered {
         if nc.get("type").and_then(|v| v.as_str()) == Some("DOCUMENT") {
             if let Some(children) = children_by_parent.get(id) {
                 for (_, cid) in children {
@@ -1133,7 +1138,7 @@ fn build_document_from_message(
     }
 
     if canvas_ids.is_empty() {
-        for (id, nc) in &raw_nodes {
+        for &(id, nc) in &ordered {
             if nc.get("type").and_then(|v| v.as_str()) == Some("CANVAS")
                 && !nc.get("internalOnly").and_then(|v| v.as_bool()).unwrap_or(false)
             {
@@ -1144,7 +1149,7 @@ fn build_document_from_message(
 
     // Clipboard snippets sometimes omit DOCUMENT/CANVAS and start directly at FRAME/INSTANCE
     if canvas_ids.is_empty() {
-        let roots: Vec<String> = raw_nodes
+        let roots: Vec<String> = ordered
             .iter()
             .filter(|(_, nc)| {
                 let p = nc.get("parentIndex").and_then(|pi| pi.get("guid")).and_then(guid_to_string);
@@ -1157,7 +1162,7 @@ fn build_document_from_message(
                 let t = nc.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 t != "VARIABLE" && t != "VARIABLE_SET"
             })
-            .map(|(id, _)| id.clone())
+            .map(|(id, _)| (*id).clone())
             .collect();
 
         let mut virtual_children = Vec::new();
@@ -1258,7 +1263,7 @@ fn build_document_from_message(
 
     // Internal masters are dependencies, not additional pasted layers.
     let mut internal_sets = Vec::new();
-    for (id, change) in &raw_nodes {
+    for &(id, change) in &ordered {
         if change["isStateGroup"] != true && change["type"] != "SYMBOL" { continue; }
         let internal = guid_to_string(&change["parentIndex"]["guid"])
             .and_then(|key| raw_nodes.get(&key)).is_some_and(|parent| parent["internalOnly"] == true);
@@ -1405,11 +1410,11 @@ fn resolve_variable_aliases(variables: &mut [RawFigmaVariable]) {
     }
 }
 
-fn extract_local_styles(raw_nodes: &HashMap<String, &Value>, doc_id: &str) -> Vec<RawFigmaStyle> {
+fn extract_local_styles(nodes: &[(&String, &Value)], doc_id: &str) -> Vec<RawFigmaStyle> {
     let mut styles = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    for (id, nc) in raw_nodes {
+    for &(id, nc) in nodes {
         if nc
             .get("isSoftDeletedStyle")
             .and_then(|v| v.as_bool())
@@ -1878,7 +1883,7 @@ fn read_layer(
     let active_modes: HashMap<String, String> = get_figmify_plugin_data(nc, "activeModes")
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default();
-    let active_mode_id = active_modes.values().next().cloned();
+    let active_mode_id = active_modes.iter().min().map(|(_, mode)| mode.clone());
 
     let component_prop_defs = parse_component_prop_defs(nc);
     let component_prop_refs = parse_component_prop_refs(nc);
@@ -2342,8 +2347,11 @@ pub(crate) fn scaled_line_height(ratio: f64, font_size: f64) -> f64 {
 /// saving turns their changes into overrides, so they cannot be added, removed or moved around.
 const INSTANCE_LAYERS: &str = "20000000:";
 
-pub(super) fn instance_layer_id(serial: usize) -> String {
-    format!("{INSTANCE_LAYERS}{serial}")
+/// The same layer of the same instance always gets the same id, whatever else the file has.
+pub(super) fn instance_layer_id(path: &str, attempt: u32) -> String {
+    let digest = crate::figma::compat::sha1_bytes(path.as_bytes());
+    let local = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    format!("{INSTANCE_LAYERS}{}", local.wrapping_add(attempt))
 }
 
 pub(crate) fn is_instance_layer(id: &str) -> bool {
@@ -2746,11 +2754,9 @@ mod limit_tests {
             "isSoftDeletedStyle": true,
             "fillPaints": [{"type": "SOLID", "visible": true, "color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}}]
         });
-        let mut raw_nodes: HashMap<String, &Value> = HashMap::new();
-        raw_nodes.insert("2:1".into(), &fill_style);
-        raw_nodes.insert("2:2".into(), &text_style);
-        raw_nodes.insert("2:3".into(), &deleted_style);
-        let styles = extract_local_styles(&raw_nodes, "d1");
+        let ids = ["2:1", "2:2", "2:3"].map(String::from);
+        let nodes = [(&ids[0], &fill_style), (&ids[1], &text_style), (&ids[2], &deleted_style)];
+        let styles = extract_local_styles(&nodes, "d1");
         assert_eq!(styles.len(), 2);
         assert_eq!(styles[0].style_type, "FILL");
         assert_eq!(styles[0].name, "Brand/Primary");

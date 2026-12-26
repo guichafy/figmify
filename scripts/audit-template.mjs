@@ -24,10 +24,7 @@ export function peakMemory(output) {
 
 const sum = (report, field) => report.screens.reduce((total, screen) => total + screen[field], 0);
 
-/** Reading the same large file twice still changes the size of the internal library by a few percent. */
-const NOISE = 0.05;
-
-/** Numbers that do not depend on the machine. Sizes in bytes only count as changed above the noise. */
+/** Numbers that do not depend on the machine, so a difference comes from the code. */
 const STABLE = [
   ["Camadas nas telas", (r) => r.document.repeatability.layers[0]],
   ["Instâncias vazias", (r) => sum(r, "emptyInstances")],
@@ -42,7 +39,7 @@ const STABLE = [
 
 export function changes(before, after) {
   return STABLE.map(([name, read]) => [name, read(before), read(after)])
-    .filter(([name, a, b]) => (name.startsWith("Bytes") ? Math.abs(b - a) > a * NOISE : a !== b)).map(([name, a, b]) => `- ${name}: ${a} → ${b}`);
+    .filter(([, a, b]) => a !== b).map(([name, a, b]) => `- ${name}: ${a} → ${b}`);
 }
 
 export function summary({ source, ms, payload, document, tokens, codeConnect, screens, roundTrip }, peak) {

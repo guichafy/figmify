@@ -918,7 +918,10 @@ struct Expander<'a> {
     raw: &'a HashMap<String, &'a Value>,
     children: &'a HashMap<String, Vec<(String, String)>>,
     read: &'a dyn Fn(&str, &Value) -> Option<FigNode>,
-    serial: usize,
+    /// Ids already given, since two paths may shorten to the same number.
+    used: HashSet<String>,
+    /// The instance of the file being opened, where the path of its layers starts.
+    root: String,
     /// Layers opened since the current limit started to count.
     opened: usize,
     limit: usize,
@@ -939,7 +942,7 @@ pub(in crate::figma) fn expand_instances(
     read: &dyn Fn(&str, &Value) -> Option<FigNode>,
 ) -> usize {
     let mut expander =
-        Expander { raw, children, read, serial: 0, opened: 0, limit: PAGE_LAYERS, closed: 0, open: Vec::new() };
+        Expander { raw, children, read, used: HashSet::new(), root: String::new(), opened: 0, limit: PAGE_LAYERS, closed: 0, open: Vec::new() };
     expander.expand(pages);
     let closed = expander.closed;
     (expander.opened, expander.limit) = (0, LIBRARY_LAYERS);
@@ -953,7 +956,10 @@ impl Expander<'_> {
         let mut pending: Vec<_> = roots.iter_mut().rev().collect();
         while let Some(node) = pending.pop() {
             match self.raw.get(&node.id).copied().filter(|c| node.children.is_empty() && c["type"] == "INSTANCE") {
-                Some(change) => self.open_instance(node, change, &[]),
+                Some(change) => {
+                    self.root.clone_from(&node.id);
+                    self.open_instance(node, change, &[]);
+                }
                 None => pending.extend(node.children.iter_mut().rev()),
             }
         }
@@ -1064,13 +1070,10 @@ impl Expander<'_> {
         }
         crate::figma::parser::sync_visible_texts(&mut node, source);
         self.opened += 1;
-        loop {
-            self.serial += 1;
-            node.id = crate::figma::parser::instance_layer_id(self.serial);
-            if !self.raw.contains_key(&node.id) {
-                break;
-            }
-        }
+        let outermost = edits.last().map_or("", |(_, prefix)| prefix);
+        let path = format!("{}/{outermost}{key}", self.root);
+        node.id = (0..).map(|attempt| crate::figma::parser::instance_layer_id(&path, attempt))
+            .find(|id| !self.raw.contains_key(id) && self.used.insert(id.clone()))?;
         Some(node)
     }
 

@@ -999,3 +999,32 @@ fn a_large_library_does_not_leave_the_screens_empty() {
     let (saved, _) = open(&save(&doc, &raw, &[]));
     assert_eq!(node(&saved, USE).children[0].name, "Forma");
 }
+
+#[test]
+fn reading_the_same_file_twice_gives_the_same_ids() {
+    let (first, raw) = file(screen_with_a_large_library());
+    let bytes = repack(&raw);
+    let ids = |doc: &ParsedFigDocument| {
+        let mut out = Vec::new();
+        let mut pending: Vec<_> = doc.pages.iter().chain(&doc.internal_sets).collect();
+        while let Some(node) = pending.pop() {
+            pending.extend(&node.children);
+            out.push(node.id.clone());
+        }
+        out
+    };
+    let expected = ids(&first);
+    assert_eq!(expected.iter().collect::<HashSet<_>>().len(), expected.len(), "ids must be unique");
+    for _ in 0..3 {
+        assert_eq!(ids(&open(&bytes).0), expected);
+    }
+}
+
+#[test]
+fn another_instance_on_the_page_does_not_change_the_ids_of_the_others() {
+    let inner = |doc: &ParsedFigDocument| node(doc, USE).children.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
+    let (before, _) = file(nested());
+    let mut changes = nested();
+    changes.push(change("5:19", "0:1", "INSTANCE", "Outra lista", of(LIST, json!([]))));
+    assert_eq!(inner(&before), inner(&file(changes).0));
+}
