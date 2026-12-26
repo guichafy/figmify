@@ -252,6 +252,7 @@ pub fn generate_shadcn_design_system_fig() -> AppResult<Vec<u8>> {
         variables,
         styles: vec![],
         variable_collections,
+        closed_instances: 0,
         images: HashMap::new(),
         thumbnail_data_uri: None,
     };

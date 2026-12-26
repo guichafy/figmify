@@ -69,6 +69,7 @@ impl VariableChange {
             variables: self.variables.clone(),
             styles: vec![],
             variable_collections: self.collections.clone(),
+            closed_instances: 0,
             images: HashMap::new(),
             thumbnail_data_uri: None,
         };

@@ -258,6 +258,8 @@ export interface ParsedFigDocument {
   variables: RawFigmaVariable[];
   styles?: RawFigmaStyle[];
   variableCollections?: VariableCollection[];
+  /** Instances shown without layers because the file has more of them than the editor opens. */
+  closedInstances?: number;
   images: Record<string, string>;
   thumbnailDataUri: string | null;
 }
