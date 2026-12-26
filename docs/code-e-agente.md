@@ -18,6 +18,14 @@ Em **Code**, o chat fica à esquerda de **Arquivos** e **Navegador**. **Tokens**
 - Os ícones de plugue, processador, terminal e livro controlam a conexão, a **Sessão ACP**, os **Eventos ACP** e as **Skills**. Use **Voltar à conversa** ou **Esc** para retomar o rascunho.
 - Clique no nome do agente no campo de escrita para configurar o provedor e as permissões. A varinha abre sugestões de pedido.
 
+### Selecionar o contexto do pedido
+
+No chat do Canvas ou de Code, clique no nome ao lado de **Anexar**. A busca já abre pronta para digitar. Procure pelo nome, categoria, página ou arquivo. A busca inclui os grupos recolhidos e ignora acentos e diferenças entre maiúsculas e minúsculas. Por exemplo, `chevron right` encontra `chevron-right`.
+
+- Para explorar a **Biblioteca.ds.fig**, abra uma categoria de Assets, como **Formulários**, ou expanda **Ícones** para ver os desenhos. Cada conjunto aparece uma vez. Escolher **Button** seleciona o conjunto inteiro.
+- Na busca por `check`, o ícone de nome exato vem primeiro. Confira o arquivo e a página na segunda linha para distinguir o ícone do componente **Checkbox**. Use **↑** e **↓** para navegar e **Enter** para escolher ou alternar um grupo. **Limpar busca** restaura a posição na lista.
+- **Atual** marca a seleção, inclusive uma camada interna escolhida no Canvas. **Esc** ou um clique fora fecha o painel sem mudar a seleção, o rascunho ou **Anexar**. Confirmar um item marca **Anexar** e mantém o pedido em edição.
+
 ## Implementar e conferir em Code
 
 - **Arquivos** abre a árvore do repositório selecionado em modo de leitura com realce de sintaxe (*syntax highlighting*) adaptado aos temas claro e escuro (com fallback automático para texto puro em arquivos muito grandes para preservar a fluidez). Escolha um arquivo e use **Pedir ao agente** para preparar uma mensagem com o caminho relativo. Atualize a árvore após alterações externas. O leitor aceita texto UTF-8 até 1 MiB e 20 mil linhas. Exibe até mil entradas por pasta e omite caminhos ocultos, links simbólicos e pastas de dependências e build.

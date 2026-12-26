@@ -33,7 +33,7 @@ export interface SwappableSymbolOption {
   vectorPaths: VectorPathData[];
 }
 
-const CATEGORY_ORDER = [
+export const CATEGORY_ORDER = [
   { id: "actions", label: "Ações" },
   { id: "forms", label: "Formulários" },
   { id: "structure", label: "Estrutura" },
@@ -105,7 +105,7 @@ function normalizeKey(name: string): string {
   return leaf.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-function categoryForSet(setName: string): (typeof CATEGORY_ORDER)[number]["id"] {
+export function categoryForSet(setName: string): (typeof CATEGORY_ORDER)[number]["id"] {
   const norm = normalizeKey(setName);
   if (ACTIONS_SET.has(norm)) return "actions";
   if (FORMS_SET.has(norm)) return "forms";
