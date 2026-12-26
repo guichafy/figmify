@@ -123,3 +123,26 @@ pnpm test:compat:figma
 ```
 
 A execução explícita falha com uma mensagem indicando qualquer entrada obrigatória ausente. Os exemplos sintéticos nunca são usados como substitutos. Cada teste lê os arquivos locais e cria os arquivos de saída em uma pasta temporária.
+
+### Medir a importação de um template da Community
+
+O comando abaixo percorre o caminho de quem importa um `.fig` da Community: cria o projeto, move uma camada e desfaz, gera o contexto do agente, monta a IR de cada tela, salva e reabre. Ele mede em vez de reprovar. O teste só falha se uma etapa der erro ou se salvar sem editar mudar a quantidade de camadas ou de imagens.
+
+```bash
+pnpm audit:template "/caminho/para/template.fig"
+```
+
+Aceita mais de um arquivo e mede um por vez. Funciona sem rede e não altera o original. A primeira execução compila o backend em modo `release`, porque os tempos do modo de desenvolvimento não servem de referência. O resumo sai em Markdown, e os dados completos ficam em `test-results/template-audit/`, que o Git ignora. Mantenha os arquivos `.fig` fora do repositório.
+
+Ao medir de novo o mesmo arquivo, o resumo lista o que mudou nos números que não dependem da máquina, como instâncias vazias, vínculos e bytes por comando. Os tamanhos em bytes só aparecem quando mudam mais de 5%, porque a biblioteca interna de arquivos grandes ainda varia um pouco entre leituras. Para avaliar uma correção, meça antes e depois dela.
+
+| Medida | O que indica |
+| --- | --- |
+| Instâncias vazias | Ícones, botões e outros componentes que chegam sem camadas ao Canvas e à IR |
+| Reabrir a cópia salva sem edições | Se os IDs das camadas e a ordem das variáveis se repetem entre leituras |
+| Recursos do Figma ainda não lidos | Camadas do arquivo com espelhamento, arcos, estilos de texto compartilhados e mais de um preenchimento |
+| Resposta de cada comando | Tamanho do estado que o backend envia à interface a cada edição |
+| Pico de memória do percurso inteiro | Máximo do processo de teste, que mantém cópias extras do documento para comparar. Serve para comparar versões, não como o consumo do app |
+| Cabe no pedido | Se a IR da tela vai inteira no pedido ao agente ou é cortada no limite |
+
+Defina `FIGMIFY_AUDIT_SNAPSHOT` com um caminho para gravar também o estado completo enviado à interface. O percurso fica em [template_audit.rs](../src-tauri/src/workspace/template_audit.rs), e o resumo, em [audit-template.mjs](../scripts/audit-template.mjs).

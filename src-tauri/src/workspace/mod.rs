@@ -5,6 +5,8 @@
 pub(crate) mod library;
 pub(crate) mod project;
 pub(crate) mod repository_files;
+#[cfg(all(test, feature = "integration-inputs"))]
+mod template_audit;
 pub(crate) mod template_studio;
 pub(crate) mod web_app;
 
