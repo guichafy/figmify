@@ -200,6 +200,16 @@ fn shared_text_style<'a>(text: &Value, raw_nodes: &HashMap<String, &'a Value>) -
     Some((SharedTextStyle { id, name }, style))
 }
 
+fn color_styles(node: &Value, raw_nodes: &HashMap<String, &Value>) -> Vec<String> {
+    let mut names: Vec<String> = ["styleIdForFill", "styleIdForStrokeFill"].iter()
+        .filter_map(|field| raw_nodes.get(&guid_to_string(node.get(*field)?.get("guid")?)?).copied())
+        .filter(|style| style["styleType"] == "FILL")
+        .filter_map(|style| style["name"].as_str().map(str::to_owned))
+        .collect();
+    names.dedup();
+    names
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeConstraints {
@@ -324,6 +334,9 @@ pub struct FigNode {
     /// Flip inside the box of the layer, applied before the rotation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<Mirror>,
+    /// Names of the shared color styles of the fills and strokes. Their paints are already in the layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub color_styles: Vec<String>,
     pub children: Vec<FigNode>,
 }
 
@@ -1361,6 +1374,7 @@ fn build_document_from_message(
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            color_styles: vec![],
             mirror: None,
             arc: None,
             children: virtual_children,
@@ -2252,6 +2266,7 @@ fn read_layer(
         flow_start: read_flow(nc),
         arc: parse_arc(nc),
         mirror,
+        color_styles: color_styles(nc, raw_nodes),
         children: Vec::new(),
     })
 }

@@ -6,10 +6,12 @@ import {
   isEditableFigmaVariable,
   isSafeRelativeRepoPath,
   mergeProposalIntoTokenConfig,
+  normalizeCssVarName,
   normalizeHexForColorInput,
   parseTokenProposalJson,
   parseVariableEditValue,
   resolveVariableValueType,
+  suggestTokenMappings,
 } from "../src/lib/tokenConfig.ts";
 
 test("extractTokenProposal parses valid fenced blocks and drops unsafe repository paths", () => {
@@ -188,4 +190,47 @@ test("parseVariableEditValue validates and normalizes COLOR, FLOAT, BOOLEAN and 
     }),
     false,
   );
+});
+
+const color = (name, more = {}) => ({
+  id: name, name, cssVar: normalizeCssVarName(name), collection: "Tokens", tokenType: "color", value: "#111111",
+  sourceDoc: "a.fig", sourceKind: "figma_variable", ...more,
+});
+const links = (entries) => entries.map((entry) => `${entry.figmaTokenName} → ${entry.codeToken}`);
+
+test("suggestTokenMappings links the names of a community template to the ones of shadcn/ui", () => {
+  const tokens = [
+    color("Gray/50"),
+    color("Surface/surface-default", { inUse: true, modeValues: { "Mode 1": "#fff" } }),
+    color("Surface/surface-primary"),
+    color("Surface/surface-subtle"),
+    color("Text/Body", { inUse: true }),
+    color("Text/Title", { inUse: true }),
+    color("Text/Subtitle"),
+    color("Text/Invert"),
+    color("Border/Default"),
+    color("Brand Color/Primary"),
+    color("Spacing/ring", { tokenType: "dimension" }),
+    color("Background", { sourceKind: "profile" }),
+  ];
+  const suggested = suggestTokenMappings(tokens, []);
+  assert.deepEqual(links(suggested), [
+    "Surface/surface-default → --background",
+    "Text/Title → --foreground",
+    "Brand Color/Primary → --primary",
+    "Text/Invert → --primary-foreground",
+    "Surface/surface-subtle → --muted",
+    "Text/Subtitle → --muted-foreground",
+    "Border/Default → --border",
+  ]);
+  assert.deepEqual(suggested[0].modeValues, { "Mode 1": "#fff" });
+  assert.equal(new Set(suggested.map((entry) => entry.id)).size, suggested.length);
+  assert.deepEqual(suggestTokenMappings(tokens, suggested), []);
+});
+
+test("suggestTokenMappings respects what is linked, already named or in use", () => {
+  const linked = { figmaTokenName: "Marca", codeToken: "--primary" };
+  const tokens = [color("Marca"), color("Brand/Primary"), color("background"), color("Surface/default"),
+    color("Danger"), color("Colors/Error", { inUse: true })];
+  assert.deepEqual(links(suggestTokenMappings(tokens, [linked])), ["Colors/Error → --destructive"]);
 });

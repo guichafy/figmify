@@ -529,6 +529,7 @@ pub(crate) fn build_tokens_page(doc_id: &str, id_gen: &mut IdGen) -> FigNode {
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        color_styles: vec![],
         mirror: None,
         arc: None,
         children: vec![board],

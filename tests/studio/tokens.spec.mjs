@@ -334,3 +334,55 @@ test("edits Figma variables live by mode with alias warning, Undo/Redo, and expl
   await expect(syncBanner).toHaveCount(0);
   expect(await page.evaluate(() => window.writtenGeneratedFiles.at(-1)?.content)).toContain("--brand-primary: #22C55E;");
 });
+
+test("starts with the tokens of the screens, links the suggested names at once and exports only what is used", async ({ page }) => {
+  await page.evaluate(() => {
+    const token = (name, value, inUse) => ({
+      id: name, name, cssVar: `--${name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`, collection: "Tokens", tokenType: "color",
+      value, sourceDoc: "Template.fig", sourceDocId: "doc-1", rawValueType: "COLOR", sourceKind: "figma_variable", modeValues: {}, inUse,
+    });
+    window.mockTokensBundle = {
+      tokens: [
+        token("Gray/50", "#FAFAFA", false),
+        token("Gray/900", "#111111", false),
+        token("Surface/surface-default", "#FFFFFF", true),
+        token("Text/Title", "#1C1917", true),
+        token("Text/Subtitle", "#78716C", false),
+      ],
+      observedTokens: [], dtcgJson: "{}", cssVariables: "", tailwindTheme: "", shadcnCss: ":root { /* used */ }",
+    };
+    window.mockEveryToken = { shadcnCss: ":root { /* everything */ }" };
+  });
+  await button(page, "Abrir projeto").click();
+  await button(canvasTools(page), "Tokens").click();
+
+  // What no screen uses is one click away, and the total is always there.
+  await expect(button(page, "Em uso (2)")).toHaveAttribute("aria-pressed", "true");
+  await expect(button(page, "Todos (5)")).toBeVisible();
+  const table = page.getByRole("table");
+  await expect(table.getByRole("row")).toHaveCount(3);
+  await page.getByRole("searchbox", { name: "Filtrar tokens" }).fill("gray");
+  await button(page, "Buscar em todos os 5").click();
+  await expect(table).toContainText("Gray/900");
+  await page.getByRole("searchbox", { name: "Filtrar tokens" }).fill("");
+
+  const suggested = page.getByRole("region", { name: "Vínculos sugeridos" });
+  await expect(suggested).toContainText("3 vínculos com o shadcn/ui");
+  await button(suggested, "Revisar").click();
+  await suggested.getByRole("checkbox", { name: /Text\/Subtitle/ }).uncheck();
+  await button(suggested, "Aceitar 2").click();
+  await expect(suggested).toBeHidden();
+  const mappings = await page.evaluate(() => window.tokenConfigRequests.at(-1).input.tokenConfig.mappings);
+  expect(mappings.map((entry) => [entry.figmaTokenName, entry.codeToken])).toEqual([
+    ["Surface/surface-default", "--background"],
+    ["Text/Title", "--foreground"],
+  ]);
+  await expect(button(page, "Mapeados (2)")).toBeVisible();
+
+  const code = page.locator("pre");
+  await expect(code).toContainText("used");
+  await page.getByRole("checkbox", { name: "Incluir os tokens que nenhuma tela usa" }).check();
+  await expect(code).toContainText("everything");
+  await button(page, "Exportar").click();
+  expect(await page.evaluate(() => window.writtenGeneratedFiles.at(-1)?.content)).toContain("everything");
+});

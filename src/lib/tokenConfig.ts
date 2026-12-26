@@ -311,3 +311,80 @@ export function parseVariableEditValue(
 
   return { ok: true, value: String(rawInput) };
 }
+
+/** The colors that shadcn/ui components read, with the class that uses each one and other names that designers give it. */
+const SHADCN_COLORS: readonly [name: string, usage: string, otherNames: readonly string[]][] = [
+  ["background", "bg-background", ["surface-default", "background-default", "background-primary", "bg-default", "page-background"]],
+  ["foreground", "text-foreground", ["text-title", "text-default", "text-primary", "text-heading", "content-primary", "text-body"]],
+  ["card", "bg-card", ["surface-card", "background-card", "card-background", "card-default"]],
+  ["card-foreground", "text-card-foreground", []],
+  ["popover", "bg-popover", ["surface-popover", "background-popover"]],
+  ["popover-foreground", "text-popover-foreground", []],
+  ["primary", "bg-primary", ["brand-color-primary", "brand-primary", "surface-primary", "primary-default", "action-primary"]],
+  ["primary-foreground", "text-primary-foreground", ["text-on-primary", "on-primary", "text-invert", "text-inverse", "text-inverted"]],
+  ["secondary", "bg-secondary", ["surface-secondary", "brand-color-secondary", "brand-secondary", "secondary-default"]],
+  ["secondary-foreground", "text-secondary-foreground", ["text-on-secondary", "on-secondary"]],
+  ["muted", "bg-muted", ["surface-subtle", "surface-muted", "background-subtle", "background-muted"]],
+  ["muted-foreground", "text-muted-foreground", ["text-subtitle", "text-muted", "text-secondary", "text-subtle", "content-secondary"]],
+  ["accent", "bg-accent", ["surface-accent", "surface-hover", "background-accent"]],
+  ["accent-foreground", "text-accent-foreground", []],
+  ["destructive", "bg-destructive", ["surface-danger", "surface-error", "brand-color-danger", "danger", "error", "danger-default", "error-default"]],
+  ["border", "border-border", ["border-default", "border-primary", "stroke-default", "divider"]],
+  ["input", "border-input", ["border-input", "input-border"]],
+  ["ring", "ring-ring", ["border-focus", "focus-ring", "border-active"]],
+];
+
+/** `Colors/Surface/surface-default` is the same as `surface-default`. */
+function meaningOf(name: string): string {
+  const parts = name.split("/").map((part) => normalizeCssVarName(part).slice(2)).filter(Boolean);
+  const kept = parts.filter((part, index) =>
+    index === parts.length - 1 || !/^(colou?rs?|cor|cores|semantic|theme|tokens?|base|general|global)$/.test(part));
+  return kept.filter((part, index) => !kept[index + 1]?.startsWith(`${part}-`)).join("-");
+}
+
+/**
+ * Links from the colors of the design to the names of shadcn/ui, for a person to review. Leaves out
+ * what is linked and what already has the name. Colors seen in the screens are preferred.
+ */
+export function suggestTokenMappings(
+  tokens: readonly DesignToken[],
+  mappings: readonly TokenMappingEntry[],
+): TokenMappingEntry[] {
+  const plain = (cssVar: string) => cssVar.trim().replace(/^--(color-)?/, "");
+  const linkedTokens = new Set(mappings.map((entry) => entry.figmaTokenName.trim().toLowerCase()));
+  const fromFigma = tokens.filter((token) => token.tokenType === "color" &&
+    (token.sourceKind === "figma_variable" || token.sourceKind === "figma_style"));
+  const taken = new Set([...mappings.map((entry) => plain(entry.codeToken)), ...fromFigma.map((token) => plain(token.cssVar))]);
+
+  const byMeaning = new Map<string, DesignToken>();
+  for (const token of fromFigma) {
+    if (token.mappedCodeToken || linkedTokens.has(token.name.trim().toLowerCase())) continue;
+    const meaning = meaningOf(token.name);
+    const found = byMeaning.get(meaning);
+    if (!found || (token.inUse && !found.inUse)) byMeaning.set(meaning, token);
+  }
+
+  const suggested: TokenMappingEntry[] = [];
+  const used = new Set<DesignToken>();
+  for (const [name, usageHint, otherNames] of SHADCN_COLORS) {
+    if (taken.has(name)) continue;
+    const candidates = [name, ...otherNames]
+      .map((meaning) => byMeaning.get(meaning))
+      .filter((token): token is DesignToken => token !== undefined && !used.has(token));
+    const token = candidates.find((item) => item.inUse) ?? candidates[0];
+    if (!token) continue;
+    used.add(token);
+    suggested.push({
+      id: `suggested-${name}`,
+      figmaTokenName: token.name,
+      figmaCollection: token.collection || null,
+      tokenType: "color",
+      codeToken: `--${name}`,
+      usageHint,
+      modeValues: token.modeValues ?? {},
+      source: "auto_discovered",
+      notes: null,
+    });
+  }
+  return suggested;
+}

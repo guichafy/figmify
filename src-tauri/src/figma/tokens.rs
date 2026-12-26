@@ -4,6 +4,7 @@
 use crate::design_systems::{DesignSystemTokenConfig, TokenMappingEntry};
 use crate::figma::css::{css_value, is_length, is_name};
 use crate::figma::parser::{FigNode, ParsedFigDocument, RgbaColor};
+use crate::workspace::web_app::color::Color;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -47,6 +48,9 @@ pub struct DesignToken {
     /// Optional usage hint from the active Design System (e.g. "bg-primary", "theme.palette.primary.main")
     #[serde(default)]
     pub usage_hint: Option<String>,
+    /// Seen in a screen of the open documents. Never saved with a profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_use: bool,
 }
 
 impl DesignToken {
@@ -75,6 +79,7 @@ impl DesignToken {
             alias_of: None,
             mapped_code_token: None,
             usage_hint: None,
+            in_use: false,
         }
     }
 }
@@ -197,6 +202,7 @@ pub fn extract_design_tokens_with_config(
                 alias_of: var.alias_target.clone(),
                 mapped_code_token: mapping.map(|m| m.code_token.clone()),
                 usage_hint: mapping.and_then(|m| m.usage_hint.clone()),
+                in_use: false,
             });
         }
     }
@@ -246,6 +252,7 @@ pub fn extract_design_tokens_with_config(
                 alias_of: None,
                 mapped_code_token: mapping.map(|m| m.code_token.clone()),
                 usage_hint: mapping.and_then(|m| m.usage_hint.clone()),
+                in_use: false,
             });
         }
     }
@@ -270,63 +277,157 @@ pub fn extract_design_tokens_with_config(
     // (critical fallback for `.fig` files without Variables/Styles and `Cmd+V` clipboard pastes).
     let observed_tokens = collect_observed_layer_tokens(documents);
 
-    let dtcg_json = build_dtcg_json(&tokens);
-    let css_variables = build_css_variables(&tokens, token_config);
-    let tailwind_theme = build_tailwind_v4_theme(&tokens, token_config);
-    let shadcn_css = build_shadcn_css(&tokens);
-
-    TokenExportBundle {
-        tokens,
+    let mut bundle = TokenExportBundle {
+        dtcg_json: String::new(),
+        css_variables: String::new(),
+        tailwind_theme: String::new(),
+        shadcn_css: String::new(),
         observed_tokens,
-        dtcg_json,
-        css_variables,
-        tailwind_theme,
-        shadcn_css,
+        tokens,
+    };
+    let every: Vec<_> = bundle.tokens.iter().collect();
+    let formats = Formats::of(&every, token_config);
+    bundle.set_formats(formats);
+    bundle
+}
+
+struct Formats {
+    dtcg_json: String,
+    css_variables: String,
+    tailwind_theme: String,
+    shadcn_css: String,
+}
+
+impl Formats {
+    fn of(tokens: &[&DesignToken], config: Option<&DesignSystemTokenConfig>) -> Self {
+        // A linked token takes the place of the one that already had that name.
+        let linked: HashSet<&str> = tokens.iter().filter_map(|token| token.mapped_code_token.as_deref()).collect();
+        let tokens: Vec<_> = tokens
+            .iter()
+            .copied()
+            .filter(|token| token.mapped_code_token.is_some() || !linked.contains(token.css_var.as_str()))
+            .collect();
+        let tokens = tokens.as_slice();
+        Self {
+            dtcg_json: build_dtcg_json(tokens),
+            css_variables: build_css_variables(tokens, config),
+            tailwind_theme: build_tailwind_v4_theme(tokens, config),
+            shadcn_css: build_shadcn_css(tokens),
+        }
+    }
+}
+
+impl TokenExportBundle {
+    fn set_formats(&mut self, formats: Formats) {
+        self.dtcg_json = formats.dtcg_json;
+        self.css_variables = formats.css_variables;
+        self.tailwind_theme = formats.tailwind_theme;
+        self.shadcn_css = formats.shadcn_css;
+    }
+
+    /// Marks the tokens that the screens show and returns the ones worth exporting: those, the linked
+    /// ones and the ones that the profile or shadcn/ui define, which the components read by name.
+    /// Without any token in use, as in a library or in a pasted frame, all of them stay.
+    pub fn mark_in_use(&mut self, used: &HashSet<String>, reference_tokens: &[DesignToken]) -> Vec<DesignToken> {
+        for token in &mut self.tokens {
+            token.in_use = used.contains(&token.css_var);
+        }
+        if !self.tokens.iter().any(|token| token.in_use) {
+            return self.tokens.clone();
+        }
+        let needed: HashSet<&str> = reference_tokens
+            .iter()
+            .map(|token| token.css_var.as_str())
+            .chain(crate::workspace::web_app::scheme::SHADCN_SEMANTIC_DEFAULTS.iter().map(|(name, _, _)| *name))
+            .collect();
+        self.tokens
+            .iter()
+            .filter(|token| {
+                token.in_use
+                    || token.mapped_code_token.is_some()
+                    || token.source_kind == "profile"
+                    || needed.contains(token.css_var.as_str())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Writes the formats again with only these tokens. The list keeps all of them.
+    pub fn export_only(&mut self, tokens: &[DesignToken], config: Option<&DesignSystemTokenConfig>) {
+        self.set_formats(Formats::of(&tokens.iter().collect::<Vec<_>>(), config));
+    }
+}
+
+fn in_rem(value: &str) -> Option<String> {
+    match value.strip_suffix("px").and_then(|number| number.trim().parse::<f64>().ok()) {
+        Some(px) => Some(format!("{}rem", (px / 16.0 * 1000.0).round() / 1000.0)),
+        None => (!value.trim().is_empty()).then(|| value.to_owned()),
     }
 }
 
 /// Emit standalone `tweakcn` / shadcn Tailwind v4 CSS (`:root`, `.dark`, `@theme inline`).
-fn build_shadcn_css(tokens: &[DesignToken]) -> String {
+fn build_shadcn_css(tokens: &[&DesignToken]) -> String {
     let mut light_map: BTreeMap<String, String> = BTreeMap::new();
     let mut dark_map: BTreeMap<String, String> = BTreeMap::new();
     for (css_var, l, d) in crate::workspace::web_app::scheme::SHADCN_SEMANTIC_DEFAULTS {
         light_map.insert((*css_var).into(), l.to_uppercase());
         dark_map.insert((*css_var).into(), d.to_uppercase());
     }
+    let stripped = |name: &str| match name.strip_prefix("--color-") {
+        Some(rest) => format!("--{rest}"),
+        None => name.to_owned(),
+    };
+    let in_mode = |tok: &DesignToken, mode: &str| {
+        tok.mode_values.iter().find(|(name, _)| name.eq_ignore_ascii_case(mode)).map(|(_, value)| value.clone())
+    };
     let mut radius = String::from("0.5rem");
-    for tok in tokens {
-        let stripped = tok
-            .css_var
-            .strip_prefix("--color-")
-            .map(|s| format!("--{s}"))
-            .unwrap_or_else(|| tok.css_var.clone());
-        if stripped == "--radius" || tok.name.eq_ignore_ascii_case("radius/control") {
-            if let Some(px) = tok.value.strip_suffix("px").and_then(|n| n.trim().parse::<f64>().ok()) {
-                radius = format!("{}rem", (px / 16.0 * 1000.0).round() / 1000.0);
-            } else if !tok.value.trim().is_empty() {
-                radius = tok.value.clone();
-            }
+    let (linked, named): (Vec<&DesignToken>, Vec<&DesignToken>) =
+        tokens.iter().copied().partition(|tok| tok.mapped_code_token.is_some());
+    for tok in named {
+        let name = stripped(&tok.css_var);
+        if name == "--radius" || tok.name.eq_ignore_ascii_case("radius/control") {
+            radius = in_rem(&tok.value).unwrap_or(radius);
             continue;
         }
-        if light_map.contains_key(&stripped) {
-            let l_val = tok
-                .mode_values
-                .iter()
-                .find(|(m, _)| m.eq_ignore_ascii_case("light"))
-                .map(|(_, v)| v.clone());
-            let d_val = tok
-                .mode_values
-                .iter()
-                .find(|(m, _)| m.eq_ignore_ascii_case("dark"))
-                .map(|(_, v)| v.clone());
-            if let Some(lv) = l_val {
-                light_map.insert(stripped.clone(), lv);
+        if light_map.contains_key(&name) {
+            if let Some(value) = in_mode(tok, "light") {
+                light_map.insert(name.clone(), value);
             }
-            if let Some(dv) = d_val {
-                dark_map.insert(stripped.clone(), dv);
+            if let Some(value) = in_mode(tok, "dark") {
+                dark_map.insert(name, value);
             } else if tok.mode_values.is_empty() {
-                dark_map.insert(stripped.clone(), tok.value.clone());
+                dark_map.insert(name, tok.value.clone());
             }
+        }
+    }
+    // What a person linked wins over a token that only has the same name. Files with a single mode
+    // describe one page, so its background says which of the two sides the values are for.
+    let target = |tok: &DesignToken| tok.mapped_code_token.as_deref().map(stripped).unwrap_or_default();
+    let single_is_dark = linked
+        .iter()
+        .find(|tok| target(tok) == "--background")
+        .and_then(|tok| Color::parse(&tok.value))
+        .is_some_and(|background| !background.is_light());
+    for tok in linked {
+        let name = target(tok);
+        if name == "--radius" {
+            radius = in_rem(&tok.value).unwrap_or(radius);
+            continue;
+        }
+        if !light_map.contains_key(&name) {
+            continue;
+        }
+        let (light, dark) = (in_mode(tok, "light"), in_mode(tok, "dark"));
+        if light.is_none() && dark.is_none() {
+            let side = if single_is_dark { &mut dark_map } else { &mut light_map };
+            side.insert(name, tok.value.clone());
+            continue;
+        }
+        if let Some(value) = light {
+            light_map.insert(name.clone(), value);
+        }
+        if let Some(value) = dark {
+            dark_map.insert(name, value);
         }
     }
 
@@ -609,7 +710,7 @@ fn trim_float(v: f64) -> String {
     }
 }
 
-fn build_dtcg_json(tokens: &[DesignToken]) -> String {
+fn build_dtcg_json(tokens: &[&DesignToken]) -> String {
     let mut root = Map::new();
     for tok in tokens {
         let segments: Vec<&str> = tok.name.split('/').filter(|s| !s.is_empty()).collect();
@@ -680,7 +781,7 @@ fn effective_css_var(tok: &DesignToken, config: Option<&DesignSystemTokenConfig>
     Some(tok.css_var.clone()).filter(|name| is_name(name))
 }
 
-fn mode_entries(tokens: &[DesignToken], config: Option<&DesignSystemTokenConfig>) -> (Vec<(String, String)>, BTreeMap<String, Vec<(String, String)>>) {
+fn mode_entries(tokens: &[&DesignToken], config: Option<&DesignSystemTokenConfig>) -> (Vec<(String, String)>, BTreeMap<String, Vec<(String, String)>>) {
     let mut root_vars = Vec::new();
     let mut per_mode: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
 
@@ -771,7 +872,7 @@ fn append_mode_blocks(
 pub(crate) const EXPORT_HEADER: &str = "/* Generated by Figmify";
 
 fn build_css_variables(
-    tokens: &[DesignToken],
+    tokens: &[&DesignToken],
     config: Option<&DesignSystemTokenConfig>,
 ) -> String {
     let mut lines = vec![
@@ -800,7 +901,7 @@ fn is_used_in_at_rules(name: &str) -> bool {
 }
 
 fn build_tailwind_v4_theme(
-    tokens: &[DesignToken],
+    tokens: &[&DesignToken],
     config: Option<&DesignSystemTokenConfig>,
 ) -> String {
     let mut lines = vec![
@@ -1029,6 +1130,7 @@ mod tests {
                 component_prop_refs: HashMap::new(),
                 interactions: vec![],
                 flow_start: None,
+                color_styles: vec![],
                 mirror: None,
                 arc: None,
                 children: vec![FigNode {
@@ -1080,6 +1182,7 @@ mod tests {
                     component_prop_refs: HashMap::new(),
                     interactions: vec![],
                     flow_start: None,
+                    color_styles: vec![],
                     mirror: None,
                     arc: None,
                     children: vec![],
@@ -1182,8 +1285,8 @@ mod tests {
             token.mode_values = BTreeMap::from([("Light".into(), "x".into()), ("Dark".into(), value.into())]);
             let plain = DesignToken { mode_values: BTreeMap::new(), css_var: "--p".into(), ..token.clone() };
             for css in [
-                build_css_variables(&[token.clone(), plain.clone()], None),
-                build_tailwind_v4_theme(&[token.clone(), plain.clone()], None),
+                build_css_variables(&[&token, &plain], None),
+                build_tailwind_v4_theme(&[&token, &plain], None),
             ] {
                 for name in ["--t", "--p"] {
                     assert!(css.contains(&format!("\n  {name}: {expected};\n")), "{css}");
@@ -1198,7 +1301,7 @@ mod tests {
         let export = |name: &str, value: &str| {
             let mut token = DesignToken::profile_token("t", "t", name, "Base", "string", value, "DS.fig");
             token.mode_values = BTreeMap::from([("Light".into(), value.into()), ("Dark".into(), "x".into())]);
-            build_tailwind_v4_theme(&[token], None)
+            build_tailwind_v4_theme(&[&token], None)
         };
         for name in ["--breakpoint-sm", "--breakpoint", "--container-tablet"] {
             for value in ["640px", "40rem", "-1.5EM", "0"] {
@@ -1224,7 +1327,7 @@ mod tests {
             token.mapped_code_token = mapped.map(Into::into);
             token.mode_values = BTreeMap::from([("Light".into(), "#111111".into()), ("Dark".into(), "#222222".into())]);
             let config = DesignSystemTokenConfig { css_prefix: prefix.map(Into::into), ..Default::default() };
-            [build_css_variables(&[token.clone()], Some(&config)), build_tailwind_v4_theme(&[token], Some(&config))]
+            [build_css_variables(&[&token], Some(&config)), build_tailwind_v4_theme(&[&token], Some(&config))]
         };
         for (mapped, prefix, own, written) in [
             (Some("--primary"), None, "--t", Some("--primary")),
@@ -1270,8 +1373,8 @@ mod tests {
         ] {
             config.mode_strategy = strategy.into();
             for (css, name) in [
-                (build_css_variables(&[token.clone()], Some(&config)), "--bg"),
-                (build_tailwind_v4_theme(&[token.clone()], Some(&config)), "--color-bg"),
+                (build_css_variables(&[&token], Some(&config)), "--bg"),
+                (build_tailwind_v4_theme(&[&token], Some(&config)), "--color-bg"),
             ] {
                 assert!(css.contains(&format!("{name}: #FFFFFF;")), "{strategy}: {css}");
                 let modes = css.split_once(selector).unwrap_or_else(|| panic!("{strategy}: {css}")).1;
@@ -1281,7 +1384,7 @@ mod tests {
         }
         token.mode_values.clear();
         config.mode_strategy = "none".into();
-        assert!(!build_css_variables(&[token], Some(&config)).contains("single mode"));
+        assert!(!build_css_variables(&[&token], Some(&config)).contains("single mode"));
     }
 
     #[test]
@@ -1294,5 +1397,64 @@ mod tests {
         assert!(bundle.shadcn_css.contains("@theme inline {"));
         assert!(bundle.shadcn_css.contains("--color-background: var(--background);"));
         assert!(bundle.shadcn_css.contains("--radius-sm: calc(var(--radius) - 4px);"));
+    }
+
+    fn color(name: &str, value: &str, mapped: Option<&str>) -> DesignToken {
+        let mut token = DesignToken::profile_token(name, name, normalize_css_var(name), "Tokens", "color", value, "a.fig");
+        token.source_kind = "figma_variable".into();
+        token.mapped_code_token = mapped.map(str::to_owned);
+        token
+    }
+
+    #[test]
+    fn the_shadcn_theme_follows_the_links() {
+        let page = |background: &str| {
+            build_shadcn_css(&[
+                &color("Primary", "#111111", None),
+                &color("Brand Color/Primary", "#222222", Some("--primary")),
+                &color("Surface/Default", background, Some("--background")),
+                &color("Gray/500", "#333333", None),
+            ])
+        };
+        let light = page("#F8FAFC");
+        let (root, dark) = light.split_once(".dark {").unwrap();
+        assert!(root.contains("--primary: #222222;") && root.contains("--background: #F8FAFC;"), "{root}");
+        assert!(!dark.contains("#222222") && !light.contains("#333333"), "{light}");
+
+        let night = page("#0B0B0C");
+        let (root, dark) = night.split_once(".dark {").unwrap();
+        assert!(dark.contains("--primary: #222222;") && dark.contains("--background: #0B0B0C;"), "{dark}");
+        assert!(!root.contains("#222222"), "{root}");
+    }
+
+    #[test]
+    fn an_export_leaves_out_the_scales_that_no_screen_uses() {
+        let mut bundle = extract_design_tokens(&[]);
+        let mut profile = color("Profile", "#444444", None);
+        profile.source_kind = "profile".into();
+        bundle.tokens = vec![
+            color("Gray/50", "#050505", None),
+            color("Gray/900", "#090909", None),
+            color("Brand/Primary", "#101010", Some("--primary")),
+            color("Card", "#202020", None),
+            color("Primary", "#ABCDEF", None),
+            color("Sidebar Size", "#303030", None),
+            profile,
+        ];
+        let reference = [color("Sidebar Size", "#000000", None)];
+        let names = |tokens: &[DesignToken]| tokens.iter().map(|token| token.name.clone()).collect::<Vec<_>>();
+
+        let exported = bundle.mark_in_use(&HashSet::from(["--gray-50".to_owned()]), &reference);
+        assert_eq!(names(&exported), ["Gray/50", "Brand/Primary", "Card", "Primary", "Sidebar Size", "Profile"]);
+        bundle.export_only(&exported, None);
+        for format in [&bundle.css_variables, &bundle.tailwind_theme, &bundle.dtcg_json] {
+            assert!(format.contains("#050505") && !format.contains("#090909"), "{format}");
+        }
+        assert!(!bundle.css_variables.contains("#ABCDEF"), "the linked token has this name now");
+        assert_eq!(bundle.tokens.len(), 7);
+        assert_eq!(bundle.tokens.iter().filter(|token| token.in_use).count(), 1);
+
+        let everything = bundle.mark_in_use(&HashSet::new(), &reference);
+        assert_eq!(everything.len(), 7, "a library has no screens, so nothing is left out");
     }
 }

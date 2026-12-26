@@ -31,7 +31,9 @@ import {
   normalizeHexForColorInput,
   parseVariableEditValue,
   resolveVariableValueType,
+  suggestTokenMappings,
 } from "../lib/tokenConfig";
+import { TokenSuggestions } from "./TokenSuggestions";
 import type {
   DesignIRDocument,
   DesignSystemProfile,
@@ -85,7 +87,7 @@ interface TokensViewProps {
   agentBusy: boolean;
 }
 
-type TokenFilter = "all" | "figma" | "mapped" | "unmapped" | "profile" | "observed";
+type TokenFilter = "used" | "all" | "figma" | "mapped" | "unmapped" | "profile" | "observed";
 
 function defaultConfigFor(ds?: DesignSystemProfile | null): DesignSystemTokenConfig {
   if (ds?.tokenConfig) return ds.tokenConfig;
@@ -166,7 +168,10 @@ export function TokensView({
         ? "css"
         : "tailwind",
   );
-  const [filter, setFilter] = useState<TokenFilter>(initialFilter.startsWith("#") ? "observed" : "all");
+  // Without a choice, starts with what the screens use.
+  const [chosenFilter, setFilter] = useState<TokenFilter | null>(
+    initialFilter.startsWith("#") ? "observed" : initialFilter ? "all" : null,
+  );
   const [search, setSearch] = useState(initialFilter);
   const [selectedMode, setSelectedMode] = useState<string>("default");
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -203,6 +208,11 @@ export function TokensView({
 
   const allTokens = bundle?.tokens ?? [];
   const observedTokens = bundle?.observedTokens ?? [];
+  const usedCount = useMemo(() => allTokens.filter((token) => token.inUse).length, [allTokens]);
+  const filter = chosenFilter ?? (usedCount > 0 ? "used" : "all");
+  const [exportEverything, setExportEverything] = useState(false);
+  const [everything, setEverything] = useState<TokenExportBundle | null>(null);
+  const [suggestionsHidden, setSuggestionsHidden] = useState(false);
   const formalTokens = useMemo(
     () => allTokens.filter((t) => t.sourceKind === "figma_variable" || t.sourceKind === "figma_style"),
     [allTokens],
@@ -239,8 +249,29 @@ export function TokensView({
   useEffect(() => {
     if (!initialFilter) return;
     setSearch(initialFilter);
-    if (initialFilter.startsWith("#")) setFilter("observed");
+    setFilter(initialFilter.startsWith("#") ? "observed" : "all");
   }, [initialFilter]);
+
+  useEffect(() => {
+    setSuggestionsHidden(false);
+  }, [activeDesignSystem?.id]);
+
+  useEffect(() => {
+    setEverything(null);
+    if (!exportEverything || !bundle) return;
+    let current = true;
+    api.getDesignTokens(true).then(
+      (whole) => current && setEverything(whole),
+      (err) => {
+        if (!current) return;
+        setExportEverything(false);
+        notify(`Não foi possível exportar todos os tokens: ${String(err)}`);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [exportEverything, bundle]);
 
   // Automatically show observed layer values when there are no formal tokens yet,
   // avoiding an empty table on pasted frames or `.fig` files without Variables/Styles.
@@ -295,6 +326,7 @@ export function TokensView({
     return allTokens.filter((tok) => {
       const isFigma = tok.sourceKind === "figma_variable" || tok.sourceKind === "figma_style";
       const isMapped = Boolean(tok.mappedCodeToken) || mappedByFigmaName.has(tok.name.toLowerCase());
+      if (filter === "used" && !tok.inUse) return false;
       if (filter === "figma" && !isFigma) return false;
       if (filter === "mapped" && !isMapped) return false;
       if (filter === "unmapped" && isMapped) return false;
@@ -320,6 +352,11 @@ export function TokensView({
         obs.sampleLayers.some((l) => l.toLowerCase().includes(q)),
     );
   }, [observedTokens, search]);
+
+  const suggestions = useMemo(
+    () => (isShadcnProfile && !suggestionsHidden ? suggestTokenMappings(allTokens, savedConfig.mappings) : []),
+    [allTokens, isShadcnProfile, savedConfig.mappings, suggestionsHidden],
+  );
 
   const configDirty =
     cfgFormat !== savedConfig.format ||
@@ -350,18 +387,21 @@ export function TokensView({
     );
   }
 
+  const exported = (exportEverything && everything) || bundle;
+  const loadingExport = exportEverything && !everything;
   const codeContent =
     exportFormat === "shadcn"
-      ? bundle.shadcnCss || bundle.tailwindTheme
+      ? exported.shadcnCss || exported.tailwindTheme
       : exportFormat === "tailwind"
-        ? bundle.tailwindTheme
+        ? exported.tailwindTheme
         : exportFormat === "css"
-          ? bundle.cssVariables
-          : bundle.dtcgJson;
+          ? exported.cssVariables
+          : exported.dtcgJson;
 
   const targetFile = defaultTokenExportPath(savedConfig, exportFormat);
   const drifts = frameIr?.audit.driftFindings ?? [];
-  const needsSetupGuide = savedConfig.mappings.length === 0 && !latestProposal && !agentOpen;
+  const reviewsSuggestions = suggestions.length > 0 && !latestProposal;
+  const needsSetupGuide = savedConfig.mappings.length === 0 && !latestProposal && !agentOpen && !reviewsSuggestions;
 
   const displayValue = (tok: DesignToken) => {
     if (selectedMode !== "default" && tok.modeValues?.[selectedMode]) {
@@ -546,6 +586,22 @@ export function TokensView({
     }
   };
 
+  const handleAcceptSuggestions = async (accepted: TokenMappingEntry[]) => {
+    setSavingConfig(true);
+    try {
+      await onSaveTokenConfig({
+        tokenConfig: { ...savedConfig, mappings: [...savedConfig.mappings, ...accepted] },
+      });
+      // What was left out of the review was refused.
+      setSuggestionsHidden(true);
+      notify(`${accepted.length} vínculo${accepted.length === 1 ? " salvo" : "s salvos"} no Design System.`);
+    } catch (err) {
+      notify(`Falha ao salvar os vínculos: ${String(err)}`);
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
   const handleDeleteRowMapping = async (figmaTokenName: string) => {
     setSavingConfig(true);
     try {
@@ -659,6 +715,7 @@ export function TokensView({
   const filterTabs = [
     ...(allTokens.length > 0
       ? ([
+          ...(usedCount > 0 ? ([["used", `Em uso (${usedCount})`]] as const) : []),
           ["all", `Todos (${allTokens.length})`],
           ...(formalTokens.length > 0 ? ([["figma", `Figma (${formalTokens.length})`]] as const) : []),
           ["mapped", `Mapeados (${mappedCount})`],
@@ -697,6 +754,7 @@ export function TokensView({
             )}
           </div>
           <p className="mt-1 text-xs text-muted">
+            {usedCount > 0 && `${usedCount} em uso nas telas · `}
             {formalTokens.length > 0
               ? `${formalTokens.length} do Figma · ${mappedCount} vinculado${mappedCount === 1 ? "" : "s"} ao DS`
               : observedTokens.length > 0
@@ -839,6 +897,16 @@ export function TokensView({
             )}
           </div>
         </div>
+      )}
+
+      {reviewsSuggestions && (
+        <TokenSuggestions
+          suggestions={suggestions}
+          tokens={allTokens}
+          saving={savingConfig}
+          onAccept={(accepted) => void handleAcceptSuggestions(accepted)}
+          onDismiss={() => setSuggestionsHidden(true)}
+        />
       )}
 
       {/* ACP Proposal Review Banner */}
@@ -1241,6 +1309,11 @@ export function TokensView({
           <div className="py-6 text-center text-muted">
             <Palette className="mx-auto mb-2 size-5 opacity-60" aria-hidden="true" />
             <p>Nenhum token encontrado para o filtro atual.</p>
+            {filter === "used" && (
+              <button type="button" onClick={() => setFilter("all")} className="mt-2 font-medium text-accent hover:underline">
+                Buscar em todos os {allTokens.length}
+              </button>
+            )}
           </div>
         ) : (
           <div className="figmify-scroll max-h-80 overflow-auto rounded-lg border border-line">
@@ -1576,7 +1649,7 @@ export function TokensView({
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={exporting || allTokens.length === 0}
+              disabled={exporting || loadingExport || allTokens.length === 0}
               onClick={exportFile}
               className="flex min-h-7 items-center gap-1.5 rounded-lg bg-action px-3 py-1 text-[11px] font-semibold text-white hover:bg-action-hover disabled:opacity-40"
             >
@@ -1632,7 +1705,7 @@ export function TokensView({
               </div>
               <button
                 type="button"
-                disabled={allTokens.length === 0}
+                disabled={loadingExport || allTokens.length === 0}
                 onClick={copyCode}
                 className="flex min-h-7 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] text-body hover:border-edge disabled:opacity-40"
               >
@@ -1642,7 +1715,7 @@ export function TokensView({
               <button
                 type="button"
                 onClick={exportFile}
-                disabled={exporting || allTokens.length === 0}
+                disabled={exporting || loadingExport || allTokens.length === 0}
                 title={targetFile}
                 className="flex min-h-7 items-center gap-1.5 rounded-lg bg-action px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-action-hover disabled:opacity-40"
               >
@@ -1651,6 +1724,25 @@ export function TokensView({
               </button>
             </div>
           </div>
+
+          {usedCount > 0 && (
+            <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+              <label className="flex min-h-7 cursor-pointer items-center gap-2 text-body">
+                <input
+                  type="checkbox"
+                  checked={exportEverything}
+                  onChange={(event) => setExportEverything(event.target.checked)}
+                  className="size-3.5"
+                />
+                Incluir os tokens que nenhuma tela usa
+              </label>
+              <span className="text-muted" role="status">
+                {loadingExport ? "Gerando…" : exportEverything
+                  ? `Todos os ${allTokens.length} tokens`
+                  : "Só os em uso, os vinculados e os do Design System"}
+              </span>
+            </div>
+          )}
 
           {allTokens.length === 0 ? (
             <p className="mt-3 rounded-xl border border-line bg-workspace p-4 text-xs text-muted">

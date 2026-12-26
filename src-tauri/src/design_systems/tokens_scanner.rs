@@ -682,6 +682,7 @@ mod tests {
             alias_of: None,
             mapped_code_token: None,
             usage_hint: None,
+            in_use: false,
         }];
 
         let scan = scan_repository_tokens(dir.path(), store.active(), &figma_tokens, &[]).unwrap();

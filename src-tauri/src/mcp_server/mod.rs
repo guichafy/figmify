@@ -749,7 +749,7 @@ fn schemas_for(access: Access) -> Value {
         },
         {
             "name": "get_design_tokens",
-            "description": "Return W3C DTCG tokens, CSS custom properties, and Tailwind v4 @theme extracted from loaded .fig files and active DS.",
+            "description": "Return W3C DTCG tokens, CSS custom properties, and Tailwind v4 @theme extracted from loaded .fig files and active DS. `inUse` marks the tokens that the screens show. The stylesheets only have those, the linked ones and the ones of the Design System.",
             "inputSchema": { "type": "object", "properties": {} }
         },
         {

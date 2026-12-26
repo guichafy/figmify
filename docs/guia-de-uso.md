@@ -88,6 +88,12 @@ O Figmify abre em modo claro no primeiro uso. Use o sol ou a lua na barra superi
 
 ### Exportar tokens em CSS e Tailwind
 
+**Tokens** começa em **Em uso**, com o que as telas do arquivo mostram; **Todos** tem a lista completa. Telas são os quadros com tamanho de celular, tablet ou desktop fora das páginas de capa, licença e documentação, como `Colors` ou `Components`. Se houver uma página chamada `Pages`, `Screens`, `Telas` ou parecida, só ela conta.
+
+A exportação leva os tokens em uso, os vinculados e os do Design System. Marque **Incluir os tokens que nenhuma tela usa** para levar todos, como a paleta inteira de um template. Em um arquivo sem telas, todos são exportados.
+
+Quando os nomes do design correspondem aos do shadcn/ui, como `Surface/surface-default` e `--background`, **Vínculos sugeridos** permite revisar e aceitar todos de uma vez. O valor vinculado substitui o do perfil na exportação. Se o arquivo tiver um só modo, os valores vão para a página clara ou escura, conforme a cor ligada a `--background`.
+
 A exportação inclui todos os modos do arquivo. Com **Modo único**, os valores dos outros modos ficam em `[data-theme="…"]`, com um aviso, e só valem onde esse atributo existir. A detecção só troca a estratégia de modos salva quando encontra outra no código: um bloco `.dark`, `[data-theme]` ou `prefers-color-scheme` que define tokens. Os arquivos exportados pelo Figmify não contam.
 
 Nem tudo o que está no Figma pode entrar em um arquivo CSS:

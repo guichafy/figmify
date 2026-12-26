@@ -24,7 +24,8 @@ use crate::error::AppResult;
 use crate::figma::parser::{ParsedFigDocument, RawFigArchive, VariableMode};
 #[cfg(test)]
 use crate::figma::parser::{parse_fig_bytes_with_archive, resolve_cross_file_references, DocumentRole};
-use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle, EXPORT_HEADER};
+use crate::figma::screens::tokens_in_use;
+use crate::figma::tokens::{extract_design_tokens_with_config, DesignToken, TokenExportBundle, EXPORT_HEADER};
 use crate::mcp_server::persist_read_only_snapshot;
 use crate::storybook::{
     scan_repository_catalog, ComponentCatalog, ComponentLibraries, ScannedComponent,
@@ -247,12 +248,28 @@ impl WorkspaceState {
         )
     }
 
+    /// The tokens and the ones among them that an export has by default.
+    fn tokens_to_export(&self) -> (TokenExportBundle, Vec<DesignToken>) {
+        let mut bundle = self.extracted_tokens();
+        let exported =
+            bundle.mark_in_use(&tokens_in_use(&self.documents), &self.active_ds().reference_tokens);
+        (bundle, exported)
+    }
+
     /// The tokens as they are exported to the repository. **Tokens** and MCP show the same.
     pub fn design_tokens(&self) -> TokenExportBundle {
-        let mut bundle = self.extracted_tokens();
+        self.design_tokens_with(false)
+    }
+
+    /// `everything` also exports what no screen uses. The list of tokens is always complete.
+    pub fn design_tokens_with(&self, everything: bool) -> TokenExportBundle {
+        let (mut bundle, exported) = self.tokens_to_export();
+        if !everything {
+            bundle.export_only(&exported, Some(&self.active_ds().token_config));
+        }
         if let Some(repo) = &self.target_repo_path {
             for css in [&mut bundle.css_variables, &mut bundle.tailwind_theme] {
-                *css = web_app::complete_export(repo, css, &bundle.tokens);
+                *css = web_app::complete_export(repo, css, &exported);
             }
         }
         bundle
@@ -264,7 +281,7 @@ impl WorkspaceState {
         match &self.target_repo_path {
             // Any other file is not worth reading the tokens of every document.
             Some(repo) if content.starts_with(EXPORT_HEADER) => {
-                web_app::complete_export(repo, &content, &self.extracted_tokens().tokens)
+                web_app::complete_export(repo, &content, &self.tokens_to_export().1)
             }
             _ => content,
         }

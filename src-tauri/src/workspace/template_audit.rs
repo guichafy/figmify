@@ -350,6 +350,7 @@ fn community_template_journey() {
         },
         "tokens": {
             "total": tokens.tokens.len(),
+            "inUse": tokens.tokens.iter().filter(|t| t.in_use).map(|t| &t.name).collect::<Vec<_>>(),
             "bySource": count(tokens.tokens.iter().map(|t| t.source_kind.clone())),
             "cssBytes": tokens.css_variables.len(),
             "sample": tokens.tokens.iter().take(12).map(|t| json!([t.name, t.css_var, t.value])).collect::<Vec<_>>(),

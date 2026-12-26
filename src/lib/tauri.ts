@@ -259,7 +259,8 @@ export const api = {
   getFrameIr: (docId: string, nodeId: string) =>
     invoke<DesignIRDocument>("get_frame_ir", { docId, nodeId }),
   setMissingFonts: (families: string[]) => invoke<void>("set_missing_fonts", { families }),
-  getDesignTokens: () => invoke<TokenExportBundle>("get_design_tokens"),
+  /** The list is always complete. `everything` also writes in the formats what no screen uses. */
+  getDesignTokens: (everything = false) => invoke<TokenExportBundle>("get_design_tokens", { everything }),
   planLinkedStyles: (componentIds: string[]) => invoke<Record<string, ComponentStylePlan>>("plan_linked_styles", { componentIds }),
   applyLinkedStyles: (inputs: ComponentStyleChange[]) => invoke<string>("apply_linked_styles", { inputs }),
   planComponentStyles: (componentId: string) => invoke<ComponentStylePlan>("plan_component_styles", { componentId }),
