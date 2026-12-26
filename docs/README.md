@@ -16,6 +16,8 @@
 - [Inspeção e diagnósticos do Chrome](inspecao-e-diagnosticos.md) — seletor de elementos, congelamento e resumo de erros.
 - [Pontos de restauração, worktrees e prévias](iteracao-em-code.md) — reversão por pedido, experimentos isolados e grade responsiva.
 - [testes-e-qualidade.md](testes-e-qualidade.md) — suítes automatizadas, manutenção de fixtures/snapshots, Semgrep e testes de compatibilidade local.
+- [Contexto compacto](contexto-compacto.md), [correspondências do projeto](correspondencias-do-projeto.md) e [comparação de alterações](comparar-alteracoes.md) — passagem de telas do Canvas para Code.
+- [Desempenho do Canvas](desempenho-canvas.md) — histórico compartilhado, atualizações incrementais e medições com 10 mil camadas.
 - [AGENTS.md](../AGENTS.md) — índice do harness de engenharia, regras globais, mapa de `AGENTS.md` por módulo e catálogo de skills em `.agents/skills/`.
 - [product-decisions.md](product-decisions.md) — decisões permanentes de produto e invariantes comportamentais que devem ser preservadas em evoluções futuras.
 - [storybook-workbench-preview.md](storybook-workbench-preview.md) — memória do projeto sobre a separação Design System vs. componentes do app e a adoção da prévia real via Vite no Workbench.

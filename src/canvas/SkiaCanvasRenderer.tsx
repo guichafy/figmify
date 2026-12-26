@@ -6,6 +6,7 @@ import { imagesOf } from "../lib/figImages";
 import { cssFont, forgetTextLayouts, savedTextLayout } from "../lib/textLayout";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
+import { TILE, TileCache, type TilePosition } from "./tiles";
 import { SpatialRTree } from "./spatialIndex";
 
 type SkiaPaint = InstanceType<CanvasKit["Paint"]>;
@@ -96,12 +97,14 @@ export function SkiaCanvasRenderer({
 }: CanvasRendererProps) {
   const skiaCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const cache = useRef(new TileCache<SkiaTile>()).current;
   const surfaceRef = useRef<Surface | null>(null);
   const surfaceDimsRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const skiaImagesRef = useRef<Map<string, SkiaImage>>(new Map());
   const [ck, setCk] = useState<CanvasKit | null>(null);
   const [ckReady, setCkReady] = useState(false);
+  const [tilesEnabled, setTilesEnabled] = useState(true);
   const [paintTick, setPaintTick] = useState(0);
 
   // Lazy-load Skia CanvasKit WASM once
@@ -151,6 +154,7 @@ export function SkiaCanvasRenderer({
   // Cleanup Skia GPU surface on unmount
   useEffect(() => {
     return () => {
+      cache.clear();
       if (surfaceRef.current) {
         surfaceRef.current.delete();
         surfaceRef.current = null;
@@ -168,26 +172,35 @@ export function SkiaCanvasRenderer({
     const pw = Math.max(Math.round(viewportWidth * dpr), 2);
     const ph = Math.max(Math.round(viewportHeight * dpr), 2);
 
-    // Compute visible world-space viewport rect for R-Tree frustum culling
-    const padCanvas = 64 / Math.max(zoom, 0.2);
-    const viewMinX = -pan.x / zoom - padCanvas;
-    const viewMinY = -pan.y / zoom - padCanvas;
-    const viewMaxX = (viewportWidth - pan.x) / zoom + padCanvas;
-    const viewMaxY = (viewportHeight - pan.y) / zoom + padCanvas;
-
-    const visibleBounds = rtree.queryRect(viewMinX, viewMinY, viewMaxX, viewMaxY);
-    const visibleSet = new Set<string>(visibleBounds.map((b) => b.id));
-    if (optimisticRect) visibleSet.add(optimisticRect.nodeId);
-    visibleSet.add(rootFrame.id);
-
-    // Ensure ancestors of visible nodes stay in traversal so clips/transforms apply cleanly
-    for (const b of visibleBounds) {
-      const trail = geometry.pathById.get(b.id);
-      if (trail) {
-        for (const anc of trail) visibleSet.add(anc.id);
+    const visibleAt = (left: number, top: number, width: number, height: number, scale: number) => {
+      const pad = 64 / Math.max(scale, 0.2);
+      const bounds = rtree.queryRect(-left / scale - pad, -top / scale - pad,
+        (width - left) / scale + pad, (height - top) / scale + pad);
+      const set = new Set<string>([rootFrame.id]);
+      if (optimisticRect) set.add(optimisticRect.nodeId);
+      for (const b of bounds) {
+        set.add(b.id);
+        for (const ancestor of geometry.pathById.get(b.id) ?? []) set.add(ancestor.id);
       }
+      return set;
+    };
+    const ovEl = overlayCanvasRef.current;
+    if (!ovEl) return;
+    if (ovEl.width !== pw || ovEl.height !== ph) {
+      ovEl.width = pw;
+      ovEl.height = ph;
     }
-
+    const overlay = ovEl.getContext("2d");
+    const skiaImage = (hash: string) => {
+      const cache = skiaImagesRef.current;
+      const loaded = imageCacheRef.current.get(hash);
+      if (ck && !cache.has(hash) && loaded?.complete && loaded.naturalWidth) {
+        const full = ck.MakeImageFromCanvasImageSource(loaded);
+        cache.set(hash, full.makeCopyWithDefaultMipmaps());
+        full.delete();
+      }
+      return cache.get(hash);
+    };
     let usedEngine: "skia-webgl" | "canvas2d" = "canvas2d";
     const skiaEl = skiaCanvasRef.current;
 
@@ -197,6 +210,7 @@ export function SkiaCanvasRenderer({
         surfaceDimsRef.current.w !== pw ||
         surfaceDimsRef.current.h !== ph
       ) {
+        cache.clear();
         surfaceRef.current?.delete();
         skiaEl.width = pw;
         skiaEl.height = ph;
@@ -206,66 +220,109 @@ export function SkiaCanvasRenderer({
       }
 
       const surface = surfaceRef.current;
-      if (surface) {
-        usedEngine = "skia-webgl";
-        const canvas = surface.getCanvas();
-        canvas.clear(ck.TRANSPARENT);
-        canvas.save();
-        canvas.scale(dpr, dpr);
-        canvas.translate(pan.x, pan.y);
-        canvas.scale(zoom, zoom);
-
-        const skiaImage = (hash: string) => {
-          const cache = skiaImagesRef.current;
-          const loaded = imageCacheRef.current.get(hash);
-          if (!cache.has(hash) && loaded?.complete && loaded.naturalWidth) {
-            const full = ck.MakeImageFromCanvasImageSource(loaded);
-            // Without the smaller copies, a photo shown as an avatar flickers and loses detail.
-            cache.set(hash, full.makeCopyWithDefaultMipmaps());
-            full.delete();
+      // Small frames and live drags are cheaper in one pass. Never store
+      // temporary drag geometry or an in-progress text edit in a scene tile.
+      if (tilesEnabled && surface && overlay && !optimisticRect && !editingTextNodeId && geometry.orderedNodes.length >= 256) {
+        const view = { left: pan.x * dpr, top: pan.y * dpr, width: pw, height: ph, scale: zoom * dpr };
+        const raster = ({ x, y, scale }: TilePosition): SkiaTile => {
+          const tile = surface.makeSurface({ width: TILE, height: TILE, colorType: ck.ColorType.RGBA_8888,
+            alphaType: ck.AlphaType.Premul, colorSpace: ck.ColorSpace.SRGB });
+          if (!tile) throw tileAllocationFailed;
+          try {
+            const left = -x * TILE;
+            const top = -y * TILE;
+            const visibleSet = visibleAt(left, top, TILE, TILE, scale);
+            const canvas = tile.getCanvas();
+            canvas.clear(ck.TRANSPARENT);
+            canvas.translate(left, top);
+            canvas.scale(scale, scale);
+            paintNodeSkia({ ck, canvas, visibleSet, optimisticRect: null, skiaImage }, rootFrame, true);
+            const text = document.createElement("canvas");
+            text.width = text.height = TILE;
+            const ctx = text.getContext("2d");
+            if (!ctx) throw tileAllocationFailed;
+            ctx.setTransform(scale, 0, 0, scale, left, top);
+            paintNodeOverlay2D(ctx, rootFrame, true, visibleSet, null, null, imageCacheRef.current, false, []);
+            const image = tile.makeImageSnapshot();
+            return { image, text, dispose() { image.delete(); text.width = text.height = 0; } };
+          } finally {
+            tile.delete();
           }
-          return cache.get(hash);
         };
-        paintNodeSkia({ ck, canvas, visibleSet, optimisticRect, skiaImage }, rootFrame, true);
-
-        canvas.restore();
-        surface.flush();
+        cache.update(geometry, paintTick);
+        let frame = 0;
+        let timer = 0;
+        const render = () => {
+          const start = performance.now();
+          const canvas = surface.getCanvas();
+          canvas.clear(ck.TRANSPARENT);
+          overlay.setTransform(1, 0, 0, 1, 0, 0);
+          overlay.clearRect(0, 0, pw, ph);
+          const src = ck.XYWHRect(0, 0, TILE, TILE);
+          const composite = () => cache.render(view, start, raster, ({ x, y, scale, data }) => {
+            const size = TILE * view.scale / scale;
+            const left = Math.round(x * size + view.left);
+            const top = Math.round(y * size + view.top);
+            const width = Math.round((x + 1) * size + view.left) - left;
+            const height = Math.round((y + 1) * size + view.top) - top;
+            canvas.drawImageRectOptions(data.image, src, ck.XYWHRect(left, top, width, height),
+              ck.FilterMode.Linear, ck.MipmapMode.None);
+            overlay.drawImage(data.text, left, top, width, height);
+          });
+          let result;
+          try {
+            result = composite();
+          } catch (error) {
+            if (error !== tileAllocationFailed) throw error;
+            cache.clear();
+            setTilesEnabled(false);
+            return;
+          }
+          surface.flush();
+          skiaEl.dataset.tiles = String(result.cached);
+          skiaEl.dataset.tileState = result.waiting > 0 ? "zoom" : result.pending ? "painting" : "ready";
+          skiaEl.dataset.rasterized = String(result.rendered);
+          if (result.waiting > 0) timer = window.setTimeout(render, Math.ceil(result.waiting));
+          else if (result.pending) frame = requestAnimationFrame(render);
+          if (!result.pending) {
+            onRenderStats?.({ engine: "skia-webgl", visibleNodes: rtree.queryRect(-pan.x/zoom, -pan.y/zoom,
+              (viewportWidth-pan.x)/zoom, (viewportHeight-pan.y)/zoom).length,
+              totalNodes: geometry.orderedNodes.length, frameMs: Math.round((performance.now() - start)*100)/100 });
+          }
+        };
+        render();
+        return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
       }
+      if (geometry.orderedNodes.length < 256) cache.clear();
+      delete skiaEl.dataset.tiles;
+      delete skiaEl.dataset.tileState;
+      delete skiaEl.dataset.rasterized;
+      if (surface) usedEngine = "skia-webgl";
     }
-
-    // Layer 2: Synchronized HiDPI Canvas2D pass for crisp OS typography, images, and fallback shapes
-    const ovEl = overlayCanvasRef.current;
-    if (ovEl) {
-      if (ovEl.width !== pw || ovEl.height !== ph) {
-        ovEl.width = pw;
-        ovEl.height = ph;
-      }
-      const ctx = ovEl.getContext("2d");
-      if (ctx) {
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, pw, ph);
-        ctx.scale(dpr, dpr);
-        ctx.translate(pan.x, pan.y);
-        ctx.scale(zoom, zoom);
-
-        paintNodeOverlay2D(
-          ctx,
-          rootFrame,
-          true,
-          visibleSet,
-          optimisticRect,
-          editingTextNodeId,
-          imageCacheRef.current,
-          usedEngine === "canvas2d",
-          []
-        );
-      }
+    const visibleSet = visibleAt(pan.x, pan.y, viewportWidth, viewportHeight, zoom);
+    const surface = surfaceRef.current;
+    if (ck && surface) {
+      const canvas = surface.getCanvas();
+      canvas.clear(ck.TRANSPARENT);
+      canvas.save();
+      canvas.scale(dpr, dpr);
+      canvas.translate(pan.x, pan.y);
+      canvas.scale(zoom, zoom);
+      paintNodeSkia({ ck, canvas, visibleSet, optimisticRect, skiaImage }, rootFrame, true);
+      canvas.restore();
+      surface.flush();
     }
-
+    if (overlay) {
+      overlay.setTransform(1, 0, 0, 1, 0, 0);
+      overlay.clearRect(0, 0, pw, ph);
+      overlay.setTransform(dpr * zoom, 0, 0, dpr * zoom, pan.x * dpr, pan.y * dpr);
+      paintNodeOverlay2D(overlay, rootFrame, true, visibleSet, optimisticRect, editingTextNodeId,
+        imageCacheRef.current, usedEngine === "canvas2d", []);
+    }
     const frameMs = Math.round((performance.now() - t0) * 100) / 100;
     onRenderStats?.({
       engine: usedEngine,
-      visibleNodes: visibleBounds.length,
+      visibleNodes: visibleSet.size,
       totalNodes: geometry.orderedNodes.length,
       frameMs,
     });
@@ -282,6 +339,7 @@ export function SkiaCanvasRenderer({
     geometry,
     rtree,
     paintTick,
+    tilesEnabled,
     onRenderStats,
   ]);
 
@@ -302,6 +360,14 @@ export function SkiaCanvasRenderer({
 }
 
 type SkiaImage = ReturnType<CanvasKit["MakeImageFromCanvasImageSource"]>;
+
+const tileAllocationFailed = new Error("Skia tile allocation failed");
+
+interface SkiaTile {
+  image: SkiaImage;
+  text: HTMLCanvasElement;
+  dispose(): void;
+}
 
 interface SkiaScene {
   ck: CanvasKit;

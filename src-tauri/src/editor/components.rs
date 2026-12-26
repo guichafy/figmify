@@ -138,7 +138,7 @@ pub fn create_component_set_from_node(
     let set_x = base_node.x;
     let set_y = base_node.y;
 
-    let set_node = FigNode {
+    let set_node = FigNode::new(crate::figma::parser::Layer {
         id: set_id.clone(),
         doc_id: doc.id.clone(),
         name: clean_name.clone(),
@@ -211,7 +211,7 @@ pub fn create_component_set_from_node(
         arc: None,
         conversions: Default::default(),
         children: vec![base_node.clone(), variant2.clone()],
-    };
+    });
 
     insert_at_parent(doc, &parent_id, idx, set_node)?;
     refresh_document_component_catalog(doc);
@@ -1491,7 +1491,7 @@ mod prop_tests {
         let page_id = doc.pages[0].id.clone();
 
         // Two icons as SYMBOLs
-        let make_icon = |id: &str, name: &str, key: &str, path: &str| FigNode {
+        let make_icon = |id: &str, name: &str, key: &str, path: &str| FigNode::new(crate::figma::parser::Layer {
             id: id.into(),
             doc_id: doc.id.clone(),
             name: name.into(),
@@ -1553,7 +1553,7 @@ mod prop_tests {
             arc: None,
             conversions: Default::default(),
             children: vec![],
-        };
+        });
 
         let icon_search = make_icon("1:300", "search", "shadcn:icon/search", "M 2 2 L 10 10");
         let icon_plus = make_icon("1:301", "plus", "shadcn:icon/plus", "M 8 2 L 8 14 M 2 8 L 14 8");
@@ -1581,7 +1581,7 @@ mod prop_tests {
                 ("mainComponent".into(), "p:leftIcon".into()),
             ]);
 
-            let label_node = FigNode {
+            let label_node = FigNode::new(crate::figma::parser::Layer {
                 id: format!("{id}2"),
                 doc_id: doc.id.clone(),
                 name: "Label".into(),
@@ -1650,9 +1650,9 @@ mod prop_tests {
                 arc: None,
                 conversions: Default::default(),
                 children: vec![],
-            };
+            });
 
-            FigNode {
+            FigNode::new(crate::figma::parser::Layer {
                 id: id.into(),
                 doc_id: doc.id.clone(),
                 name: format!("variant={variant}, size=default"),
@@ -1723,10 +1723,10 @@ mod prop_tests {
                 arc: None,
                 conversions: Default::default(),
                 children: vec![icon_slot, label_node],
-            }
+            })
         };
 
-        let set = FigNode {
+        let set = FigNode::new(crate::figma::parser::Layer {
             id: "1:400".into(),
             doc_id: doc.id.clone(),
             name: "Button".into(),
@@ -1798,7 +1798,7 @@ mod prop_tests {
                 make_variant("1:42", "outline", "#09090B", "#FAFAFA"),
                 make_variant("1:43", "destructive", "#B91C1C", "#FAFAFA"),
             ],
-        };
+        });
         doc.pages[0].children.push(set.clone());
 
         let doc_id = doc.id.clone();

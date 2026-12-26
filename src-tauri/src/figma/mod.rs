@@ -16,6 +16,7 @@ pub mod roundtrip;
 pub mod sample;
 pub mod screens;
 pub mod shadcn_kit;
+pub(crate) mod shared;
 pub mod showcase;
 mod text_layout;
 pub mod tokens;

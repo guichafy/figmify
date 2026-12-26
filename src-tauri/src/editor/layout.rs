@@ -9,21 +9,25 @@ use taffy::prelude::*;
 
 /// Recompute every Auto Layout subtree across all pages of a document.
 pub fn recompute_document_layouts(doc: &mut ParsedFigDocument) {
-    for page in &mut doc.pages {
-        for child in &mut page.children {
-            recompute_node_layout(child);
-        }
+    for i in 0..doc.pages.len() {
+        let mut page = doc.pages[i].clone();
+        layout_children(&mut page);
+        if page != doc.pages[i] {doc.pages[i] = page;}
+    }
+}
+
+fn layout_children(node: &mut FigNode) {
+    for i in 0..node.children.len() {
+        let mut child = node.children[i].clone();
+        recompute_node_layout(&mut child);
+        if child != node.children[i] {node.children[i] = child;}
     }
 }
 
 /// Recompute Auto Layout for `node` and any Auto Layout descendants.
 pub fn recompute_node_layout(node: &mut FigNode) {
-    // First, if this node itself is NOT an Auto Layout container, recurse into its children
-    // so nested Auto Layout frames still get computed cleanly.
     if node.auto_layout.is_none() {
-        for child in &mut node.children {
-            recompute_node_layout(child);
-        }
+        layout_children(node);
         return;
     }
 
@@ -111,15 +115,15 @@ pub fn recompute_node_layout(node: &mut FigNode) {
 }
 
 fn recompute_skipped_descendants(node: &mut FigNode) {
-    for child in &mut node.children {
-        if !child.visible {
-            continue;
-        }
+    for i in 0..node.children.len() {
+        let mut child = node.children[i].clone();
+        if !child.visible {continue;}
         if child.layout_positioning == "ABSOLUTE" {
-            recompute_node_layout(child);
+            recompute_node_layout(&mut child);
         } else if node.auto_layout.is_some() {
-            recompute_skipped_descendants(child);
+            recompute_skipped_descendants(&mut child);
         }
+        if child != node.children[i] {node.children[i] = child;}
     }
 }
 
@@ -289,15 +293,18 @@ fn apply_taffy_results(
         let Ok(layout) = tree.layout(*tid) else {
             continue;
         };
-        if let Some(target) = get_node_by_path_mut(root, path) {
-            if !path.is_empty() {
-                // Only overwrite x/y for children positioned by their Auto Layout parent;
-                // the root frame itself keeps its canvas coordinates!
-                target.x = (layout.location.x as f64 * 100.0).round() / 100.0;
-                target.y = (layout.location.y as f64 * 100.0).round() / 100.0;
+        let Some(current) = path.iter().try_fold(&*root, |node, i| node.children.get(*i)) else {continue;};
+        let x = if path.is_empty() {current.x} else {(layout.location.x as f64 * 100.0).round() / 100.0};
+        let y = if path.is_empty() {current.y} else {(layout.location.y as f64 * 100.0).round() / 100.0};
+        let w = ((layout.size.width as f64).max(1.0) * 100.0).round() / 100.0;
+        let h = ((layout.size.height as f64).max(1.0) * 100.0).round() / 100.0;
+        if (current.x,current.y,current.width,current.height) != (x,y,w,h) {
+            if let Some(target) = get_node_by_path_mut(root, path) {
+                target.x=x;
+                target.y=y;
+                target.width=w;
+                target.height=h;
             }
-            target.width = ((layout.size.width as f64).max(1.0) * 100.0).round() / 100.0;
-            target.height = ((layout.size.height as f64).max(1.0) * 100.0).round() / 100.0;
         }
     }
 }

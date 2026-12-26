@@ -1710,7 +1710,7 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
                 .by_doc
                 .get(doc_id)
                 .map(|st| (st.mutated_node_ids.clone(), st.deleted_node_ids.clone()))
-                .unwrap_or_else(|| (HashSet::new(), HashSet::new()));
+                .unwrap_or_default();
             let bytes = match serialize_document_to_fig_bytes(
                 &ws.documents[idx],
                 archive,

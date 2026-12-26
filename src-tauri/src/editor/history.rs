@@ -2,7 +2,8 @@
 
 use crate::editor::components::ComponentChange;
 use crate::editor::modes::VariableChange;
-use crate::figma::parser::{FigNode, ParsedFigDocument, RawFigmaVariable, VariableCollection};
+use crate::figma::parser::{Pages, ParsedFigDocument, RawFigmaVariable, VariableCollection};
+use crate::figma::shared::Shared;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -13,8 +14,8 @@ const COALESCE_WINDOW_MS: i64 = 650;
 /// Which nodes differ from the loaded file, as the `.fig` writer needs to know.
 #[derive(Debug, Clone, Default)]
 pub struct ChangedIds {
-    mutated: HashSet<String>,
-    deleted: HashSet<String>,
+    mutated: Shared<HashSet<String>>,
+    deleted: Shared<HashSet<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -23,8 +24,8 @@ pub struct HistoryEntry {
     pub source: String,
     pub coalesce_key: Option<String>,
     pub timestamp_ms: i64,
-    pub before_pages: Vec<FigNode>,
-    pub after_pages: Vec<FigNode>,
+    pub before_pages: Pages,
+    pub after_pages: Pages,
     pub before_variables: Option<Vec<RawFigmaVariable>>,
     pub after_variables: Option<Vec<RawFigmaVariable>>,
     pub before_collections: Option<Vec<VariableCollection>>,
@@ -55,9 +56,9 @@ pub struct DocumentEditState {
     pub redo_stack: Vec<HistoryEntry>,
     pub dirty: bool,
     /// Nodes modified/created since initial load — used by `.fig` Round-Trip Patcher.
-    pub mutated_node_ids: HashSet<String>,
+    pub mutated_node_ids: Shared<HashSet<String>>,
     /// Nodes deleted since initial load — used by `.fig` Round-Trip Patcher.
-    pub deleted_node_ids: HashSet<String>,
+    pub deleted_node_ids: Shared<HashSet<String>>,
     /// Node IDs highlighted in the Canvas as created/updated by the latest AI MCP batch.
     pub last_ai_node_ids: Vec<String>,
     /// Component changes received from other documents. Undo here does not revert them.
@@ -72,8 +73,8 @@ impl DocumentEditState {
         label: String,
         source: String,
         coalesce_key: Option<String>,
-        before_pages: Vec<FigNode>,
-        after_pages: Vec<FigNode>,
+        before_pages: Pages,
+        after_pages: Pages,
         mutated: &[String],
         deleted: &[String],
     ) {
@@ -98,8 +99,8 @@ impl DocumentEditState {
         label: String,
         source: String,
         coalesce_key: Option<String>,
-        before_pages: Vec<FigNode>,
-        after_pages: Vec<FigNode>,
+        before_pages: Pages,
+        after_pages: Pages,
         before_variables: Vec<RawFigmaVariable>,
         after_variables: Vec<RawFigmaVariable>,
         before_collections: Vec<VariableCollection>,
@@ -128,8 +129,8 @@ impl DocumentEditState {
         label: String,
         source: String,
         coalesce_key: Option<String>,
-        before_pages: Vec<FigNode>,
-        after_pages: Vec<FigNode>,
+        before_pages: Pages,
+        after_pages: Pages,
         before_variables: Option<Vec<RawFigmaVariable>>,
         after_variables: Option<Vec<RawFigmaVariable>>,
         before_collections: Option<Vec<VariableCollection>>,

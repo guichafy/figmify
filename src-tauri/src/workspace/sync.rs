@@ -81,15 +81,15 @@ enum LayerUpdate {
 impl FigNode {
     /// The layer without what is inside it. Exhaustive, so a new field cannot be left out of the updates.
     pub(crate) fn shell(&self) -> FigNode {
-        let FigNode {
+        let crate::figma::parser::Layer {
             id, doc_id, name, node_type, visible, locked, clips_content, layout_positioning, opacity,
             rotation, blend_mode, is_mask, constraints, x, y, width, height, corner_radius, corner_radii,
             fills, strokes, stroke_weight, effects, auto_layout, text, component_key, is_component_set,
             instance_ref, bound_variables, vector_paths, vector_network, active_mode_id, active_modes,
             variant_properties, component_prop_defs, component_prop_refs, interactions, flow_start, arc, mirror, grid, color_styles, live_control, conversions,
             children: _,
-        } = self;
-        FigNode {
+        } = &**self;
+        FigNode::new(crate::figma::parser::Layer {
             id: id.clone(), doc_id: doc_id.clone(), name: name.clone(), node_type: node_type.clone(),
             visible: *visible, locked: *locked, clips_content: *clips_content,
             layout_positioning: layout_positioning.clone(), opacity: *opacity, rotation: *rotation,
@@ -108,7 +108,7 @@ impl FigNode {
             interactions: interactions.clone(), flow_start: flow_start.clone(), arc: arc.clone(), mirror: *mirror, grid: grid.clone(), live_control: *live_control, conversions: conversions.clone(),
             color_styles: color_styles.clone(),
             children: Vec::new(),
-        }
+        })
     }
 }
 
@@ -123,7 +123,7 @@ impl ParsedFigDocument {
             figma_version: self.figma_version,
             magic: self.magic.clone(),
             node_count: self.node_count,
-            pages: Vec::new(),
+            pages: Default::default(),
             internal_sets: Vec::new(),
             components: self.components.clone(),
             variables: self.variables.clone(),
@@ -154,9 +154,8 @@ fn update_layer(old: &mut FigNode, new: &FigNode) -> Option<LayerUpdate> {
         }
         fields
     });
-    *old = shell;
     let inside = update_layers(&mut children, &new.children);
-    old.children = children;
+    *old = new.clone();
     Some(LayerUpdate::Changed { own, children: inside })
 }
 
@@ -283,11 +282,18 @@ fn update_document(sent: Option<SentDocument>, doc: &ParsedFigDocument) -> (Sent
     if new_images {
         kept.image_hashes.clone_from(&image_hashes);
     }
+    let pages = if kept.document.pages.shared_with(&doc.pages) {
+        None
+    } else {
+        let patch = update_layers(&mut kept.document.pages, &doc.pages);
+        kept.document.pages = doc.pages.clone();
+        patch
+    };
     let update = DocumentUpdate {
         id: doc.id.clone(),
         fields,
         image_hashes: new_images.then_some(image_hashes),
-        pages: update_layers(&mut kept.document.pages, &doc.pages),
+        pages,
         internal_sets: update_layers(&mut kept.document.internal_sets, &library_in_use(doc)),
     };
     (kept, update)
@@ -353,7 +359,7 @@ pub(crate) fn swap_options(documents: &[ParsedFigDocument], preferred: &[String]
             let mut paths = Vec::new();
             drawing(node, &mut paths);
             if !preferred.is_empty() || !paths.is_empty() {
-                options.push(FigNode { vector_paths: paths, ..node.shell() });
+                options.push(FigNode::new(crate::figma::parser::Layer { vector_paths: paths, ..node.shell().into_inner() }));
             }
         });
     }
@@ -446,7 +452,7 @@ mod tests {
     fn layers_with_repeated_ids_or_another_order_are_rebuilt() {
         let mut node = WorkspaceState::initialize_with_sample().documents[0].pages[0].clone();
         node.children.clear();
-        let named = |id: &str, name: &str| FigNode { id: id.into(), name: name.into(), ..node.clone() };
+        let named = |id: &str, name: &str| FigNode::new(crate::figma::parser::Layer { id: id.into(), name: name.into(), ..node.clone().into_inner() });
         let mut sent = vec![named("a", "1"), named("b", "2"), named("a", "3")];
         let mut window: Vec<Value> = sent.iter().map(json).collect();
         for next in [
@@ -467,12 +473,12 @@ mod tests {
         let mut doc = WorkspaceState::initialize_with_sample().documents.remove(0);
         let mut base = doc.pages[0].clone();
         base.children.clear();
-        let symbol = |id: &str| FigNode {
-            id: id.into(), node_type: "SYMBOL".into(), children: vec![base.clone()], ..base.clone()
-        };
-        let set = |id: &str, variants: &[&str]| FigNode {
-            id: id.into(), is_component_set: true, children: variants.iter().map(|v| symbol(v)).collect(), ..base.clone()
-        };
+        let symbol = |id: &str| FigNode::new(crate::figma::parser::Layer {
+            id: id.into(), node_type: "SYMBOL".into(), children: vec![base.clone()], ..base.clone().into_inner()
+        });
+        let set = |id: &str, variants: &[&str]| FigNode::new(crate::figma::parser::Layer {
+            id: id.into(), is_component_set: true, children: variants.iter().map(|v| symbol(v)).collect(), ..base.clone().into_inner()
+        });
         doc.internal_sets = vec![set("used", &["u1", "u2"]), set("played", &["p1", "p2"]), set("other", &["o1"])];
         let instance = |of: &str| -> FigNode {
             let mut node = base.clone();
@@ -492,5 +498,88 @@ mod tests {
         assert_eq!(sets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["used", "played"]);
         assert!(sets[0].children.iter().all(|v| v.children.is_empty()));
         assert!(sets[1].children.iter().all(|v| !v.children.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod benchmark {
+    use super::*;
+    use crate::editor::{
+        create_blank_document,
+        library::{execute_in_workspace, redo_in_workspace, undo_in_workspace},
+    };
+    use crate::figma::parser::DocumentRole;
+
+    #[test]
+    fn persistent_history_shares_untouched_branches_and_tracks_wire_bytes_at_10k() {
+        let mut ws = WorkspaceState::empty();
+        let mut doc = create_blank_document("Bench".into(), DocumentRole::Screen, None);
+        let base = doc.pages[0].children[0].clone();
+        let grid = &mut doc.pages[0].children[0];
+        for r in 0..100 {
+            let mut row = base.clone();
+            row.id = format!("row{r}");
+            for col in 0..100 {
+                let mut cell = base.clone();
+                cell.id = format!("n{r}-{col}");
+                row.children.push(cell);
+            }
+            grid.children.push(row);
+        }
+        let mut untouched = base;
+        untouched.id = "another-page".into();
+        doc.pages.push(untouched);
+        let doc_id = doc.id.clone();
+        let initial = doc.pages.clone();
+        ws.documents.push(doc);
+        let first = ws.to_update();
+        let full = serde_json::to_vec(&first).unwrap().len();
+        let mut previous = first.revision;
+        let mut max_wire = 0;
+        let start = std::time::Instant::now();
+        for i in 0..150 {
+            let WorkspaceState {
+                documents, history, ..
+            } = &mut ws;
+            if i < 50 {
+                let request=serde_json::from_value(serde_json::json!({
+                    "docId":doc_id,"label":"edit","ops":[{"op":"update_node","nodeId":format!("n{i}-30"),"patch":{"x":100+i}}]
+                })).unwrap();
+                execute_in_workspace(documents, history, &request).unwrap();
+            } else if i < 100 {
+                undo_in_workspace(documents, history, &doc_id).unwrap();
+            } else {
+                redo_in_workspace(documents, history, &doc_id).unwrap();
+            }
+            assert!(initial[1].shared_with(&documents[0].pages[1]));
+            if i == 99 {
+                assert!(initial.shared_with(&documents[0].pages));
+                assert!(history.by_doc[&doc_id].mutated_node_ids.is_empty());
+            }
+            let patch = ws.to_update();
+            max_wire = max_wire.max(serde_json::to_vec(&patch).unwrap().len());
+            assert_eq!(patch.base, Some(previous));
+            assert!(patch.revision > previous);
+            previous = patch.revision;
+        }
+        let history = &ws.history.by_doc[&doc_id];
+        assert_eq!(history.mutated_node_ids.len(), 50);
+        assert!(history.deleted_node_ids.is_empty());
+        let mut allocations = HashSet::new();
+        fn visit(node: &FigNode, seen: &mut HashSet<usize>) {
+            if seen.insert(&**node as *const _ as usize) {
+                for child in &node.children {
+                    visit(child, seen);
+                }
+            }
+        }
+        for entry in &history.undo_stack {
+            for page in entry.before_pages.iter().chain(entry.after_pages.iter()) {
+                visit(page, &mut allocations);
+            }
+        }
+        eprintln!("10k: 50 edits + 50 undo + 50 redo in {:?}, full {full}, biggest patch {max_wire} bytes, {} retained layers",start.elapsed(),allocations.len());
+        assert_eq!(allocations.len(), 10103 + 4 * 50);
+        assert!(max_wire * 100 < full);
     }
 }
