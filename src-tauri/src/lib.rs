@@ -77,6 +77,7 @@ pub struct EditorDispatchResult {
 pub struct SaveFigResponse {
     pub result: SaveFigResult,
     pub workspace: WorkspaceUpdate,
+    pub warning: Option<&'static str>,
 }
 
 pub struct ManagedAppState {
@@ -349,6 +350,7 @@ fn remove_fig_document(
     ws.documents.retain(|d| d.id != doc_id);
     state.reference_cache.discard_document(&doc_id);
     ws.raw_archives.remove(&doc_id);
+    ws.pending_baseline_roots.remove(&doc_id);
     ws.history.by_doc.remove(&doc_id);
     resolve_cross_file_references(&mut ws.documents);
     Ok(ws.to_update())
@@ -750,18 +752,18 @@ fn save_fig_file(
         }
     }
 
-    ws.documents[doc_idx].file_path = Some(target_path.clone());
     if let Some(stem) = PathBuf::from(&target_path)
         .file_name()
         .and_then(|s| s.to_str())
     {
         ws.documents[doc_idx].name = stem.to_string();
     }
-    ws.history.get_or_create(&doc_id).mark_saved();
+    let warning = ws.mark_document_saved(doc_idx, target_path);
 
     Ok(SaveFigResponse {
         result: res,
         workspace: ws.to_update(),
+        warning,
     })
 }
 

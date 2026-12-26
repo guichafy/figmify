@@ -53,6 +53,14 @@ test.afterEach(async ({ page }) => {
   expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
 });
 
+test("saving a design reports a baseline warning separately from file success", async ({ page }) => {
+  await page.evaluate(() => {
+    window.saveBaselineWarning = "Não foi possível transferir todos os baselines. Confira os marcos do arquivo salvo.";
+  });
+  await page.getByTitle(/^Salvar arquivo \.fig/).click();
+  await expect(page.getByText(/^Salvo em .*Não foi possível transferir todos os baselines/)).toBeVisible();
+});
+
 const select = (page, name) => page.getByText(name, { exact: true }).first().click();
 
 test("Design shows the linked component directly in the inspector", async ({ page }) => {
