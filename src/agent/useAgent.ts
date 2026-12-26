@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, isTauriRuntime } from "../lib/tauri";
 import type { AcpHarnessConfig, AcpUiEvent, AgentMode, AgentTaskKind, ChatSummary, ChatThread } from "../types";
-import { applyUpdate, buildHistoryContext, deriveChatTitle, type Target, type Turn } from "./turn";
+import { applyUpdate, buildHistoryContext, deriveChatTitle, NO_ANSWER, type Target, type Turn } from "./turn";
 import { offline, sessionEvent } from "./session";
 import type { TurnOutcome } from "../lib/designStart";
 import type { VisualReference } from "./visualReview";
@@ -39,6 +39,8 @@ export function useAgent(
   const [permissions, setPermissions] = useState<Permission[]>([]);
   const [logs, setLogs] = useState<Wire[]>([]);
   const [phase, setPhase] = useState<"idle" | "connecting" | "working" | "cancelling">("idle");
+  const [thinking, setThinking] = useState(false);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
   const [history, setHistory] = useState<ChatSummary[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
@@ -177,6 +179,10 @@ export function useAgent(
         case "file_written": {
           const id = active.current?.id;
           if (id) {
+            if (evt.eventType === "session_update") {
+              setThinking(evt.update_type === "agent_thought_chunk");
+              if (evt.update_type === "agent_thought_chunk") break;
+            }
             commitTurns((t) => t.map((turn) => (turn.id === id ? applyUpdate(turn, evt) : turn)));
           }
           break;
@@ -335,9 +341,14 @@ export function useAgent(
     const id = crypto.randomUUID?.() ?? String(Date.now());
     const pending = { id, sent: false, cancelled: false };
     active.current = pending;
+    setThinking(false);
+    setStartedAt(Date.now());
     const initialTurns = commitTurns((t) => [
       ...t,
-      { id, mode, request, target, mock, response: "", files: [], tools: [], plan: [], sentAt: Date.now() },
+      {
+        id, mode, request, target, mock, response: "", files: [], tools: [], plan: [], sentAt: Date.now(),
+        ...(taskKind !== "general" ? { taskKind } : {}),
+      },
     ]);
     void persistTurns(initialTurns);
 
@@ -365,6 +376,7 @@ export function useAgent(
       await persistTurns(completedTurns);
       if (result.stopReason === "end_turn") return { kind: "done" };
       if (result.stopReason === "cancelled") return { kind: "cancelled" };
+      if (result.stopReason === "empty_response") return { kind: "failed", message: NO_ANSWER };
       return { kind: "failed", message: `O agente parou antes de terminar: ${result.stopReason}.` };
     } catch (err) {
       if (pending.cancelled) return { kind: "cancelled" };
@@ -378,6 +390,8 @@ export function useAgent(
       active.current = null;
       setPermissions([]);
       setPhase("idle");
+      setThinking(false);
+      setStartedAt(null);
     }
   }
 
@@ -418,6 +432,9 @@ export function useAgent(
     logs,
     busy,
     phase,
+    /** The agent is reasoning, with nothing to show yet. */
+    thinking,
+    startedAt,
     history,
     historyLoading,
     activeChatId,

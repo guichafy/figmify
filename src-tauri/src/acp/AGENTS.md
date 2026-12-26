@@ -29,6 +29,7 @@ Domínio de integração com agentes externos via Agent Client Protocol (ACP v1 
 - **Turnos e prévias (`turn.rs`):** cada turno carrega um destino explícito do Figma e um caminho exclusivo de prévia gerado pelo backend; nunca resolva nomes de arquivo citados no texto da resposta do modelo ou em turnos anteriores.
 - **Integridade do catálogo (`skills.rs`):** persista apenas contadores, preferências e timestamps; todas as instruções vêm exclusivamente do catálogo controlado em código, nunca de saída de modelo, arquivo `.fig` ou repositório do usuário. O simulador nunca alimenta aprendizado.
 - **Modos de permissão e opções:** `Manual` (padrão), `Edit`, `Smart` e `Bypass` aplicam-se a Devin local (fora de `--cloud`/`--sandbox`), Claude Code e Codex. Em `Manual`, o app intercepta `fs/write_text_file` antes de gravar. `acp_set_config_option` recusa alterar `mode`, e só persiste `model` fora do simulador e do Devin `--cloud`.
+- **Raciocínio e turno vazio (`client.rs`):** o cliente avisa que o agente está pensando, sem encaminhar o texto do raciocínio. Um turno encerrado sem resposta vira `stopReason: "empty_response"`, reconhecido pela mensagem do provedor, e não um erro de protocolo.
 
 ## Validação e skill
 

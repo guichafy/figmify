@@ -1535,6 +1535,7 @@ async fn send_prompt(
         ));
     }
     let mut warnings = Vec::new();
+    let mut token_baseline = None;
     let (repo_path, mut enriched_prompt, plan, mut preview, reference) = {
         let ws = state.workspace.lock();
         let repo = ws
@@ -1572,6 +1573,11 @@ async fn send_prompt(
         let preview = (!design && token_task.is_none() && session.devtools_attached)
             .then(|| agent_turn::Preview::new(repo));
         let incremental = !design && task_kind.as_deref() == Some("design_diff");
+        // The token task has its own data and would only be sent to read it again.
+        let tools: Vec<String> = session.details.mcp_tools.iter()
+            .filter(|name| token_task.is_none() || !matches!(name.as_str(), "get_design_grounding" | "get_code_connect"))
+            .cloned()
+            .collect();
         let ds_header = ws.active_ds().build_acp_context_block();
         let mut enriched = if analysis {
             agent_turn::analysis_prompt(
@@ -1585,7 +1591,7 @@ async fn send_prompt(
                 &prompt,
                 &ds_header,
                 target.as_ref().filter(|_| !incremental).map(|(doc, ir)| (doc.as_str(), ir)),
-                &session.details.mcp_tools,
+                &tools,
                 plan.as_ref().map_or("", |p| p.context.as_str()),
             )
         };
@@ -1607,7 +1613,9 @@ async fn send_prompt(
             enriched.push_str(&design_systems::toolkit::guidance(&ws));
         }
         if let Some(kind) = token_task {
-            enriched.push_str(&build_token_task_instructions(&ws, repo, kind));
+            let task = build_token_task_instructions(&ws, repo, kind);
+            enriched.push_str(&task.prompt);
+            token_baseline = task.baseline;
         } else if !design && session.devtools_attached {
             enriched.push_str(code_browser::INSPECTION);
         }
@@ -1795,12 +1803,14 @@ async fn send_prompt(
         "activity": result["figmify"],
         "checkpoint": checkpoint,
         "model": session.details.model(),
+        "thoughtLevel": session.details.thought_level(),
         "appliedSkills": applied_skills,
         "inputTokens": result["usage"]["inputTokens"].as_u64(),
         "outputTokens": result["usage"]["outputTokens"].as_u64(),
         "screenshot": capture.image,
         "screenshotPath": capture.path,
         "comparison": capture.comparison,
+        "tokenBaseline": token_baseline,
         "warnings": warnings,
     }))
 }

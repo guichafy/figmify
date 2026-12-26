@@ -44,6 +44,18 @@ export function modelName(session: AcpSessionInfo) {
   return option ? choiceName(option) : null;
 }
 
+/**
+ * The model with the reasoning level in use. Devin offers one entry per family, named after one of
+ * its levels ("SWE-2.1 Medium"), and keeps the real level in another option.
+ */
+export function modelWithLevel(session: AcpSessionInfo) {
+  const name = modelName(session);
+  const level = session.details.options.find((o) => o.category === "thought_level" || o.id === "thought_level");
+  if (!name || !level) return name;
+  const named = level.choices.find((choice) => name.toLowerCase().endsWith(` ${choice.name.toLowerCase()}`));
+  return `${named ? name.slice(0, -named.name.length - 1) : name} · ${choiceName(level)}`;
+}
+
 export function isSkillCommand(cmd: { name: string; category: string | null }): boolean {
   return cmd.category?.toLowerCase() === "skills" || cmd.name.startsWith("$");
 }

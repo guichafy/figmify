@@ -331,6 +331,8 @@ fn is_mcp_startup_title(title: &str) -> bool {
 #[derive(Default)]
 struct Turn {
     cancelled: bool,
+    /// The last update was reasoning. The interface is told when it starts, not at every piece.
+    thinking: bool,
     design_only: bool,
     files: BTreeSet<String>,
     tools: HashMap<String, ToolCall>,
@@ -1241,6 +1243,15 @@ impl Connection {
             let code = error["code"].as_i64();
             state.last_rpc_error_code = code;
             let message = error["message"].as_str().unwrap_or("Unknown ACP error");
+            // Devin reports it as a protocol error, but the session is fine and keeps the context.
+            // The code is the same for every failure of the agent, so only the text tells it apart.
+            if message.contains("ended its turn without a response") {
+                if let Some(turn) = &turn {
+                    let reason = if turn.cancelled { "cancelled" } else { "empty_response" };
+                    let _ = tx.send(Ok(json!({"stopReason": reason, "figmify": turn.summary()})));
+                    return;
+                }
+            }
             let hint = if is_auth_error(error, message) {
                 format!(
                     " Verifique a autenticação de {} ({}).",
@@ -1406,6 +1417,23 @@ impl Connection {
                     });
                     return;
                 }
+                // The text of the reasoning stays here. A long silence is worth telling apart
+                // from a stuck agent, but the text is neither an answer nor meant for the chat.
+                if update["sessionUpdate"] == "agent_thought_chunk" {
+                    if let Some(turn) = state.turn.as_mut().filter(|turn| !turn.thinking) {
+                        turn.thinking = true;
+                        (self.emit)(AcpUiEvent::SessionUpdate {
+                            session_id: session.to_owned(),
+                            update_type: "agent_thought_chunk".into(),
+                            text: None,
+                            tool_call_id: None,
+                            tool_title: None,
+                            tool_status: None,
+                            raw: json!({}),
+                        });
+                    }
+                    return;
+                }
                 // Do not pass unknown metadata through the turn event channel.
                 if !matches!(
                     update["sessionUpdate"].as_str(),
@@ -1414,6 +1442,7 @@ impl Connection {
                     return;
                 }
                 if let Some(turn) = &mut state.turn {
+                    turn.thinking = false;
                     turn.record(&params["update"]);
                 }
                 handle_session_update(params, &self.emit);

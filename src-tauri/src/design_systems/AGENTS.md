@@ -15,7 +15,7 @@ Gerencia perfis de Design System (embutidos e locais), persistência em `.figmif
 - [own_registry.rs](own_registry.rs) — leitura do `registry.json` que o projeto publica, incluindo `include` e problemas.
 - [toolkit.rs](toolkit.rs) — catálogo fixo de skills e servidores MCP, conjunto de cada perfil (`agentToolkit`), instalação de skills e orientação ao agente.
 - [tokens_scanner.rs](tokens_scanner.rs) — detecção estática segura de tokens no repositório (CSS `:root`/`@theme`/`.dark`, `components.json` e JSON DTCG) e pareamento determinístico inicial.
-- [token_agent.rs](token_agent.rs) — preparação de prompts especializados (`tokens_suggest` somente leitura e `tokens_configure`) para o Devin ACP e simulação determinística offline de `figmify-token-proposal`.
+- [token_agent.rs](token_agent.rs) — preparação de prompts especializados (`tokens_suggest` somente leitura e `tokens_configure`) para o agente ACP e simulação determinística offline de `figmify-token-proposal`. O agente responde só com as diferenças: `TokenBaseline` guarda o que ele viu, e `src/lib/tokenConfig.ts` completa a proposta. Ao mudar o prompt, não deixe perguntas sem resposta nem dados contraditórios: cada dúvida vira minutos de raciocínio. Vínculos salvos por uma pessoa ficam com `codeToken` nulo no baseline.
 - [shadcn_theme/studio.rs](shadcn_theme/studio.rs) — ajustes de fonte, raio e sombra usados na prévia e na aplicação explícita do tema.
 
 ## Invariantes críticos

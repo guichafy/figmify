@@ -57,6 +57,8 @@ pub struct ChatTurn {
     pub id: String,
     pub mode: Mode,
     pub request: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_kind: Option<String>,
     #[serde(default)]
     pub target: Option<ChatTarget>,
     #[serde(default)]
@@ -463,6 +465,7 @@ mod tests {
             id: "turn-1".into(),
             mode,
             request: request.into(),
+            task_kind: None,
             target: Some(ChatTarget {
                 doc_id: "doc-1".into(),
                 node_id: "1:1".into(),
@@ -485,6 +488,7 @@ mod tests {
                 "stopReason": "end_turn",
                 "screenshot": "data:image/png;base64,HUGEBLOB",
                 "screenshotPath": ".figmify/preview-1.png",
+                "tokenBaseline": {"format": "tailwind-v4", "tokens": []},
                 "comparison": {
                     "reference": "data:image/png;base64,HUGEREF",
                     "comparisonImage": "data:image/png;base64,HUGECOMP",
@@ -568,6 +572,8 @@ mod tests {
         let res = loaded_code.turns[0].result.as_ref().unwrap();
         assert!(res["screenshot"].is_null());
         assert_eq!(res["screenshotPath"], ".figmify/preview-1.png");
+        // Without it, the proposal of a reopened chat would lose the links that the agent left out.
+        assert_eq!(res["tokenBaseline"]["format"], "tailwind-v4");
         assert_eq!(res["comparison"]["reference"], "");
         assert!(res["comparison"].get("comparisonImage").is_none());
         assert_eq!(res["comparison"]["final"]["pctAbove16"], 0.01);

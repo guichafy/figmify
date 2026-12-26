@@ -1,4 +1,4 @@
-import type { AcpUiEvent, AgentResult, AgentMode } from "../types/index.ts";
+import type { AcpUiEvent, AgentResult, AgentMode, AgentTaskKind } from "../types/index.ts";
 
 export interface Target {
   docId: string;
@@ -10,6 +10,8 @@ export interface Turn {
   id: string;
   mode: AgentMode;
   request: string;
+  /** Absent in general requests and in chats saved before it existed. */
+  taskKind?: AgentTaskKind | null;
   target: Target | null;
   mock: boolean;
   response: string;
@@ -20,6 +22,17 @@ export interface Turn {
   sentAt?: number;
   result?: AgentResult;
   error?: string;
+}
+
+export const NO_ANSWER = "O modelo encerrou o pedido sem escrever uma resposta.";
+
+/** The session still has everything the model read, so asking again from zero would waste it. */
+export const CONTINUE_REQUEST =
+  "Continue de onde parou e escreva a resposta final do pedido anterior. Aproveite a análise já feita, sem repetir leituras.";
+
+export function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 }
 
 export function applyUpdate(turn: Turn, event: AcpUiEvent): Turn {
@@ -149,6 +162,8 @@ export function buildHistoryContext(turns: Turn[], maxChars = 6000): string {
       lines.push(`Assistente: ${clampText(prose, 800)}`);
     } else if (turn.error) {
       lines.push(`Erro anterior: ${clampText(turn.error, 300)}`);
+    } else if (turn.result?.stopReason === "empty_response") {
+      lines.push(`Erro anterior: ${NO_ANSWER}`);
     }
     if (turn.files.length) {
       lines.push(`Arquivos: ${turn.files.slice(0, 12).join(", ")}`);

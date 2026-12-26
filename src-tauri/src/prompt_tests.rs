@@ -9,6 +9,16 @@ async fn connected(script: &str, repo: &std::path::Path) -> Arc<ManagedAppState>
 }
 
 async fn connected_as(mode: Mode, script: &str, repo: &std::path::Path) -> Arc<ManagedAppState> {
+    connected_with(mode, script, repo, silent()).await
+}
+
+/// The emitter of the connection gets the updates of the agent, and the one of the request its end.
+async fn connected_with(
+    mode: Mode,
+    script: &str,
+    repo: &std::path::Path,
+    emitter: EventEmitter,
+) -> Arc<ManagedAppState> {
     let mut config = acp::tests::config();
     config.env.insert("FIGMIFY_TEST_STDIO".into(), script.into());
     let mut workspace = WorkspaceState::empty();
@@ -37,7 +47,7 @@ async fn connected_as(mode: Mode, script: &str, repo: &std::path::Path) -> Arc<M
     let trust = acp::config_store::AdapterTrustStore::with_path(trust_dir.path().join("trust.json"));
     state
         .client(mode)
-        .connect_for_area(config, mode, repo.to_path_buf(), servers, &trust, silent())
+        .connect_for_area(config, mode, repo.to_path_buf(), servers, &trust, emitter)
         .await
         .unwrap();
     state
@@ -236,4 +246,50 @@ fn multi_pass_guidance_is_ordered_and_scoped_to_area_and_visual_authority() {
         assert!(!detached.contains("compare_preview_to_figma"));
         assert!(!detached.contains("design_refine"));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_without_an_answer_is_reported_the_same_way_with_or_without_a_checkpoint() {
+    for with_checkpoint in [false, true] {
+        let repo = tempfile::tempdir().unwrap();
+        if with_checkpoint {
+            std::fs::write(repo.path().join(".git"), b"linked marker").unwrap();
+        }
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let emitter: EventEmitter = Arc::new(move |event| {
+            seen.lock().push(serde_json::to_value(event).unwrap());
+        });
+        let state = connected_with(Mode::Code, "empty-prompt", repo.path(), emitter).await;
+        let answer = ask_as(Mode::Code, state.clone(), silent()).await.unwrap();
+        assert_eq!(answer["stopReason"], "empty_response");
+        assert_eq!(answer["checkpoint"].is_null(), !with_checkpoint);
+        assert_eq!(answer["activity"]["completedTools"], 1);
+        assert!(answer["tokenBaseline"].is_null());
+
+        // The start of each stretch of reasoning is reported, and its text never is.
+        let events = events.lock().clone();
+        let updates: Vec<_> = events.iter().filter_map(|e| e["update_type"].as_str()).collect();
+        assert_eq!(updates, ["agent_thought_chunk", "tool_call", "agent_thought_chunk"]);
+        assert!(!json_text(&events).contains("PRIVATE THOUGHT"));
+        // The session goes on, so the next request reaches the same agent.
+        assert!(idle(&state));
+        assert_eq!(ask_as(Mode::Code, state.clone(), silent()).await.unwrap()["stopReason"], "empty_response");
+        state.code.disconnect().await;
+    }
+}
+
+fn json_text(events: &[Value]) -> String {
+    serde_json::to_string(events).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_request_returns_what_the_agent_was_shown() {
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::write(repo.path().join("theme.css"), ":root { --brand: #FFFFFF; }").unwrap();
+    let state = connected_as(Mode::Code, "answer-prompt", repo.path()).await;
+    let kind = Some("tokens_suggest".into());
+    let answer = send_prompt(&state, Mode::Code, "Analise".into(), None, None, None, kind, None, silent()).await.unwrap();
+    assert_eq!(answer["tokenBaseline"]["targetFiles"], serde_json::json!(["theme.css"]));
+    state.code.disconnect().await;
 }

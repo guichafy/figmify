@@ -275,6 +275,14 @@ impl SessionDetails {
             .map(|o| o.current.as_str())
     }
 
+    /// Some agents keep the reasoning level apart from the model, whose name then has another one.
+    pub fn thought_level(&self) -> Option<&str> {
+        self.options
+            .iter()
+            .find(|o| o.category.as_deref() == Some("thought_level") || o.id == "thought_level")
+            .map(|o| o.choices.iter().find(|c| c.value == o.current).map_or(o.current.as_str(), |c| c.name.as_str()))
+    }
+
     pub(super) fn apply(&mut self, change: Change) {
         match change {
             Change::Settings(options) => {
