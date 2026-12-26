@@ -282,6 +282,61 @@ pub struct Conversion {
     pub variables: Vec<String>,
 }
 
+impl Conversion {
+    // Validate the same metadata both on ingestion and when reopening a local file.
+    // The existence check belongs to the caller, since a source may have been removed.
+    pub(crate) fn validate_source<'a>(
+        kind: &str,
+        key: &'a str,
+        path: &str,
+        hash: &str,
+    ) -> Result<Option<&'a str>, &'static str> {
+        if [key, path, hash].iter().any(|s| {
+            s.trim().is_empty() || s.len() > 240 || s.chars().any(char::is_control)
+        }) || Path::new(path).is_absolute()
+            || path.contains(['\\', '?', '#', ':'])
+            || path.split('/').any(|s| s.is_empty() || s.starts_with('.'))
+            || !hash.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b':'))
+        {
+            return Err("Use a project-relative path and compact source hash");
+        }
+        match kind {
+            "upsert_screen" if key.starts_with("route:/") && !key.contains(['?', '#', '\\'])
+                && !key.contains("//") => Ok(None),
+            "upsert_variables" if key == format!("tokens:{path}") => Ok(None),
+            "upsert_component" if path.ends_with(".tsx") || path.ends_with(".jsx") => key
+                .strip_prefix(path)
+                .and_then(|suffix| suffix.strip_prefix('#'))
+                .filter(|name| {
+                    name.starts_with(|c: char| c.is_ascii_uppercase())
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                })
+                .map(Some)
+                .ok_or("Expected sourcePath#ExportName"),
+            _ => Err("Use route:/path, tokens:sourcePath or sourcePath#ExportName"),
+        }
+    }
+}
+
+fn read_conversions(nc: &Value) -> Option<Box<HashMap<String, Conversion>>> {
+    if nc["type"] != "CANVAS" {
+        return None;
+    }
+    let data = get_figmify_plugin_data(nc, "conversions").filter(|s| s.len() <= 512 * 1024)?;
+    let mut records: HashMap<String, Conversion> = serde_json::from_str(data).ok()?;
+    records.retain(|key, r| {
+        Conversion::validate_source(&r.kind, key, &r.source_path, &r.source_hash).is_ok()
+            && match r.node_id.as_deref() {
+                None => r.kind == "upsert_variables" && (1..=128).contains(&r.variables.len()),
+                Some(id) => r.kind != "upsert_variables" && r.variables.is_empty()
+                    && id.split_once(':').is_some_and(|(a, b)| {
+                        a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok()
+                    }),
+            }
+    });
+    (!records.is_empty()).then(|| Box::new(records))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FigNode {
@@ -2281,6 +2336,7 @@ fn read_layer(
         flow_start: read_flow(nc),
         arc: parse_arc(nc),
         mirror,
+        conversions: read_conversions(nc),
         color_styles: color_styles(nc, raw_nodes),
         children: Vec::new(),
     })

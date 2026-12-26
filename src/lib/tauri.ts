@@ -338,7 +338,7 @@ export const api = {
   restoreCodeCheckpoint: (id: string) => invoke<void>("restore_code_checkpoint", { id, confirmed: true }),
   codeExperimentStatus: (review: boolean) => invoke<ExperimentStatus>("code_experiment_status", { review }),
   switchCodeExperiment: (action: "start" | "apply" | "discard", revision: string | null) =>
-    invoke<{ workspace: WorkspaceSnapshot; warning: string | null }>("switch_code_experiment", { action, revision, confirmed: true }),
+    invokeWithWorkspace<{ workspace: WorkspaceSnapshot; warning: string | null }>("switch_code_experiment", { action, revision, confirmed: true }),
   setTargetRepository: (repoPath: string) =>
     invokeWorkspace("set_target_repository", { repoPath }),
   inspectFastRefresh: () => invoke<FastRefreshPlan | null>("inspect_fast_refresh"),

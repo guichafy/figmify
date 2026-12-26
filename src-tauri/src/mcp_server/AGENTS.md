@@ -11,6 +11,7 @@ Expõe o estado do Figmify ao agente ACP via MCP stdio e ponte HTTP loopback aut
 - [batch.rs](batch.rs) — atualizações de até 128 camadas em uma única transação.
 - [context.rs](context.rs) — `get_implementation_context` paginado com medidas exatas em unidades de origem (apenas camadas visíveis).
 - [compose.rs](compose.rs) — implementação de `compose_frame` (recursivo com Auto Layout, tokens, modos e instâncias reais) e `instantiate_component` via `crate::editor::compose`.
+- [conversion.rs](conversion.rs) — sincronização incremental de componentes, telas e tokens por chave de origem em turnos de Design, com sugestões de Code Connect em memória.
 - [tests.rs](tests.rs) — testes de contrato MCP e ponte loopback (incluindo testes `--ignored` que abrem socket loopback).
 
 ## Invariantes críticos
