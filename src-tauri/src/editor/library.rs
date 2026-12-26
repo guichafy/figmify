@@ -386,6 +386,7 @@ mod tests {
                 (default_mode.clone(), json!(12.0)),
                 (alt_mode.clone(), json!(16.0)),
             ]),
+            color_formulas: Default::default(),
             alias_target: None,
         });
         lib_doc.variables.push(RawFigmaVariable {
@@ -397,6 +398,7 @@ mod tests {
             value_type: "STRING".into(),
             value: json!("Inter"),
             mode_values: HashMap::from([(default_mode.clone(), json!("Inter"))]),
+            color_formulas: Default::default(),
             alias_target: None,
         });
         lib_doc.variables.push(RawFigmaVariable {
@@ -408,6 +410,7 @@ mod tests {
             value_type: "BOOLEAN".into(),
             value: json!(false),
             mode_values: HashMap::from([(default_mode.clone(), json!(false))]),
+            color_formulas: Default::default(),
             alias_target: None,
         });
         lib_doc.variables.push(RawFigmaVariable {
@@ -419,6 +422,7 @@ mod tests {
             value_type: "COLOR".into(),
             value: json!("#4F46E5"),
             mode_values: HashMap::from([(default_mode.clone(), json!("#4F46E5"))]),
+            color_formulas: Default::default(),
             alias_target: Some("palette/indigo-600".into()),
         });
         ws.documents[LIBRARY] = lib_doc;

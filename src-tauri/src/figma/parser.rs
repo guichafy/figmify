@@ -43,7 +43,7 @@ impl RgbaColor {
         let r = (self.r.clamp(0.0, 1.0) * 255.0).round() as u8;
         let g = (self.g.clamp(0.0, 1.0) * 255.0).round() as u8;
         let b = (self.b.clamp(0.0, 1.0) * 255.0).round() as u8;
-        if (self.a - 1.0).abs() > 0.01 {
+        if (self.a * 255.0).round() < 255.0 {
             let a = (self.a.clamp(0.0, 1.0) * 255.0).round() as u8;
             format!("#{:02X}{:02X}{:02X}{:02X}", r, g, b, a)
         } else {
@@ -52,7 +52,7 @@ impl RgbaColor {
     }
 
     pub fn to_css(&self) -> String {
-        if (self.a - 1.0).abs() > 0.01 {
+        if (self.a * 255.0).round() < 255.0 {
             format!(
                 "rgba({}, {}, {}, {:.2})",
                 (self.r.clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -548,6 +548,8 @@ pub struct RawFigmaVariable {
     pub value_type: String,
     pub value: Value,
     pub mode_values: HashMap<String, Value>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub color_formulas: HashMap<String, crate::editor::color_formulas::ColorFormula>,
     /// Target variable name when this variable aliases another Figma variable.
     #[serde(default)]
     pub alias_target: Option<String>,
@@ -1321,11 +1323,24 @@ fn build_document_from_message(
                 value_type,
                 value: primary_value,
                 mode_values,
+                color_formulas: get_figmify_plugin_data(nc, "colorFormulas")
+                    .and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or_default(),
                 alias_target: None,
             });
         }
     }
 
+    // Keep same-collection native aliases as edges even after resolving their displayed values.
+    let local_colors: HashMap<_, _> = variables.iter().filter(|v| v.value_type == "COLOR")
+        .map(|v| (v.id.clone(), v.collection_id.clone())).collect();
+    for var in variables.iter_mut().filter(|v| v.value_type == "COLOR") {
+        for (mode, value) in &var.mode_values {
+            if let Some(base) = extract_variable_alias_guid(value)
+                .filter(|id| local_colors.get(id) == Some(&var.collection_id)) {
+                var.color_formulas.insert(mode.clone(), crate::editor::color_formulas::ColorFormula::Alias { base });
+            }
+        }
+    }
     resolve_variable_aliases(&mut variables);
     let styles = extract_local_styles(&ordered, &doc_id);
 
@@ -2930,6 +2945,7 @@ mod limit_tests {
                 value_type: "COLOR".into(),
                 value: Value::String("#4F46E5".into()),
                 mode_values: HashMap::from([("m1".into(), Value::String("#4F46E5".into()))]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
             RawFigmaVariable {
@@ -2944,6 +2960,7 @@ mod limit_tests {
                     "m1".into(),
                     serde_json::json!({"alias": {"guid": {"sessionID": 1, "localID": 10}}}),
                 )]),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
             RawFigmaVariable {
@@ -2955,6 +2972,7 @@ mod limit_tests {
                 value_type: "COLOR".into(),
                 value: serde_json::json!({"alias": {"guid": {"sessionID": 1, "localID": 12}}}),
                 mode_values: HashMap::new(),
+                color_formulas: Default::default(),
                 alias_target: None,
             },
         ];

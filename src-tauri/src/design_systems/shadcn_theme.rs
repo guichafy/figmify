@@ -23,12 +23,16 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+mod studio;
+
 const MAX_CSS_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShadcnThemeInput {
     pub css: Option<String>,
+    pub font: Option<String>,
+    pub shadow: Option<u8>,
     pub preset_text: Option<String>,
     pub style: Option<String>,
     pub base_color: Option<String>,
@@ -50,6 +54,10 @@ pub struct ShadcnThemePreview {
     pub radius: Option<String>,
     pub light_tokens: BTreeMap<String, String>,
     pub dark_tokens: BTreeMap<String, String>,
+    pub style_tokens: BTreeMap<String, String>,
+    pub light_css: BTreeMap<String, String>,
+    pub dark_css: BTreeMap<String, String>,
+    pub changes: Vec<studio::ThemeChange>,
     pub contrast_warnings: Vec<String>,
     pub base_mismatch_warning: Option<String>,
     pub ignored_tokens: Vec<String>,
@@ -534,9 +542,15 @@ fn parse_tweakcn_css(raw: &str) -> AppResult<ParsedTweakcnCss> {
                     "Apenas custom properties `--nome` são permitidas (encontrado `{name}`)."
                 )));
             }
-            if target == "theme" {
-                continue;
-            }
+            let mapped;
+            let name = if target == "theme" {
+                if val.starts_with("var(") || val.starts_with("calc(") {
+                    // Tailwind references already use the values from :root and .dark.
+                    continue;
+                }
+                mapped = name.replacen("--color-", "--", 1);
+                mapped.as_str()
+            } else { name };
             if name == "--radius" {
                 let Some(parsed_r) = parse_radius_px(val) else {
                     return Err(AppError::InvalidInput(format!(
@@ -553,7 +567,10 @@ fn parse_tweakcn_css(raw: &str) -> AppResult<ParsedTweakcnCss> {
                     )));
                 };
                 let entry = (val.to_string(), color.to_hex());
-                if target == "dark" {
+                if target == "theme" {
+                    out.light_colors.entry(name.into()).or_insert_with(|| entry.clone());
+                    out.dark_colors.entry(name.into()).or_insert(entry);
+                } else if target == "dark" {
                     out.dark_colors.insert(name.to_string(), entry);
                 } else {
                     out.light_colors.insert(name.to_string(), entry);
@@ -575,7 +592,7 @@ fn compute_wcag_warnings(
         ("--foreground", "--background", 4.5),
         ("--card-foreground", "--card", 4.5),
         ("--popover-foreground", "--popover", 4.5),
-        ("--muted-foreground", "--background", 4.5),
+        ("--muted-foreground", "--muted", 4.5),
         ("--primary-foreground", "--primary", 4.5),
         ("--secondary-foreground", "--secondary", 4.5),
         ("--accent-foreground", "--accent", 4.5),
@@ -593,10 +610,11 @@ fn compute_wcag_warnings(
             let (Some(fg), Some(bg)) = (Color::parse(fg_raw), Color::parse(bg_raw)) else {
                 continue;
             };
-            let bg_opaque = bg.over(WHITE);
+            let canvas = map.get("--background").and_then(|s| Color::parse(s)).unwrap_or(WHITE).over(WHITE);
+            let bg_opaque = if *bg_var == "--background" { canvas } else { bg.over(canvas) };
             let fg_over = fg.over(bg_opaque);
             let ratio = fg_over.contrast(bg_opaque);
-            if ratio + 0.01 < *min_ratio {
+            if ratio < *min_ratio {
                 warnings.push(format!(
                     "{mode_label}: {fg_var} sobre {bg_var} tem contraste {ratio:.2}:1 (mínimo WCAG {min_ratio:.1}:1)."
                 ));
@@ -739,8 +757,11 @@ fn resolve_theme(ws: &WorkspaceState, input: &ShadcnThemeInput) -> AppResult<Res
     };
     let effective_base = effective_base.to_owned();
 
-    Ok(ResolvedTheme {
-        preview: ShadcnThemePreview {
+    let mut preview = ShadcnThemePreview {
+            style_tokens: studio::style_tokens(input)?,
+            light_css: light_css.clone(),
+            dark_css: dark_css.clone(),
+            changes: Vec::new(),
             style,
             icon_library,
             base: requested_base,
@@ -750,7 +771,10 @@ fn resolve_theme(ws: &WorkspaceState, input: &ShadcnThemeInput) -> AppResult<Res
             contrast_warnings,
             base_mismatch_warning,
             ignored_tokens,
-        },
+    };
+    preview.changes = studio::changes(ws, &preview);
+    Ok(ResolvedTheme {
+        preview,
         light_css,
         dark_css,
         radius_px,
@@ -841,6 +865,9 @@ fn format_exact_theme_css(resolved: &ResolvedTheme, brand_color: &str) -> String
     if let Some(r) = &resolved.preview.radius {
         out.push_str(&format!("  --radius: {r};\n"));
     }
+    for (k, v) in &resolved.preview.style_tokens {
+        out.push_str(&format!("  {k}: {v};\n"));
+    }
     for (k, v) in &resolved.light_css {
         out.push_str(&format!("  {k}: {v};\n"));
     }
@@ -919,23 +946,7 @@ pub fn apply_theme_to_workspace_as(
         .unwrap_or_else(|| format!("Tema shadcn ({})", resolved.preview.style));
 
     // 1. Update Figma variables on library doc (or inject Theme/Style into first open doc) with full Undo support
-    if !ws.documents.is_empty() {
-        let target_idx = ws
-            .documents
-            .iter()
-            .position(|d| {
-                d.role == DocumentRole::DesignSystem
-                    && d.variable_collections
-                        .iter()
-                        .any(|c| c.name.eq_ignore_ascii_case("Theme"))
-            })
-            .or_else(|| {
-                ws.documents
-                    .iter()
-                    .position(|d| d.role == DocumentRole::DesignSystem)
-            })
-            .unwrap_or(0);
-
+    if let Some(target_idx) = studio::target(ws) {
         let target_doc_id = ws.documents[target_idx].id.clone();
 
         // Capture pre-collection snapshot when injecting Theme/Style into an imported doc without library
@@ -1001,6 +1012,15 @@ pub fn apply_theme_to_workspace_as(
                     mode_values,
                 });
             }
+        }
+
+        for (key, value) in &resolved.preview.style_tokens {
+            updates.push(VariableUpdate {
+                collection_name: "Style".into(),
+                variable_name: key[2..].replace('-', "/"),
+                value_type: "STRING".into(),
+                mode_values: HashMap::from([(style_mode_id.clone(), json!(value))]),
+            });
         }
 
         let mut ops = vec![EditorOp::UpdateDocumentVariables {

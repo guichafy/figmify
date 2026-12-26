@@ -211,6 +211,7 @@ pub(crate) fn build_collections_and_variables(
             value_type: "COLOR".into(),
             value: Value::String(dark_hex.to_uppercase()),
             mode_values,
+            color_formulas: Default::default(),
             alias_target: None,
         });
     }
@@ -242,6 +243,7 @@ pub(crate) fn build_collections_and_variables(
             value_type: "FLOAT".into(),
             value: json!(getter(&SHADCN_STYLE_SPECS[0])),
             mode_values,
+            color_formulas: Default::default(),
             alias_target: None,
         });
     }
@@ -259,6 +261,7 @@ pub(crate) fn build_collections_and_variables(
         value_type: "STRING".into(),
         value: Value::String(SHADCN_STYLE_SPECS[0].font_sans.into()),
         mode_values: font_modes,
+        color_formulas: Default::default(),
         alias_target: None,
     });
 

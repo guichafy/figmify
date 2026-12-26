@@ -1204,6 +1204,7 @@ mod tests {
                     ("m:1".into(), Value::String("#4F46E5".into())),
                     ("m:2".into(), Value::String("#818CF8".into())),
                 ]),
+                color_formulas: Default::default(),
                 alias_target: Some("palette/indigo-600".into()),
             }],
             styles: vec![RawFigmaStyle {

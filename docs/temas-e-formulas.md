@@ -1,0 +1,9 @@
+# Tema shadcn e cores calculadas
+
+Em **Canvas & IR → Tokens → Tema shadcn**, escolha um estilo ou abra **Importar tweakcn CSS**. Cole blocos `:root`, `.dark`, `@theme` ou `@theme inline`. Cores literais de `--color-*` em `@theme` valem nos dois modos. Declarações específicas em `:root` e `.dark` têm preferência. As referências `var()` e `calc()` de Tailwind são dispensadas nesse bloco. O importador aceita Hex, RGB, HSL e OKLCH. Não executa CSS nem carrega recursos.
+
+O tema completo parte do preset. Confira em **Alterações no .fig** inclusive as cores que o preset completa, as fórmulas que viram valores diretos e os nomes ignorados. Ajuste luminosidade, croma, matiz e opacidade por modo. Ao marcar a inversão, cada ajuste copia matiz, croma e opacidade e usa 1 − luminosidade no outro modo. A prévia mostra cores no espaço sRGB e contraste de texto normal, com transparência composta sobre o fundo. As classificações usam a razão antes do arredondamento.
+
+A fonte e a escala de sombras geram variáveis da coleção Style no estilo selecionado. As sombras são tokens para uso em estilos, sem substituir os efeitos de cada camada. **Aplicar tema** altera o desenho em memória. **Sincronizar com o código do projeto** começa desmarcado. Se marcado ao aplicar, grava o CSS e atualiza a configuração shadcn e a classe do HTML. Desfazer no Canvas não reverte essas gravações.
+
+Na tabela de **Tokens**, edite uma variável de cor e escolha o modo. **Alpha** fixa a opacidade da cor de origem. **Mix** interpola os canais sRGB e a opacidade das duas cores usando o percentual da segunda. **Alias** acompanha a origem e **Cor fixa** remove a dependência do modo. As referências usam os identificadores das cores na mesma coleção. Ciclos, percentuais inválidos e cadeias acima de 64 referências cancelam a transação inteira. Ao salvar o arquivo, o Figma recebe cores resolvidas ou aliases nativos. O Figmify recupera as fórmulas pelo campo de plugin `colorFormulas`.

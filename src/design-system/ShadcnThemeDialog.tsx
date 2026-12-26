@@ -1,3 +1,4 @@
+import { ThemeChanges, ThemeReport, ThemeStudio } from "./ThemeStudio";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, Copy, Palette, Sparkles, X } from "lucide-react";
 import { api } from "../lib/tauri";
@@ -8,7 +9,6 @@ import {
   SHADCN_RADIUS_OPTIONS,
   SHADCN_STYLE_OPTIONS,
   buildThemeInput,
-  defaultSyncToCode,
   formatThemePreviewCss,
   type ShadcnThemeDraft,
 } from "../lib/shadcnTheme";
@@ -46,10 +46,12 @@ function parseInitialBase(detected?: DetectedShadcnConfig | null, primitives?: s
 function ThemeModeCard({
   label,
   tokens,
+  styleTokens,
   radius,
 }: {
   label: string;
   tokens: Record<string, string>;
+  styleTokens: Record<string, string>;
   radius: string;
 }) {
   const bg = tokens["--background"] ?? "#09090B";
@@ -67,7 +69,7 @@ function ThemeModeCard({
   return (
     <div
       className="rounded-xl border p-3 transition-colors"
-      style={{ backgroundColor: bg, color: fg, borderColor: border }}
+      style={{ backgroundColor: bg, color: fg, borderColor: border, fontFamily: styleTokens?.["--font-sans"] }}
     >
       <div className="mb-2 flex items-center justify-between text-[10px] font-semibold">
         <span>{label}</span>
@@ -77,6 +79,7 @@ function ThemeModeCard({
         className="space-y-2 border p-2.5"
         style={{
           backgroundColor: card,
+          boxShadow: styleTokens?.["--shadow-md"],
           color: cardFg,
           borderColor: border,
           borderRadius: radius,
@@ -139,14 +142,14 @@ export function ShadcnThemeDialog({
     iconLibrary: detectedShadcn?.iconLibrary || "lucide",
     base: parseInitialBase(detectedShadcn, activeDesignSystem?.primitives),
     activeColorMode: currentColorMode,
-    syncToCode: defaultSyncToCode(hasRepo, isFigmifyApp),
+    syncToCode: false,
     css: "",
     presetText: "",
   }));
 
   const [preview, setPreview] = useState<ShadcnThemePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [reviewed, setReviewed] = useState<ReturnType<typeof buildThemeInput>>();
   const [applying, setApplying] = useState(false);
   const [copiedCss, setCopiedCss] = useState(false);
   const reqIdRef = useRef(0);
@@ -170,6 +173,7 @@ export function ShadcnThemeDialog({
     wasOpen.current = open;
     if (!opening) return;
     setError(null);
+    setPreview(null);
     setDraft({
       mode: "presets",
       style: parseInitialStyle(detectedShadcn),
@@ -179,7 +183,7 @@ export function ShadcnThemeDialog({
       iconLibrary: detectedShadcn?.iconLibrary || "lucide",
       base: parseInitialBase(detectedShadcn, activeDesignSystem?.primitives),
       activeColorMode: currentColorMode,
-      syncToCode: defaultSyncToCode(hasRepo, isFigmifyApp),
+      syncToCode: false,
       css: "",
       presetText: "",
     });
@@ -197,12 +201,13 @@ export function ShadcnThemeDialog({
 
   const themeInput = useMemo(() => buildThemeInput(draft), [draft]);
 
+  const loadingPreview = reviewed !== themeInput;
+
   // Live preview debounce
   useEffect(() => {
     if (!open) return;
     const id = ++reqIdRef.current;
     const timer = window.setTimeout(async () => {
-      setLoadingPreview(true);
       try {
         const res = await api.previewShadcnTheme(themeInput);
         if (reqIdRef.current !== id) return;
@@ -212,10 +217,10 @@ export function ShadcnThemeDialog({
         if (reqIdRef.current !== id) return;
         setError(String(err));
       } finally {
-        if (reqIdRef.current === id) setLoadingPreview(false);
+        if (reqIdRef.current === id) setReviewed(themeInput);
       }
     }, 120);
-    return () => window.clearTimeout(timer);
+    return () => { ++reqIdRef.current; window.clearTimeout(timer); };
   }, [open, themeInput]);
 
   if (!open) return null;
@@ -236,7 +241,7 @@ export function ShadcnThemeDialog({
   };
 
   const handleApply = async () => {
-    if (applying || error) return;
+    if (applying || error || loadingPreview) return;
     setApplying(true);
     try {
       const res = await api.applyShadcnTheme(themeInput);
@@ -531,7 +536,7 @@ export function ShadcnThemeDialog({
                   aria-label="CSS do tema tweakcn ou shadcn"
                   rows={12}
                   value={draft.css}
-                  onChange={(e) => setDraft((d) => ({ ...d, css: e.target.value }))}
+                  onChange={(e) => setDraft((d) => ({ ...d, css: e.target.value, swatches: {} }))}
                   placeholder={`:root {\n  --background: oklch(1 0 0);\n  --foreground: oklch(0.145 0 0);\n  --primary: oklch(0.55 0.22 260);\n  --primary-foreground: oklch(0.985 0 0);\n  --radius: 0.5rem;\n}\n\n.dark {\n  --background: oklch(0.145 0 0);\n  --foreground: oklch(0.985 0 0);\n}`}
                   className="figmify-scroll w-full rounded-xl border border-line bg-workspace p-3 font-mono text-[11px] leading-relaxed text-ink placeholder:text-muted focus:border-accent focus:outline-none"
                 />
@@ -545,6 +550,9 @@ export function ShadcnThemeDialog({
                 </p>
               </div>
             )}
+
+            {preview && <ThemeStudio draft={draft} preview={preview} change={(patch) => setDraft((d) => ({ ...d, ...patch }))} />}
+            {preview && !loadingPreview && !error && <ThemeChanges preview={preview} />}
 
             {/* Alerts (Validation, WCAG Contrast, Base Mismatch) */}
             {error && (
@@ -586,7 +594,7 @@ export function ShadcnThemeDialog({
           </div>
 
           {/* Right Live Preview */}
-          <div className="space-y-3 md:col-span-5">
+          <div className="self-start space-y-3 md:sticky md:top-0 md:col-span-5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold text-body">
                 Prévia ao vivo {loadingPreview && "…"}
@@ -603,13 +611,16 @@ export function ShadcnThemeDialog({
                 <ThemeModeCard
                   label="Dark"
                   tokens={preview.darkTokens}
+                  styleTokens={preview.styleTokens}
                   radius={effectiveRadius}
                 />
                 <ThemeModeCard
                   label="Light"
                   tokens={preview.lightTokens}
+                  styleTokens={preview.styleTokens}
                   radius={effectiveRadius}
                 />
+                <ThemeReport preview={preview} />
               </div>
             ) : (
               <div className="rounded-xl border border-line bg-workspace p-6 text-center text-xs text-muted">
@@ -641,7 +652,7 @@ export function ShadcnThemeDialog({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={!preview}
+              disabled={!preview || loadingPreview || Boolean(error)}
               onClick={() => void handleCopyCss()}
               className="flex items-center gap-1.5 rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-medium text-body hover:border-edge hover:text-ink disabled:opacity-40"
             >
@@ -661,7 +672,7 @@ export function ShadcnThemeDialog({
             </button>
             <button
               type="button"
-              disabled={applying || Boolean(error) || !preview}
+              disabled={applying || loadingPreview || Boolean(error) || !preview || (draft.mode === "css" && !draft.css.trim())}
               onClick={() => void handleApply()}
               className="rounded-lg bg-action px-4 py-1.5 text-xs font-semibold text-white hover:bg-action-hover disabled:opacity-40"
             >

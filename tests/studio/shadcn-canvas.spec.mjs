@@ -601,3 +601,20 @@ test("components of the same name can be told apart in Assets", async ({ page })
   await page.getByRole("tab", { name: "Layers" }).click();
   await expect(sidebar.getByRole("region", { name: "Camadas" }).locator('[aria-current="true"]')).toHaveText("Button");
 });
+
+test("theme studio previews edits and waits for explicit disk sync", async ({ page }) => {
+  await button(page, "Abrir projeto").click();
+  await page.getByRole("tab", { name: "Assets" }).click();
+  await button(page, "Tema shadcn").first().click();
+  const dialog = page.getByRole("dialog", { name: "Tema shadcn/ui" });
+  await expect(dialog.getByText("Contraste WCAG · texto normal")).toBeVisible();
+  await expect(dialog.getByLabel("Sincronizar com o código do projeto")).not.toBeChecked();
+  await dialog.getByLabel("Inverter luminosidade", { exact: false }).check();
+  await dialog.getByLabel("Croma", { exact: true }).press("ArrowRight");
+  await dialog.getByLabel("Fonte", { exact: true }).selectOption("Georgia");
+  await dialog.getByLabel("Sombras", { exact: true }).selectOption("3");
+  await button(dialog, "Aplicar tema").click();
+  const [input] = await page.evaluate(() => window.applyShadcnThemeRequests);
+  expect(input).toMatchObject({ syncToCode: false, font: "Georgia", shadow: 3 });
+  expect(input.css).toMatch(/:root .*oklch.*\n\.dark .*oklch/);
+});

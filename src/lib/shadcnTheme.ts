@@ -1,3 +1,4 @@
+import { swatchCss, type Swatches } from "./themeStudio.ts";
 import type { ShadcnThemeInput, ShadcnThemePreview } from "../types/index.ts";
 
 export interface ShadcnStyleOption {
@@ -63,6 +64,9 @@ export const SHADCN_ICON_LIBRARIES: readonly { id: string; label: string }[] = [
 ];
 
 export interface ShadcnThemeDraft {
+  font?: string;
+  shadow?: number;
+  swatches?: Swatches;
   mode: "presets" | "css";
   style: string;
   baseColor: string;
@@ -76,14 +80,10 @@ export interface ShadcnThemeDraft {
   presetText: string;
 }
 
-export function defaultSyncToCode(hasRepo: boolean, isFigmifyApp: boolean): boolean {
-  return Boolean(hasRepo && isFigmifyApp);
-}
-
 export function buildThemeInput(draft: ShadcnThemeDraft): ShadcnThemeInput {
   const styleLower = draft.style.trim().toLowerCase();
   const effectiveRadius = styleLower === "lyra" ? "0rem" : draft.radius;
-  const trimmedCss = draft.css.trim();
+  const trimmedCss = [draft.mode === "css" ? draft.css.trim() : "", swatchCss(draft.swatches)].filter(Boolean).join("\n");
   const trimmedPreset = draft.presetText.trim();
 
   return {
@@ -95,7 +95,9 @@ export function buildThemeInput(draft: ShadcnThemeDraft): ShadcnThemeInput {
     base: draft.base,
     activeColorMode: draft.activeColorMode,
     syncToCode: draft.syncToCode,
-    ...(draft.mode === "css" && trimmedCss ? { css: trimmedCss } : {}),
+    ...(trimmedCss ? { css: trimmedCss } : {}),
+    ...(draft.font ? { font: draft.font } : {}),
+    ...(draft.shadow !== undefined ? { shadow: draft.shadow } : {}),
     ...(draft.mode === "presets" && trimmedPreset ? { presetText: trimmedPreset } : {}),
   };
 }
@@ -105,11 +107,11 @@ export function formatThemePreviewCss(preview: ShadcnThemePreview): string {
   if (preview.radius) {
     lines.push(`  --radius: ${preview.radius};`);
   }
-  for (const [key, val] of Object.entries(preview.lightTokens)) {
+  for (const [key, val] of Object.entries({ ...(preview.lightCss ?? preview.lightTokens), ...preview.styleTokens })) {
     lines.push(`  ${key}: ${val};`);
   }
   lines.push("}", "", ".dark {");
-  for (const [key, val] of Object.entries(preview.darkTokens)) {
+  for (const [key, val] of Object.entries(preview.darkCss ?? preview.darkTokens)) {
     lines.push(`  ${key}: ${val};`);
   }
   lines.push("}", "", "@theme inline {");
