@@ -605,10 +605,39 @@ function pixelBox({ a, b, c, d, e, f }: DOMMatrix, w: number, h: number): PixelB
   return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
+// Shadow offsets use local axes. Expand the painted area before transforming
+// it, leaving the origin inherited by the children unchanged.
+function layerPaintBounds(box: NodeBounds, matrix?: DOMMatrix): NodeBounds {
+  const { node, width, height } = box;
+  const stroke = node.strokeWeight || 0;
+  if (!matrix && !stroke && !node.effects.length) return box;
+  let x = -stroke, y = -stroke, right = width + stroke, bottom = height + stroke;
+  for (const effect of node.effects) {
+    const shadow = effect.effectType === "DROP_SHADOW";
+    if (!effect.visible || (!shadow && effect.effectType !== "LAYER_BLUR")) continue;
+    const pad = 3 * effect.radius + Math.abs(effect.spread || 0);
+    const dx = shadow ? effect.offsetX : 0, dy = shadow ? effect.offsetY : 0;
+    x = Math.min(x, dx - pad);
+    y = Math.min(y, dy - pad);
+    right = Math.max(right, width + dx + pad);
+    bottom = Math.max(bottom, height + dy + pad);
+  }
+  if (matrix) {
+    const origin = x || y ? matrix.translate(x, y) : matrix;
+    [x, y, right, bottom] = pixelBox(origin, right - x, bottom - y);
+  } else {
+    x += box.x;
+    y += box.y;
+    right += box.x;
+    bottom += box.y;
+  }
+  return { ...box, x, y, right, bottom, width: right - x, height: bottom - y };
+}
+
 // The editor's boxes are upright. Culling needs the painted extent of each
 // layer, including rotations inherited from containers outside the tile.
 function paintBounds(nodes: NodeBounds[]): NodeBounds[] {
-  if (!nodes.some(({ node }) => node.rotation)) return nodes;
+  if (!nodes.some(({ node }) => node.rotation || node.strokeWeight || node.effects.length)) return nodes;
   const transforms: (DOMMatrix | undefined)[] = [];
   return nodes.map((box) => {
     const { node, depth, width, height } = box;
@@ -617,7 +646,7 @@ function paintBounds(nodes: NodeBounds[]): NodeBounds[] {
     const mirror = mirrorTransform(node, width, height);
     if (!parent && !rotation && !mirror) {
       transforms[depth] = undefined;
-      return box;
+      return layerPaintBounds(box);
     }
     const matrix = parent ? parent.translate(node.x, node.y) : new DOMMatrix().translateSelf(box.x, box.y);
     if (rotation) {
@@ -626,8 +655,7 @@ function paintBounds(nodes: NodeBounds[]): NodeBounds[] {
     }
     if (mirror) matrix.translateSelf(mirror[2], mirror[3]).scaleSelf(mirror[0], mirror[1]);
     transforms[depth] = matrix;
-    const [x, y, right, bottom] = pixelBox(matrix, width, height);
-    return { ...box, x, y, right, bottom, width: right - x, height: bottom - y };
+    return layerPaintBounds(box, matrix);
   });
 }
 

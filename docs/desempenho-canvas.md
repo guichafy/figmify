@@ -6,7 +6,7 @@ O protocolo incremental da #24 compara as camadas com a última revisão enviada
 
 ## Renderização
 
-A partir de 256 camadas, o Skia divide a tela em quadrados de 256 pixels físicos. Cada entrada contém uma imagem do Skia e a camada de texto, na escala estabilizada e na revisão local da cena. Para decidir quais camadas desenhar em cada quadrado, o índice espacial considera a rotação e o espelhamento de cada camada e de seus ancestrais. Mover um objeto descarta os quadrados das caixas antiga e nova, incluindo traços e sombras. Rotações, máscaras e mudanças nos recursos de pintura podem exigir invalidar a cena toda. Arrastar uma camada e editar texto usam o desenho direto, assim como telas pequenas.
+A partir de 256 camadas, o Skia divide a tela em quadrados de 256 pixels físicos. Cada entrada contém uma imagem do Skia e a camada de texto, na escala estabilizada e na revisão local da cena. Para decidir quais camadas desenhar em cada quadrado, o índice espacial inclui traços, sombras e desfoque nos limites da camada antes de aplicar a rotação e o espelhamento dela e de seus ancestrais. Mover um objeto descarta os quadrados das caixas antiga e nova, incluindo traços e sombras. Rotações, máscaras e mudanças nos recursos de pintura podem exigir invalidar a cena toda. Arrastar uma camada e editar texto usam o desenho direto, assim como telas pequenas.
 
 Durante o zoom, o Canvas amplia ou reduz o último nível pronto. Após 150 ms sem mudar de escala começa a substituí-lo. A cada quadro há 6 ms para iniciar novos quadrados, e o desenho já iniciado termina mesmo que ultrapasse esse tempo. Os mais antigos saem primeiro. O limite é de 192 entradas ou duas telas, o que for maior. Na falta de uma superfície auxiliar, o Canvas volta ao desenho direto.
 

@@ -22,23 +22,26 @@ function scene() {
   };
 }
 
-test("Skia tiles keep rotated layers and children of rotated frames across tile edges", async ({ page }) => {
+const rgb = (r, g, b) => ({ r, g, b, a: 1 });
+const fill = (r, g, b) => [{ paintType: "SOLID", color: rgb(r, g, b), opacity: 1, visible: true }];
+
+async function openTiledFrame(page, width, height, layers) {
   await serveApp(page);
   await page.addInitScript(installTauri);
-  await page.addInitScript(() => {
-    const fill = (r, g, b) => [{ paintType: "SOLID", color: { r, g, b, a: 1 }, opacity: 1, visible: true }];
+  await page.addInitScript(({ width, height, layers, background }) => {
     const base = {
       docId: "tiles", nodeType: "RECTANGLE", name: "Item", visible: true, opacity: 1, x: 0, y: 0,
-      width: 420, height: 24, strokes: [], effects: [], children: [], boundVariables: {}, variantProperties: {}, fills: [],
+      width: 1, height: 1, strokes: [], effects: [], children: [], boundVariables: {}, variantProperties: {}, fills: [],
     };
+    let remaining = 255;
+    const layer = (item) => {
+      remaining--;
+      return { ...base, ...item, children: (item.children ?? []).map(layer) };
+    };
+    const children = layers.map(layer);
     const screen = {
-      ...base, id: "screen", nodeType: "FRAME", width: 520, height: 500, fills: fill(1, 1, 1), clipsContent: true,
-      children: [
-        ...Array.from({ length: 252 }, (_, i) => ({ ...base, id: "filler" + i, x: i, width: 1 })),
-        { ...base, id: "red", x: 500, y: 50, rotation: 90, fills: fill(1, 0, 0) },
-        { ...base, id: "parent", nodeType: "FRAME", x: 220, y: 50, rotation: 90,
-          children: [{ ...base, id: "blue", fills: fill(0, 0, 1) }] },
-      ],
+      ...base, id: "screen", nodeType: "FRAME", width, height, fills: background, clipsContent: true,
+      children: [...children, ...Array.from({ length: remaining }, (_, i) => ({ ...base, id: "filler" + i, x: i }))],
     };
     window.prototypeDocument = {
       id: "tiles", name: "Rotação.fig", role: "screen", filePath: null, images: {}, components: [],
@@ -46,14 +49,24 @@ test("Skia tiles keep rotated layers and children of rotated frames across tile 
         { ...base, id: "page", nodeType: "CANVAS", width: 0, height: 0, children: [screen] },
       ],
     };
-  });
+  }, { width, height, layers, background: fill(1, 1, 1) });
   await page.goto(origin);
   await page.getByRole("button", { name: "Abrir projeto", exact: true }).click();
   await page.getByRole("button", { name: "Criar tela em branco" }).click();
   const canvas = page.getByRole("region", { name: /Canvas editor/ });
   const engine = canvas.getByTitle(/Alternar engine|alternar para DOM/);
   await engine.click();
-  const clip = await canvas.locator('[data-fig-layer="screen"]').boundingBox();
+  return { canvas, engine, root: canvas.locator('[data-fig-layer="screen"]') };
+}
+
+test("Skia tiles keep rotated layers and children of rotated frames across tile edges", async ({ page }) => {
+  const bar = { width: 420, height: 24 };
+  const { canvas, engine, root } = await openTiledFrame(page, 520, 500, [
+    { ...bar, id: "red", x: 500, y: 50, rotation: 90, fills: fill(1, 0, 0) },
+    { ...bar, id: "parent", nodeType: "FRAME", x: 220, y: 50, rotation: 90,
+      children: [{ ...bar, id: "blue", fills: fill(0, 0, 1) }] },
+  ]);
+  const clip = await root.boundingBox();
   const points = [488, 208].flatMap((x) => [150, 250, 265, 350, 450].map((y) => [x / 520, y / 500]));
   const pixels = async () => readPixels(page, (await page.screenshot({ clip })).toString("base64"), points);
   const expected = [...Array(5).fill("255,0,0"), ...Array(5).fill("0,0,255")];
@@ -61,6 +74,28 @@ test("Skia tiles keep rotated layers and children of rotated frames across tile 
   await engine.click();
   await expect(canvas.locator("canvas[data-tiles]")).toHaveAttribute("data-tile-state", "ready", { timeout: 15000 });
   await expect.poll(pixels).toEqual(expected);
+  expect(await page.pageErrors()).toEqual([]);
+  expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
+});
+
+test("Skia keeps shadows and thick strokes whose layers fall outside the tile margin", async ({ page }) => {
+  const bar = { width: 160, height: 24, fills: fill(0, 0, 0) };
+  const shadow = (offsetX, offsetY, color) => [{ effectType: "DROP_SHADOW", visible: true, radius: 0, spread: 0, offsetX, offsetY, color }];
+  const { canvas, engine, root } = await openTiledFrame(page, 860, 460, [
+    { id: "stroke", x: 396, y: 125, width: 24, height: 200, strokeWeight: 260, strokes: fill(0, 1, 0) },
+    { ...bar, id: "red", x: 420, y: 50, rotation: 90, effects: shadow(0, -140, rgb(1, 0, 0)) },
+    { ...bar, id: "parent", nodeType: "FRAME", x: 420, y: 245, rotation: 90,
+      children: [{ ...bar, id: "blue", effects: shadow(0, -140, rgb(0, 0, 1)) }] },
+    { ...bar, id: "upright", x: 396, y: 214, width: 24, effects: shadow(140, 0, rgb(1, 0, 1)) },
+  ]);
+  await page.keyboard.press("Shift+0");
+  await expect.poll(async () => (await root.boundingBox())?.width).toBe(860);
+  const clip = await root.boundingBox();
+  await engine.click();
+  await expect(canvas.locator("canvas[data-tiles]")).toHaveAttribute("data-tile-state", "ready", { timeout: 15000 });
+  const points = [[548, 130], [548, 320], [548, 226], [525, 180]].map(([x, y]) => [x / 860, y / 460]);
+  const pixels = async () => readPixels(page, (await page.screenshot({ clip })).toString("base64"), points);
+  await expect.poll(pixels).toEqual(["255,0,0", "0,0,255", "255,0,255", "0,255,0"]);
   expect(await page.pageErrors()).toEqual([]);
   expect(await page.evaluate(() => window.unexpectedCommands)).toEqual([]);
 });
