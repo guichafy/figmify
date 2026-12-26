@@ -235,7 +235,9 @@ pub fn prompt(
     let _ = preview;
     // Keep the instruction and target intact even for very large screens.
     let limit = if mcp { ir_outline::PROMPT_LIMIT } else { 64_000 };
-    if ir.llm_markdown.len() > limit {
+    // Each occurrence retains at least its id and name. Avoid building an oversized
+    // JSON tree just to discard it on screens with thousands of layers.
+    if ir.llm_markdown.len() > limit && ir.audit.total_nodes <= limit / 16 {
         let compact = ir.compact_context(false);
         if compact.len() <= limit {
             out.push_str("IR compacta. Combine cada nó com elements[template] e resolva referências style em styles.\n");
@@ -306,6 +308,34 @@ mod tests {
         assert!(updated.contains("omitted for length"));
         assert!(updated.contains("Upgrade Plan"));
         assert!(!updated.contains("ááá"));
+    }
+
+    #[test]
+    fn oversized_screen_keeps_complete_layers_within_the_transport_budget() {
+        let ws = WorkspaceState::initialize_with_sample();
+        let doc = ws.documents.last().unwrap();
+        let mut ir = selection(&ws, &doc.id, &doc.pages[0].children[0].id).unwrap();
+        ir.root.children.clear();
+        ir.root.shape = Some("arc".into());
+        ir.llm_markdown = format!("{}{}", "## Semantic Component Tree\n", "tela".repeat(20000));
+        let compose = |ir: &DesignIRDocument, mcp| prompt(Mode::Code, "pedido", "DS", Some((&doc.id, ir)), mcp, "", None);
+        let compact = compose(&ir, true);
+        assert!(compact.ends_with(&ir.compact_context(false)));
+        assert!(compact.contains("\"shape\":\"arc\""));
+        let row = ir.root.clone();
+        for i in 0..1200 {
+            let mut child = row.clone();
+            child.id = format!("1:{i}");
+            child.name = format!("Linha {i}");
+            ir.root.children.push(child);
+        }
+        ir.audit.total_nodes = 1201;
+        for (mcp, limit) in [(true, ir_outline::PROMPT_LIMIT), (false, 64_000)] {
+            let rendered = compose(&ir, mcp);
+            let (outline, _) = ir_outline::for_prompt(&ir, limit);
+            assert!(rendered.ends_with(&outline) && outline.len() <= limit);
+            assert_eq!(rendered.contains("get_implementation_context"), mcp);
+        }
     }
 
     #[test]
