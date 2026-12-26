@@ -7,6 +7,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(super) struct Definitions<'a> {
     pub parts: Vec<String>,
+    pub fonts: crate::figma::fonts::Fonts,
     pub images: Option<&'a HashMap<String, String>>,
     patterns: HashMap<(String, u64, u64, u64, bool), String>,
     image_bytes: usize,

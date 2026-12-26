@@ -402,6 +402,66 @@ fn layout(fonts: &mut Fonts, style: &TextStyle, width: f64) -> Vec<Line> {
     lines
 }
 
+impl Line {
+    fn origin(&self, style: &TextStyle, width: f64, top: f64, height: f64) -> (f64, f64) {
+        let x = match style.text_align.as_str() {
+            "CENTER" => (width - self.width) / 2.,
+            "RIGHT" => width - self.width,
+            _ => 0.,
+        };
+        (x, top + height / 2. + style.font_size * 0.36)
+    }
+}
+
+/// The CLI and the MCP preview keep text selectable and use the same visual
+/// runs, alignment and breakpoints as the canvas and the Kiwi writer.
+pub(super) fn svg_text(
+    fonts: &mut Fonts,
+    style: &TextStyle,
+    width: f64,
+    fill: &str,
+    escape: fn(&str) -> String,
+) -> String {
+    use std::fmt::Write;
+    let chars: Vec<_> = style.characters.chars().collect();
+    let mut out = String::new();
+    let height = style.line_height.unwrap_or(style.font_size * 1.21).max(1.);
+    for (row, line) in layout(fonts, style, width).iter().enumerate() {
+        let (mut pen, y) = line.origin(style, width, row as f64 * height, height);
+        for run in &line.runs {
+            let text = if run.ellipsis {
+                "…".to_owned()
+            } else {
+                chars[run.start..run.end].iter().collect()
+            };
+            let family = fonts.resolve(&run.font.family).resolved;
+            let color = run
+                .style
+                .and_then(|index| style.styled_segments[index].color.as_ref())
+                .map(|c| c.to_css());
+            let (x, direction) = if run.rtl {
+                (pen + run.width, "rtl")
+            } else {
+                (pen, "ltr")
+            };
+            let italic = if run.font.italic { "italic" } else { "normal" };
+            let _ = write!(
+                out,
+                r#"<text xml:space="preserve" x="{x:.3}" y="{y:.3}" direction="{direction}" fill="{}" font-family="{}, sans-serif" font-size="{}" font-weight="{}" font-style="{italic}" letter-spacing="{}">{}</text>"#,
+                color.as_deref().unwrap_or(fill),
+                escape(&family),
+                run.size,
+                run.font.weight,
+                style.letter_spacing.unwrap_or_default(),
+                escape(&text)
+            );
+            pen += run.width;
+        }
+    }
+    fonts.trim();
+    out
+}
+
 #[tauri::command]
 pub(crate) async fn layout_canvas_text(boxes: Vec<TextBox>) -> AppResult<Typography> {
     if boxes.len() > 128
@@ -490,12 +550,7 @@ impl Writer {
         let data = &node["textData"];
         for (row, line) in lines.iter().enumerate() {
             let top = row as f64 * line_height;
-            let baseline = top + line_height / 2. + style.font_size * 0.36;
-            let x = match style.text_align.as_str() {
-                "CENTER" => (width - line.width) / 2.,
-                "RIGHT" => width - line.width,
-                _ => 0.,
-            };
+            let (x, baseline) = line.origin(&style, width, top, line_height);
             let mut pen = 0.;
             for run in &line.runs {
                 let face = self.fonts.face(&run.font);

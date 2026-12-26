@@ -9,6 +9,14 @@ use std::{
 
 const INTER: &[u8] = include_bytes!("../../fonts/Inter.ttf");
 
+/// Give the rasterizer the same local families and bundled fallback used to measure text.
+pub(super) fn export_database() -> Database {
+    let mut db = Installed::system().db.clone();
+    db.load_font_data(INTER.to_vec());
+    db.set_sans_serif_family("Inter");
+    db
+}
+
 fn substitute(family: &str) -> Option<&'static str> {
     Some(match family.trim().to_lowercase().as_str() {
         "sf pro" | "sf pro display" | "sf pro text" | "sf pro rounded" | "sf ui text"

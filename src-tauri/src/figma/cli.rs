@@ -170,10 +170,7 @@ fn render(
         ..Default::default()
     };
     options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    options
-        .fontdb_mut()
-        .load_font_data(include_bytes!("../../fonts/Inter.ttf").to_vec());
-    options.fontdb_mut().set_sans_serif_family("Inter");
+    *options.fontdb_mut() = super::fonts::export_database();
     let image = usvg::Tree::from_str(&svg, &options).map_err(|_| "Não foi possível ler o SVG.")?;
     let size = image.size().to_int_size();
     let (width, height) = (size.width(), size.height());
