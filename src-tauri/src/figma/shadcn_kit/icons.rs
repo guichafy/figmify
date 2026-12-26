@@ -139,6 +139,7 @@ pub(crate) fn build_icons_page(
             component_prop_refs: HashMap::new(),
             interactions: vec![],
             flow_start: None,
+            arc: None,
             children: vec![],
         };
         by_slug.insert((*slug).to_string(), icon.clone());
@@ -184,6 +185,7 @@ pub(crate) fn build_icons_page(
         component_prop_refs: HashMap::new(),
         interactions: vec![],
         flow_start: None,
+        arc: None,
         children,
     };
     (page, by_slug)

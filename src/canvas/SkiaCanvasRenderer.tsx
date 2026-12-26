@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import CanvasKitInit, { type CanvasKit, type Surface } from "canvaskit-wasm";
 import canvaskitWasmUrl from "canvaskit-wasm/bin/canvaskit.wasm?url";
-import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { buildFrameGeometryIndex, figmaBlendMode, imageDrawRect, layerPaths, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 import { imagesOf } from "../lib/figImages";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
@@ -396,6 +396,7 @@ function paintNodeSkia(
   }
 
   // Geometry Painting
+  const paths = layerPaths(node, w, h);
   if (node.nodeType === "LINE") {
     const strokeP =
       node.strokes.find((p) => p.visible && p.color) ??
@@ -419,13 +420,9 @@ function paintNodeSkia(
     }
     canvas.drawLine(0, h / 2, w, h / 2, sp);
     sp.delete();
-  } else if (
-    (node.nodeType === "VECTOR" || node.nodeType === "BOOLEAN_OPERATION") &&
-    node.vectorPaths &&
-    node.vectorPaths.length > 0
-  ) {
+  } else if (paths) {
     const fillBundle = makeSkiaPaintForFill(ck, node.fills, w, h, node.opacity, node.blendMode);
-    for (const vp of node.vectorPaths) {
+    for (const vp of paths) {
       const skPath = ck.Path.MakeFromSVGString(vp.data);
       if (!skPath) continue;
       skPath.setFillType(
@@ -742,14 +739,11 @@ export function drawShape2D(
     return;
   }
 
-  if (
-    (node.nodeType === "VECTOR" || node.nodeType === "BOOLEAN_OPERATION") &&
-    node.vectorPaths &&
-    node.vectorPaths.length > 0
-  ) {
+  const paths = layerPaths(node, w, h);
+  if (paths) {
     const solid = node.fills.find((p) => p.visible && p.color);
     const stroke = node.strokes.find((p) => p.visible && p.color);
-    for (const vp of node.vectorPaths) {
+    for (const vp of paths) {
       const p2d = new Path2D(vp.data);
       if (!vp.isStroke && solid?.color) {
         ctx.fillStyle = rgbaToCss(solid.color, solid.opacity);

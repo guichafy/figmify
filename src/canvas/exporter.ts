@@ -1,7 +1,7 @@
 import type { FigNode, RgbaColor } from "../types";
 import { embedImages } from "../lib/figImages";
 import { drawImageFill2D, drawShape2D, drawText2D, paintChildren2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
-import { figmaBlendMode, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { figmaBlendMode, layerPaths, linearGradientLine, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
 
 function rgbaToCss(c: RgbaColor, opacity = 1): string {
   const r = Math.round(c.r * 255);
@@ -142,6 +142,7 @@ export function exportNodeToSvg(
           )}"`
         : "";
 
+    const paths = layerPaths(node, w, h);
     let body = "";
     if (node.nodeType === "LINE") {
       const col =
@@ -154,12 +155,8 @@ export function exportNodeToSvg(
         node.strokeWeight,
         2
       )}" stroke-linecap="round" />`;
-    } else if (
-      (node.nodeType === "VECTOR" || node.nodeType === "BOOLEAN_OPERATION") &&
-      node.vectorPaths &&
-      node.vectorPaths.length > 0
-    ) {
-      for (const vp of node.vectorPaths) {
+    } else if (paths) {
+      for (const vp of paths) {
         const lineStyle = strokeAttr ? ` stroke-linecap="${strokeCap(vp)}" stroke-linejoin="${strokeJoin(vp)}"` : "";
         body += `<path d="${escapeXml(vp.data)}" fill-rule="${vp.windingRule}" fill="${
           vp.isStroke ? "none" : fillAttr

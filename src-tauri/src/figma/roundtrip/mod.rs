@@ -16,7 +16,7 @@ use crate::figma::compat::{
 };
 use crate::figma::kiwi::{encode_binary_schema, encode_message, KiwiSchema};
 use crate::figma::parser::{
-    find_node, letter_spacing_px, line_height_px, parse_effects, AutoLayout, Effect, FigNode, Paint, ParsedFigDocument, RawFigArchive,
+    find_node, letter_spacing_px, line_height_px, parse_arc, parse_effects, AutoLayout, Effect, EllipseArc, FigNode, Paint, ParsedFigDocument, RawFigArchive,
 };
 use crate::figma::prototype;
 use crate::figma::sample::{
@@ -1227,13 +1227,13 @@ fn patch_node_change(nc: &mut Value, node: &FigNode, schema: &KiwiSchema) {
         obj.insert("effects".into(), effects_to_kiwi(&node.effects));
     }
     if curr_type == "ELLIPSE" && schema_message_has_field(schema, "NodeChange", "arcData") {
-        obj.entry("arcData").or_insert_with(|| {
-            json!({
-                "startingAngle": 0.0,
-                "endingAngle": 6.2831855,
-                "innerRadius": 0.0
-            })
-        });
+        let full = EllipseArc { start: 0.0, end: std::f64::consts::TAU, inner_radius: 0.0 };
+        if !obj.contains_key("arcData") || parse_arc(&Value::Object(obj.clone())) != node.arc {
+            let arc = node.arc.as_ref().unwrap_or(&full);
+            obj.insert("arcData".into(), json!({
+                "startingAngle": arc.start, "endingAngle": arc.end, "innerRadius": arc.inner_radius,
+            }));
+        }
     }
     obj.insert("strokeWeight".into(), json!(node.stroke_weight));
     if schema_message_has_field(schema, "NodeChange", "strokeAlign")

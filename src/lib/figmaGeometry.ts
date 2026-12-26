@@ -1,6 +1,7 @@
 import type {
   CodeConnectEntry,
   CodeConnectRegistry,
+  EllipseArc,
   FigNode,
   Paint,
   ParsedFigDocument,
@@ -15,6 +16,32 @@ export function strokeCap(path: VectorPathData) {
 
 export function strokeJoin(path: VectorPathData) {
   return path.strokeJoin === "ROUND" ? "round" : path.strokeJoin === "BEVEL" ? "bevel" : "miter";
+}
+
+const FULL_TURN = Math.PI * 2;
+
+/** SVG path of a ring, a slice or an open arc. `arc_path` in `vectors.rs` draws the same. */
+export function arcPath(arc: EllipseArc, width: number, height: number): string {
+  const [rx, ry] = [width / 2, height / 2];
+  const sweep = Math.min(FULL_TURN, Math.max(-FULL_TURN, arc.end - arc.start));
+  const point = (angle: number, scale: number) =>
+    `${(rx + rx * scale * Math.cos(angle)).toFixed(3)} ${(ry + ry * scale * Math.sin(angle)).toFixed(3)}`;
+  // Two halves, because one SVG arc cannot return to where it starts.
+  const trace = (from: number, turn: number, scale: number) => [from + turn / 2, from + turn]
+    .map((to) => `A ${(rx * scale).toFixed(3)} ${(ry * scale).toFixed(3)} 0 0 ${turn > 0 ? 1 : 0} ${point(to, scale)}`)
+    .join(" ");
+  const hole = arc.innerRadius;
+  const outside = `M ${point(arc.start, 1)} ${trace(arc.start, sweep, 1)}`;
+  if (Math.abs(sweep) >= FULL_TURN - 0.001) return `${outside} Z M ${point(arc.start, hole)} ${trace(arc.start, sweep, hole)} Z`;
+  if (hole > 0) return `${outside} L ${point(arc.end, hole)} ${trace(arc.end, -sweep, hole)} Z`;
+  return `${outside} L ${rx.toFixed(3)} ${ry.toFixed(3)} Z`;
+}
+
+/** The outline of a layer that is not a box or a whole ellipse. */
+export function layerPaths(node: FigNode, width: number, height: number): VectorPathData[] | null {
+  if (node.arc) return [{ data: arcPath(node.arc, width, height), windingRule: "evenodd", isStroke: false }];
+  if (node.nodeType !== "VECTOR" && node.nodeType !== "BOOLEAN_OPERATION") return null;
+  return node.vectorPaths?.length ? node.vectorPaths : null;
 }
 
 const blendModes = {

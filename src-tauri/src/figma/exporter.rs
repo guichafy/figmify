@@ -214,6 +214,11 @@ pub fn render_node_to_svg_rust(root: &FigNode) -> String {
                     ts.font_size, col, esc(&ts.font_family), ts.font_size, ts.font_weight, esc(&ts.characters)
                 ));
             }
+        } else if let Some(arc) = &node.arc {
+            body.push_str(&format!(
+                "<path d=\"{}\" fill-rule=\"evenodd\" fill=\"{}\"{} />",
+                crate::figma::vectors::arc_path(arc, w, h), fill_hex, stroke_attr
+            ));
         } else if node.node_type == "ELLIPSE" {
             body.push_str(&format!(
                 "<ellipse cx=\"{:.1}\" cy=\"{:.1}\" rx=\"{:.1}\" ry=\"{:.1}\" fill=\"{}\"{} />",

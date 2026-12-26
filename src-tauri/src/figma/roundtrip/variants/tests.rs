@@ -1121,3 +1121,32 @@ fn a_copy_without_the_shared_style_takes_its_typography() {
         assert_eq!(title(&pasted), title(&doc), "{id}");
     }
 }
+
+#[test]
+fn rings_and_slices_are_read_saved_and_duplicated() {
+    let ring = json!({ "startingAngle": 4.75, "endingAngle": 7.0, "innerRadius": 0.75 });
+    let whole = json!({ "startingAngle": 0.0, "endingAngle": 6.2831855, "innerRadius": 0.0 });
+    let (mut doc, raw) = file(vec![
+        change("5:1", "0:1", "ELLIPSE", "Fatia", json!({ "arcData": ring, "fillPaints": solid(0.4) })),
+        change("5:2", "0:1", "ELLIPSE", "Disco", json!({ "arcData": whole, "fillPaints": solid(0.4) })),
+    ]);
+    let arc = node(&doc, "5:1").arc.clone().unwrap();
+    assert_eq!((arc.start, arc.end, arc.inner_radius), (4.75, 7.0, 0.75));
+    assert!(node(&doc, "5:2").arc.is_none());
+    let mut edited = apply(&mut doc, vec![update("5:1", NodePatch { x: Some(12.0), ..Default::default() })]);
+    let made = run(&mut doc, json!({ "op": "duplicate_nodes", "nodeIds": ["5:1"] })).unwrap();
+    let copied = made.primary_selected_id.clone().unwrap();
+    edited.extend(made.mutated_node_ids);
+    let (opened, saved) = open(&save(&doc, &raw, &edited));
+    assert_eq!(raw_change(&saved, "5:1")["arcData"], ring);
+    assert_eq!(raw_change(&saved, "5:2")["arcData"]["innerRadius"], 0.0);
+    for id in ["5:1", copied.as_str()] {
+        assert_eq!(node(&opened, id).arc.as_ref(), Some(&arc), "{id}");
+    }
+    let (pasted, _) = copy(&doc, &raw, "5:1");
+    assert_eq!(node(&pasted, "5:1").arc.as_ref(), Some(&arc));
+    // The same outline as in `tests/figmaClipboard.test.mjs`.
+    let slice = crate::figma::parser::EllipseArc { start: 0.0, end: std::f64::consts::FRAC_PI_2, inner_radius: 0.0 };
+    let path = crate::figma::vectors::arc_path(&slice, 100.0, 100.0);
+    assert!(path.starts_with("M 100.000 50.000 A 50.000") && path.ends_with("50.000 100.000 L 50.000 50.000 Z"), "{path}");
+}

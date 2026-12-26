@@ -14,6 +14,7 @@ Implementa os renderizadores visuais do documento `.fig` (DOM/SVG e Skia/CanvasK
 ## Invariantes críticos
 
 - **Paridade visual entre 3 pipelines:** mudanças em gradientes, máscaras, blend modes, linhas de texto, preenchimentos de imagem (`FILL`/`FIT`), traços (`strokeCap`/`strokeJoin`) ou rotações precisam manter consistência entre [DomSvgRenderer.tsx](DomSvgRenderer.tsx), [SkiaCanvasRenderer.tsx](SkiaCanvasRenderer.tsx) e [exporter.ts](exporter.ts). Reutilize as funções puras de [../lib/figmaGeometry.ts](../lib/figmaGeometry.ts) em vez de duplicar geometria.
+- **Contorno das camadas:** vetores, roscas, fatias e arcos (`FigNode.arc`) saem de `layerPaths`, usada pelos três motores. `arc_path` em `src-tauri/src/figma/vectors.rs` desenha o mesmo contorno no SVG do backend.
 - **Máscaras alpha:** uma máscara recorta as camadas acima dela no mesmo container, não é desenhada como camada visível e não afeta camadas abaixo dela (`splitAtMask`). Valide alterações com `tests/studio/masks.spec.mjs` e `tests/figmaClipboard.test.mjs`.
 - **Referência visual 1×:** [DomSvgRenderer.tsx](DomSvgRenderer.tsx) é a fonte da referência usada em **Comparar com Figma** e no comparador MCP; nunca injete estilos dependentes do tema da interface (`src/index.css`) na árvore renderizada do documento `.fig`.
 - **Coordenadas do `.fig`:** confie nas caixas computadas pelo backend (`taffy` / `.fig`) e nunca reescreva a geometria silenciosamente durante o render.
