@@ -36,6 +36,9 @@ import type {
   ShadcnRegistry,
   ShadcnSearchPage,
   DesignIRDocument,
+  DesignPlan,
+  DesignScreen,
+  DesignStarted,
   DocumentRole,
   EditorDispatchResult,
   FigNode,
@@ -49,6 +52,7 @@ import type {
   ShadcnThemeInput,
   ShadcnThemePreview,
   TokenExportBundle,
+  TokenMappingEntry,
   TransactionRequest,
   UpdateDesignSystemInput,
   UpdateDsTokenConfigInput,
@@ -177,6 +181,12 @@ export const api = {
     return invokeWorkspace("start_project", { request, onStep });
   },
   previewFigFile: (path: string) => invoke<FigPreview>("preview_fig_file", { path }),
+  planDesignStart: (mappings: TokenMappingEntry[]) => invoke<DesignPlan | null>("plan_design_start", { mappings }),
+  /** `mappings` is null when the colors of the profile stay. */
+  applyDesignStart: (screens: DesignScreen[], mappings: TokenMappingEntry[] | null) =>
+    invokeWithWorkspace<DesignStarted>("apply_design_start", {
+      screens: screens.map(({ docId, nodeId }) => ({ docId, nodeId })), mappings,
+    }),
   previewTemplate: (profileId: string, template: ProjectTemplate) =>
     invoke<TemplatePreview>("preview_template", { profileId, template }),
   listTemplates: () => invoke<PersonalTemplate[]>("list_templates"),

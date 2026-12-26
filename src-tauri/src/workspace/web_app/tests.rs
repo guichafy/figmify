@@ -1368,15 +1368,21 @@ fn generated_apps_install_build_and_run() {
         (format!("Exportado {name}"), ds, format)
     });
     let named = |ds: DesignSystemProfile| (format!("Portal da Ação {}", ds.id), ds);
+    // The names and addresses that the script expects.
+    let screens = pages_for(["Sign In", "Configurações {da} <conta>", "Sign In"]);
+    let with_pages = [synced_light("shadcn-ui"), builtin("shadcn-base-ui"), plain.clone()]
+        .map(|ds| (format!("Páginas {}", ds.id), ds));
     let pending: Vec<_> = [builtin("shadcn-ui"), builtin("shadcn-base-ui"), plain]
         .into_iter()
         .map(named)
         .chain([light])
+        .chain(with_pages)
         .map(|(name, ds)| (name, ds, ""))
         .chain(exported)
         .map(|(name, ds, format)| {
             let root = temp.path().join(&name);
-            write_all(&root, &render(&name, &ds).unwrap());
+            let pages = if name.starts_with("Páginas") { screens.as_slice() } else { &[] };
+            write_all(&root, &render_with(&name, &ds, pages).unwrap());
             if !format.is_empty() {
                 export(&root, &ds, format);
             }

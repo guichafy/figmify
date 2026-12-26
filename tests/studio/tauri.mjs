@@ -188,6 +188,7 @@ export function installTauri() {
   // files again: the end of the install, a new start or `dev_server_state`. Stopping does not.
   let planBeforeInstall = null;
   let codeTurn = false;
+  let cancelTurn = () => {};
   const finishInstall = (step = "success") => {
     const install = pendingInstall;
     if (!install || step === "wait") return;
@@ -497,6 +498,19 @@ export function installTauri() {
         case "preview_fig_file":
           if (window.figPreviewError) throw window.figPreviewError;
           return window.figPreview ?? { bytes: 1_500_000, images: 0, thumbnail: null };
+        case "plan_design_start":
+          (window.designStartRequests ??= []).push({ command, ...structuredClone(args) });
+          if (window.designPlanError) throw window.designPlanError;
+          return window.designPlan ?? null;
+        case "apply_design_start": {
+          (window.designStartRequests ??= []).push({ command, ...structuredClone(args) });
+          if (window.designStartError) throw window.designStartError;
+          const wanted = new Set(args.screens.map(({ nodeId }) => nodeId));
+          return {
+            workspace: structuredClone({ ...workspace, detectedAgents: currentDetectedAgents(), targetRepoPath: repoPath }),
+            screens: window.designPlan.screens.filter(({ nodeId }) => wanted.has(nodeId)),
+          };
+        }
         case "set_target_repository":
           repoPath = args.repoPath;
           openRepository(repoPath);
@@ -1186,6 +1200,9 @@ export function installTauri() {
           permissions.get(args.requestId)();
           permissions.delete(args.requestId);
           return;
+        case "acp_cancel_turn":
+          cancelTurn();
+          return;
         case "acp_send_prompt": {
           window.prompts.push(args);
           const current = sessions.get(mode);
@@ -1222,9 +1239,11 @@ export function installTauri() {
               update_type: "agent_message_chunk", text: chunk,
             } });
           }
-          if (window.replyHold) await window.replyHold;
+          const cancelled = new Promise((resolve) => { cancelTurn = () => resolve(true); });
+          const stopped = await Promise.race([window.replyHold, cancelled]) === true;
+          if (window.agentError) throw window.agentError;
           return {
-            model: "modelo-" + mode, appliedSkills: [], stopReason: "end_turn", warnings: [],
+            model: "modelo-" + mode, appliedSkills: [], stopReason: stopped ? "cancelled" : "end_turn", warnings: [],
             activity: { completedTools: 0, failedTools: 0, filesWritten: [] }, screenshot: null,
             ...(current.devtoolsAttached && window.saveCapture ? {
               activity: { completedTools: 1, failedTools: 0, filesWritten: ["index.html"] },

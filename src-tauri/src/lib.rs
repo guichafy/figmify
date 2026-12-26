@@ -1900,6 +1900,8 @@ pub fn run() {
             start_project,
             preview_template,
             workspace::fig_preview::preview_fig_file,
+            workspace::design_start::plan_design_start,
+            workspace::design_start::apply_design_start,
             workspace::template_studio::list_templates,
             workspace::template_studio::prepare_template,
             workspace::template_studio::respond_template_permission,
