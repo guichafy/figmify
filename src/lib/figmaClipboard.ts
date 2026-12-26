@@ -38,21 +38,29 @@ export function figmaSelection(data: Pick<DataTransfer, "getData"> | null): stri
 
 type ImageSource = Pick<ParsedFigDocument, "pages" | "internalSets" | "images">;
 
-export function hasMissingImages(doc: ImageSource): boolean {
-  return missingImageCount(doc) > 0;
-}
-
-export function missingImageCount(doc: ImageSource): number {
-  const hashes = new Set<string>();
-  let unlinked = 0;
+/** Paints of the pages and of the components they use, including the hidden ones that a paste may bring. */
+function* paintsOf(doc: ImageSource) {
   const nodes = [...doc.pages, ...(doc.internalSets ?? [])];
   while (nodes.length) {
     const node = nodes.pop()!;
     nodes.push(...node.children);
-    for (const paint of [...node.fills, ...node.strokes]) {
-      if (paint.paintType === "IMAGE" && !paint.imageHash) unlinked++;
-      if (paint.imageHash && !doc.images[paint.imageHash]) hashes.add(paint.imageHash);
-    }
+    yield* node.fills;
+    yield* node.strokes;
   }
-  return hashes.size + unlinked;
 }
+
+/** The same count as `missing` in `image_recovery.rs`: each image that another file can still supply. */
+export function missingImageCount(doc: ImageSource): number {
+  const hashes = new Set<string>();
+  for (const { imageHash } of paintsOf(doc)) if (imageHash && !doc.images[imageHash]) hashes.add(imageHash);
+  return hashes.size;
+}
+
+/** Images that came without an ID, so no file can be matched to them. */
+export function unlinkedImageCount(doc: ImageSource): number {
+  let count = 0;
+  for (const paint of paintsOf(doc)) if (paint.paintType === "IMAGE" && !paint.imageHash) count++;
+  return count;
+}
+
+export const hasMissingImages = (doc: ImageSource) => missingImageCount(doc) + unlinkedImageCount(doc) > 0;

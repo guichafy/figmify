@@ -106,6 +106,30 @@ export function unsavedDocuments(workspace: Pick<WorkspaceSnapshot, "history" | 
   return workspace.documents.filter(doc => !doc.filePath || workspace.history?.[doc.id]?.dirty);
 }
 
+const hiddenNoticesKey = "figmify.hidden-image-notices";
+
+function hiddenNotices(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(hiddenNoticesKey) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((item) => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+const noticeOf = (project: string, file: string) => JSON.stringify([project, file]);
+
+/** Whether the person dismissed the warning about the images of this file in this project. */
+export const isImageNoticeHidden = (project: string, file: string) => hiddenNotices().includes(noticeOf(project, file));
+
+export function hideImageNotice(project: string, file: string) {
+  try {
+    localStorage.setItem(hiddenNoticesKey, JSON.stringify([...new Set([noticeOf(project, file), ...hiddenNotices()])].slice(0, 100)));
+  } catch {
+    // It comes back the next time the project opens.
+  }
+}
+
 const recentsKey = "figmify.recent-projects";
 
 export function recentProjects(): string[] {

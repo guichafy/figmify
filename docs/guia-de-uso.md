@@ -149,7 +149,9 @@ A escolha vale para as próximas colagens nesta sessão até clicar em **Voltar 
 
 A integração com o Figma usa os dados da seleção e os arquivos `.fig` locais. O Figmify não consulta a API do Figma, não requer token e não lê nem grava cache de imagens. Quando a origem exclusiva está desativada, a busca automática lê diretamente os arquivos `.fig` abertos e confere cada imagem pelo conteúdo. Uma seleção anterior, uma alteração em memória ou um PNG avulso na mesma pasta não servem de fonte.
 
-Se o aviso de imagens ausentes continuar, salve uma cópia local no Figma e clique em **Usar .fig de origem** no Figmify. Escolha o `.fig` que contém as imagens. O Figmify pode ler as imagens de variantes sem abrir outro documento nem alterar o original. Salve o documento recuperado para incorporar as imagens ao `.fig`. Uma referência sozinha não contém os pixels da imagem.
+Ao abrir um `.fig`, o aviso aparece só na página que usa uma imagem que o arquivo não tem. **Mostrar camadas** leva a cada uma, para você escolher outra imagem em **Design**, e o **x** dispensa o aviso naquele arquivo.
+
+Se o aviso de imagens ausentes continuar em uma colagem, salve uma cópia local no Figma e clique em **Usar .fig de origem** no Figmify. Escolha o `.fig` que contém as imagens. O Figmify pode ler as imagens de variantes sem abrir outro documento nem alterar o original. Salve o documento recuperado para incorporar as imagens ao `.fig`. Uma referência sozinha não contém os pixels da imagem.
 
 ### Imagens, máscaras, instâncias e fontes
 

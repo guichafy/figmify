@@ -37,3 +37,19 @@ export function embeddedImages(root: FigNode, images: FigImages = {}): FigImages
   const used = [...imagesOf(root)].filter((hash) => images[hash]);
   return used.every((hash) => isEmbedded(images[hash])) ? Object.fromEntries(used.map((hash) => [hash, images[hash]])) : null;
 }
+
+export interface ImageLayer {
+  hash: string;
+  id: string;
+  name: string;
+}
+
+/** Visible layers of a page that use an image which the file does not have. */
+export function layersWithoutImage(root: FigNode, images: FigImages, found: ImageLayer[] = []): ImageLayer[] {
+  if (!root.visible) return found;
+  for (const paint of [...root.fills, ...root.strokes]) {
+    if (paint.visible && paint.imageHash && !images[paint.imageHash]) found.push({ hash: paint.imageHash, id: root.id, name: root.name });
+  }
+  root.children.forEach((child) => layersWithoutImage(child, images, found));
+  return found;
+}
