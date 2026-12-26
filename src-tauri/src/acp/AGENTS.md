@@ -17,6 +17,7 @@ Domínio de integração com agentes externos via Agent Client Protocol (ACP v1 
 - [skills.rs](skills.rs) — catálogo controlado de verificações locais aprendidas por repositório/DS (`dev.figmify.app/skills-v1`).
 - [mock_agent.rs](mock_agent.rs), [mock_design.rs](mock_design.rs), [mock_preview.rs](mock_preview.rs) — simulador offline e determinístico.
 - [tests.rs](tests.rs) — testes stdio de ponta a ponta com binário de teste isolado.
+- [diagnostics.rs](diagnostics.rs) — diagnóstico do provedor e teste da ponte MCP com dados de exemplo.
 
 ## Invariantes críticos
 

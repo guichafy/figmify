@@ -7,6 +7,7 @@ Interface para configurar ligações de protótipo entre telas/variantes e repro
 - [PrototypePanel.tsx](PrototypePanel.tsx) — aba **Protótipo**: criação/edição de ligações (`Ir para uma tela`, `Voltar`, `Trocar variante`), gatilhos, transições e marcação de início de fluxo (`flowStartingPoints`).
 - [PrototypePlayer.tsx](PrototypePlayer.tsx) — reprodutor modal sobre [../canvas/DomSvgRenderer.tsx](../canvas/DomSvgRenderer.tsx) com destaque de áreas clicáveis, navegação por teclado (`Tab`, `Enter`, `Esc`), reinício e respeito a `prefers-reduced-motion`.
 - [usePrototypeInput.ts](usePrototypeInput.ts) — hook de gestos (arraste com limiar de 8 px, hover, press, intervalos temporizados e foco de teclado).
+- [LiveControls.tsx](LiveControls.tsx) — controles acessíveis das instâncias shadcn com estado temporário no reprodutor.
 
 ## Invariantes críticos
 

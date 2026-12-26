@@ -21,6 +21,7 @@ Interface interativa da área **Canvas & IR**: manipulação direta no Canvas in
 - [SidebarDivider.tsx](SidebarDivider.tsx) — divisor de largura da sidebar (ponteiro e teclado).
 - [ImagePicker.tsx](ImagePicker.tsx) — leitura e validação de arquivos de imagem importados para preenchimentos.
 - [FigmaMiniPreview.tsx](FigmaMiniPreview.tsx) — busca e prévia reduzida de camadas Figma (compartilhada com `CodeConnectView`).
+- [GridEditor.tsx](GridEditor.tsx) — edição de trilhas, espaçamento e ocupação das células de Grid.
 
 ## Invariantes críticos
 
