@@ -61,7 +61,7 @@ fn bytes(value: &impl serde::Serialize) -> usize {
 fn missing_images(doc: &ParsedFigDocument) -> Vec<Value> {
     let absent = missing(doc);
     let mut found = Vec::new();
-    for (place, roots) in [("page", &doc.pages), ("library", &doc.internal_sets)] {
+    for (place, roots) in [("page", doc.pages.as_slice()), ("library", doc.internal_sets.as_slice())] {
         for root in roots {
             let mut pending = vec![(root, true)];
             while let Some((node, shown)) = pending.pop() {
