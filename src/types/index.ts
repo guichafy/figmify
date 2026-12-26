@@ -73,6 +73,8 @@ export interface TextStyle {
   styledSegments?: StyledTextSegment[];
   /** The shared style this text follows. Its typography is already in the other fields. */
   sharedStyle?: { id: string; name: string | null };
+  /** The box follows the text, so only the typed breaks start a new line. */
+  autoWidth?: boolean;
 }
 
 export interface NodeConstraints {

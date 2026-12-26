@@ -419,7 +419,7 @@ pub fn apply_ops_to_document(
                 if !target.locked {
                     target.x = round2(*x);
                     target.y = round2(*y);
-                    target.width = round2(width.max(1.0));
+                    choose_width(target, *width);
                     target.height = round2(height.max(1.0));
                     // If user manually resized an Auto Layout container, switch axes to FIXED
                     if let Some(ref mut al) = target.auto_layout {
@@ -1091,7 +1091,7 @@ fn build_ds_component_instance(
                 "CENTER".into()
             },
             styled_segments: vec![],
-            shared_style: None,
+            shared_style: None, auto_width: false,
         }),
         component_key: None,
         is_component_set: false,
@@ -1314,7 +1314,7 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
             letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
-            shared_style: None,
+            shared_style: None, auto_width: false,
         }))
     } else {
         spec.text.clone()
@@ -1382,6 +1382,15 @@ fn build_node_from_spec(id: String, doc_id: String, spec: &CreateNodeSpec) -> Fi
     }
 }
 
+/// A text whose box followed the words keeps the width that the person chose.
+fn choose_width(node: &mut FigNode, width: f64) {
+    let width = round2(width.max(1.0));
+    if let Some(text) = node.text.as_mut().filter(|_| (node.width - width).abs() > 0.01) {
+        text.auto_width = false;
+    }
+    node.width = width;
+}
+
 fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
     if let Some(ref name) = patch.name {
         node.name = name.clone();
@@ -1424,7 +1433,7 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
         node.y = round2(y);
     }
     if let Some(w) = patch.width {
-        node.width = round2(w.max(1.0));
+        choose_width(node, w);
     }
     if let Some(h) = patch.height {
         node.height = round2(h.max(1.0));
@@ -1467,7 +1476,7 @@ fn apply_node_patch(node: &mut FigNode, patch: &NodePatch) {
             letter_spacing_ratio: None,
             text_align: "LEFT".into(),
             styled_segments: vec![],
-            shared_style: None,
+            shared_style: None, auto_width: false,
         });
         let before = ts.clone();
         if let Some(ref c) = tp.characters {

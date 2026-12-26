@@ -103,6 +103,34 @@ test("the greeting keeps its styled runs across Unicode characters and line brea
   ]);
 });
 
+test("a text breaks inside its box and never squeezes the letters", async (t) => {
+  const { createServer } = await import("vite");
+  const vite = await createServer({
+    configFile: false, server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true }, appType: "custom",
+  });
+  t.after(() => vite.close());
+  const { layoutText } = await vite.ssrLoadModule("/src/lib/textLayout.ts");
+  const { exportNodeToSvg } = await vite.ssrLoadModule("/src/canvas/exporter.ts");
+  // Each character is 10 px wide, or 20 px in bold.
+  const measure = (text, font) => Array.from(text).length * (font.startsWith("700") ? 20 : 10);
+  const base = { fontFamily: "Inter", fontWeight: 400, fontSize: 10, lineHeight: 12, textAlign: "LEFT", letterSpacing: null };
+  const lines = (characters, width, extra) => layoutText({ ...base, characters, ...extra }, width, measure)
+    .map((line) => line.runs.map((run) => run.text).join(""));
+  assert.deepEqual(lines("uma frase curta", 100), ["uma frase ", "curta"]);
+  assert.deepEqual(lines("uma frase curta", 100, { autoWidth: true }), ["uma frase curta"]);
+  assert.deepEqual(lines("um\n\ndois tres", 50), ["um", "", "dois ", "tres"]);
+  assert.deepEqual(lines("abcdefghij k", 40), ["abcd", "efgh", "ij k"]);
+  assert.deepEqual(lines("bem-vindo 10-20", 60), ["bem-", "vindo ", "10-20"]);
+  assert.deepEqual(lines("aaaa bbbb", 90, { letterSpacing: 2 }), ["aaaa ", "bbbb"]);
+  const styled = layoutText({ ...base, characters: "ab cd ef", styledSegments: [{ start: 3, end: 5, fontWeight: 700 }] }, 70, measure);
+  assert.deepEqual(styled.map((line) => line.runs.map((run) => [run.text, run.width])), [[["ab ", 30], ["cd", 40], [" ", 10]], [["ef", 20]]]);
+  assert.equal(styled[0].width, 70);
+  const svg = exportNodeToSvg({ id: "1", name: "T", nodeType: "TEXT", visible: true, x: 0, y: 0, width: 100, height: 24, opacity: 1,
+    fills: [], strokes: [], children: [], text: { ...base, characters: "uma frase curta" } }, undefined, measure);
+  assert.match(svg, />uma frase <\/tspan><tspan x="0" y="21\.6">curta</);
+});
+
 test("a pasted frame renders consistently in the canvas and SVG export", async (t) => {
   const { createServer } = await import("vite");
   const vite = await createServer({

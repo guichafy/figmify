@@ -222,7 +222,7 @@ impl Layer {
                 letter_spacing_ratio: None,
                 text_align: "LEFT".into(),
                 styled_segments: vec![],
-                shared_style: None,
+                shared_style: None, auto_width: false,
             }
         });
 

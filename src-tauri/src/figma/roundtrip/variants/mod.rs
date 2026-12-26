@@ -172,6 +172,8 @@ const TEXT_STYLE: [&str; 5] = ["fontSize", "fontName", "lineHeight", "letterSpac
 fn write_text_style(edit: &mut Map<String, Value>, base: &TextStyle, text: &TextStyle, saving: bool) {
     let saved = edit.get("textAlignHorizontal").and_then(Value::as_str) == Some(&text.text_align);
     set(edit, "textAlignHorizontal", saved, base.text_align == text.text_align, json!(text.text_align));
+    let saved = edit.get("textAutoResize").is_some_and(|v| (v == "WIDTH_AND_HEIGHT") == text.auto_width);
+    set(edit, "textAutoResize", saved, base.auto_width == text.auto_width, json!(if text.auto_width { "WIDTH_AND_HEIGHT" } else { "HEIGHT" }));
     // Only Figma changes the style of an instance to another shared one. A copy does not take the style along.
     if saving && text.shared_style.is_some() {
         return;

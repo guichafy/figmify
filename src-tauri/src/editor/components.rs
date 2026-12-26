@@ -1605,7 +1605,7 @@ mod prop_tests {
                     letter_spacing_ratio: None,
                     text_align: "CENTER".into(),
                     styled_segments: vec![],
-                    shared_style: None,
+                    shared_style: None, auto_width: false,
                 }),
                 component_key: None,
                 is_component_set: false,

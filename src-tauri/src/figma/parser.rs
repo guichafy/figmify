@@ -173,6 +173,9 @@ pub struct TextStyle {
     /// The shared style this text follows. Changing the typography lets go of it, as Figma does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared_style: Option<SharedTextStyle>,
+    /// The box follows the text, so only the typed breaks start a new line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_width: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1970,6 +1973,7 @@ fn read_layer(
             text_align,
             styled_segments,
             shared_style: shared.map(|(shared, _)| shared),
+            auto_width: nc["textAutoResize"] == "WIDTH_AND_HEIGHT",
         })
     } else {
         None

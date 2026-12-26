@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { figmaBlendMode, flattenSolids, isRadial, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, visiblePaints } from "../lib/figmaGeometry";
 import { embedImages, embeddedImages, type FigImages } from "../lib/figImages";
+import { fontStack } from "../lib/textLayout";
 import type { FigNode, Paint, RgbaColor } from "../types";
 import { exportNodeToSvg, layerBounds } from "./exporter";
 import type { CanvasRendererProps, OptimisticRect } from "./renderer";
@@ -369,7 +370,7 @@ function NodeSurface({
         <div
           style={{
             ...textFill(fills, width, height, images),
-            fontFamily: node.text.fontFamily ? `${node.text.fontFamily}, system-ui, sans-serif` : undefined,
+            fontFamily: fontStack(node.text.fontFamily),
             fontSize: node.text.fontSize,
             fontWeight: node.text.fontWeight,
             lineHeight: node.text.lineHeight ? `${node.text.lineHeight}px` : "1.21",
@@ -380,13 +381,21 @@ function NodeSurface({
                 : node.text.textAlign === "RIGHT"
                   ? "right"
                   : "left",
-            whiteSpace: "pre-wrap",
+            whiteSpace: node.text.autoWidth ? "pre" : "pre-wrap",
+            overflowWrap: "break-word",
+            // A text wider than its box overflows on the sides that its alignment leaves free.
+            ...(node.text.autoWidth && {
+              display: "flex",
+              justifyContent: node.text.textAlign === "CENTER" ? "center" : node.text.textAlign === "RIGHT" ? "flex-end" : "flex-start",
+            }),
           }}
-          className="h-full w-full overflow-hidden"
+          className="h-full w-full"
         >
-          {node.text.styledSegments && node.text.styledSegments.length > 0
-            ? renderStyledRuns(node.text.characters, node.text.styledSegments)
-            : node.text.characters}
+          <div className={node.text.autoWidth ? "shrink-0" : undefined}>
+            {node.text.styledSegments && node.text.styledSegments.length > 0
+              ? renderStyledRuns(node.text.characters, node.text.styledSegments)
+              : node.text.characters}
+          </div>
         </div>
       )}
 
@@ -471,7 +480,7 @@ function renderStyledRuns(
       <span
         key={`seg-${i}`}
         style={{
-          fontFamily: seg.fontFamily ? `${seg.fontFamily}, system-ui, sans-serif` : undefined,
+          fontFamily: seg.fontFamily ? fontStack(seg.fontFamily) : undefined,
           fontWeight: seg.fontWeight ?? undefined,
           fontSize: seg.fontSize ?? undefined,
           color: seg.color ? rgbaToCss(seg.color) : undefined,
