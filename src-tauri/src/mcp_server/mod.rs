@@ -8,6 +8,9 @@
 //!   Only standalone sessions can persist files via the server. Desktop users save via the UI.
 
 mod code_context;
+pub(crate) mod activity;
+mod batch;
+pub mod external;
 mod compose;
 mod context;
 #[cfg(test)]
@@ -226,6 +229,7 @@ async fn bridge_response(
             }
         }
     };
+    let started = std::time::Instant::now();
     if req.tool == COMPARE_PREVIEW {
         // Run Chrome outside the workspace lock. Each call must acquire fresh
         // pixels and recheck the session, including after cancellation.
@@ -236,6 +240,7 @@ async fn bridge_response(
             Some(_) => Err("compare_preview_to_figma accepts no arguments. Pass {}.".into()),
             None => Err("A live Code session is required for visual comparison.".into()),
         };
+        activity::record(&mut workspace.lock(), "code", &req.tool, &req.args, started, output.is_ok(), false);
         return match output {
             Ok(text) => BridgeResponse { ok: true, text },
             Err(text) => BridgeResponse { ok: false, text },
@@ -244,6 +249,7 @@ async fn bridge_response(
     let mut ws = workspace.lock();
     if compare.is_some() {
         if let Some(result) = code_context::read(&ws, &req.tool, &req.args) {
+            activity::record(&mut ws, "code", &req.tool, &req.args, started, result.is_ok(), false);
             return match result {
                 Ok(text) => BridgeResponse { ok: true, text },
                 Err(text) => BridgeResponse { ok: false, text },
@@ -255,7 +261,10 @@ async fn bridge_response(
     } else {
         Access::ReadOnly
     };
-    match dispatch(&mut ws, &req.tool, &req.args, access) {
+    let output = dispatch(&mut ws, &req.tool, &req.args, access);
+    let source = if compare.is_some() { "code" } else { "canvas" };
+    activity::record(&mut ws, source, &req.tool, &req.args, started, output.is_ok(), matches!(output, Ok((_, true))));
+    match output {
         Ok((text, mutated)) => {
             if mutated {
                 resolve_cross_file_references(&mut ws.documents);
@@ -721,6 +730,19 @@ fn schemas_for(access: Access) -> Value {
         // --- READ TOOLS ---
         context::schema(),
         {
+            "name": "query_nodes",
+            "description": "Select nodes with /child and //descendant steps. Examples: //FRAME[@width < 300]/TEXT, //SECTION//*[@name='CTA']. Follow nextOffset until null.",
+            "inputSchema":{"type":"object","properties":{
+                "docId":{"type":"string"},"query":{"type":"string"},
+                "offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":500}
+            },"required":["docId","query"],"additionalProperties":false}
+        },
+        {
+            "name": "list_documents",
+            "description": "List open documents without their filesystem paths. Pass docId explicitly on each call.",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}
+        },
+        {
             "name": "lint_document",
             "description": "Review accessibility, layout and token usage. Strict adds advisory visual heuristics. No changes are applied.",
             "inputSchema":{"type":"object","properties":{
@@ -841,6 +863,7 @@ fn schemas_for(access: Access) -> Value {
         return tools;
     }
     let mut writes = json!([
+        batch::schema(),
         compose::schema(),
         {
             "name": "create_document",
@@ -1309,6 +1332,22 @@ fn dispatch(
     }
     let ds = ws.active_ds();
     let text = match tool_name {
+        "list_documents" => json!(ws.documents.iter().map(|d| json!({
+            "docId": d.id, "name": d.name, "role": d.role, "pages": d.pages.len()
+        })).collect::<Vec<_>>()).to_string(),
+        "query_nodes" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct Query {
+                doc_id: String,
+                query: String,
+                offset: Option<usize>,
+                limit: Option<usize>,
+            }
+            let q: Query = serde_json::from_value(args.clone()).map_err(|_| "Invalid query_nodes arguments")?;
+            let doc = ws.documents.iter().find(|d| d.id == q.doc_id).ok_or("Document not found")?;
+            crate::figma::query::query(doc, &q.query, q.offset.unwrap_or(0), q.limit.unwrap_or(100))?.to_string()
+        }
         "lint_document" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1490,54 +1529,15 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
             Ok(text) => (text, true),
             Err(error) => (error, false),
         },
+        "batch" => batch::run(ws, args),
         "update_node" => {
             let doc_id = args.get("docId").and_then(|v| v.as_str()).unwrap_or("");
             let node_id = args.get("nodeId").and_then(|v| v.as_str()).unwrap_or("");
-            let mut patch = NodePatch {
-                name: args["name"].as_str().map(str::to_owned),
-                x: args["x"].as_f64(),
-                y: args["y"].as_f64(),
-                width: args["width"].as_f64(),
-                height: args["height"].as_f64(),
-                corner_radius: args["cornerRadius"].as_f64(),
-                opacity: args["opacity"].as_f64(),
-                ..Default::default()
-            };
-            if let Some(hex) = args.get("fillHex").and_then(|v| v.as_str()) {
-                if let Some(c) = parse_hex_color(hex) {
-                    patch.fills = Some(vec![Paint {
-                        paint_type: "SOLID".into(),
-                        visible: true,
-                        opacity: 1.0,
-                        color: Some(c),
-                        image_hash: None,
-                        bound_variable: None,
-                        gradient_stops: vec![],
-                        gradient_transform: None,
-                        image_scale_mode: None,
-                    }]);
-                }
-            }
-            let text_chars = args
-                .get("text")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
-            let font_size = args.get("fontSize").and_then(|v| v.as_f64());
-            if text_chars.is_some() || font_size.is_some() {
-                patch.text = Some(TextPatch {
-                    characters: text_chars,
-                    font_size,
-                    ..Default::default()
-                });
-            }
             run_ai_ops(
                 ws,
                 doc_id,
                 format!("Agente: Atualizar nó {}", node_id),
-                vec![EditorOp::UpdateNode {
-                    node_id: node_id.to_string(),
-                    patch,
-                }],
+                vec![batch::update(node_id, args)],
             )
         }
 

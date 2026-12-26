@@ -1364,3 +1364,16 @@ export interface DesignGuide {
   name: string;
   swatches: string[];
 }
+
+export interface McpSessionActivity {
+  enabled: boolean;
+  calls: {
+    tool: string;
+    source: "canvas" | "code" | "external";
+    durationMs: number;
+    ok: boolean;
+    docId: string | null;
+    nodeIds: string[];
+    payload: Record<string, string | number>;
+  }[];
+}

@@ -6,6 +6,7 @@ Domínio responsável por decodificar, inspecionar, exportar e gravar arquivos `
 
 - [compact.rs](compact.rs) — dicionários de estilos e elementos da IR e saída Design-JSX.
 - [lint.rs](lint.rs) — verificações de acessibilidade, estrutura e tokens compartilhadas pelo Canvas, MCP e CLI.
+- [cli.rs](cli.rs) e [query.rs](query.rs) — comandos sem janela para arquivos locais e consultas estruturais paginadas.
 - [kiwi.rs](kiwi.rs) — codec binário dinâmico Kiwi (varint, ZigZag, float32 rotacionado, descompressão Zstd/DEFLATE/Zlib) e extração `fig-kiwi`.
 - [parser.rs](parser.rs) — leitura de `.fig` (ZIP + `canvas.fig`) e clipboard, preservação de `RawFigArchive` e resolução cruzada entre documentos.
 - [roundtrip/mod.rs](roundtrip/mod.rs) e [roundtrip/variants/mod.rs](roundtrip/variants/mod.rs) — gravação lossless de `.fig` e exportação para clipboard do Figma, incluindo instâncias aninhadas e caminhos de override.

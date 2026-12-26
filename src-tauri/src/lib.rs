@@ -1908,6 +1908,8 @@ pub fn run() {
         .manage(workspace::template_studio::Studio::default())
         .invoke_handler(tauri::generate_handler![
             get_workspace_state,
+            mcp_server::activity::mcp_activity,
+            mcp_server::external::set_external_mcp,
             figma::lint::lint_frame,
             design_systems::guide::design_guide,
             start_project,

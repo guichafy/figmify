@@ -878,6 +878,8 @@ export function installTauri() {
           };
           return { ...workspace, targetRepoPath: path, documents: [doc] };
         }
+        case "mcp_activity": return { enabled: !!window.externalMcp, calls: window.mcpCalls ?? [] };
+        case "set_external_mcp": window.externalMcp = args.enabled; return args.enabled;
         case "design_guide": return window.designGuide ?? null;
         case "lint_frame": return window.lintReports?.[args.preset] ?? { total: 0, findings: [] };
         case "get_frame_ir": return window.frameIr ?? {

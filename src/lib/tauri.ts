@@ -271,6 +271,8 @@ export const api = {
     }),
   exportFigmaClipboard: (docId: string, nodeIds: string[]) =>
     invoke<FigmaClipboardExport>("export_figma_clipboard", { docId, nodeIds }),
+  mcpActivity: () => invoke<McpSessionActivity>("mcp_activity"),
+  setExternalMcp: (enabled: boolean) => invoke<boolean>("set_external_mcp", { enabled }),
   designGuide: () => invoke<DesignGuide | null>("design_guide"),
   lintFrame: (docId: string, nodeId: string, preset: LintPreset) => invoke<LintReport>("lint_frame", { docId, nodeId, preset }),
   getFrameIr: (docId: string, nodeId: string) =>

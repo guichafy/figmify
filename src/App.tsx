@@ -1833,6 +1833,19 @@ export default function App() {
           config={workspace.acpConfig}
           session={activeAgent.session}
           detectedAgents={workspace.detectedAgents}
+          onInspect={(docId, id) => {
+            const doc = workspace.documents.find((item) => item.id === docId);
+            const frame = doc && findRootFrameForNode(doc, id);
+            if (!frame) return notify("A camada não está mais disponível.");
+            setSettingsOpen(false);
+            openArea("canvas");
+            setCanvasPage("canvas");
+            setSelectedDocId(docId);
+            setSelectedFrameId(frame.id);
+            setSelectedNodeId(id);
+            setInspectorOpen((open) => ({ ...open, canvas: true }));
+            setReveal({ id });
+          }}
           onClose={() => setSettingsOpen(false)}
           onSave={handleSaveAcpConfig}
         />
