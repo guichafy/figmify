@@ -287,7 +287,7 @@ mod tests {
             .map(|(index, (name, value))| RawFigmaVariable {
                 id: format!("1:{index}"), doc_id: doc.id.clone(), name: name.to_string(), collection_id: "c".into(),
                 collection_name: "Tokens".into(), value_type: "COLOR".into(), value: json!(value),
-                mode_values: HashMap::new(), alias_target: None,
+                mode_values: HashMap::new(), alias_target: None, color_formulas: HashMap::new(),
             })
             .collect();
         ws
