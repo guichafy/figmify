@@ -1078,6 +1078,8 @@ export interface ComponentSetInfo {
   setId: string;
   setName: string;
   docId: string;
+  /** Name of its page. Absent in the hidden library of the file. */
+  page?: string;
   properties: Record<string, string[]>;
   propDefs?: ComponentPropDef[];
   variants: VariantOptionSummary[];

@@ -1,16 +1,18 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   Component,
   FilePlus2,
   GripVertical,
   Library,
+  Locate,
   MessageSquare,
   Plus,
   Search,
   Sparkles,
 } from "lucide-react";
-import { groupLibraryComponentSets, hasLibraryDocument } from "../lib/shadcnAssets";
+import { groupLibraryComponentSets, hasLibraryDocument, type LibraryAssetItem } from "../lib/shadcnAssets";
+import { findLayer } from "../lib/layerTree";
 import { LayersPanel, useLayerExpansion } from "./LayersPanel";
 import { SidebarDivider } from "./SidebarDivider";
 import type {
@@ -22,6 +24,8 @@ import type {
   ParsedFigDocument,
   ComponentCatalog,
 } from "../types";
+
+const named = (item: LibraryAssetItem) => item.origin ? `${item.setName} (${item.origin})` : item.setName;
 
 export type CanvasSidebarTab = "chat" | "layers" | "assets";
 
@@ -104,7 +108,12 @@ export function LayerTree({
   const panelWidth = Math.max(panelMin, Math.min(preferredPanelWidth ?? 280, panelMax));
   const sidebarWidth = isChatTab ? chatWidth : panelWidth;
 
-  const libraryGroups = groupLibraryComponentSets(componentSets, query);
+  // Counting the uses goes through every layer.
+  const listedSets = sidebarTab === "assets" ? componentSets : null;
+  const libraryGroups = useMemo(
+    () => listedSets ? groupLibraryComponentSets(listedSets, query, documents) : [],
+    [listedSets, query, documents],
+  );
   const libraryNames = new Set(componentSets.map((cs) => cs.setName.toLowerCase()));
   const showAttachShadcnCard =
     (activeDesignSystem?.id === "shadcn-ui" || activeDesignSystem?.id === "shadcn-base-ui") &&
@@ -392,20 +401,38 @@ export function LayerTree({
                             <div className="truncate text-[11px] font-semibold text-ink">
                               {item.setName}
                             </div>
+                            {item.origin && (
+                              <div className="truncate text-[10px] text-body" title={item.origin}>{item.origin}</div>
+                            )}
                             <div className="truncate font-mono text-[9px] text-muted">
                               {item.variantCount}{" "}
                               {item.variantCount === 1 ? "variante" : "variantes"}
+                              {item.uses > 0 && ` · ${item.uses.toLocaleString("pt-BR")} ${item.uses === 1 ? "uso" : "usos"}`}
                             </div>
                           </div>
                         </div>
+                        {item.onPage && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const found = findLayer(documents, item.docId, item.setId);
+                              if (found) onSelectNode(item.docId, item.setId, found.ancestorIds[0] ?? item.setId);
+                            }}
+                            aria-label={`Mostrar ${named(item)} no Canvas`}
+                            title="Mostrar o componente no Canvas"
+                            className="ml-auto flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-hover hover:text-ink"
+                          >
+                            <Locate className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
                             onInstantiateComponent?.(item.docId, item.defaultSymbolId)
                           }
                           disabled={!selectedFrameId || !onInstantiateComponent}
-                          aria-label={`Inserir ${item.setName}`}
-                          title={`Instanciar ${item.setName} no frame atual`}
+                          aria-label={`Inserir ${named(item)}`}
+                          title={`Instanciar ${named(item)} no frame atual`}
                           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-component/40 bg-component/10 text-component hover:bg-component/20 disabled:opacity-40"
                         >
                           <Plus className="h-3.5 w-3.5" />

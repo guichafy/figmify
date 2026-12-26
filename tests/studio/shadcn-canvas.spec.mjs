@@ -577,3 +577,27 @@ test("the main actions stay on screen with many collections", async ({ page }) =
   await page.getByRole("complementary", { name: "Inspetor de propriedades" }).click({ position: { x: 5, y: 5 } });
   await expect(menu).toHaveCount(0);
 });
+
+test("components of the same name can be told apart in Assets", async ({ page }) => {
+  await page.evaluate(() => {
+    const { componentSets, documents } = window.projectDocuments;
+    const button = componentSets.find((set) => set.setName === "Button");
+    const screen = documents.find((doc) => doc.role === "screen");
+    const [canvas] = screen.pages;
+    canvas.children.push({ ...canvas.children[0], id: "30:1", name: "Button", children: [], isComponentSet: true });
+    componentSets.push({ ...button, docId: screen.id, setId: "30:1", page: canvas.name, variants: [{ ...button.variants[0], symbolId: "30:2" }] });
+  });
+  await page.getByRole("button", { name: "Abrir projeto", exact: true }).click();
+  await page.getByRole("tab", { name: "Assets" }).click();
+  const sidebar = page.getByRole("complementary", { name: /Arquivos Figma/ });
+  const insert = sidebar.getByRole("button", { name: /^Inserir Button \(/ });
+  await expect(insert).toHaveCount(2);
+  await expect(insert.first()).toHaveAccessibleName(/Biblioteca do arquivo\)$/);
+  await sidebar.getByRole("searchbox").fill("button biblioteca do arquivo");
+  await expect(insert).toHaveCount(1);
+  await sidebar.getByRole("searchbox").fill("button");
+  await sidebar.getByRole("button", { name: /^Mostrar Button .* no Canvas$/ }).click();
+  await expect(page.getByRole("complementary", { name: "Inspetor de propriedades" }).getByText("Button", { exact: true }).first()).toBeVisible();
+  await page.getByRole("tab", { name: "Layers" }).click();
+  await expect(sidebar.getByRole("region", { name: "Camadas" }).locator('[aria-current="true"]')).toHaveText("Button");
+});

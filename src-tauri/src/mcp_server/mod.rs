@@ -783,7 +783,7 @@ fn schemas_for(access: Access) -> Value {
         },
         {
             "name": "list_component_sets",
-            "description": "List real Figma Component Sets, their variants, and native component properties (VARIANT, BOOLEAN, TEXT, INSTANCE_SWAP) across all open .fig documents and libraries.",
+            "description": "List real Figma Component Sets, their variants, and native component properties (VARIANT, BOOLEAN, TEXT, INSTANCE_SWAP) across all open .fig documents and libraries. Sets may share a name: page tells them apart and is absent in the hidden library of a file. Search by name or page.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1217,6 +1217,7 @@ fn list_component_sets_mcp(ws: &WorkspaceState, args: &Value) -> Result<String, 
     for set in all {
         if !query.is_empty()
             && !set.set_name.to_lowercase().contains(&query)
+            && !set.page.as_deref().is_some_and(|page| page.to_lowercase().contains(&query))
             && !set.variants.iter().any(|v| {
                 v.component_key
                     .as_deref()
