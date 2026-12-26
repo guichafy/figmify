@@ -134,7 +134,7 @@ mod tests {
     fn doc(pages: Vec<(&str, Vec<FigNode>)>) -> ParsedFigDocument {
         let mut doc = crate::workspace::WorkspaceState::initialize_with_sample().documents[1].without_content();
         doc.variables.clear();
-        doc.pages = pages.into_iter().map(|(name, frames)| node("CANVAS", name, (0.0, 0.0), frames)).collect();
+        doc.pages = pages.into_iter().map(|(name, frames)| node("CANVAS", name, (0.0, 0.0), frames)).collect::<Vec<_>>().into();
         doc
     }
 
@@ -200,7 +200,7 @@ mod tests {
         file.variables = vec![RawFigmaVariable {
             id: "1:1".into(), doc_id: file.id.clone(), name: "Surface/Default".into(), collection_id: "c".into(),
             collection_name: "Tokens".into(), value_type: "COLOR".into(), value: json!("#fff"),
-            mode_values: HashMap::new(), alias_target: None,
+            mode_values: HashMap::new(), alias_target: None, color_formulas: Default::default(),
         }];
         let mut used: Vec<_> = tokens_in_use(&[file]).into_iter().collect();
         used.sort();
