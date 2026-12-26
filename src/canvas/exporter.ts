@@ -1,7 +1,7 @@
-import type { FigNode, RgbaColor } from "../types";
+import type { FigNode, Paint, RgbaColor } from "../types";
 import { embedImages } from "../lib/figImages";
-import { drawImageFill2D, drawShape2D, drawText2D, paintChildren2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
-import { figmaBlendMode, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine } from "../lib/figmaGeometry";
+import { drawShape2D, drawText2D, paintChildren2D, traceRoundedPath2D } from "./SkiaCanvasRenderer";
+import { figmaBlendMode, flattenSolids, isSolid, layerPaths, linearGradientLine, mirrorTransform, splitAtMask, strokeCap, strokeJoin, textBaseline, textRunsByLine, visiblePaints } from "../lib/figmaGeometry";
 
 function rgbaToCss(c: RgbaColor, opacity = 1): string {
   const r = Math.round(c.r * 255);
@@ -105,54 +105,47 @@ export function exportNodeToSvg(
     const blendAttr = blend ? ` style="mix-blend-mode:${blend}"` : "";
     const opAttr = node.opacity < 0.999 ? ` opacity="${node.opacity.toFixed(3)}"` : "";
 
-    const gradPaint = node.fills.find(
-      (p) =>
-        p.visible &&
-        p.paintType.startsWith("GRADIENT_") &&
-        (p.gradientStops?.length ?? 0) >= 2
-    );
-    const solidFill = node.fills.find((p) => p.visible && p.paintType === "SOLID" && p.color);
-    const strokePaint = node.strokes.find((p) => p.visible && p.color);
-    const imgPaint = node.fills.find((p) => p.visible && p.paintType === "IMAGE" && p.imageHash);
-
-    let fillAttr = "none";
-    if (gradPaint) {
-      const gid = registerGradient(gradPaint, w, h);
-      if (gid) fillAttr = `url(#${gid})`;
-    } else if (solidFill?.color) {
-      fillAttr = rgbaToCss(solidFill.color, solidFill.opacity);
-    }
-
-    if (imgPaint?.imageHash && images?.[imgPaint.imageHash]) {
+    const strokeColor = flattenSolids(node.strokes);
+    const fillOf = (paint: Paint): string | null => {
+      if (isSolid(paint)) return rgbaToCss(paint.color!, paint.opacity);
+      if (paint.paintType !== "IMAGE") return `url(#${registerGradient(paint, w, h)})`;
+      const url = images?.[paint.imageHash!];
+      if (!url) return null;
       // A pattern follows the actual shape, including ellipse avatars and rounded corners.
       const id = `figmify-image-${defSeq++}`;
-      const fit = imgPaint.imageScaleMode === "FIT" ? "meet" : "slice";
-      const src = escapeXml(images[imgPaint.imageHash]);
+      const fit = paint.imageScaleMode === "FIT" ? "meet" : "slice";
       defs.push(
         `<pattern id="${id}" patternUnits="userSpaceOnUse" width="${w}" height="${h}">` +
-        `<image href="${src}" width="${w}" height="${h}" opacity="${imgPaint.opacity}" preserveAspectRatio="xMidYMid ${fit}" />` +
+        `<image href="${escapeXml(url)}" width="${w}" height="${h}" opacity="${paint.opacity}" preserveAspectRatio="xMidYMid ${fit}" />` +
         `</pattern>`
       );
-      fillAttr = `url(#${id})`;
-    }
+      return `url(#${id})`;
+    };
+    // SVG has one fill for each element, so a layer repeats its shape for each paint.
+    const paints = visiblePaints(node.fills);
+    const text = node.nodeType === "TEXT" && paints.every(isSolid) ? flattenSolids(paints) : null;
+    const fills = text ? [rgbaToCss(text)] : paints.map(fillOf).filter((fill): fill is string => !!fill);
 
     const strokeAttr =
-      strokePaint?.color && node.strokeWeight > 0
-        ? ` stroke="${rgbaToCss(strokePaint.color, strokePaint.opacity)}" stroke-width="${Math.max(
+      strokeColor && node.strokeWeight > 0
+        ? ` stroke="${rgbaToCss(strokeColor)}" stroke-width="${Math.max(
             node.strokeWeight,
             1
           )}"`
         : "";
 
+    // The stroke goes over all the fills.
+    const shape = (element: (fill: string, stroke: string) => string, onlyStroke = false) => {
+      const layers = onlyStroke || !fills.length ? ["none"] : fills;
+      return layers.map((fill, i) => element(fill, i === layers.length - 1 ? strokeAttr : "")).join("");
+    };
     const paths = layerPaths(node, w, h);
     let body = "";
     if (node.nodeType === "LINE") {
       const col =
-        strokePaint?.color
-          ? rgbaToCss(strokePaint.color, strokePaint.opacity)
-          : fillAttr !== "none"
-            ? fillAttr
-            : "#94A3B8";
+        strokeColor
+          ? rgbaToCss(strokeColor)
+          : fills.at(-1) ?? "#94A3B8";
       body += `<line x1="0" y1="${h / 2}" x2="${w}" y2="${h / 2}" stroke="${col}" stroke-width="${Math.max(
         node.strokeWeight,
         2
@@ -160,16 +153,15 @@ export function exportNodeToSvg(
     } else if (paths) {
       for (const vp of paths) {
         const lineStyle = strokeAttr ? ` stroke-linecap="${strokeCap(vp)}" stroke-linejoin="${strokeJoin(vp)}"` : "";
-        body += `<path d="${escapeXml(vp.data)}" fill-rule="${vp.windingRule}" fill="${
-          vp.isStroke ? "none" : fillAttr
-        }"${strokeAttr}${lineStyle} />`;
+        body += shape((fill, stroke) =>
+          `<path d="${escapeXml(vp.data)}" fill-rule="${vp.windingRule}" fill="${fill}"${stroke}${stroke && lineStyle} />`, vp.isStroke);
       }
     } else if (node.nodeType === "TEXT" && node.text) {
       const ts = node.text;
       const anchor =
         ts.textAlign === "CENTER" ? "middle" : ts.textAlign === "RIGHT" ? "end" : "start";
       const tx = anchor === "middle" ? w / 2 : anchor === "end" ? w : 0;
-      const textFill = fillAttr !== "none" ? fillAttr : "#F1F5F9";
+      body += (fills.length ? fills : ["#F1F5F9"]).map((textFill) => {
       const tspans = textRunsByLine(ts)
         .map((line, i) => {
           const content = line.map(({ text, style }) => {
@@ -180,16 +172,17 @@ export function exportNodeToSvg(
           return `<tspan x="${tx}" y="${textBaseline(ts, i)}">${content}</tspan>`;
         })
         .join("");
-      body += `<text fill="${textFill}" font-family="${escapeXml(
+      return `<text fill="${textFill}" font-family="${escapeXml(
         ts.fontFamily
       )}, sans-serif" font-size="${ts.fontSize}" font-weight="${
         ts.fontWeight
       }" text-anchor="${anchor}">${tspans}</text>`;
+      }).join("");
     } else if (node.nodeType === "ELLIPSE") {
-      body += `<ellipse cx="${w / 2}" cy="${h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${fillAttr}"${strokeAttr} />`;
+      body += shape((fill, stroke) => `<ellipse cx="${w / 2}" cy="${h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${fill}"${stroke} />`);
     } else {
       const rx = Math.min(node.cornerRadius || 0, Math.min(w, h) / 2);
-      body += `<rect width="${w}" height="${h}" rx="${rx}" fill="${fillAttr}"${strokeAttr} />`;
+      body += shape((fill, stroke) => `<rect width="${w}" height="${h}" rx="${rx}" fill="${fill}"${stroke} />`);
       if (node.nodeType === "INSTANCE" && node.children.length === 0) {
         const vals = Object.values(node.instanceRef?.overrides ?? {}).filter(
           (v): v is string => typeof v === "string"
@@ -307,12 +300,10 @@ export async function renderNodeToDataUrl(
     if (mirror) ctx.transform(mirror[0], 0, 0, mirror[1], mirror[2], mirror[3]);
 
     if (node.nodeType !== "TEXT") {
-      drawShape2D(ctx, node, w, h);
+      drawShape2D(ctx, node, w, h, imgMap);
+    } else {
+      drawText2D(ctx, node, w, h, imgMap);
     }
-
-    drawImageFill2D(ctx, node, w, h, imgMap);
-
-    if (node.nodeType === "TEXT") drawText2D(ctx, node, w);
 
     if (node.nodeType === "INSTANCE" && node.children.length === 0) {
       const vals = Object.values(node.instanceRef?.overrides ?? {}).filter(

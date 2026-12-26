@@ -2,7 +2,7 @@
 //! optimized for AI coding agents (Devin CLI over ACP/MCP).
 
 use crate::code_connect::{component_identity, CodeConnectEntry, CodeConnectRegistry};
-use crate::figma::parser::{AutoLayout, FigNode, Mirror};
+use crate::figma::parser::{flat_color, visible_solids, AutoLayout, FigNode, Mirror};
 use crate::figma::tokens::{detect_token_drift, DesignToken, TokenDriftFinding};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -210,20 +210,13 @@ fn convert_node<'a>(
         }
     }
 
-    let primary_fill = node
-        .fills
-        .iter()
-        .find(|f| f.visible && f.paint_type == "SOLID");
-    let background = primary_fill
-        .and_then(|f| f.color.as_ref())
-        .map(|c| c.to_css());
-    let background_token = primary_fill.and_then(|f| f.bound_variable.clone());
+    let background = flat_color(&node.fills).map(|c| c.to_css());
+    // A color that mixes several paints is not the one of the token.
+    let background_token = visible_solids(&node.fills).next_back()
+        .filter(|(top, color)| color.a * top.opacity >= 1.0 || visible_solids(&node.fills).count() == 1)
+        .and_then(|(top, _)| top.bound_variable.clone());
 
-    let border = node
-        .strokes
-        .iter()
-        .find(|s| s.visible && s.paint_type == "SOLID")
-        .and_then(|s| s.color.as_ref())
+    let border = flat_color(&node.strokes)
         .map(|c| format!("{}px solid {}", node.stroke_weight.max(1.0), c.to_css()));
 
     let (text, typography) = if let Some(t) = &node.text {

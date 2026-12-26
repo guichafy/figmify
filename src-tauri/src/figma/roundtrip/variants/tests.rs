@@ -1205,3 +1205,17 @@ fn mirrored_layers_keep_their_flip() {
     let svg = crate::figma::exporter::render_node_to_svg_rust(node(&doc, "5:2"));
     assert!(svg.contains("translate(0 50.0) scale(1 -1)"), "{svg}");
 }
+
+#[test]
+fn solid_paints_are_laid_over_each_other_from_the_bottom() {
+    let paint = |r: f64, b: f64, opacity: f64| json!({ "type": "SOLID", "visible": true, "opacity": opacity, "color": { "r": r, "g": 0., "b": b, "a": 1. } });
+    let (doc, _) = file(vec![
+        change("5:1", "0:1", "RECTANGLE", "Mistura", json!({ "fillPaints": [paint(1., 0., 1.), paint(0., 1., 0.5)] })),
+        change("5:2", "0:1", "RECTANGLE", "Coberta", json!({ "fillPaints": [paint(1., 0., 0.5), paint(0., 1., 1.)] })),
+        change("5:3", "0:1", "RECTANGLE", "Véu", json!({ "fillPaints": [paint(0., 0., 0.25), paint(0., 1., 0.)] })),
+    ]);
+    let color = |id: &str| crate::figma::parser::flat_color(&node(&doc, id).fills).unwrap().to_css();
+    assert_eq!((color("5:1"), color("5:2"), color("5:3")), ("#800080".into(), "#0000FF".into(), "rgba(0, 0, 0, 0.25)".into()));
+    let svg = crate::figma::exporter::render_node_to_svg_rust(node(&doc, "5:1"));
+    assert!(svg.contains("fill=\"#800080\""), "{svg}");
+}

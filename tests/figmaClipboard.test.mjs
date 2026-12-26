@@ -160,7 +160,7 @@ test("a pasted frame renders consistently in the canvas and SVG export", async (
         createConicGradient(...args) { calls.push(args); return { addColorStop() {} }; },
       }, { ...avatar, effects: [], fills }, 160, 160);
       assert.deepEqual(calls, [[0, 80, 80]]);
-      assert.match(paintToCssBackground(fills, 160, 160).backgroundImage, /^conic-gradient\(from 90deg/);
+      assert.match(paintToCssBackground(fills[0], 160, 160).backgroundImage, /^conic-gradient\(from 90deg/);
     });
     await t.test("an empty detached field does not print its layer name as content", () => {
       const svg = exportNodeToSvg({ ...avatar, nodeType: "INSTANCE", name: "LaranjaInput", fills: [] });
@@ -169,7 +169,7 @@ test("a pasted frame renders consistently in the canvas and SVG export", async (
     await t.test("the open trend line preserves rounded caps and joins", () => {
       const svg = exportNodeToSvg({
         ...avatar, nodeType: "VECTOR", fills: [], strokeWeight: 3,
-        strokes: [{ visible: true, opacity: 1, color: stops[0].color }],
+        strokes: [{ visible: true, paintType: "SOLID", opacity: 1, color: stops[0].color }],
         vectorPaths: [{ data: "M 0 10 L 20 5 L 30 10", isStroke: true,
           windingRule: "nonzero", strokeCap: "ROUND", strokeJoin: "ROUND" }],
       });
@@ -184,7 +184,7 @@ test("a pasted frame renders consistently in the canvas and SVG export", async (
       const color = { r: 0, g: 1, b: 0, a: 1 };
       const traced = [];
       globalThis.Path2D = class { constructor(data) { traced.push(data); } };
-      const ctx = { fill(_, rule) { assert.equal(rule, "evenodd"); }, stroke() {} };
+      const ctx = { save() {}, restore() {}, fill(_, rule) { assert.equal(rule, "evenodd"); }, stroke() {} };
       const arcs = {
         ring: [{ start: 0, end: Math.PI * 2, innerRadius: 0.8 }, /^M 100\.000 50\.000 .* Z M 90\.000 50\.000 .* Z$/],
         slice: [{ start: 0, end: Math.PI / 2, innerRadius: 0 }, /^M 100\.000 50\.000 .* 50\.000 100\.000 L 50\.000 50\.000 Z$/],
@@ -239,7 +239,7 @@ test("a pasted frame renders consistently in the canvas and SVG export", async (
       assert.match(cards, /x2="200" y2="0"/);
       assert.match(cards, /x2="0" y2="60"/);
       const { paintToCssBackground } = await vite.ssrLoadModule("/src/canvas/DomSvgRenderer.tsx");
-      const css = paintToCssBackground(card("c", [2, 0, -0.5, 0, 1, 0]).fills, 200, 60);
+      const css = paintToCssBackground(card("c", [2, 0, -0.5, 0, 1, 0]).fills[0], 200, 60);
       assert.match(css.backgroundImage, /90deg.*25\.000%.*75\.000%/);
     });
     await t.test("a mask cuts the layers above it, is not drawn and leaves the ones below alone", async () => {
