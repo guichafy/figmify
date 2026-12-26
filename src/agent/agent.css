@@ -1,5 +1,5 @@
 .studio-sidebar {
-  width: clamp(350px, 27vw, 418px);
+  width: clamp(280px, 24vw, 320px);
 }
 .agent-root {
   display: flex;

@@ -1768,6 +1768,7 @@ fn apply_document_variable_updates(
         // Ensure every incoming mode key maps onto an existing mode_id (by id or normalized name).
         let collection_id = doc.variable_collections[col_idx].id.clone();
         let collection_name = doc.variable_collections[col_idx].name.clone();
+        let default_mode_id = doc.variable_collections[col_idx].default_mode_id.clone();
         let mut resolved_modes: HashMap<String, Value> = HashMap::new();
         for (raw_mode, raw_val) in &update.mode_values {
             let norm = raw_mode.trim().to_lowercase().replace(' ', "-");
@@ -1778,7 +1779,14 @@ fn apply_document_variable_updates(
                     m.mode_id.eq_ignore_ascii_case(raw_mode)
                         || m.name.trim().to_lowercase().replace(' ', "-") == norm
                 })
-                .map(|m| m.mode_id.clone());
+                .map(|m| m.mode_id.clone())
+                .or_else(|| {
+                    if norm == "default" && !default_mode_id.is_empty() {
+                        Some(default_mode_id.clone())
+                    } else {
+                        None
+                    }
+                });
             let mode_id = match target_mode_id {
                 Some(mid) => mid,
                 None if create_missing => {
@@ -1799,15 +1807,22 @@ fn apply_document_variable_updates(
 
         let target_norm = update.variable_name.trim().to_lowercase();
         let target_short = target_norm.trim_start_matches("color/").trim_start_matches("--");
-        let existing_idx = doc.variables.iter().position(|v| {
-            let vnorm = v.name.trim().to_lowercase();
-            let vshort = vnorm.trim_start_matches("color/").trim_start_matches("--");
-            (v.collection_id == collection_id
-                || v.collection_name.eq_ignore_ascii_case(&collection_name))
-                && (vnorm == target_norm || vshort == target_short)
-        });
+        let in_collection = |v: &RawFigmaVariable| {
+            v.collection_id == collection_id
+                || v.collection_name.eq_ignore_ascii_case(&collection_name)
+        };
+        let existing_idx = doc
+            .variables
+            .iter()
+            .position(|v| in_collection(v) && v.name.trim().to_lowercase() == target_norm)
+            .or_else(|| {
+                doc.variables.iter().position(|v| {
+                    let vnorm = v.name.trim().to_lowercase();
+                    let vshort = vnorm.trim_start_matches("color/").trim_start_matches("--");
+                    in_collection(v) && vshort == target_short
+                })
+            });
 
-        let default_mode_id = doc.variable_collections[col_idx].default_mode_id.clone();
         if let Some(idx) = existing_idx {
             let var = &mut doc.variables[idx];
             if var.collection_id.is_empty() {

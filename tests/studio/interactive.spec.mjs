@@ -200,6 +200,7 @@ test("the carousel advances by itself, and leaving, restarting or closing stops 
 
 test("the panel creates a swap, offers only variants of the component and the triggers it accepts", async ({ page }) => {
   await open(page);
+  await page.getByRole("tab", { name: /^Layers/ }).click();
   const layers = page.getByRole("complementary").first();
   const patch = () => page.evaluate(() => window.editorRequests.at(-1).ops[0]);
   await layers.getByText("Avançar", { exact: true }).first().click();

@@ -352,4 +352,172 @@ mod tests {
         ws.redo(LIBRARY);
         assert_eq!(ws.node(SCREEN, USE).fills[0].color.as_ref().unwrap().to_hex(), "#22C55E");
     }
+
+    #[test]
+    fn update_document_variables_supports_all_types_default_mode_alias_clear_and_roundtrip() {
+        use crate::figma::parser::RawFigmaVariable;
+        use std::collections::HashMap;
+
+        let mut ws = Workspace::open();
+        let lib_bytes = generate_showcase_ds_fig().unwrap();
+        let (mut lib_doc, lib_archive) =
+            parse_fig_bytes_with_archive(&lib_bytes, None, "DS.fig".into(), DocumentRole::DesignSystem).unwrap();
+        let col = lib_doc.variable_collections[0].clone();
+        let col_id = col.id.clone();
+        let col_name = col.name.clone();
+        let default_mode = col.default_mode_id.clone();
+        let alt_mode = col
+            .modes
+            .iter()
+            .find(|m| m.mode_id != default_mode)
+            .map(|m| m.mode_id.clone())
+            .unwrap_or_else(|| default_mode.clone());
+
+        // Seed FLOAT, STRING, BOOLEAN, and an aliased COLOR variable in the library document.
+        lib_doc.variables.push(RawFigmaVariable {
+            id: "10:901".into(),
+            doc_id: lib_doc.id.clone(),
+            name: "spacing/card".into(),
+            collection_id: col_id.clone(),
+            collection_name: col_name.clone(),
+            value_type: "FLOAT".into(),
+            value: json!(12.0),
+            mode_values: HashMap::from([
+                (default_mode.clone(), json!(12.0)),
+                (alt_mode.clone(), json!(16.0)),
+            ]),
+            alias_target: None,
+        });
+        lib_doc.variables.push(RawFigmaVariable {
+            id: "10:902".into(),
+            doc_id: lib_doc.id.clone(),
+            name: "font/family".into(),
+            collection_id: col_id.clone(),
+            collection_name: col_name.clone(),
+            value_type: "STRING".into(),
+            value: json!("Inter"),
+            mode_values: HashMap::from([(default_mode.clone(), json!("Inter"))]),
+            alias_target: None,
+        });
+        lib_doc.variables.push(RawFigmaVariable {
+            id: "10:903".into(),
+            doc_id: lib_doc.id.clone(),
+            name: "feature/compact".into(),
+            collection_id: col_id.clone(),
+            collection_name: col_name.clone(),
+            value_type: "BOOLEAN".into(),
+            value: json!(false),
+            mode_values: HashMap::from([(default_mode.clone(), json!(false))]),
+            alias_target: None,
+        });
+        lib_doc.variables.push(RawFigmaVariable {
+            id: "10:904".into(),
+            doc_id: lib_doc.id.clone(),
+            name: "semantic/brand".into(),
+            collection_id: col_id.clone(),
+            collection_name: col_name.clone(),
+            value_type: "COLOR".into(),
+            value: json!("#4F46E5"),
+            mode_values: HashMap::from([(default_mode.clone(), json!("#4F46E5"))]),
+            alias_target: Some("palette/indigo-600".into()),
+        });
+        ws.documents[LIBRARY] = lib_doc;
+        resolve_cross_file_references(&mut ws.documents);
+
+        // Update all four types using "default" mode resolution (and an explicit mode for FLOAT).
+        ws.run(
+            LIBRARY,
+            json!({
+                "op": "update_document_variables",
+                "createMissing": false,
+                "updates": [
+                    {
+                        "collectionName": col_id,
+                        "variableName": "spacing/card",
+                        "valueType": "FLOAT",
+                        "modeValues": { "default": 20.0 }
+                    },
+                    {
+                        "collectionName": col_id,
+                        "variableName": "font/family",
+                        "valueType": "STRING",
+                        "modeValues": { "default": "Geist" }
+                    },
+                    {
+                        "collectionName": col_id,
+                        "variableName": "feature/compact",
+                        "valueType": "BOOLEAN",
+                        "modeValues": { "default": true }
+                    },
+                    {
+                        "collectionName": col_id,
+                        "variableName": "semantic/brand",
+                        "valueType": "COLOR",
+                        "modeValues": { "default": "#10B981" }
+                    }
+                ]
+            }),
+        );
+
+        let find_var = |ws: &Workspace, name: &str| {
+            ws.documents[LIBRARY]
+                .variables
+                .iter()
+                .find(|v| v.name == name)
+                .unwrap()
+                .clone()
+        };
+
+        let spacing = find_var(&ws, "spacing/card");
+        assert_eq!(spacing.value, json!(20.0));
+        assert_eq!(spacing.mode_values.get(&default_mode), Some(&json!(20.0)));
+        assert_eq!(spacing.mode_values.get(&alt_mode), Some(&json!(16.0)));
+        assert!(!spacing.mode_values.contains_key("default"));
+
+        assert_eq!(find_var(&ws, "font/family").value, json!("Geist"));
+        assert_eq!(find_var(&ws, "feature/compact").value, json!(true));
+        let brand = find_var(&ws, "semantic/brand");
+        assert_eq!(brand.value, json!("#10B981"));
+        assert_eq!(brand.alias_target, None);
+
+        // Save library .fig and re-parse to verify lossless round-trip of all mutated variable types.
+        let lib_id = ws.documents[LIBRARY].id.clone();
+        let state = ws.history.get_or_create(&lib_id);
+        let saved_bytes = serialize_document_to_fig_bytes(
+            &ws.documents[LIBRARY],
+            Some(&lib_archive),
+            &state.mutated_node_ids,
+            &state.deleted_node_ids,
+        )
+        .unwrap();
+        let (reparsed, _) =
+            parse_fig_bytes_with_archive(&saved_bytes, None, "DS.fig".into(), DocumentRole::DesignSystem).unwrap();
+        assert_eq!(
+            reparsed.variables.iter().find(|v| v.name == "spacing/card").unwrap().value,
+            json!(20.0)
+        );
+        assert_eq!(
+            reparsed.variables.iter().find(|v| v.name == "font/family").unwrap().value,
+            json!("Geist")
+        );
+        assert_eq!(
+            reparsed.variables.iter().find(|v| v.name == "feature/compact").unwrap().value,
+            json!(true)
+        );
+        assert_eq!(
+            reparsed.variables.iter().find(|v| v.name == "semantic/brand").unwrap().value,
+            json!("#10B981")
+        );
+
+        // Undo restores values AND alias_target; redo re-applies.
+        ws.undo(LIBRARY);
+        assert_eq!(find_var(&ws, "spacing/card").value, json!(12.0));
+        assert_eq!(find_var(&ws, "font/family").value, json!("Inter"));
+        assert_eq!(find_var(&ws, "feature/compact").value, json!(false));
+        assert_eq!(find_var(&ws, "semantic/brand").alias_target.as_deref(), Some("palette/indigo-600"));
+
+        ws.redo(LIBRARY);
+        assert_eq!(find_var(&ws, "spacing/card").value, json!(20.0));
+        assert_eq!(find_var(&ws, "semantic/brand").alias_target, None);
+    }
 }

@@ -1,5 +1,6 @@
 import type {
   DesignSystemTokenConfig,
+  DesignToken,
   TokenMappingEntry,
   TokenProposal,
   TokenProposalMapping,
@@ -227,4 +228,86 @@ export function defaultTokenExportPath(
   if (format === "tailwind") return "src/styles/theme.tokens.css";
   if (format === "css") return "src/styles/tokens.css";
   return "tokens/design-tokens.dtcg.json";
+}
+
+export type FigmaVariableValueType = "COLOR" | "FLOAT" | "STRING" | "BOOLEAN";
+
+export function resolveVariableValueType(token: Pick<DesignToken, "rawValueType" | "tokenType">): FigmaVariableValueType {
+  const raw = token.rawValueType?.trim().toUpperCase();
+  if (raw === "COLOR" || raw === "FLOAT" || raw === "STRING" || raw === "BOOLEAN") {
+    return raw;
+  }
+  switch (token.tokenType.toLowerCase()) {
+    case "color":
+      return "COLOR";
+    case "dimension":
+      return "FLOAT";
+    case "boolean":
+      return "BOOLEAN";
+    default:
+      return "STRING";
+  }
+}
+
+export function isEditableFigmaVariable(token: DesignToken): boolean {
+  return token.sourceKind === "figma_variable" && Boolean(token.sourceDocId);
+}
+
+export function normalizeHexForColorInput(value: string): string {
+  const trimmed = value.trim();
+  const short = /^#([0-9a-fA-F]{3})([0-9a-fA-F])?$/.exec(trimmed);
+  if (short) {
+    const [r, g, b] = short[1].split("");
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  const full = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$/.exec(trimmed);
+  if (full) {
+    return `#${full[1]}`.toLowerCase();
+  }
+  return "#000000";
+}
+
+export type ParsedVariableValue =
+  | { ok: true; value: string | number | boolean }
+  | { ok: false; error: string };
+
+export function parseVariableEditValue(
+  valueType: FigmaVariableValueType,
+  rawInput: string | boolean,
+): ParsedVariableValue {
+  if (valueType === "BOOLEAN") {
+    if (typeof rawInput === "boolean") return { ok: true, value: rawInput };
+    const lowered = rawInput.trim().toLowerCase();
+    if (lowered === "true") return { ok: true, value: true };
+    if (lowered === "false") return { ok: true, value: false };
+    return { ok: false, error: "Escolha verdadeiro (true) ou falso (false)." };
+  }
+
+  const text = String(rawInput).trim();
+  if (valueType === "COLOR") {
+    const short = /^#([0-9a-fA-F]{3})([0-9a-fA-F])?$/.exec(text);
+    if (short) {
+      const [r, g, b] = short[1].split("");
+      const a = short[2] ? `${short[2]}${short[2]}` : "";
+      return { ok: true, value: `#${r}${r}${g}${g}${b}${b}${a}`.toUpperCase() };
+    }
+    if (/^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(text)) {
+      return { ok: true, value: text.toUpperCase() };
+    }
+    return { ok: false, error: "Informe uma cor hexadecimal válida (ex.: #4F46E5)." };
+  }
+
+  if (valueType === "FLOAT") {
+    const stripped = text.replace(/px$/i, "").trim().replace(",", ".");
+    if (!stripped) {
+      return { ok: false, error: "Informe um número válido (ex.: 8 ou 8px)." };
+    }
+    const parsed = Number(stripped);
+    if (!Number.isFinite(parsed)) {
+      return { ok: false, error: "Informe um número válido (ex.: 8 ou 8px)." };
+    }
+    return { ok: true, value: parsed };
+  }
+
+  return { ok: true, value: String(rawInput) };
 }

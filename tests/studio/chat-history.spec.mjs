@@ -267,3 +267,36 @@ test("restores the reading position when returning from history", async ({ page 
   await page.keyboard.press("Escape");
   await expect(log).toHaveJSProperty("scrollTop", 130);
 });
+
+test("unifies Canvas left sidebar with Chat, Layers, Assets and preserves Code chat across Canvas Tokens", async ({ page }) => {
+  await button(page, "Abrir projeto").click();
+
+  const canvasSidebar = page.getByRole("complementary", { name: /Arquivos Figma/ });
+  const tablist = canvasSidebar.getByRole("tablist", { name: "Painel esquerdo" });
+  await expect(tablist.getByRole("tab")).toHaveText(["Chat", "Layers (0)", "Assets"]);
+  await expect(tablist.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
+
+  // Adaptive width: Chat >= 350px, Layers/Assets compact (280px)
+  const chatWidth = (await canvasSidebar.boundingBox()).width;
+  expect(chatWidth).toBeGreaterThanOrEqual(350);
+  await prompt(page).fill("Rascunho preservado no Canvas");
+  await tablist.getByRole("tab", { name: /Layers/ }).click();
+  const layersWidth = (await canvasSidebar.boundingBox()).width;
+  expect(layersWidth).toBeLessThan(chatWidth);
+  await tablist.getByRole("tab", { name: "Chat" }).click();
+  await expect(prompt(page)).toHaveValue("Rascunho preservado no Canvas");
+
+  // Code chat keeps the same React instance (draft preserved) when opened side-by-side in Canvas -> Tokens
+  await button(areas(page), "Code").click();
+  await prompt(page).fill("Rascunho vivo de Code");
+  await button(areas(page), "Canvas & IR").click();
+  await button(page.getByRole("navigation", { name: "Ferramentas de Canvas & IR" }), "Tokens").click();
+  await button(page, "Configurar com agente").click();
+  const codeChat = page.getByRole("region", { name: "Chat de Code" });
+  await expect(codeChat).toBeVisible();
+  await expect(codeChat).toContainText("Sessão de Code · acesso ao repositório");
+  await expect(codeChat.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/Analise os tokens/);
+  await codeChat.getByRole("textbox", { name: "Pedido ao agente" }).fill("Ajuste compartilhado entre Tokens e Code");
+  await button(areas(page), "Code").click();
+  await expect(codeChat.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue("Ajuste compartilhado entre Tokens e Code");
+});

@@ -57,6 +57,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto(origin);
   await button(page, "Abrir projeto").click();
   await button(page, "Criar tela em branco").click();
+  await page.getByRole("tab", { name: /^Layers/ }).click();
   await page.getByRole("tab", { name: "Protótipo" }).click();
 });
 

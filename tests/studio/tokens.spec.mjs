@@ -2,6 +2,8 @@ import { test, expect, origin, serveApp } from "./app.mjs";
 import { installTauri } from "./tauri.mjs";
 
 const areas = (page) => page.getByRole("navigation", { name: "Áreas do projeto" });
+const canvasTools = (page) => page.getByRole("navigation", { name: "Ferramentas de Canvas & IR" });
+const codeTools = (page) => page.getByRole("navigation", { name: "Ferramentas de Code" });
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
 
 test.beforeEach(async ({ page }) => {
@@ -26,6 +28,9 @@ test("scans repository tokens, requests agent ACP suggestion side-by-side in Tok
           tokenType: "color",
           value: "#4F46E5",
           sourceDoc: "DS.fig",
+          sourceDocId: "doc-lib",
+          collectionId: "10:1",
+          rawValueType: "COLOR",
           sourceKind: "figma_variable",
           modeValues: { Light: "#4F46E5", Dark: "#818CF8" },
           aliasOf: "palette/indigo-600",
@@ -80,7 +85,8 @@ test("scans repository tokens, requests agent ACP suggestion side-by-side in Tok
   await expect(dsDialog).toContainText("Tokens do Design System");
   await button(dsDialog, "Gerenciar tokens com o agente").click();
   await expect(dsDialog).toBeHidden();
-  await expect(button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Tokens")).toHaveAttribute("aria-current", "page");
+  await expect(button(areas(page), "Canvas & IR")).toHaveAttribute("aria-current", "page");
+  await expect(button(canvasTools(page), "Tokens")).toHaveAttribute("aria-current", "page");
 
   // Advanced manual configuration starts hidden for a cleaner experience
   await expect(page.getByRole("region", { name: "Configuração avançada de tokens" })).toBeHidden();
@@ -90,13 +96,14 @@ test("scans repository tokens, requests agent ACP suggestion side-by-side in Tok
   await button(advanced, "Detectar no repositório").click();
   await expect(advanced.getByText(/Detecção local: 1 token\(s\) no repositório/)).toBeVisible();
 
-  // Trigger agent ACP guided flow side-by-side inside Tokens
+  // Trigger agent ACP guided flow side-by-side inside Canvas & IR -> Tokens
   await button(page, "Configurar com agente").click();
   const chat = page.getByRole("region", { name: "Chat de Code" });
   await expect(chat).toBeVisible();
+  await expect(chat).toContainText("Sessão de Code · acesso ao repositório");
   await expect(chat).toContainText("Configure tokens com o agente");
   await expect(chat).toContainText("Modo Tokens · Sugestão somente leitura");
-  await expect(button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Tokens")).toHaveAttribute("aria-current", "page");
+  await expect(button(canvasTools(page), "Tokens")).toHaveAttribute("aria-current", "page");
   await chat.getByRole("button", { name: "Enviar pedido" }).click();
 
   expect(await page.evaluate(() => window.prompts.at(-1))).toMatchObject({
@@ -172,8 +179,8 @@ test("supports observed-layer fallback when .fig has no Variables or Styles", as
   });
   await button(page, "Abrir projeto").click();
 
-  await button(areas(page), "Code").click();
-  await button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Tokens").click();
+  await expect(button(codeTools(page), "Tokens")).toHaveCount(0);
+  await button(canvasTools(page), "Tokens").click();
   // Automatically focuses observed values when no formal Variables/Styles exist
   await expect(page.getByText("#0F172A")).toBeVisible();
 
@@ -185,4 +192,145 @@ test("supports observed-layer fallback when .fig has no Variables or Styles", as
   const proposalBanner = page.getByRole("region", { name: "Proposta de tokens do agente" });
   await expect(proposalBanner).toContainText("Inferido das camadas");
   await expect(proposalBanner).toContainText("--foreground");
+});
+
+test("edits Figma variables live by mode with alias warning, Undo/Redo, and explicit code sync banner", async ({ page }) => {
+  await page.evaluate(() => {
+    window.mockTokensBundle = {
+      tokens: [
+        {
+          id: "var-primary",
+          name: "Brand/Primary",
+          cssVar: "--brand-primary",
+          collection: "Theme",
+          collectionId: "10:1",
+          tokenType: "color",
+          rawValueType: "COLOR",
+          value: "#4F46E5",
+          sourceDoc: "Biblioteca.ds.fig",
+          sourceDocId: "doc-lib",
+          sourceKind: "figma_variable",
+          modeValues: { Light: "#4F46E5", Dark: "#818CF8" },
+          aliasOf: "palette/indigo-600",
+        },
+        {
+          id: "var-radius",
+          name: "radius/control",
+          cssVar: "--radius-control",
+          collection: "Style",
+          collectionId: "10:2",
+          tokenType: "dimension",
+          rawValueType: "FLOAT",
+          value: "8px",
+          sourceDoc: "Biblioteca.ds.fig",
+          sourceDocId: "doc-lib",
+          sourceKind: "figma_variable",
+          modeValues: { Vega: "8px", Lyra: "0px" },
+        },
+        {
+          id: "var-compact",
+          name: "feature/compact",
+          cssVar: "--feature-compact",
+          collection: "Style",
+          collectionId: "10:2",
+          tokenType: "boolean",
+          rawValueType: "BOOLEAN",
+          value: "false",
+          sourceDoc: "Biblioteca.ds.fig",
+          sourceDocId: "doc-lib",
+          sourceKind: "figma_variable",
+          modeValues: {},
+        },
+        {
+          id: "style-heading",
+          name: "Heading/H1",
+          cssVar: "--heading-h1",
+          collection: "Estilos de texto",
+          tokenType: "typography",
+          value: '700 24px/32px "Inter"',
+          sourceDoc: "Biblioteca.ds.fig",
+          sourceDocId: "doc-lib",
+          sourceKind: "figma_style",
+          modeValues: {},
+        },
+      ],
+      observedTokens: [],
+      dtcgJson: "{}",
+      cssVariables: ":root {\n  --brand-primary: #4F46E5;\n}",
+      tailwindTheme: "@theme {\n  --brand-primary: #4F46E5;\n}",
+      shadcnCss: ":root {\n  --brand-primary: #4F46E5;\n}",
+    };
+  });
+
+  await button(page, "Abrir projeto").click();
+  await button(canvasTools(page), "Tokens").click();
+
+  // Style tokens cannot have their .fig value edited directly; variables can.
+  await expect(page.getByRole("button", { name: "Editar valor de Heading/H1" })).toHaveCount(0);
+
+  // 1. Edit aliased COLOR variable in Light mode -> shows alias conversion warning, updates live
+  await page.getByRole("button", { name: "Editar valor de Brand/Primary" }).click();
+  await expect(page.getByText(/Alias de palette\/indigo-600 — salvar converte em valor direto/)).toBeVisible();
+  const colorInput = page.getByLabel("Valor de Brand/Primary");
+  await colorInput.fill("invalido");
+  await button(page, "Aplicar").click();
+  await expect(page.getByRole("alert")).toContainText("cor hexadecimal válida");
+
+  await colorInput.fill("#22c55e");
+  await button(page, "Aplicar").click();
+
+  expect(await page.evaluate(() => window.editorRequests.at(-1))).toMatchObject({
+    docId: "doc-lib",
+    ops: [
+      {
+        op: "update_document_variables",
+        createMissing: false,
+        updates: [
+          {
+            collectionName: "10:1",
+            variableName: "Brand/Primary",
+            valueType: "COLOR",
+            modeValues: { Light: "#22C55E" },
+          },
+        ],
+      },
+    ],
+  });
+  await expect(page.getByText("#22C55E").first()).toBeVisible();
+  await expect(page.locator("pre")).toContainText("--brand-primary: #22C55E;");
+
+  // Pending code sync banner appears without writing to disk silently
+  const syncBanner = page.getByRole("status").filter({ hasText: "Tokens alterados no Figma" });
+  await expect(syncBanner).toBeVisible();
+
+  // 2. Edit FLOAT and BOOLEAN variables
+  await page.getByRole("button", { name: "Editar valor de radius/control" }).click();
+  await page.getByLabel("Valor de radius/control").fill("14px");
+  await button(page, "Aplicar").click();
+  expect(await page.evaluate(() => window.editorRequests.at(-1))).toMatchObject({
+    docId: "doc-lib",
+    ops: [{ op: "update_document_variables", updates: [{ variableName: "radius/control", valueType: "FLOAT", modeValues: { Vega: 14 } }] }],
+  });
+
+  await page.getByRole("button", { name: "Editar valor de feature/compact" }).click();
+  const boolToggle = page.getByRole("switch", { name: "Valor de feature/compact" });
+  await expect(boolToggle).toHaveAttribute("aria-checked", "false");
+  await boolToggle.click();
+  await expect(boolToggle).toHaveAttribute("aria-checked", "true");
+  await button(page, "Aplicar").click();
+  expect(await page.evaluate(() => window.editorRequests.at(-1))).toMatchObject({
+    docId: "doc-lib",
+    ops: [{ op: "update_document_variables", updates: [{ variableName: "feature/compact", valueType: "BOOLEAN", modeValues: { default: true } }] }],
+  });
+
+  // 3. Undo & Redo directly from Tokens header
+  await page.getByRole("button", { name: "Desfazer alteração de token" }).click();
+  expect(await page.evaluate(() => window.undoRedoRequests.at(-1))).toEqual({ command: "undo_document_edit", docId: "doc-lib" });
+  await page.getByRole("button", { name: "Refazer alteração de token" }).click();
+  expect(await page.evaluate(() => window.undoRedoRequests.at(-1))).toEqual({ command: "redo_document_edit", docId: "doc-lib" });
+
+  // 4. Explicit export clears the pending code sync banner
+  await syncBanner.getByRole("button", { name: /^Exportar/ }).click();
+  await expect(syncBanner).toHaveCount(0);
+  expect(await page.evaluate(() => window.writtenGeneratedFiles.at(-1)?.content)).toContain("--brand-primary: #22C55E;");
 });

@@ -398,6 +398,36 @@ export function installTauri() {
   window.fastRefreshRequests = [];
   window.devServerRequests = [];
   window.workbenchPreviewRequests = [];
+  window.undoRedoRequests = [];
+  const tokenHistoryByDoc = new Map();
+  const formatMockTokenValue = (valueType, value) => {
+    if (valueType === "FLOAT") return `${value}px`;
+    if (valueType === "BOOLEAN") return String(Boolean(value));
+    return String(value);
+  };
+  const rebuildMockBundleExports = (bundle) => {
+    const cssLines = (bundle.tokens ?? []).map((t) => `  ${t.cssVar}: ${t.value};`);
+    bundle.cssVariables = `:root {\n${cssLines.join("\n")}\n}`;
+    bundle.tailwindTheme = `@theme {\n${cssLines.join("\n")}\n}`;
+    bundle.shadcnCss = `:root {\n${cssLines.join("\n")}\n}\n\n@theme inline {\n${cssLines.join("\n")}\n}`;
+  };
+  const syncDocHistoryStatus = (docId) => {
+    const stack = tokenHistoryByDoc.get(docId) ?? { undo: [], redo: [] };
+    workspace.history = {
+      ...workspace.history,
+      [docId]: {
+        canUndo: stack.undo.length > 0,
+        canRedo: stack.redo.length > 0,
+        undoLabel: stack.undo.at(-1)?.label ?? null,
+        redoLabel: stack.redo.at(-1)?.label ?? null,
+        undoCount: stack.undo.length,
+        redoCount: stack.redo.length,
+        dirty: stack.undo.length > 0,
+        lastAiNodeIds: [],
+      },
+    };
+    return workspace.history[docId];
+  };
   window.chatHistoryRequests = [];
   window.tokenConfigRequests = [];
   window.writtenGeneratedFiles = [];
@@ -677,9 +707,53 @@ export function installTauri() {
           return { ...workspace, targetRepoPath: repoPath };
         }
         case "dispatch_editor_ops": {
+          window.editorRequests.push(args.req);
+          if (args.req.ops.every((op) => op.op === "update_document_variables")) {
+            const docId = args.req.docId;
+            const bundle = window.mockTokensBundle;
+            if (bundle) {
+              const stack = tokenHistoryByDoc.get(docId) ?? { undo: [], redo: [] };
+              const before = structuredClone(bundle);
+              for (const op of args.req.ops) {
+                for (const upd of op.updates ?? []) {
+                  const tok = (bundle.tokens ?? []).find(
+                    (t) =>
+                      t.name.toLowerCase() === upd.variableName.toLowerCase() &&
+                      (!t.sourceDocId || t.sourceDocId === docId)
+                  );
+                  if (!tok) continue;
+                  tok.modeValues = { ...(tok.modeValues ?? {}) };
+                  for (const [modeKey, rawVal] of Object.entries(upd.modeValues ?? {})) {
+                    const formatted = formatMockTokenValue(upd.valueType, rawVal);
+                    if (modeKey === "default") {
+                      tok.value = formatted;
+                      const firstMode = Object.keys(tok.modeValues)[0];
+                      if (firstMode) tok.modeValues[firstMode] = formatted;
+                    } else {
+                      tok.modeValues[modeKey] = formatted;
+                      const firstMode = Object.keys(tok.modeValues)[0];
+                      if (!firstMode || firstMode === modeKey) tok.value = formatted;
+                    }
+                  }
+                  tok.aliasOf = null;
+                }
+              }
+              rebuildMockBundleExports(bundle);
+              stack.undo.push({ label: args.req.label, before, after: structuredClone(bundle) });
+              stack.redo = [];
+              tokenHistoryByDoc.set(docId, stack);
+            }
+            const historyStatus = syncDocHistoryStatus(docId);
+            return {
+              workspace: structuredClone({ ...workspace, targetRepoPath: repoPath }),
+              transaction: {
+                outcome: { createdNodeIds: [], mutatedNodeIds: [], deletedNodeIds: [], primarySelectedId: null },
+                history: historyStatus,
+              },
+            };
+          }
           const doc = window.prototypeDocument;
           if (!doc) break;
-          window.editorRequests.push(args.req);
           const find = (nodes, id) => nodes.reduce((hit, node) => hit ?? (node.id === id ? node : find(node.children, id)), null);
           const createdNodeIds = [];
           for (const op of args.req.ops) {
@@ -702,6 +776,28 @@ export function installTauri() {
             workspace: { ...workspace, targetRepoPath: path, documents: [structuredClone(doc)] },
             transaction: { outcome: { createdNodeIds, mutatedNodeIds: [], deletedNodeIds: [], primarySelectedId: createdNodeIds[0] ?? args.req.ops[0].nodeId } },
           };
+        }
+        case "undo_document_edit": {
+          window.undoRedoRequests.push({ command, docId: args.docId });
+          const stack = tokenHistoryByDoc.get(args.docId);
+          if (stack?.undo.length) {
+            const entry = stack.undo.pop();
+            stack.redo.push(entry);
+            window.mockTokensBundle = structuredClone(entry.before);
+          }
+          syncDocHistoryStatus(args.docId);
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
+        }
+        case "redo_document_edit": {
+          window.undoRedoRequests.push({ command, docId: args.docId });
+          const stack = tokenHistoryByDoc.get(args.docId);
+          if (stack?.redo.length) {
+            const entry = stack.redo.pop();
+            stack.undo.push(entry);
+            window.mockTokensBundle = structuredClone(entry.after);
+          }
+          syncDocHistoryStatus(args.docId);
+          return structuredClone({ ...workspace, targetRepoPath: repoPath });
         }
         case "create_new_document": {
           if (window.prototypeDocument) {

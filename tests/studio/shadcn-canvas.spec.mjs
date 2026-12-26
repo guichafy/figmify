@@ -289,6 +289,7 @@ test("instantiates real shadcn library Button from Assets, edits VARIANT/BOOLEAN
 
   // Select Telas.fig -> Login frame
   const sidebar = page.getByRole("complementary", { name: /Arquivos Figma/ });
+  await page.getByRole("tab", { name: /Layers/ }).click();
   await sidebar.getByRole("button", { name: "Login", exact: true }).click();
 
   // 1. Assets tab shows pt-BR categories and Button with 24 variantes; clicking + instantiates real library symbol
@@ -419,6 +420,7 @@ test("browses library categories from Canvas and cancels without disturbing an i
   const picker = page.getByRole("dialog", { name: "Selecionar contexto" });
   const search = picker.getByRole("combobox");
   const sidebar = page.getByRole("complementary", { name: /Arquivos Figma/ });
+  await page.getByRole("tab", { name: /^Layers/ }).click();
   await sidebar.getByRole("button", { name: "Título", exact: true }).click();
   await page.getByRole("tab", { name: "Chat" }).click();
   await draft.fill("Revise o título");
