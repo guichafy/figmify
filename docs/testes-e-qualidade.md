@@ -54,6 +54,27 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib -- --include-ignored
 cargo test --manifest-path src-tauri/Cargo.toml --test devin_acp -- --ignored --nocapture
 ```
 
+## Espaço em disco, perfis Cargo e worktrees
+
+O crate desktop [src-tauri/Cargo.toml](../src-tauri/Cargo.toml) usa `crate-type = ["rlib"]` (sem `staticlib`/`cdylib`, necessários apenas em builds mobile) e `debug = false` em `[profile.dev]` e `[profile.dev.package."*"]`. Isso reduz drasticamente o tamanho de `src-tauri/target/`, evita o vazamento de arquivos `.rcgu.o` no macOS com `split-debuginfo = "unpacked"` (Rust 1.88–1.100) e acelera compilações e testes.
+
+Quando precisar depurar código Rust em LLDB ou exibir números de linha detalhados em um teste, sobrescreva apenas para a execução atual (as dependências externas continuam sem DWARF):
+
+```bash
+CARGO_PROFILE_DEV_DEBUG=2 cargo test --manifest-path src-tauri/Cargo.toml --locked --lib nome_do_teste
+```
+
+Para inspecionar e limpar `src-tauri/target/` (ou worktrees já integradas em `origin/main` e sem alterações locais):
+
+```bash
+pnpm clean:worktrees                          # simula e mostra o espaço recuperável
+pnpm clean:worktrees -- --apply               # limpa target/ de worktrees já integradas
+pnpm clean:worktrees -- --all-targets --apply # limpa target/ de todas as worktrees secundárias
+pnpm clean:worktrees -- --remove-merged --apply # remove worktrees limpas já integradas na main
+```
+
+Ao trabalhar com várias worktrees em paralelo no macOS (APFS), recomenda-se manter o Rust atualizado (`rustup update stable`, `>= 1.101.0`) e usar `kache` como `RUSTC_WRAPPER` em `~/.cargo/config.toml` para deduplicar artefatos compilados via clones copy-on-write sem bloqueio entre worktrees.
+
 ## Referências sintéticas e manutenção
 
 Os [arquivos de referência](../src-tauri/tests/fixtures/figma) são sintéticos e ficam no repositório. O arquivo LaranjaPay tem três páginas, 117 camadas e uma imagem. A seleção `.fig` conserva apenas a referência à imagem. O HTML contém os três frames e a imagem incorporada. Os testes gravam cópias em uma pasta temporária e mantêm os originais intactos.
