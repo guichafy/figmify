@@ -84,7 +84,15 @@ export function creationStatus(step: CreationStep, mode: ProjectSource["mode"]):
 export type ProjectSource =
   | { mode: "blank"; preset: keyof typeof screenSizes }
   | { mode: "template"; template: ProjectTemplate }
-  | { mode: "figma"; path: string };
+  | { mode: "figma"; path: string; origin?: DesignOrigin };
+
+/** As the person wrote it. It becomes the credit in the README of the project. */
+export interface DesignOrigin {
+  title: string;
+  url: string;
+  author: string;
+  license: string;
+}
 
 export type ProjectRequest =
   | { kind: "open"; path: string }

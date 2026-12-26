@@ -5,7 +5,8 @@ import {
   Bot, Monitor, Plus, Settings, Smartphone, Tablet, Trash2, X,
 } from "lucide-react";
 import { shadcnLibrary } from "../lib/designSystems";
-import { api, pickDirectoryDialog, pickFigFileDialog } from "../lib/tauri";
+import { communityLink } from "../lib/community";
+import { api, openExternalUrl, pickDirectoryDialog, pickFigFileDialog } from "../lib/tauri";
 import {
   creationStatus, pathName, recentProjects, saveRecents, screenSizes, suggestedName, templateOptions, templateProfiles, unsavedDocuments,
   type FigPreview, type PersonalTemplate, type ProfileOption, type ProjectRequest, type ProjectSource, type ProjectTemplate, type TemplatePreview,
@@ -14,6 +15,7 @@ import type { WorkspaceSnapshot } from "../types";
 import { FigmifyBrand } from "../shell/TopBar";
 import { ThemeSwitch } from "../shell/ThemeSwitch";
 import { AppDetails, choice, DesignSystemSelect, FigFileCard, label, PathField, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
+import { CommunityCredit, CommunityLinkField, CommunitySteps } from "./CommunitySource";
 import { TemplateBuilder } from "./TemplateBuilder";
 import { ProjectArt } from "./ProjectArt";
 import "./ProjectHome.css";
@@ -65,6 +67,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
   const [parent, setParent] = useState("");
   const [figmaPath, setFigmaPath] = useState("");
   const [figPreview, setFigPreview] = useState<FigPreview | null>(null);
+  const [community, setCommunity] = useState({ link: "", author: "", license: "" });
   const [preset, setPreset] = useState<Preset>("desktop");
   const [template, setTemplate] = useState("");
   const [building, setBuilding] = useState(false);
@@ -191,11 +194,15 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
 
   function createProject() {
     if (!mode) return;
+    const { link, author, license } = community;
+    const url = communityLink(link);
+    if (mode === "figma" && link.trim() && !url) return setError("Confira o Link da Community ou apague o endereço.");
     if (mode === "figma" && !figmaPath) return setError("Escolha um arquivo .fig para importar.");
     if (!name.trim()) return setError("Dê um nome ao projeto.");
     if (!parent) return setError("Escolha onde criar a pasta do projeto.");
     const source: ProjectSource = mode === "template" ? { mode, template: activeTemplate.value }
-      : mode === "figma" ? { mode, path: figmaPath } : { mode, preset };
+      : mode === "figma" ? { mode, path: figmaPath, ...(url && { origin: { title: suggestedName(figmaPath), url, author, license } }) }
+      : { mode, preset };
     void run("Criando projeto…", () => start({
       kind: "create", name: name.trim(), parent, profileId: profile.id, source,
     }));
@@ -351,9 +358,14 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                 onSubmit={event => { event.preventDefault(); createProject(); }}>
                 <div className="min-w-0 space-y-5">
                   {mode === "figma" && (
-                    <div>
-                      <PathField id="project-file" name="Arquivo do Figma" kind="file" path={figmaPath} empty="Selecionar arquivo .fig" onPick={pickFigma} />
-                    </div>
+                    <>
+                      <CommunityLinkField value={community} onChange={setCommunity}
+                        onOpen={url => void openExternalUrl(url).catch(err => setError("Não foi possível abrir o navegador. " + String(err)))} />
+                      <div>
+                        <PathField id="project-file" name="Arquivo do Figma" kind="file" path={figmaPath} empty="Selecionar arquivo .fig" onPick={pickFigma} />
+                      </div>
+                      <CommunityCredit value={community} onChange={setCommunity} />
+                    </>
                   )}
                   <div>
                     <label className={label} htmlFor="project-name">Nome do projeto</label>
@@ -426,7 +438,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                       style={{ aspectRatio: `${size.width}/${size.height}`, width: Math.min(300, 276 * size.width / size.height), maxWidth: "95%" }} />
                     <p className="mt-4 text-xs">{size.label} · {size.width} × {size.height} px</p>
                   </>}
-                  {mode === "figma" && <>
+                  {mode === "figma" && !figPreview && communityLink(community.link) ? <CommunitySteps /> : mode === "figma" && <>
                     {figPreview ? <FigFileCard path={figmaPath} preview={figPreview} /> : <ProjectArt mode="figma" />}
                     <p className={`max-w-[30ch] font-semibold text-ink ${figPreview ? "mt-5" : "mt-2"}`}>O arquivo original fica intacto.</p>
                     <p className="mt-2 max-w-[33ch] text-[13px] leading-5">

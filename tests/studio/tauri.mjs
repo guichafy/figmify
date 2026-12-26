@@ -482,6 +482,7 @@ export function installTauri() {
         case "start_project": {
           const { kind, path: folder, parent, name, profileId } = args.request;
           const creating = kind === "create";
+          (window.projectRequests ??= []).push(structuredClone(args.request));
           if (creating) {
             args.onStep.onmessage(window.creationStep ?? "reading");
             await window.creationGate;

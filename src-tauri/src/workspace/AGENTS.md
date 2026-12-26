@@ -7,6 +7,7 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 - [mod.rs](mod.rs) — `WorkspaceState`, `WorkspaceSnapshot`, troca de repositório, snapshot MCP somente leitura e estado de histórico/modos.
 - [sync.rs](sync.rs) — respostas dos comandos com apenas o que mudou (`to_update`), numeradas por revisão.
 - [project.rs](project.rs) — abertura e criação de projetos (pasta de repositório com `.fig` na raiz e `.ds.fig` como biblioteca). A criação também grava o app de `web_app/` e avisa a interface em cada etapa (`Step`).
+- [origin.rs](origin.rs) — valida e escreve no `README.md` do projeto o crédito do template (endereço, autor e licença informados pela pessoa).
 - [fig_preview.rs](fig_preview.rs) — miniatura e tamanho de um `.fig` antes de importar (`preview_fig_file`). Lê só o índice do ZIP e `thumbnail.png`; nunca abra `canvas.fig` ali.
 - [web_app/mod.rs](web_app/mod.rs) — escolhe a base do app (`stack_for`) e monta os arquivos de [templates/web/](../../templates/web) em camadas, em que a última substitui as anteriores. [web_app/theme.rs](web_app/theme.rs), [web_app/scheme.rs](web_app/scheme.rs) e [web_app/color.rs](web_app/color.rs) escolhem as cores, calculam contraste e validam o que vem do perfil.
 - [web_app/imports.rs](web_app/imports.rs) — confere, sem executar nada, quais importações de um perfil não existem no projeto. Os caminhos vêm de perfis editáveis: o que não puder ser conferido conta como ausente. É a única verificação usada ao trocar o Design System.
