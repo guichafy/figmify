@@ -80,6 +80,36 @@ test("groupLibraryComponentSets groups sets into pt-BR categories and filters by
   assert.equal(filtered[0].items[0].setName, "Input");
 });
 
+test("sets of the same name say where they come from, and the used ones come first", () => {
+  const set = (docId, setId, setName, page) => ({
+    docId, setId, setName, ...(page && { page }), properties: {}, propDefs: [],
+    variants: [{ symbolId: `${setId}/a`, name: "a", componentKey: null, properties: {} }, { symbolId: `${setId}/b`, name: "b", componentKey: null, properties: {} }],
+  });
+  const sets = [
+    set("app", "1", "Button"), set("app", "2", "Button", "• Buttons"), set("app", "3", "Button", "• Buttons"),
+    set("app", "4", "Button", "Components"), set("app", "5", "Avatar", "• Avatars"),
+  ];
+  const instance = (symbolId, extra = {}) => ({ nodeType: "INSTANCE", instanceRef: { symbolId, sourceDocId: null, ...extra }, children: [] });
+  const frame = (children, extra = {}) => ({ nodeType: "FRAME", children, ...extra });
+  const documents = [{ id: "app", name: "Template.fig", pages: [frame([
+    frame([instance("4/b"), instance("4/a"), instance("3/a")]),
+    // A component that uses another one is not a screen.
+    frame([instance("2/a"), instance("2/a"), instance("2/a")], { isComponentSet: true }),
+  ])] }];
+  const buttons = (query, docs = documents) => groupLibraryComponentSets(sets, query, docs)
+    .flatMap((group) => group.items).map((item) => [item.setId, item.origin, item.uses]);
+  assert.deepEqual(buttons("button"), [
+    ["4", "Components", 2], ["3", "• Buttons · 2 de 2", 1], ["1", "Biblioteca do arquivo", 0], ["2", "• Buttons · 1 de 2", 0],
+  ]);
+  assert.deepEqual(buttons("avatar"), [["5", null, 0]]);
+  assert.deepEqual(buttons("button components").map(([id]) => id), ["4"]);
+  assert.deepEqual(buttons("biblioteca").map(([id]) => id), ["1"]);
+
+  const both = [set("app", "4", "Button", "Components"), set("kit", "4", "Button", "Components")];
+  assert.deepEqual(groupLibraryComponentSets(both, "", [...documents, { id: "kit", name: "Kit.fig", pages: [] }])[0].items.map((item) => item.origin),
+    ["Template.fig · Components", "Kit.fig · Components"]);
+});
+
 test("collectSwappableIcons finds vector SYMBOL icons and respects preferredKeys order", () => {
   const docs = [
     {

@@ -14,6 +14,12 @@ export interface LibraryAssetItem {
   componentKey: string | null;
   variantCount: number;
   properties: Record<string, string[]>;
+  /** What tells it apart from other sets of the same name. */
+  origin: string | null;
+  /** Whether it can be shown on the canvas. */
+  onPage: boolean;
+  /** Instances on the pages of the open files. */
+  uses: number;
 }
 
 export interface AssetGroup {
@@ -114,21 +120,72 @@ export function categoryForSet(setName: string): (typeof CATEGORY_ORDER)[number]
   return "other";
 }
 
+/** How many instances on the pages use each component set, by `${docId}/${setId}`. */
+export function countSetUses(sets: readonly ComponentSetInfo[], documents: readonly ParsedFigDocument[]): Map<string, number> {
+  const setOf = new Map<string, string>();
+  for (const set of sets) {
+    for (const variant of set.variants) setOf.set(`${set.docId}/${variant.symbolId}`, `${set.docId}/${set.setId}`);
+  }
+  const uses = new Map<string, number>();
+  const visit = (node: FigNode, docId: string) => {
+    // The instances inside a component are parts of the library, not of a screen.
+    if (node.nodeType === "SYMBOL" || node.isComponentSet) return;
+    const ref = node.nodeType === "INSTANCE" ? node.instanceRef : null;
+    const key = ref?.symbolId ? setOf.get(`${ref.sourceDocId ?? docId}/${ref.symbolId}`) : undefined;
+    if (key) uses.set(key, (uses.get(key) ?? 0) + 1);
+    node.children.forEach((child) => visit(child, docId));
+  };
+  for (const doc of documents) doc.pages.forEach((page) => visit(page, doc.id));
+  return uses;
+}
+
+function groupBy<T>(items: readonly T[], keyOf: (item: T) => string): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return groups;
+}
+
+/** Where each set of a repeated name comes from. Sets with a name of their own are not in the result. */
+function originsOfRepeated(sets: readonly ComponentSetInfo[], documents: readonly ParsedFigDocument[]): Map<ComponentSetInfo, string> {
+  const byName = groupBy(sets, (set) => set.setName.trim().toLowerCase());
+  const origins = new Map<ComponentSetInfo, string>();
+  for (const same of byName.values()) {
+    if (same.length < 2) continue;
+    const severalFiles = new Set(same.map((set) => set.docId)).size > 1;
+    const place = (set: ComponentSetInfo) => {
+      const page = set.page?.trim() || "Biblioteca do arquivo";
+      const file = severalFiles && documents.find((doc) => doc.id === set.docId)?.name;
+      return file ? `${file} · ${page}` : page;
+    };
+    for (const [origin, there] of groupBy(same, place)) {
+      there.forEach((set, at) => origins.set(set, there.length > 1 ? `${origin} · ${at + 1} de ${there.length}` : origin));
+    }
+  }
+  return origins;
+}
+
 export function groupLibraryComponentSets(
   sets: ComponentSetInfo[],
-  query: string
+  query: string,
+  documents: ParsedFigDocument[] = [],
 ): AssetGroup[] {
-  const q = query.trim().toLowerCase();
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const uses = countSetUses(sets, documents);
+  const origins = originsOfRepeated(sets, documents);
   const buckets = new Map<string, LibraryAssetItem[]>();
   for (const cat of CATEGORY_ORDER) {
     buckets.set(cat.id, []);
   }
 
   for (const set of sets) {
-    const matchesQuery =
-      !q ||
-      set.setName.toLowerCase().includes(q) ||
-      set.variants.some((v) => v.componentKey?.toLowerCase().includes(q));
+    const text = `${set.setName} ${set.page ?? ""} ${origins.get(set) ?? ""}`.toLowerCase();
+    const matchesQuery = words.every((word) => text.includes(word)) ||
+      set.variants.some((v) => words.every((word) => v.componentKey?.toLowerCase().includes(word)));
     if (!matchesQuery) continue;
 
     const firstVariant = set.variants[0];
@@ -140,6 +197,9 @@ export function groupLibraryComponentSets(
       componentKey: firstVariant?.componentKey ?? null,
       variantCount: Math.max(set.variants.length, 1),
       properties: set.properties ?? {},
+      origin: origins.get(set) ?? null,
+      onPage: set.page !== undefined,
+      uses: uses.get(`${set.docId}/${set.setId}`) ?? 0,
     };
     const catId = categoryForSet(set.setName);
     buckets.get(catId)?.push(item);
@@ -148,7 +208,8 @@ export function groupLibraryComponentSets(
   return CATEGORY_ORDER.map((cat) => ({
     id: cat.id,
     label: cat.label,
-    items: buckets.get(cat.id) ?? [],
+    // Equal counts keep the order of the file.
+    items: (buckets.get(cat.id) ?? []).sort((a, b) => b.uses - a.uses),
   })).filter((g) => g.items.length > 0);
 }
 

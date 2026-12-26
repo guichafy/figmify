@@ -1258,3 +1258,18 @@ fn a_frame_without_instances_has_no_coverage() {
     assert!(ir.llm_markdown.contains("no component instances in this frame"), "{}", ir.llm_markdown);
     assert!(!ir.llm_markdown.contains("100.0%"));
 }
+
+#[test]
+fn a_set_tells_its_page_unless_it_is_in_the_hidden_library() {
+    let set = |id: &str, page: &str| change(id, page, "FRAME", "Button", json!({"isStateGroup": true}));
+    let (doc, _) = file(vec![
+        set("5:0", "0:1"), change("5:1", "5:0", "SYMBOL", "State=On", json!({})),
+        change("9:0", "0:0", "CANVAS", "Internal Only Canvas", json!({"internalOnly": true})),
+        set("9:1", "9:0"), change("9:2", "9:1", "SYMBOL", "State=On", json!({})),
+        change("5:9", "0:1", "INSTANCE", "Button", json!({"symbolData": {"symbolID": {"sessionID": 9, "localID": 2}}})),
+    ]);
+    let page = doc.pages[0].name.clone();
+    let sets = crate::editor::components::list_component_sets(std::slice::from_ref(&doc));
+    let places: Vec<_> = sets.iter().map(|set| (set.set_id.as_str(), set.page.as_deref())).collect();
+    assert_eq!(places, [("5:0", Some(page.as_str())), ("9:1", None)]);
+}

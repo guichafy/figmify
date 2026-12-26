@@ -27,6 +27,9 @@ pub struct ComponentSetInfo {
     pub set_id: String,
     pub set_name: String,
     pub doc_id: String,
+    /// Name of its page, which tells sets of the same name apart. `None` in the hidden library of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
     pub properties: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub prop_defs: Vec<ComponentPropDef>,
@@ -1194,7 +1197,7 @@ fn follow_layer(old: &FigNode, new: &FigNode, node: &mut FigNode) {
 /// Inspect all Component Sets across all loaded documents (for the Design Inspector Variant Switcher!).
 pub fn list_component_sets(documents: &[ParsedFigDocument]) -> Vec<ComponentSetInfo> {
     let mut out = Vec::new();
-    fn walk(node: &FigNode, doc_id: &str, out: &mut Vec<ComponentSetInfo>) {
+    fn walk(node: &FigNode, doc_id: &str, page: Option<&str>, out: &mut Vec<ComponentSetInfo>) {
         if node.is_component_set {
             let mut props: HashMap<String, Vec<String>> = HashMap::new();
             let mut variants = Vec::new();
@@ -1218,18 +1221,22 @@ pub fn list_component_sets(documents: &[ParsedFigDocument]) -> Vec<ComponentSetI
                 set_id: node.id.clone(),
                 set_name: node.name.clone(),
                 doc_id: doc_id.to_string(),
+                page: page.map(str::to_string),
                 properties: props,
                 prop_defs: node.component_prop_defs.clone(),
                 variants,
             });
         }
         for c in &node.children {
-            walk(c, doc_id, out);
+            walk(c, doc_id, page, out);
         }
     }
     for doc in documents {
-        for p in doc.pages.iter().chain(&doc.internal_sets) {
-            walk(p, &doc.id, &mut out);
+        for p in &doc.pages {
+            walk(p, &doc.id, Some(&p.name), &mut out);
+        }
+        for set in &doc.internal_sets {
+            walk(set, &doc.id, None, &mut out);
         }
     }
     out
