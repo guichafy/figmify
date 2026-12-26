@@ -4,14 +4,18 @@
 //! - WCAG contrast preview warnings & Radix vs Base UI mismatch guardrail
 //! - Undoable Canvas variable update + explicit 1:1 Code sync (`theme.css`, `index.html`, `components.json`)
 
-use crate::acp::files::{scoped_entry, write_scoped_file};
+use crate::acp::files::scoped_entry;
 use crate::editor::library::execute_in_workspace;
 use crate::editor::ops::{EditorOp, VariableUpdate};
 use crate::editor::TransactionRequest;
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{DocumentRole, VariableCollection, VariableMode};
 use crate::figma::shadcn_kit::{
-    shadcn_style_values, SHADCN_STYLES, SHADCN_STYLE_COLLECTION_ID, SHADCN_THEME_COLLECTION_ID,
+    shadcn_style_values, SHADCN_STYLES,
+};
+#[cfg(test)]
+use crate::figma::shadcn_kit::{
+    SHADCN_THEME_COLLECTION_ID,
     SHADCN_THEME_DARK_MODE_ID, SHADCN_THEME_LIGHT_MODE_ID,
 };
 use crate::figma::tokens::DesignToken;
@@ -23,13 +27,32 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
+mod current;
+mod import;
+use import::{parse_preset_text, parse_tweakcn_css};
+pub use import::{parse_theme_import, ThemeImportKind, ThemeImportResult};
+mod plan;
+mod presets;
+pub(crate) mod saved;
 mod studio;
+mod sync;
+pub(crate) use sync::{reconcile_theme_history, PendingThemeReferences};
+use plan::{prepare_theme, ThemePlan};
 
-const MAX_CSS_BYTES: usize = 256 * 1024;
+pub use current::{theme_context, theme_dialog_context, ThemeContext, ThemeDialogContext};
+pub use studio::{RadiusSource, ThemeMetrics};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShadcnThemeInput {
+    pub saved: Option<saved::SavedValues>,
+    pub doc_id: Option<String>,
+    pub frame_id: Option<String>,
+    pub source_revision: Option<String>,
+    #[serde(default)]
+    pub edits: Vec<String>,
+    pub metric_overrides: Option<BTreeMap<String, f64>>,
+    pub site_mode: Option<String>,
     pub css: Option<String>,
     pub font: Option<String>,
     pub shadow: Option<u8>,
@@ -38,6 +61,7 @@ pub struct ShadcnThemeInput {
     pub base_color: Option<String>,
     pub accent_theme: Option<String>,
     pub radius: Option<String>,
+    pub radius_source: Option<RadiusSource>,
     pub icon_library: Option<String>,
     pub base: Option<String>,
     pub active_color_mode: Option<String>,
@@ -48,6 +72,8 @@ pub struct ShadcnThemeInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShadcnThemePreview {
+    pub shadow: Option<u8>,
+    pub metrics: ThemeMetrics,
     pub style: String,
     pub icon_library: Option<String>,
     pub base: Option<String>,
@@ -58,20 +84,31 @@ pub struct ShadcnThemePreview {
     pub light_css: BTreeMap<String, String>,
     pub dark_css: BTreeMap<String, String>,
     pub changes: Vec<studio::ThemeChange>,
+    pub affected_frames: Vec<plan::AffectedFrame>,
+    pub profile_changes: Vec<studio::ThemeChange>,
+    pub css_declarations: String,
+    pub code_review: Option<sync::CodeReview>,
+    pub review_id: String,
+    pub requires_review: bool,
+    pub warnings: Vec<String>,
+    pub contrast_pairs: Vec<studio::ContrastPair>,
     pub contrast_warnings: Vec<String>,
     pub base_mismatch_warning: Option<String>,
     pub ignored_tokens: Vec<String>,
 }
 
 struct ResolvedTheme {
+    context: Option<ThemeContext>,
     preview: ShadcnThemePreview,
+    style_updates: BTreeMap<String, String>,
+    density_updates: BTreeMap<&'static str, f64>,
+    change_style: bool,
+    change_radius: bool,
     /// Exact CSS strings to write in `:root` (may be oklch/hsl/hex as provided).
     light_css: BTreeMap<String, String>,
     /// Exact CSS strings to write in `.dark`.
     dark_css: BTreeMap<String, String>,
-    /// Radius in pixels for Figma FLOAT variable `radius/control`.
-    radius_px: Option<f64>,
-    effective_base: String,
+    code_style: Option<String>,
 }
 
 fn known_semantic_vars() -> Vec<&'static str> {
@@ -275,358 +312,9 @@ fn accent_theme_overrides(accent: &str) -> Vec<(&'static str, &'static str, &'st
     }
 }
 
-#[derive(Default)]
-struct ParsedPresetText {
-    style: Option<String>,
-    base_color: Option<String>,
-    accent_theme: Option<String>,
-    radius: Option<String>,
-    icon_library: Option<String>,
-    base: Option<String>,
-}
-
-/// Parse a `shadcn/ui Create` URL query string or CLI flags completely offline.
-fn parse_preset_text(raw: &str) -> ParsedPresetText {
-    let mut out = ParsedPresetText::default();
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return out;
-    }
-    if let Some((_, query)) = trimmed.split_once('?') {
-        let query = query.split('#').next().unwrap_or(query);
-        for part in query.split('&') {
-            let Some((k, v)) = part.split_once('=') else {
-                continue;
-            };
-            let val = v.trim().to_string();
-            if val.is_empty() {
-                continue;
-            }
-            match k.trim().to_lowercase().as_str() {
-                "style" => out.style = Some(val),
-                "basecolor" | "base_color" => out.base_color = Some(val),
-                "theme" | "accent" | "accenttheme" => out.accent_theme = Some(val),
-                "radius" => out.radius = Some(val),
-                "iconlibrary" | "icon_library" => out.icon_library = Some(val),
-                "base" => out.base = Some(val),
-                _ => {}
-            }
-        }
-        return out;
-    }
-
-    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-    let mut idx = 0usize;
-    while idx < tokens.len() {
-        let tok = tokens[idx];
-        let (flag, inline_val) = match tok.split_once('=') {
-            Some((f, v)) => (f, Some(v)),
-            None => (tok, None),
-        };
-        let next_val = |i: &mut usize| -> Option<String> {
-            if let Some(v) = inline_val {
-                Some(v.trim_matches(['"', '\'']).to_string())
-            } else if *i + 1 < tokens.len() && !tokens[*i + 1].starts_with('-') {
-                *i += 1;
-                Some(tokens[*i].trim_matches(['"', '\'']).to_string())
-            } else {
-                None
-            }
-        };
-        match flag.to_lowercase().as_str() {
-            "--style" => out.style = next_val(&mut idx),
-            "--base-color" | "--basecolor" => out.base_color = next_val(&mut idx),
-            "--theme" | "--accent" => out.accent_theme = next_val(&mut idx),
-            "--radius" => out.radius = next_val(&mut idx),
-            "--icon-library" | "--iconlibrary" => out.icon_library = next_val(&mut idx),
-            "--base" => out.base = next_val(&mut idx),
-            _ => {}
-        }
-        idx += 1;
-    }
-    out
-}
-
-#[derive(Default)]
-struct ParsedTweakcnCss {
-    light_colors: BTreeMap<String, (String, String)>, // css_var -> (raw_css, hex)
-    dark_colors: BTreeMap<String, (String, String)>,
-    radius: Option<(String, f64)>,
-    ignored: Vec<String>,
-}
-
-fn strip_css_comments_strict(input: &str) -> AppResult<String> {
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while let Some(start) = rest.find("/*") {
-        let before = &rest[..start];
-        if before.contains("*/") {
-            return Err(AppError::InvalidInput(
-                "CSS inválido: fechamento de comentário inesperado (`*/`).".into(),
-            ));
-        }
-        out.push_str(before);
-        let after = &rest[start + 2..];
-        let Some(end) = after.find("*/") else {
-            return Err(AppError::InvalidInput(
-                "CSS inválido: comentário não fechado (`/*`).".into(),
-            ));
-        };
-        rest = &after[end + 2..];
-    }
-    if rest.contains("*/") {
-        return Err(AppError::InvalidInput(
-            "CSS inválido: fechamento de comentário inesperado (`*/`).".into(),
-        ));
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-fn unwrap_layer_base(css: &str) -> Result<String, AppError> {
-    let mut out = String::with_capacity(css.len());
-    let mut pos = 0usize;
-    let bytes = css.as_bytes();
-    while pos < bytes.len() {
-        let rest = &css[pos..];
-        let trimmed = rest.trim_start();
-        let ws_len = rest.len() - trimmed.len();
-        if trimmed.is_empty() {
-            out.push_str(rest);
-            break;
-        }
-        if let Some(after_at) = trimmed.strip_prefix("@layer") {
-            let after_at_trimmed = after_at.trim_start();
-            if let Some(after_base) = after_at_trimmed.strip_prefix("base") {
-                let after_base_trimmed = after_base.trim_start();
-                if let Some(inner_start_str) = after_base_trimmed.strip_prefix('{') {
-                    let inner_start = css.len() - inner_start_str.len();
-                    let mut depth = 1usize;
-                    let mut i = inner_start;
-                    let mut found_end = None;
-                    while i < bytes.len() {
-                        match bytes[i] {
-                            b'{' => depth += 1,
-                            b'}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    found_end = Some(i);
-                                    break;
-                                }
-                            }
-                            _ => {}
-                        }
-                        i += 1;
-                    }
-                    let Some(end) = found_end else {
-                        return Err(AppError::InvalidInput(
-                            "CSS inválido: bloco `@layer base` não fechado com `}`.".into(),
-                        ));
-                    };
-                    out.push_str(&css[inner_start..end]);
-                    out.push('\n');
-                    pos = end + 1;
-                    continue;
-                }
-            }
-        }
-        // Copy until next top-level closing brace or end
-        let next_open = match trimmed.find('{') {
-            Some(o) => pos + ws_len + o,
-            None => {
-                out.push_str(rest);
-                break;
-            }
-        };
-        let next_close = match css[next_open + 1..].find('}') {
-            Some(c) => next_open + 1 + c + 1,
-            None => {
-                out.push_str(rest);
-                break;
-            }
-        };
-        out.push_str(&css[pos..next_close]);
-        pos = next_close;
-    }
-    Ok(out)
-}
-
-fn parse_tweakcn_css(raw: &str) -> AppResult<ParsedTweakcnCss> {
-    if raw.len() > MAX_CSS_BYTES {
-        return Err(AppError::InvalidInput(
-            "O CSS informado excede o limite seguro de 256 KiB.".into(),
-        ));
-    }
-    let lower = raw.to_lowercase();
-    for forbidden in [
-        "@import",
-        "url(",
-        "<style",
-        "</style",
-        "<script",
-        "</script",
-        "expression(",
-        "javascript:",
-    ] {
-        if lower.contains(forbidden) {
-            return Err(AppError::InvalidInput(format!(
-                "CSS rejeitado por conter construção não permitida (`{forbidden}`)."
-            )));
-        }
-    }
-
-    let stripped = strip_css_comments_strict(raw)?;
-    let cleaned = unwrap_layer_base(&stripped)?;
-    let known = known_semantic_vars();
-    let mut out = ParsedTweakcnCss::default();
-
-    let mut pos = 0usize;
-    let bytes = cleaned.as_bytes();
-    while pos < bytes.len() {
-        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            break;
-        }
-        let Some(open_rel) = cleaned[pos..].find('{') else {
-            return Err(AppError::InvalidInput(
-                "CSS inválido: esperado bloco `:root`, `.dark` ou `@theme inline`.".into(),
-            ));
-        };
-        let selector = cleaned[pos..pos + open_rel].trim();
-        let body_start = pos + open_rel + 1;
-        let Some(close_rel) = cleaned[body_start..].find('}') else {
-            return Err(AppError::InvalidInput(
-                "CSS inválido: bloco não fechado com `}`.".into(),
-            ));
-        };
-        let body = &cleaned[body_start..body_start + close_rel];
-        if body.contains('{') {
-            return Err(AppError::InvalidInput(
-                "CSS rejeitado: blocos aninhados não são suportados na importação de tema.".into(),
-            ));
-        }
-        pos = body_start + close_rel + 1;
-
-        let target = match selector {
-            ":root" => "light",
-            ".dark" | ":root.dark" | "[data-theme=\"dark\"]" => "dark",
-            "@theme inline" | "@theme" => "theme",
-            other => {
-                return Err(AppError::InvalidInput(format!(
-                    "Seletor CSS não permitido na importação de tema: `{other}`. Use apenas `:root`, `.dark` ou `@theme inline`."
-                )));
-            }
-        };
-
-        for decl in body.split(';') {
-            let decl = decl.trim();
-            if decl.is_empty() {
-                continue;
-            }
-            let Some((name, val)) = decl.split_once(':') else {
-                return Err(AppError::InvalidInput(format!(
-                    "Declaração CSS inválida: `{decl}`."
-                )));
-            };
-            let name = name.trim();
-            let val = val.trim();
-            if !name.starts_with("--")
-                || name.len() < 3
-                || !name[2..]
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
-            {
-                return Err(AppError::InvalidInput(format!(
-                    "Apenas custom properties `--nome` são permitidas (encontrado `{name}`)."
-                )));
-            }
-            let mapped;
-            let name = if target == "theme" {
-                if val.starts_with("var(") || val.starts_with("calc(") {
-                    // Tailwind references already use the values from :root and .dark.
-                    continue;
-                }
-                mapped = name.replacen("--color-", "--", 1);
-                mapped.as_str()
-            } else { name };
-            if name == "--radius" {
-                let Some(parsed_r) = parse_radius_px(val) else {
-                    return Err(AppError::InvalidInput(format!(
-                        "Valor de `--radius` inválido: `{val}`."
-                    )));
-                };
-                out.radius = Some(parsed_r);
-                continue;
-            }
-            if known.contains(&name) {
-                let Some(color) = Color::parse(val) else {
-                    return Err(AppError::InvalidInput(format!(
-                        "Cor inválida para `{name}`: `{val}`. Use HEX, RGB, HSL ou OKLCH."
-                    )));
-                };
-                let entry = (val.to_string(), color.to_hex());
-                if target == "theme" {
-                    out.light_colors.entry(name.into()).or_insert_with(|| entry.clone());
-                    out.dark_colors.entry(name.into()).or_insert(entry);
-                } else if target == "dark" {
-                    out.dark_colors.insert(name.to_string(), entry);
-                } else {
-                    out.light_colors.insert(name.to_string(), entry);
-                }
-            } else if !out.ignored.iter().any(|k| k == name) {
-                out.ignored.push(name.to_string());
-            }
-        }
-    }
-
-    Ok(out)
-}
-
-fn compute_wcag_warnings(
-    light: &BTreeMap<String, String>,
-    dark: &BTreeMap<String, String>,
-) -> Vec<String> {
-    let pairs: &[(&str, &str, f64)] = &[
-        ("--foreground", "--background", 4.5),
-        ("--card-foreground", "--card", 4.5),
-        ("--popover-foreground", "--popover", 4.5),
-        ("--muted-foreground", "--muted", 4.5),
-        ("--primary-foreground", "--primary", 4.5),
-        ("--secondary-foreground", "--secondary", 4.5),
-        ("--accent-foreground", "--accent", 4.5),
-        ("--destructive-foreground", "--destructive", 4.5),
-        ("--sidebar-foreground", "--sidebar", 4.5),
-        ("--input", "--background", 3.0),
-        ("--ring", "--background", 3.0),
-    ];
-    let mut warnings = Vec::new();
-    for (mode_label, map) in [("Light", light), ("Dark", dark)] {
-        for (fg_var, bg_var, min_ratio) in pairs {
-            let (Some(fg_raw), Some(bg_raw)) = (map.get(*fg_var), map.get(*bg_var)) else {
-                continue;
-            };
-            let (Some(fg), Some(bg)) = (Color::parse(fg_raw), Color::parse(bg_raw)) else {
-                continue;
-            };
-            let canvas = map.get("--background").and_then(|s| Color::parse(s)).unwrap_or(WHITE).over(WHITE);
-            let bg_opaque = if *bg_var == "--background" { canvas } else { bg.over(canvas) };
-            let fg_over = fg.over(bg_opaque);
-            let ratio = fg_over.contrast(bg_opaque);
-            if ratio < *min_ratio {
-                warnings.push(format!(
-                    "{mode_label}: {fg_var} sobre {bg_var} tem contraste {ratio:.2}:1 (mínimo WCAG {min_ratio:.1}:1)."
-                ));
-            }
-        }
-    }
-    warnings
-}
-
 fn local_component_base(repo: &Path) -> Option<&'static str> {
     // A registry can add the other package without replacing the project's Button.
-    let read = |path| std::fs::read_to_string(scoped_entry(repo, path).ok()?).ok();
+    let read = |path| crate::dev_server::read_limited(&scoped_entry(repo, path).ok()?).ok();
     if let Some(button) = read("src/components/ui/button.tsx") {
         if button.contains("@base-ui/react") {
             return Some("base");
@@ -646,13 +334,30 @@ fn local_component_base(repo: &Path) -> Option<&'static str> {
 }
 
 fn resolve_theme(ws: &WorkspaceState, input: &ShadcnThemeInput) -> AppResult<ResolvedTheme> {
+    let context = input.source_revision.as_ref().map(|_| {
+        theme_context(ws, input.doc_id.as_deref(), input.frame_id.as_deref())
+    }).transpose()?;
+    resolve_with_context(ws, input, context)
+}
+
+fn resolve_with_context(
+    ws: &WorkspaceState,
+    input: &ShadcnThemeInput,
+    context: Option<ThemeContext>,
+) -> AppResult<ResolvedTheme> {
+    let edited = context.as_ref().map(|ctx| current::edited_input(input, ctx)).transpose()?;
+    let input = edited.as_ref().unwrap_or(input);
     let from_preset = input
         .preset_text
         .as_deref()
         .map(parse_preset_text)
         .unwrap_or_default();
 
-    let style = canonical_style(input.style.as_deref().or(from_preset.style.as_deref()))?;
+    let style_request = input.style.as_deref().or(from_preset.style.as_deref());
+    let style = match (&context, style_request) {
+        (Some(ctx), None) => ctx.style.clone(),
+        _ => canonical_style(style_request)?,
+    };
     let icon_library = canonical_icon_library(
         input
             .icon_library
@@ -660,66 +365,81 @@ fn resolve_theme(ws: &WorkspaceState, input: &ShadcnThemeInput) -> AppResult<Res
             .or(from_preset.icon_library.as_deref()),
     )?;
     let requested_base = canonical_base(input.base.as_deref().or(from_preset.base.as_deref()))?;
-    let base_color = input
-        .base_color
-        .as_deref()
-        .or(from_preset.base_color.as_deref())
-        .unwrap_or("zinc");
-    let accent_theme = input
-        .accent_theme
-        .as_deref()
-        .or(from_preset.accent_theme.as_deref())
-        .unwrap_or("default");
-
-    // Start from canonical SHADCN_SEMANTIC_DEFAULTS
-    let mut light_hex: BTreeMap<String, String> = BTreeMap::new();
-    let mut dark_hex: BTreeMap<String, String> = BTreeMap::new();
-    let mut light_css: BTreeMap<String, String> = BTreeMap::new();
-    let mut dark_css: BTreeMap<String, String> = BTreeMap::new();
-    for (css_var, l, d) in SHADCN_SEMANTIC_DEFAULTS {
-        light_hex.insert((*css_var).into(), l.to_uppercase());
-        dark_hex.insert((*css_var).into(), d.to_uppercase());
-        light_css.insert((*css_var).into(), (*l).into());
-        dark_css.insert((*css_var).into(), (*d).into());
+    let base_color = input.base_color.as_deref().or(from_preset.base_color.as_deref());
+    let accent = input.accent_theme.as_deref().or(from_preset.accent_theme.as_deref());
+    let replace = input.edits.iter().any(|edit| edit == "replace");
+    if let Some(saved) = &input.saved {
+        saved.validate()?;
     }
-
-    // Apply baseColor preset
-    for (css_var, l, d) in base_color_overrides(base_color) {
-        light_hex.insert(css_var.into(), l.to_uppercase());
-        dark_hex.insert(css_var.into(), d.to_uppercase());
-        light_css.insert(css_var.into(), l.into());
-        dark_css.insert(css_var.into(), d.into());
-    }
-
-    // Apply accentTheme preset
-    for (css_var, l, d) in accent_theme_overrides(accent_theme) {
-        light_hex.insert(css_var.into(), l.to_uppercase());
-        dark_hex.insert(css_var.into(), d.to_uppercase());
-        light_css.insert(css_var.into(), l.into());
-        dark_css.insert(css_var.into(), d.into());
-    }
-
-    // Determine radius from style default -> explicit radius -> CSS override
-    let style_spec = shadcn_style_values(&style).unwrap();
-    let mut radius_str = if style.eq_ignore_ascii_case("Lyra") {
-        Some("0rem".to_string())
+    let (mut light_css, mut dark_css) = if let Some(saved) = &input.saved {
+        (saved.light_tokens.clone(), saved.dark_tokens.clone())
+    } else if let Some(ctx) = context.as_ref().filter(|_| !replace) {
+        (ctx.light_tokens.clone(), ctx.dark_tokens.clone())
     } else {
-        Some(format!("{}rem", style_spec.radius_control / 16.0))
+        let mut light = BTreeMap::new();
+        let mut dark = BTreeMap::new();
+        for (key, l, d) in SHADCN_SEMANTIC_DEFAULTS {
+            light.insert((*key).into(), (*l).into());
+            dark.insert((*key).into(), (*d).into());
+        }
+        (light, dark)
     };
-    let mut radius_px = Some(style_spec.radius_control);
-
-    if let Some(raw_r) = input.radius.as_deref().or(from_preset.radius.as_deref()) {
-        if !raw_r.trim().is_empty() && !style.eq_ignore_ascii_case("Lyra") {
-            let Some((r_str, r_px)) = parse_radius_px(raw_r) else {
-                return Err(AppError::InvalidInput(format!(
-                    "Raio inválido: `{raw_r}`. Use valores como `0`, `0.5rem`, `0.625rem` ou `8px`."
-                )));
-            };
-            radius_str = Some(r_str);
-            radius_px = Some(r_px);
+    let mut base_values = base_color.map(base_color_overrides).unwrap_or_default();
+    let mut accent_values = accent.map(accent_theme_overrides).unwrap_or_default();
+    if context.is_some() {
+        // Zinc and Default had no overrides when the initial palette was always Zinc.
+        let accent_key = |key: &str| matches!(key,
+            "--primary" | "--primary-foreground" | "--ring" |
+            "--sidebar-primary" | "--sidebar-primary-foreground" | "--sidebar-ring");
+        if base_color.is_some_and(|name| name.eq_ignore_ascii_case("zinc")) {
+            base_values.extend(SHADCN_SEMANTIC_DEFAULTS.iter().copied().filter(|(key, _, _)| {
+                !key.starts_with("--chart-") && !key.starts_with("--destructive")
+            }));
+        }
+        if accent.is_none() {
+            base_values.retain(|(key, _, _)| !accent_key(key));
+        } else if accent.is_some_and(|name| name.eq_ignore_ascii_case("default")) {
+            accent_values.extend(SHADCN_SEMANTIC_DEFAULTS.iter().copied().filter(|(key, _, _)| {
+                accent_key(key) && !base_values.iter().any(|(k, _, _)| k == key)
+            }));
         }
     }
+    for (key, light, dark) in base_values.into_iter().chain(accent_values) {
+        light_css.insert(key.into(), light.into());
+        dark_css.insert(key.into(), dark.into());
+    }
+    let as_hex = |values: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+        values.iter().map(|(key, value)| (key.clone(), value.to_uppercase())).collect()
+    };
+    let mut light_hex = as_hex(&light_css);
+    let mut dark_hex = as_hex(&dark_css);
 
+    let doc = match &context {
+        Some(ctx) => ws.documents.iter().find(|d| Some(&d.id) == ctx.target_doc_id.as_ref()),
+        None => studio::target(ws).map(|i| &ws.documents[i]),
+    };
+    let styles = doc.and_then(|d| d.variable_collections.iter().find(|c| match &context {
+        Some(ctx) => Some(&c.id) == ctx.style_collection_id.as_ref(),
+        None => c.name.eq_ignore_ascii_case("Style"),
+    }));
+    let modes = context.as_ref().map(|ctx| ctx.modes.clone()).unwrap_or_default();
+    let original = current::style_values(doc, styles, modes, &style);
+    let mut metrics = original.metrics.clone();
+    let saved_metrics = input.saved.as_ref().filter(|s| s.style == style).map(|s| &s.metrics);
+    let mut density = BTreeMap::new();
+    if let Some(m) = saved_metrics {
+        for (key, px) in [
+            ("spacingControlX", m.spacing_control_x), ("spacingControlY", m.spacing_control_y),
+            ("spacingCard", m.spacing_card), ("spacingGap", m.spacing_gap),
+            ("sizeControlSm", m.size_control_sm), ("sizeControlMd", m.size_control_md),
+            ("sizeControlLg", m.size_control_lg),
+        ] {
+            density.insert(key.to_owned(), px);
+        }
+    }
+    density.extend(input.metric_overrides.clone().unwrap_or_default());
+    let density_updates = metrics.apply_density(Some(&density))?;
+    let mut radius = None;
     let mut ignored_tokens = Vec::new();
     if let Some(css) = input.css.as_deref().filter(|s| !s.trim().is_empty()) {
         let parsed = parse_tweakcn_css(css)?;
@@ -731,18 +451,40 @@ fn resolve_theme(ws: &WorkspaceState, input: &ShadcnThemeInput) -> AppResult<Res
             dark_hex.insert(k.clone(), hex);
             dark_css.insert(k, raw_val);
         }
-        if let Some((r_str, r_px)) = parsed.radius {
-            if !style.eq_ignore_ascii_case("Lyra") {
-                radius_str = Some(r_str);
-                radius_px = Some(r_px);
-            }
-        }
+        radius = parsed.radius;
         ignored_tokens = parsed.ignored;
     }
 
-    let contrast_warnings = compute_wcag_warnings(&light_css, &dark_css);
+    let locked = style.eq_ignore_ascii_case("Lyra");
+    if locked || input.radius_source == Some(RadiusSource::Style) {
+        let defaults = ThemeMetrics::resolve(&style, |_| None);
+        metrics.radius_control = defaults.radius_control;
+        metrics.radius_card = defaults.radius_card;
+        metrics.radius_badge = defaults.radius_badge;
+        radius = None;
+    } else {
+        if let Some(m) = saved_metrics {
+            metrics.radius_control = m.radius_control;
+            metrics.radius_card = m.radius_card;
+            metrics.radius_badge = m.radius_badge;
+        }
+        if let Some(raw) = input.radius.as_deref()
+            .or_else(|| if radius.is_none() { from_preset.radius.as_deref() } else { None })
+            .filter(|r| !r.trim().is_empty())
+        {
+            radius = Some(parse_radius_px(raw).ok_or_else(|| AppError::InvalidInput(format!(
+                "Raio inválido: `{raw}`. Use valores como `0`, `0.5rem`, `0.625rem` ou `8px`."
+            )))?);
+        }
+        if let Some((_, px)) = radius {
+            metrics.set_radius(px);
+        }
+    }
+    let radius_str = radius.clone().map(|(raw, _)| raw)
+        .unwrap_or_else(|| format!("{}rem", metrics.radius_control / 16.));
 
-    let local_base = ws.target_repo_path.as_deref().and_then(local_component_base);
+    let local_base = context.as_ref().map(|ctx| ctx.base.as_str())
+        .or_else(|| ws.target_repo_path.as_deref().and_then(local_component_base));
     let effective_base = local_base.or(requested_base.as_deref()).unwrap_or_else(|| {
         if ws.active_ds().primitives == "base-ui" { "base" } else { "radix" }
     });
@@ -755,30 +497,65 @@ fn resolve_theme(ws: &WorkspaceState, input: &ShadcnThemeInput) -> AppResult<Res
         ),
         _ => None,
     };
-    let effective_base = effective_base.to_owned();
+    let code_style = style_request.map(|_| format!("{effective_base}-{}", style.to_lowercase()));
 
-    let mut preview = ShadcnThemePreview {
-            style_tokens: studio::style_tokens(input)?,
+    let reset_font = context.is_some() && input.edits.iter().any(|field| field == "font");
+    let font = input.font.clone().or_else(|| {
+        reset_font.then(|| ThemeMetrics::resolve(&style, |_| None).font_sans)
+    });
+    if let Some(font) = &font {
+        metrics.font_sans = font.clone();
+    }
+    // An inherited font or shadow may be an alias. Only explicit edits can replace it.
+    let style_updates = studio::style_tokens(&ShadcnThemeInput {
+        font,
+        shadow: input.shadow,
+        ..Default::default()
+    })?;
+    let mut style_tokens = studio::style_tokens(&ShadcnThemeInput {
+        font: Some(original.metrics.font_sans.clone()).filter(|font| studio::supported_font(font)),
+        shadow: original.shadow,
+        ..Default::default()
+    })?;
+    style_tokens.extend(style_updates.clone());
+    let change_style = context.is_none() || style_request.is_some();
+    let change_radius = saved_metrics.is_some() || radius.is_some() || input.radius_source == Some(RadiusSource::Style)
+        || (change_style && locked);
+    let preview = ShadcnThemePreview {
+            shadow: input.shadow.or(original.shadow),
+            css_declarations: String::new(),
+            code_review: None,
+            review_id: String::new(),
+            requires_review: false,
+            affected_frames: vec![],
+            profile_changes: vec![],
+            warnings: vec![],
+            style_tokens,
             light_css: light_css.clone(),
             dark_css: dark_css.clone(),
             changes: Vec::new(),
             style,
             icon_library,
             base: requested_base,
-            radius: radius_str,
+            radius: Some(radius_str),
+            metrics,
             light_tokens: light_hex,
             dark_tokens: dark_hex,
-            contrast_warnings,
+            contrast_pairs: vec![],
+            contrast_warnings: vec![],
             base_mismatch_warning,
             ignored_tokens,
     };
-    preview.changes = studio::changes(ws, &preview);
     Ok(ResolvedTheme {
+        change_style,
+        change_radius,
+        context,
         preview,
+        style_updates,
+        density_updates,
         light_css,
         dark_css,
-        radius_px,
-        effective_base,
+        code_style,
     })
 }
 
@@ -786,75 +563,15 @@ pub fn preview_theme(
     ws: &WorkspaceState,
     input: &ShadcnThemeInput,
 ) -> AppResult<ShadcnThemePreview> {
-    Ok(resolve_theme(ws, input)?.preview)
-}
-
-fn ensure_shadcn_collections(doc: &mut crate::figma::parser::ParsedFigDocument) {
-    if !doc
-        .variable_collections
-        .iter()
-        .any(|c| c.name.eq_ignore_ascii_case("Theme"))
-    {
-        doc.variable_collections.push(VariableCollection {
-            id: SHADCN_THEME_COLLECTION_ID.into(),
-            name: "Theme".into(),
-            default_mode_id: SHADCN_THEME_DARK_MODE_ID.into(),
-            modes: vec![
-                VariableMode {
-                    mode_id: SHADCN_THEME_LIGHT_MODE_ID.into(),
-                    name: "Light".into(),
-                },
-                VariableMode {
-                    mode_id: SHADCN_THEME_DARK_MODE_ID.into(),
-                    name: "Dark".into(),
-                },
-            ],
-        });
-    }
-    if !doc
-        .variable_collections
-        .iter()
-        .any(|c| c.name.eq_ignore_ascii_case("Style"))
-    {
-        let modes = SHADCN_STYLES
-            .iter()
-            .filter_map(|s| shadcn_style_values(s))
-            .map(|spec| VariableMode {
-                mode_id: spec.mode_id.into(),
-                name: spec.name.into(),
-            })
-            .collect();
-        doc.variable_collections.push(VariableCollection {
-            id: SHADCN_STYLE_COLLECTION_ID.into(),
-            name: "Style".into(),
-            default_mode_id: "10:21".into(),
-            modes,
-        });
-    }
-}
-
-fn find_collection_and_mode_ids(
-    ws: &WorkspaceState,
-    collection_name: &str,
-    mode_name: &str,
-) -> Option<(String, String)> {
-    for doc in &ws.documents {
-        for col in &doc.variable_collections {
-            if col.name.eq_ignore_ascii_case(collection_name) {
-                if let Some(m) = col
-                    .modes
-                    .iter()
-                    .find(|m| m.name.eq_ignore_ascii_case(mode_name) || m.mode_id == mode_name)
-                {
-                    return Some((col.id.clone(), m.mode_id.clone()));
-                }
-            }
-        }
-    }
-    None
+    Ok(prepare_theme(ws, input)?.resolved.preview)
 }
 
 fn format_exact_theme_css(resolved: &ResolvedTheme, brand_color: &str) -> String {
+    let brand_color = if brand_color.starts_with('#') && Color::parse(brand_color).is_some() {
+        brand_color
+    } else {
+        "#6366F1"
+    };
     let brand_fg = Color::parse(brand_color)
         .map(|c| if c.over(WHITE).is_light() { "#000000" } else { "#FFFFFF" })
         .unwrap_or("#FFFFFF");
@@ -879,53 +596,7 @@ fn format_exact_theme_css(resolved: &ResolvedTheme, brand_color: &str) -> String
     out
 }
 
-fn update_html_dark_class(html: &str, dark: bool) -> String {
-    let Some(open) = html.find("<html") else {
-        return html.to_string();
-    };
-    let Some(close_rel) = html[open..].find('>') else {
-        return html.to_string();
-    };
-    let close = open + close_rel;
-    let tag = &html[open..close];
-    let quote_and_pos = tag
-        .find("class=\"")
-        .map(|p| (p, '"'))
-        .or_else(|| tag.find("class='").map(|p| (p, '\'')));
-    let updated_tag = if let Some((cls_pos, quote)) = quote_and_pos {
-        let val_start = cls_pos + 7;
-        if let Some(val_end_rel) = tag[val_start..].find(quote) {
-            let val_end = val_start + val_end_rel;
-            let mut classes: Vec<&str> = tag[val_start..val_end]
-                .split_whitespace()
-                .filter(|c| *c != "dark")
-                .collect();
-            if dark {
-                classes.push("dark");
-            }
-            if classes.is_empty() {
-                let before = tag[..cls_pos].trim_end();
-                let after = &tag[val_end + 1..];
-                format!("{before}{after}")
-            } else {
-                format!(
-                    "{}class={quote}{}{quote}{}",
-                    &tag[..cls_pos],
-                    classes.join(" "),
-                    &tag[val_end + 1..]
-                )
-            }
-        } else {
-            tag.to_string()
-        }
-    } else if dark {
-        format!("{tag} class=\"dark\"")
-    } else {
-        tag.to_string()
-    };
-    format!("{}{}{}", &html[..open], updated_tag, &html[close..])
-}
-
+#[cfg(test)]
 pub fn apply_theme_to_workspace(
     ws: &mut WorkspaceState,
     input: &ShadcnThemeInput,
@@ -941,314 +612,40 @@ pub fn apply_theme_to_workspace_as(
     custom_label: Option<String>,
     source: &str,
 ) -> AppResult<(ShadcnThemePreview, Vec<String>)> {
-    let resolved = resolve_theme(ws, input)?;
-    let tx_label = custom_label
-        .unwrap_or_else(|| format!("Tema shadcn ({})", resolved.preview.style));
+    let mut input = input.clone();
+    input.sync_to_code &= allow_disk_sync;
+    let plan = plan::prepare_theme_as(ws, &input, custom_label, source)?;
+    publish_theme(ws, plan)
+}
 
-    // 1. Update Figma variables on library doc (or inject Theme/Style into first open doc) with full Undo support
-    if let Some(target_idx) = studio::target(ws) {
-        let target_doc_id = ws.documents[target_idx].id.clone();
-
-        // Capture pre-collection snapshot when injecting Theme/Style into an imported doc without library
-        let injected_collections = !ws.documents[target_idx]
-            .variable_collections
-            .iter()
-            .any(|c| c.name.eq_ignore_ascii_case("Theme"));
-        let prev_cols = ws.documents[target_idx].variable_collections.clone();
-        if injected_collections {
-            ensure_shadcn_collections(&mut ws.documents[target_idx]);
-        }
-
-        let (theme_col_id, light_mode_id) =
-            find_collection_and_mode_ids(ws, "Theme", "Light").unwrap_or((
-                SHADCN_THEME_COLLECTION_ID.into(),
-                SHADCN_THEME_LIGHT_MODE_ID.into(),
-            ));
-        let (_, dark_mode_id) = find_collection_and_mode_ids(ws, "Theme", "Dark").unwrap_or((
-            SHADCN_THEME_COLLECTION_ID.into(),
-            SHADCN_THEME_DARK_MODE_ID.into(),
-        ));
-        let (style_col_id, style_mode_id) =
-            find_collection_and_mode_ids(ws, "Style", &resolved.preview.style).unwrap_or_else(
-                || {
-                    let spec = shadcn_style_values(&resolved.preview.style).unwrap();
-                    (SHADCN_STYLE_COLLECTION_ID.into(), spec.mode_id.into())
-                },
-            );
-
-        let mut updates = Vec::new();
-        for (css_var, light_val) in &resolved.preview.light_tokens {
-            let slug = css_var.trim_start_matches("--");
-            let dark_val = resolved
-                .preview
-                .dark_tokens
-                .get(css_var)
-                .cloned()
-                .unwrap_or_else(|| light_val.clone());
-            let mut mode_values = HashMap::new();
-            mode_values.insert(light_mode_id.clone(), Value::String(light_val.clone()));
-            mode_values.insert(dark_mode_id.clone(), Value::String(dark_val));
-            updates.push(VariableUpdate {
-                collection_name: "Theme".into(),
-                variable_name: format!("color/{slug}"),
-                value_type: "COLOR".into(),
-                mode_values,
-            });
-        }
-        if let Some(r_px) = resolved.radius_px {
-            let card_px = if r_px <= 0.0 { 0.0 } else { r_px + 2.0 };
-            let badge_px = if r_px <= 0.0 { 0.0 } else { (r_px - 2.0).max(2.0) };
-            for (vname, val) in [
-                ("radius/control", r_px),
-                ("radius/card", card_px),
-                ("radius/badge", badge_px),
-            ] {
-                let mut mode_values = HashMap::new();
-                mode_values.insert(style_mode_id.clone(), json!(val));
-                updates.push(VariableUpdate {
-                    collection_name: "Style".into(),
-                    variable_name: vname.into(),
-                    value_type: "FLOAT".into(),
-                    mode_values,
-                });
-            }
-        }
-
-        for (key, value) in &resolved.preview.style_tokens {
-            updates.push(VariableUpdate {
-                collection_name: "Style".into(),
-                variable_name: key[2..].replace('-', "/"),
-                value_type: "STRING".into(),
-                mode_values: HashMap::from([(style_mode_id.clone(), json!(value))]),
-            });
-        }
-
-        let mut ops = vec![EditorOp::UpdateDocumentVariables {
-            updates,
-            create_missing: true,
-        }];
-        // If single-doc workspace, include mode switches in the same undoable transaction!
-        if ws.documents.len() == 1 {
-            let top_ids: Vec<String> = ws.documents[target_idx]
-                .pages
-                .iter()
-                .flat_map(|p| p.children.iter().map(|c| c.id.clone()))
-                .collect();
-            for nid in top_ids {
-                ops.push(EditorOp::SetCollectionMode {
-                    node_id: nid.clone(),
-                    collection_id: style_col_id.clone(),
-                    mode_id: style_mode_id.clone(),
-                });
-                if let Some(color_mode) = input.active_color_mode.as_deref() {
-                    let chosen_theme_mode = if color_mode.eq_ignore_ascii_case("light") {
-                        &light_mode_id
-                    } else {
-                        &dark_mode_id
-                    };
-                    ops.push(EditorOp::SetCollectionMode {
-                        node_id: nid,
-                        collection_id: theme_col_id.clone(),
-                        mode_id: chosen_theme_mode.clone(),
-                    });
-                }
-            }
-        }
-
-        let req = TransactionRequest {
-            doc_id: target_doc_id.clone(),
-            label: tx_label.clone(),
-            source: source.to_string(),
-            coalesce_key: None,
-            ops,
-        };
-        if let Err(err) = execute_in_workspace(&mut ws.documents, &mut ws.history, &req) {
-            if injected_collections {
-                ws.documents[target_idx].variable_collections = prev_cols;
-            }
-            return Err(err);
-        }
-
-        if injected_collections {
-            if let Some(last) = ws
-                .history
-                .get_or_create(&target_doc_id)
-                .undo_stack
-                .last_mut()
-            {
-                last.before_collections = Some(prev_cols);
-                last.after_collections = Some(ws.documents[target_idx].variable_collections.clone());
-            }
-        }
-
-        // Apply active Style (and optional Light/Dark mode) to top-level frames of other open screen docs
-        // through `execute_in_workspace` so every screen doc is undoable, marked dirty, and tracks mutated_node_ids!
-        if ws.documents.len() > 1 {
-            let chosen_theme_mode = input.active_color_mode.as_deref().map(|m| {
-                if m.eq_ignore_ascii_case("light") {
-                    light_mode_id.clone()
-                } else {
-                    dark_mode_id.clone()
-                }
-            });
-            let other_docs: Vec<(String, Vec<String>)> = ws
-                .documents
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| *idx != target_idx)
-                .map(|(_, doc)| {
-                    let frame_ids = doc
-                        .pages
-                        .iter()
-                        .flat_map(|p| p.children.iter().map(|c| c.id.clone()))
-                        .collect();
-                    (doc.id.clone(), frame_ids)
-                })
-                .collect();
-
-            for (screen_doc_id, frame_ids) in other_docs {
-                if frame_ids.is_empty() {
-                    continue;
-                }
-                let mut screen_ops = Vec::new();
-                for fid in frame_ids {
-                    screen_ops.push(EditorOp::SetCollectionMode {
-                        node_id: fid.clone(),
-                        collection_id: style_col_id.clone(),
-                        mode_id: style_mode_id.clone(),
-                    });
-                    if let Some(ref tm) = chosen_theme_mode {
-                        screen_ops.push(EditorOp::SetCollectionMode {
-                            node_id: fid,
-                            collection_id: theme_col_id.clone(),
-                            mode_id: tm.clone(),
-                        });
-                    }
-                }
-                let screen_req = TransactionRequest {
-                    doc_id: screen_doc_id,
-                    label: tx_label.clone(),
-                    source: source.to_string(),
-                    coalesce_key: None,
-                    ops: screen_ops,
-                };
-                execute_in_workspace(&mut ws.documents, &mut ws.history, &screen_req)?;
-            }
-        }
+pub fn apply_reviewed_theme(
+    ws: &mut WorkspaceState,
+    input: &ShadcnThemeInput,
+    review_id: &str,
+) -> AppResult<(ShadcnThemePreview, Vec<String>)> {
+    let plan = prepare_theme(ws, input)?;
+    if input.source_revision.is_none() || plan.resolved.preview.review_id != review_id {
+        return Err(AppError::InvalidInput("O tema mudou. Atualize a revisão antes de aplicar.".into()));
     }
+    publish_theme(ws, plan)
+}
 
-    // 2. Update active Design System profile tokens in memory
-    let is_light_active = input
-        .active_color_mode
-        .as_deref()
-        .is_some_and(|m| m.eq_ignore_ascii_case("light"));
-    {
-        let ds = ws.active_ds_mut();
-        for (css_var, light_hex) in &resolved.preview.light_tokens {
-            let dark_hex = resolved
-                .preview
-                .dark_tokens
-                .get(css_var)
-                .cloned()
-                .unwrap_or_else(|| light_hex.clone());
-            let current_val = if is_light_active {
-                light_hex.clone()
-            } else {
-                dark_hex.clone()
-            };
-            let slug = css_var.trim_start_matches("--");
-            if let Some(existing) = ds.reference_tokens.iter_mut().find(|t| t.css_var == *css_var) {
-                existing.value = current_val;
-                existing.mode_values.insert("Light".into(), light_hex.clone());
-                existing.mode_values.insert("Dark".into(), dark_hex);
-            } else {
-                let mut tok = DesignToken::profile_token(
-                    format!("shadcn-tok-{slug}"),
-                    format!("color/{slug}"),
-                    css_var.clone(),
-                    "Theme",
-                    "color",
-                    current_val,
-                    "Tema shadcn",
-                );
-                tok.mode_values.insert("Light".into(), light_hex.clone());
-                tok.mode_values.insert("Dark".into(), dark_hex);
-                ds.reference_tokens.push(tok);
-            }
+fn publish_theme(
+    ws: &mut WorkspaceState,
+    plan: ThemePlan,
+) -> AppResult<(ShadcnThemePreview, Vec<String>)> {
+    let resolved = plan.resolved;
+    let synced_files = match plan.code_sync {
+        Some(sync) => sync.publish()?,
+        None if resolved.preview.code_review.is_some() => {
+            return Err(AppError::InvalidInput("Sincronização indisponível. Desmarque a opção para aplicar apenas ao Canvas.".into()));
         }
-        if let Some(r_px) = resolved.radius_px {
-            let val = format!("{}px", r_px);
-            if let Some(existing) = ds.reference_tokens.iter_mut().find(|t| t.css_var == "--radius") {
-                existing.value = val;
-            }
-        }
-        if allow_disk_sync && input.sync_to_code && resolved.preview.base_mismatch_warning.is_none() {
-            if let Some(base) = resolved.preview.base.as_deref() {
-                ds.primitives = if base == "base" {
-                    "base-ui".into()
-                } else {
-                    "radix-ui".into()
-                };
-            }
-        }
-    }
-
-    let mut synced_files = Vec::new();
-    if allow_disk_sync && input.sync_to_code {
-        if let Some(repo) = ws.target_repo_path.clone() {
-            ws.design_systems.save_to_path(&repo)?;
-            // Exact 1:1 write to src/styles/theme.css (NO complete_export color rewrites, NO @theme inline)
-            let brand = ws.active_ds().brand_color.clone();
-            let theme_css = format_exact_theme_css(&resolved, &brand);
-            write_scoped_file(&repo, "src/styles/theme.css", &theme_css)
-                .map_err(AppError::InvalidInput)?;
-            synced_files.push("src/styles/theme.css".into());
-
-            // Align `dark` class on `<html>` in index.html without touching other attributes
-            if let Ok(index_path) = scoped_entry(&repo, "index.html") {
-                if index_path.is_file() {
-                    if let Ok(html) = std::fs::read_to_string(&index_path) {
-                        let want_dark = !is_light_active;
-                        let next_html = update_html_dark_class(&html, want_dark);
-                        if next_html != html {
-                            write_scoped_file(&repo, "index.html", &next_html)
-                                .map_err(AppError::InvalidInput)?;
-                            synced_files.push("index.html".into());
-                        }
-                    }
-                }
-            }
-
-            // Update `style` and `iconLibrary` in components.json preserving `registries` and other fields
-            if let Ok(comp_path) = scoped_entry(&repo, "components.json") {
-                if comp_path.is_file() {
-                    if let Ok(raw) = std::fs::read_to_string(&comp_path) {
-                        if let Ok(mut parsed) = serde_json::from_str::<Value>(&raw) {
-                            if let Some(obj) = parsed.as_object_mut() {
-                                let style_slug = format!(
-                                    "{}-{}",
-                                    resolved.effective_base,
-                                    resolved.preview.style.to_lowercase()
-                                );
-                                obj.insert("style".into(), Value::String(style_slug));
-                                if let Some(ref icon_lib) = resolved.preview.icon_library {
-                                    obj.insert(
-                                        "iconLibrary".into(),
-                                        Value::String(icon_lib.clone()),
-                                    );
-                                }
-                                let pretty = serde_json::to_string_pretty(&parsed)?;
-                                write_scoped_file(&repo, "components.json", &pretty)
-                                    .map_err(AppError::InvalidInput)?;
-                                synced_files.push("components.json".into());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
+        None => Vec::new(),
+    };
+    sync::record_publication(ws, &resolved);
+    ws.documents = plan.documents;
+    ws.history = plan.history;
+    ws.design_systems = plan.design_systems;
     Ok((resolved.preview, synced_files))
 }
 
@@ -1259,6 +656,85 @@ mod tests {
     use crate::figma::parser::{find_node, DocumentRole};
     use crate::workspace::project::{ProjectRequest, Source};
     use serde_json::json;
+
+    #[test]
+    fn opens_existing_theme_without_changes() {
+        let bytes = crate::figma::shadcn_kit::generate_shadcn_design_system_fig().unwrap();
+        let (library, _) = crate::figma::parser::parse_fig_bytes_with_archive(
+            &bytes, None, "Biblioteca.ds.fig".into(), DocumentRole::DesignSystem,
+        ).unwrap();
+        for prefix in ["", "other-"] {
+            let mut ws = WorkspaceState::empty();
+            let mut doc = library.clone();
+            for col in &mut doc.variable_collections {
+                col.id.insert_str(0, prefix);
+                col.default_mode_id.insert_str(0, prefix);
+                for mode in &mut col.modes {
+                    mode.mode_id.insert_str(0, prefix);
+                }
+            }
+            for var in &mut doc.variables {
+                var.collection_id.insert_str(0, prefix);
+                var.mode_values = var.mode_values.drain()
+                    .map(|(id, value)| (format!("{prefix}{id}"), value)).collect();
+            }
+            let mut screen = create_blank_document("Telas.fig".into(), DocumentRole::Screen, None);
+            screen.pages[0].active_modes.insert(format!("{prefix}10:1"), format!("{prefix}10:11"));
+            screen.pages[0].children[0].active_modes.insert(format!("{prefix}10:2"), format!("{prefix}10:23"));
+            ws.documents = vec![doc, screen];
+            let screen = &ws.documents[1];
+            let ctx = theme_context(&ws, Some(&screen.id), Some("1:10")).unwrap();
+            assert_eq!(ctx.color_mode, "light");
+            let input = ShadcnThemeInput {
+                doc_id: ctx.doc_id, frame_id: ctx.frame_id,
+                source_revision: Some(ctx.source_revision),
+                base_color: Some("neutral".into()),
+                ..Default::default()
+            };
+            let preview = preview_theme(&ws, &input).unwrap();
+            assert!(preview.changes.is_empty());
+            assert_eq!(preview.style, "Maia");
+            assert_eq!(preview.radius.as_deref(), Some("0.875rem"));
+            let mut edit = input.clone();
+            edit.edits = vec!["css".into()];
+            edit.css = Some(":root { --primary: #123456; }".into());
+            let (result, _) = apply_theme_to_workspace(&mut ws, &edit, false).unwrap();
+            assert_eq!(result.changes.len(), 1);
+            let reopened = theme_context(&ws, input.doc_id.as_deref(), input.frame_id.as_deref()).unwrap();
+            assert_eq!(reopened.style, "Maia");
+            assert_eq!(reopened.color_mode, "light");
+            assert_eq!(reopened.light_tokens["--primary"], "#123456");
+            assert_eq!(reopened.dark_tokens, preview.dark_tokens);
+            assert!(preview_theme(&ws, &edit).is_err());
+        }
+    }
+
+    #[test]
+    fn explicit_palette_edits_keep_unrelated_values_and_validate_the_profile() {
+        let mut ws = WorkspaceState::empty();
+        let ds = ws.active_ds_mut();
+        for (key, value) in [("--primary", "#123456"), ("--card", "#AABBCC")] {
+            let token = ds.reference_tokens.iter_mut().find(|t| t.css_var == key).unwrap();
+            token.mode_values.insert("Light".into(), value.into());
+        }
+        let ctx = theme_context(&ws, None, None).unwrap();
+        let mut input = ShadcnThemeInput {
+            source_revision: Some(ctx.source_revision),
+            edits: vec!["baseColor".into()],
+            base_color: Some("zinc".into()),
+            accent_theme: Some("default".into()),
+            ..Default::default()
+        };
+        let preview = preview_theme(&ws, &input).unwrap();
+        assert_eq!(preview.light_tokens["--primary"], "#123456");
+        assert_eq!(preview.light_tokens["--card"], "#FFFFFF");
+        input.edits = vec!["accentTheme".into()];
+        let preview = preview_theme(&ws, &input).unwrap();
+        assert_eq!(preview.light_tokens["--primary"], "#18181B");
+        assert_eq!(preview.light_tokens["--card"], "#AABBCC");
+        ws.active_ds_mut().brand_color = "#CC8844".into();
+        assert!(preview_theme(&ws, &input).is_err());
+    }
 
     #[test]
     fn parses_tweakcn_oklch_css_and_rejects_hostile_rules() {

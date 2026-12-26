@@ -5,12 +5,12 @@ Motor de edição visual do Figmify: garante que toda alteração (Canvas, inspe
 ## Mapa do módulo
 
 - [mod.rs](mod.rs) — `TransactionRequest`/`TransactionResponse`, coordenação de transações e criação de documentos em branco.
-- [ops.rs](ops.rs) — esquema canônico `EditorOp` e aplicação de mutações no grafo de cena.
+- [ops.rs](ops.rs) — esquema canônico `EditorOp` e aplicação de mutações no grafo de cena. A extensão de coleções do kit (`ExtendVariableCollection`) é interna e nasce da revisão de tema.
 - [history.rs](history.rs) — `HistoryStack` por documento com coalescing de gestos, marcação `dirty`, lotes de IA e rastreamento de `mutated_node_ids`/`deleted_node_ids`.
 - [library.rs](library.rs) — execução, `undo` e `redo` sobre o workspace inteiro, propagando edições de componentes mestres e variáveis de biblioteca para instâncias e frames nos arquivos abertos (`.ds.fig` → telas).
 - [components.rs](components.rs) — promoção para `SYMBOL`, Component Sets (variantes), propriedades nativas (`VARIANT`, `BOOLEAN`, `TEXT`, `INSTANCE_SWAP`), instanciação (incluindo sub-instâncias aninhadas cross-file) e troca de variante preservando overrides e propriedades.
 - [layout.rs](layout.rs) — motor determinístico de Auto Layout com `taffy`.
-- [modes.rs](modes.rs) — Variable Modes ortogonais (`dark`, `light`, `high-contrast`) e resolução multi-coleção independente (`active_modes`, `apply_collection_mode_to_node`, aliases e propriedades `COLOR`/`FLOAT`/`STRING`).
+- [modes.rs](modes.rs) — Variable Modes ortogonais (`dark`, `light`, `high-contrast`) e resolução multi-coleção independente (`active_modes`, `apply_collection_mode_to_node`, aliases e propriedades `COLOR`/`FLOAT`/`STRING`). `VariableEnv` resolve aliases por documento e aplica o modo herdado de cada coleção.
 - [compose.rs](compose.rs) e [templates.rs](templates.rs) — composição em lote (`compose_frame` recursivo até profundidade 6 e 128 elementos, instanciação real de biblioteca, tokens semânticos e modos) e layouts compartilhados entre criação de projetos e simulador.
 - [images.rs](images.rs) — importação e substituição de preenchimentos de imagem com suporte a undo/redo.
 - [color_formulas.rs](color_formulas.rs) — resolução de cores por modo, dependências de Alpha e Mix e prevenção de ciclos.

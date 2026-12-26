@@ -675,11 +675,15 @@ impl DesignSystemStore {
         Ok(path)
     }
 
+    pub(super) fn needs_retired_backup(&self) -> bool {
+        self.profiles.iter().any(DesignSystemProfile::is_retired_preset)
+    }
+
     // Built-in profiles could be edited. Preserve the exact prior file on the
     // first save that drops them, including when applying a worktree.
     pub(crate) fn backup_retired_profiles(dir: &Path, raw: &[u8]) -> AppResult<()> {
         let previous: Self = serde_json::from_slice(raw)?;
-        if previous.profiles.iter().any(DesignSystemProfile::is_retired_preset) {
+        if previous.needs_retired_backup() {
             let path = profiles_path(dir)?;
             let mut backup = tempfile::Builder::new()
                 .prefix("design-systems-backup-")

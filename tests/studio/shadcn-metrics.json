@@ -1,0 +1,22 @@
+{
+  "lightTokens": {
+    "--background": "#FFFFFF", "--foreground": "#030712", "--card": "#FFFFFF", "--card-foreground": "#030712",
+    "--primary": "#16A34A", "--primary-foreground": "#FFFFFF", "--secondary": "#F3F4F6", "--secondary-foreground": "#111827",
+    "--border": "#E5E7EB", "--input": "#6B7280", "--ring": "#16A34A"
+  },
+  "darkTokens": {
+    "--background": "#030712", "--foreground": "#F9FAFB", "--card": "#111827", "--card-foreground": "#F9FAFB",
+    "--primary": "#22C55E", "--primary-foreground": "#09090B", "--secondary": "#1F2937", "--secondary-foreground": "#F9FAFB",
+    "--border": "#1F2937", "--input": "#6B7280", "--ring": "#22C55E"
+  },
+  "styles": {
+    "vega": {"radiusControl": 8, "radiusCard": 12, "radiusBadge": 999, "spacingControlX": 16, "spacingControlY": 8, "spacingCard": 24, "spacingGap": 12, "sizeControlSm": 32, "sizeControlMd": 36, "sizeControlLg": 40, "fontSans": "Inter"},
+    "nova": {"radiusControl": 8, "radiusCard": 10, "radiusBadge": 999, "spacingControlX": 12, "spacingControlY": 6, "spacingCard": 16, "spacingGap": 8, "sizeControlSm": 28, "sizeControlMd": 32, "sizeControlLg": 36, "fontSans": "Inter"},
+    "maia": {"radiusControl": 14, "radiusCard": 20, "radiusBadge": 999, "spacingControlX": 20, "spacingControlY": 10, "spacingCard": 28, "spacingGap": 16, "sizeControlSm": 36, "sizeControlMd": 40, "sizeControlLg": 44, "fontSans": "Inter"},
+    "lyra": {"radiusControl": 0, "radiusCard": 0, "radiusBadge": 0, "spacingControlX": 14, "spacingControlY": 7, "spacingCard": 20, "spacingGap": 10, "sizeControlSm": 30, "sizeControlMd": 34, "sizeControlLg": 38, "fontSans": "JetBrains Mono"},
+    "mira": {"radiusControl": 6, "radiusCard": 8, "radiusBadge": 6, "spacingControlX": 10, "spacingControlY": 4, "spacingCard": 14, "spacingGap": 6, "sizeControlSm": 24, "sizeControlMd": 28, "sizeControlLg": 32, "fontSans": "Inter"},
+    "luma": {"radiusControl": 12, "radiusCard": 18, "radiusBadge": 999, "spacingControlX": 18, "spacingControlY": 9, "spacingCard": 24, "spacingGap": 14, "sizeControlSm": 34, "sizeControlMd": 38, "sizeControlLg": 42, "fontSans": "Inter"},
+    "sera": {"radiusControl": 6, "radiusCard": 10, "radiusBadge": 999, "spacingControlX": 16, "spacingControlY": 8, "spacingCard": 22, "spacingGap": 12, "sizeControlSm": 32, "sizeControlMd": 36, "sizeControlLg": 40, "fontSans": "Inter"},
+    "rhea": {"radiusControl": 10, "radiusCard": 14, "radiusBadge": 999, "spacingControlX": 16, "spacingControlY": 8, "spacingCard": 24, "spacingGap": 12, "sizeControlSm": 32, "sizeControlMd": 36, "sizeControlLg": 40, "fontSans": "Inter"}
+  }
+}

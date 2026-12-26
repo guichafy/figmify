@@ -12,7 +12,7 @@ pub mod modes;
 pub mod ops;
 
 use crate::editor::history::{EditorHistoryStore, HistoryStatus};
-use crate::editor::ops::{apply_ops_to_document, count_all_nodes, ApplyOpsOutcome, EditorOp};
+use crate::editor::ops::{count_all_nodes, ApplyOpsOutcome, EditorOp};
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{DocumentRole, FigNode, Paint, ParsedFigDocument, RgbaColor};
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,15 @@ pub fn execute_transaction(
     history_store: &mut EditorHistoryStore,
     req: &TransactionRequest,
 ) -> AppResult<TransactionResponse> {
+    execute_with_libraries(doc, history_store, req, &[])
+}
+
+fn execute_with_libraries(
+    doc: &mut ParsedFigDocument,
+    history_store: &mut EditorHistoryStore,
+    req: &TransactionRequest,
+    libraries: &[ParsedFigDocument],
+) -> AppResult<TransactionResponse> {
     if req.ops.is_empty() {
         let status = history_store.get_or_create(&doc.id).status();
         return Ok(TransactionResponse {
@@ -74,7 +83,7 @@ pub fn execute_transaction(
     let before_pages = doc.pages.clone();
     let before_variables = doc.variables.clone();
     let before_collections = doc.variable_collections.clone();
-    let outcome = match apply_ops_to_document(doc, &req.ops) {
+    let outcome = match ops::apply_ops_with_libraries(doc, &req.ops, libraries) {
         Ok(outcome) => outcome,
         Err(error) => {
             // An operation may have changed the document before another one failed.

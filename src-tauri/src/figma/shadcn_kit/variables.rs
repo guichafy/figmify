@@ -157,6 +157,30 @@ pub(crate) fn dark_color_hex(token_name: &str) -> &'static str {
         .unwrap_or("#fafafa")
 }
 
+const FLOAT_VARS: [(&str, fn(&ShadcnStyleSpec) -> f64); 10] = [
+    ("radius/control", |s| s.radius_control),
+    ("radius/card", |s| s.radius_card),
+    ("radius/badge", |s| s.radius_badge),
+    ("spacing/control-x", |s| s.spacing_control_x),
+    ("spacing/control-y", |s| s.spacing_control_y),
+    ("spacing/card", |s| s.spacing_card),
+    ("spacing/gap", |s| s.spacing_gap),
+    ("size/control-sm", |s| s.size_control_sm),
+    ("size/control-md", |s| s.size_control_md),
+    ("size/control-lg", |s| s.size_control_lg),
+];
+
+pub(crate) fn style_variable_default(var: &RawFigmaVariable, mode: &str) -> Option<Value> {
+    let style = style_spec_by_name(mode)?;
+    let name = var.name.trim().trim_start_matches("--");
+    match var.value_type.as_str() {
+        "STRING" if name.eq_ignore_ascii_case("font/sans") => Some(json!(style.font_sans)),
+        "FLOAT" => FLOAT_VARS.iter().find(|(key, _)| name.eq_ignore_ascii_case(key))
+            .map(|(_, getter)| json!(getter(&style))),
+        _ => None,
+    }
+}
+
 pub(crate) fn build_collections_and_variables(
     doc_id: &str,
 ) -> (Vec<VariableCollection>, Vec<RawFigmaVariable>) {
@@ -216,20 +240,7 @@ pub(crate) fn build_collections_and_variables(
         });
     }
 
-    let float_vars: [(&str, fn(&ShadcnStyleSpec) -> f64); 10] = [
-        ("radius/control", |s| s.radius_control),
-        ("radius/card", |s| s.radius_card),
-        ("radius/badge", |s| s.radius_badge),
-        ("spacing/control-x", |s| s.spacing_control_x),
-        ("spacing/control-y", |s| s.spacing_control_y),
-        ("spacing/card", |s| s.spacing_card),
-        ("spacing/gap", |s| s.spacing_gap),
-        ("size/control-sm", |s| s.size_control_sm),
-        ("size/control-md", |s| s.size_control_md),
-        ("size/control-lg", |s| s.size_control_lg),
-    ];
-
-    for (idx, (name, getter)) in float_vars.iter().enumerate() {
+    for (idx, (name, getter)) in FLOAT_VARS.iter().enumerate() {
         let mut mode_values = HashMap::new();
         for spec in &SHADCN_STYLE_SPECS {
             mode_values.insert(spec.mode_id.into(), json!(getter(spec)));

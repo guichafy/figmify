@@ -154,6 +154,9 @@ fn apply(
         store.save_to_path(&root)?;
         Ok(())
     })?;
+    if mappings.is_some() {
+        ws.pending_theme_references.clear();
+    }
     ws.design_systems = store;
     let active = ws.active_ds().clone();
     refresh_active_modes_for_design_system(&mut ws.documents, &active);

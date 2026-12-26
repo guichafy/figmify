@@ -493,7 +493,122 @@ export interface TokenExportBundle {
   shadcnCss?: string;
 }
 
+export interface ThemeSample {
+  metrics: ThemeMetrics;
+  styleTokens: Record<string, string>;
+  lightTokens: Record<string, string>;
+  darkTokens: Record<string, string>;
+}
+
+export interface SavedThemeValues extends Omit<ThemeSample, "styleTokens"> {
+  style: string;
+  shadow: number | null;
+  iconLibrary: string | null;
+}
+
+export interface ThemeFavorite {
+  origin: "figmify" | "shadcn" | "saved";
+  id: string;
+}
+
+export interface SavedThemeCatalog {
+  version: 1;
+  revision: string;
+  temporary: boolean;
+  themes: { id: string; name: string; values: SavedThemeValues }[];
+  favorites: ThemeFavorite[];
+}
+
+export type SavedThemeOperation =
+  | { type: "saveCopy"; name: string; values: SavedThemeValues }
+  | { type: "rename"; id: string; name: string }
+  | ({ type: "favorite"; value: boolean } & ThemeFavorite)
+  | { type: "delete"; id: string };
+
+export interface ThemeSuggestion extends ThemeSample {
+  style: string;
+  baseColor: string;
+  accentTheme: string;
+  lightOverrides: Record<string, string>;
+  darkOverrides: Record<string, string>;
+}
+
+export interface OfficialThemePreset extends ThemeSample {
+  id: string;
+  name: string;
+  source: string;
+  code: string;
+  values: ThemeImportResult;
+}
+
+export interface ThemeContext extends ThemeSample {
+  officialPresets: OfficialThemePreset[];
+  styleMetrics: Record<string, ThemeMetrics>;
+  gallery: ThemeSuggestion[];
+  docId: string | null;
+  frameId: string | null;
+  targetDocId: string | null;
+  targetName: string | null;
+  themeCollectionId: string | null;
+  styleCollectionId: string | null;
+  themeModeId: string | null;
+  styleModeId: string | null;
+  mixedModes: boolean;
+  colorMode: string;
+  style: string;
+  radius: string;
+  font: string | null;
+  shadow: number | null;
+  detectedShadcn: DetectedShadcnConfig | null;
+  base: "radix" | "base";
+  canSync: boolean;
+  sourceRevision: string;
+}
+
+export interface ThemeMetrics {
+  radiusControl: number;
+  radiusCard: number;
+  radiusBadge: number;
+  spacingControlX: number;
+  spacingControlY: number;
+  spacingCard: number;
+  spacingGap: number;
+  sizeControlSm: number;
+  sizeControlMd: number;
+  sizeControlLg: number;
+  fontSans: string;
+}
+
+export type DensityMetric = Extract<keyof ThemeMetrics, `spacing${string}` | `sizeControl${string}`>;
+export type MetricOverrides = Partial<Record<DensityMetric, number>>;
+
+export type ThemeImportKind = "preset" | "css";
+
+export interface ThemeImportResult {
+  sourceVersion: string | null;
+  font: string | null;
+  radiusSource: "style" | null;
+  style: string | null;
+  baseColor: string | null;
+  accentTheme: string | null;
+  radius: string | null;
+  iconLibrary: string | null;
+  base: "radix" | "base" | null;
+  lightCss: Record<string, string>;
+  darkCss: Record<string, string>;
+  ignored: string[];
+  incompatible: string[];
+}
+
 export interface ShadcnThemeInput {
+  saved?: SavedThemeValues;
+  metricOverrides?: MetricOverrides;
+  radiusSource?: "current" | "style" | "custom";
+  sourceRevision?: string;
+  docId?: string | null;
+  frameId?: string | null;
+  edits?: string[];
+  siteMode?: "dark" | "light";
   font?: string;
   shadow?: number;
   css?: string | null;
@@ -508,8 +623,47 @@ export interface ShadcnThemeInput {
   syncToCode?: boolean;
 }
 
+export interface ThemeChange {
+  docId: string;
+  docName: string;
+  collectionId: string;
+  modeId: string;
+  variableId: string | null;
+  frameId: string | null;
+  frameName: string | null;
+  mode: string;
+  token: string;
+  before: string | null;
+  after: string;
+  conversion: string | null;
+  derived: boolean;
+}
+
+export interface ThemeContrastPair {
+  mode: "light" | "dark";
+  foreground: string;
+  background: string;
+  ratio: number;
+  minimum: number;
+  grade: "fail" | "AA" | "AAA" | "pass";
+  suggestion: { color: string; ratio: number } | null;
+}
+
 export interface ShadcnThemePreview {
-  changes: { mode: string; token: string; before: string | null; after: string }[];
+  shadow: number | null;
+  cssDeclarations: string;
+  codeReview: {
+    compatible: boolean;
+    warnings: string[];
+    files: { path: string; kind: "create" | "update"; changes: string[] }[];
+  } | null;
+  metrics: ThemeMetrics;
+  changes: ThemeChange[];
+  affectedFrames: { docId: string; docName: string; frameId: string; frameName: string }[];
+  profileChanges: ThemeChange[];
+  reviewId: string;
+  requiresReview: boolean;
+  warnings: string[];
   styleTokens: Record<string, string>;
   lightCss: Record<string, string>;
   darkCss: Record<string, string>;
@@ -519,6 +673,7 @@ export interface ShadcnThemePreview {
   radius: string | null;
   lightTokens: Record<string, string>;
   darkTokens: Record<string, string>;
+  contrastPairs: ThemeContrastPair[];
   contrastWarnings: string[];
   baseMismatchWarning: string | null;
   ignoredTokens: string[];

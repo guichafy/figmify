@@ -4,8 +4,10 @@ import { api, isTauriRuntime } from "../lib/tauri";
 import { plainError } from "../agent/runProject";
 import type { WorkbenchPreviewSnapshot } from "../types";
 
-export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
+export function useWorkbenchPreview(enabled: boolean, catalogRevision?: number | string) {
   const [livePreview, setLivePreview] = useState<WorkbenchPreviewSnapshot | null>(null);
+  const manifestRevision = useRef(catalogRevision);
+  const [manifestNonce, setManifestNonce] = useState(0);
   const [liveActionPending, setLiveActionPending] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -23,18 +25,26 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
     }
     setErrorMsg(null);
     let active = true;
+    let updated = false;
     let unlisten: (() => void) | undefined;
 
     void api
       .workbenchPreviewState()
       .then((snap) => {
-        if (active) setLivePreview(snap);
+        if (!active) return;
+        if (!updated) setLivePreview(snap);
+        // The Rust state request writes the running server's manifest before it resolves.
+        if (manifestRevision.current !== catalogRevision && snap.status === "running") {
+          setManifestNonce((value) => value + 1);
+        }
+        manifestRevision.current = catalogRevision;
       })
-      .catch(() => { if (active) setErrorMsg("Não foi possível consultar a prévia Vite."); });
+      .catch(() => { if (active && !updated) setErrorMsg("Não foi possível consultar a prévia Vite."); });
 
     void api
       .listenWorkbenchPreviewUpdates((snap) => {
         if (active) {
+          updated = true;
           setLivePreview(snap);
         }
       })
@@ -51,7 +61,7 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
       active = false;
       unlisten?.();
     };
-  }, [enabled, catalogSize]);
+  }, [enabled, catalogRevision]);
 
   useEffect(() => {
     const dialog = trustDialogRef.current;
@@ -129,7 +139,9 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
       ref={trustDialogRef}
       className="figmify-dialog"
       aria-labelledby={titleId}
+      onKeyDown={(event) => event.stopPropagation()}
       onCancel={(event) => {
+        event.stopPropagation();
         if (liveActionPending) {
           event.preventDefault();
           return;
@@ -159,7 +171,7 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
             <p>
               A prévia real executa a aplicação completa (<code>{livePreview.plan.entryHtmlFile}</code>)
               com a configuração do Vite deste repositório em <code>127.0.0.1</code> e adiciona
-              um inspetor visual da árvore React. Em <strong>Analisar todos</strong>, o Vite também
+              um inspetor visual da árvore React. Em <strong>Analisar todos</strong> e <strong>React do projeto</strong>, o Vite também
               executa os componentes isolados com as props mapeadas e os providers configurados.
               Essa montagem pode executar efeitos do projeto. Confirme que você confia neste
               repositório antes da primeira execução.
@@ -246,7 +258,7 @@ export function useWorkbenchPreview(enabled: boolean, catalogSize?: number) {
   );
 
   return {
-    livePreview, liveBusy, requestStartLivePreview, handleStopLivePreview,
+    livePreview, liveBusy, requestStartLivePreview, handleStopLivePreview, manifestNonce,
     errorMsg, setErrorMsg, logsOpen, setLogsOpen, trustDialog,
   };
 }

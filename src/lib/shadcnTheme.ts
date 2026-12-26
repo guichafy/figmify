@@ -1,5 +1,5 @@
-import { swatchCss, type Swatches } from "./themeStudio.ts";
-import type { ShadcnThemeInput, ShadcnThemePreview } from "../types/index.ts";
+import { swatchCss, type Swatches, type ThemeLiterals } from "./themeStudio.ts";
+import type { ShadcnThemeInput, ShadcnThemePreview, ThemeContext, ThemeImportResult } from "../types/index.ts";
 
 export interface ShadcnStyleOption {
   id: string;
@@ -15,35 +15,35 @@ export interface ShadcnColorSwatch {
 }
 
 export const SHADCN_STYLE_OPTIONS: readonly ShadcnStyleOption[] = [
-  { id: "vega", label: "Vega", description: "Clássico shadcn/ui, equilibrado" },
-  { id: "nova", label: "Nova", description: "Compacto para apps densos" },
-  { id: "maia", label: "Maia", description: "Suave e arredondado" },
-  { id: "lyra", label: "Lyra", description: "Quadrado e técnico (mono)", lockedRadius: "0rem" },
-  { id: "mira", label: "Mira", description: "Ultra compacto para dashboards" },
-  { id: "luma", label: "Luma", description: "Luminoso e espaçoso" },
-  { id: "sera", label: "Sera", description: "Editorial refinado" },
-  { id: "rhea", label: "Rhea", description: "Bordas marcadas e precisas" },
+  { id: "vega", label: "Vega", description: "36 px · Cartão com raio de 12 px" },
+  { id: "nova", label: "Nova", description: "32 px · Espaço reduzido" },
+  { id: "maia", label: "Maia", description: "40 px · Cantos amplos" },
+  { id: "lyra", label: "Lyra", description: "34 px · Reto e monoespaçado", lockedRadius: "0rem" },
+  { id: "mira", label: "Mira", description: "28 px · O mais compacto" },
+  { id: "luma", label: "Luma", description: "38 px · Mais espaço entre itens" },
+  { id: "sera", label: "Sera", description: "36 px · Raio de 6 px" },
+  { id: "rhea", label: "Rhea", description: "36 px · Raio de 10 px" },
 ];
 
 export const SHADCN_BASE_COLORS: readonly ShadcnColorSwatch[] = [
-  { id: "neutral", label: "Neutral", hex: "#737373" },
-  { id: "zinc", label: "Zinc", hex: "#71717A" },
-  { id: "slate", label: "Slate", hex: "#64748B" },
-  { id: "stone", label: "Stone", hex: "#78716C" },
-  { id: "gray", label: "Gray", hex: "#6B7280" },
+  { id: "neutral", label: "Neutro", hex: "#737373" },
+  { id: "zinc", label: "Zinco", hex: "#71717A" },
+  { id: "slate", label: "Ardósia", hex: "#64748B" },
+  { id: "stone", label: "Pedra", hex: "#78716C" },
+  { id: "gray", label: "Cinza", hex: "#6B7280" },
 ];
 
 export const SHADCN_ACCENT_THEMES: readonly ShadcnColorSwatch[] = [
   { id: "default", label: "Padrão", hex: "#18181B" },
-  { id: "blue", label: "Blue", hex: "#2563EB" },
-  { id: "violet", label: "Violet", hex: "#7C3AED" },
-  { id: "green", label: "Green", hex: "#16A34A" },
-  { id: "emerald", label: "Emerald", hex: "#059669" },
-  { id: "orange", label: "Orange", hex: "#EA580C" },
-  { id: "amber", label: "Amber", hex: "#D97706" },
-  { id: "red", label: "Red", hex: "#DC2626" },
-  { id: "rose", label: "Rose", hex: "#E11D48" },
-  { id: "yellow", label: "Yellow", hex: "#CA8A04" },
+  { id: "blue", label: "Azul", hex: "#2563EB" },
+  { id: "violet", label: "Violeta", hex: "#7C3AED" },
+  { id: "green", label: "Verde", hex: "#16A34A" },
+  { id: "emerald", label: "Esmeralda", hex: "#059669" },
+  { id: "orange", label: "Laranja", hex: "#EA580C" },
+  { id: "amber", label: "Âmbar", hex: "#D97706" },
+  { id: "red", label: "Vermelho", hex: "#DC2626" },
+  { id: "rose", label: "Rosa", hex: "#E11D48" },
+  { id: "yellow", label: "Amarelo", hex: "#CA8A04" },
 ];
 
 export const SHADCN_RADIUS_OPTIONS: readonly { value: string; label: string }[] = [
@@ -64,57 +64,144 @@ export const SHADCN_ICON_LIBRARIES: readonly { id: string; label: string }[] = [
 ];
 
 export interface ShadcnThemeDraft {
+  saved?: ShadcnThemeInput["saved"];
+  metricOverrides?: ShadcnThemeInput["metricOverrides"];
   font?: string;
   shadow?: number;
   swatches?: Swatches;
-  mode: "presets" | "css";
+  literals?: ThemeLiterals;
+  // Keep the underlying OKLCH adjustments and imported literals available for undo.
+  contrastFixes?: ThemeLiterals;
+  // A suggested text color belongs to its accent. Manual and imported edits take priority.
+  accentOverrides?: ThemeLiterals;
+  replace?: boolean;
+  // A matching style can still change another frame or the project configuration.
+  explicitStyle?: boolean;
   style: string;
   baseColor: string;
   accentTheme: string;
   radius: string;
+  radiusSource: NonNullable<ShadcnThemeInput["radiusSource"]>;
   iconLibrary: string;
   base: "radix" | "base";
-  activeColorMode: "dark" | "light";
+  source: ThemeContext;
+  previewMode: "dark" | "light";
+  activeColorMode?: "dark" | "light";
+  siteMode?: "dark" | "light";
   syncToCode: boolean;
-  css: string;
-  presetText: string;
+}
+
+export function draftFromContext(context: ThemeContext): ShadcnThemeDraft {
+  return {
+    source: context,
+    style: context.style.toLowerCase(),
+    previewMode: context.colorMode === "light" ? "light" : "dark",
+    baseColor: "custom",
+    accentTheme: "custom",
+    radius: context.radius,
+    radiusSource: "current",
+    base: context.base,
+    iconLibrary: context.detectedShadcn?.iconLibrary || "lucide",
+    syncToCode: false,
+  };
+}
+
+export type ThemeImportStrategy = "merge" | "replace";
+
+export function mergeThemeImport(
+  draft: ShadcnThemeDraft,
+  result: ThemeImportResult,
+  strategy: ThemeImportStrategy,
+): ShadcnThemeDraft {
+  const next: ShadcnThemeDraft = strategy === "merge" ? { ...draft } : {
+    ...draftFromContext(draft.source),
+    replace: true,
+    explicitStyle: true,
+    style: "vega",
+    baseColor: "zinc",
+    accentTheme: "default",
+    radiusSource: "style",
+    font: "style",
+    iconLibrary: "lucide",
+    previewMode: draft.previewMode,
+    activeColorMode: draft.activeColorMode,
+    siteMode: draft.siteMode,
+    syncToCode: draft.syncToCode,
+  };
+  for (const field of ["style", "accentTheme", "baseColor", "iconLibrary", "font"] as const) {
+    if (result[field]) next[field] = result[field];
+  }
+  if (result.style) next.explicitStyle = true;
+  if (result.accentTheme && result.accentTheme !== draft.accentTheme) next.accentOverrides = undefined;
+  if (result.radiusSource === "style") next.radiusSource = "style";
+  if (result.radius) {
+    next.radius = result.radius;
+    next.radiusSource = "custom";
+  }
+  for (const mode of ["light", "dark"] as const) {
+    const values = mode === "light" ? result.lightCss : result.darkCss;
+    const colors = { ...next.swatches?.[mode] };
+    const fixes = { ...next.contrastFixes?.[mode] };
+    for (const name of Object.keys(values)) {
+      delete colors[name];
+      delete fixes[name];
+    }
+    next.contrastFixes = { ...next.contrastFixes, [mode]: fixes };
+    next.swatches = { ...next.swatches, [mode]: colors };
+    next.literals = { ...next.literals, [mode]: { ...next.literals?.[mode], ...values } };
+  }
+  return next;
 }
 
 export function buildThemeInput(draft: ShadcnThemeDraft): ShadcnThemeInput {
   const styleLower = draft.style.trim().toLowerCase();
-  const effectiveRadius = styleLower === "lyra" ? "0rem" : draft.radius;
-  const trimmedCss = [draft.mode === "css" ? draft.css.trim() : "", swatchCss(draft.swatches)].filter(Boolean).join("\n");
-  const trimmedPreset = draft.presetText.trim();
+  const radiusSource = draft.radiusSource ?? "custom";
+  const effectiveRadius = styleLower === "lyra" ? "0rem" : radiusSource === "custom" ? draft.radius : undefined;
+  const trimmedCss = swatchCss(draft.swatches, {
+    light: { ...draft.accentOverrides?.light, ...draft.literals?.light },
+    dark: { ...draft.accentOverrides?.dark, ...draft.literals?.dark },
+  }, draft.contrastFixes);
+
+  const metrics = Object.keys(draft.metricOverrides ?? {}).length > 0;
+  const source = draft.source;
+  const edits: string[] = [];
+  if (source) {
+    const initial = draftFromContext(source);
+    if (draft.explicitStyle || draft.style !== initial.style) edits.push("style");
+    for (const field of ["baseColor", "accentTheme", "font", "shadow", "iconLibrary", "activeColorMode"] as const) {
+      if (draft[field] !== initial[field]) edits.push(field);
+    }
+    if (radiusSource !== "current") edits.push("radius");
+    if (metrics) edits.push("metricOverrides");
+    if (trimmedCss) edits.push("css");
+    if (draft.saved) edits.push("saved");
+    if (draft.replace || draft.saved) edits.push("replace");
+    if (draft.syncToCode && draft.siteMode) edits.push("siteMode");
+  }
 
   return {
+    ...(draft.saved && { saved: draft.saved }),
+    ...(metrics && { metricOverrides: draft.metricOverrides }),
+    ...(source && { sourceRevision: source.sourceRevision, docId: source.docId, frameId: source.frameId, edits }),
+    ...(draft.syncToCode && draft.siteMode && { siteMode: draft.siteMode }),
     style: draft.style,
     baseColor: draft.baseColor,
     accentTheme: draft.accentTheme,
-    radius: effectiveRadius,
+    radiusSource,
+    ...(effectiveRadius && { radius: effectiveRadius }),
     iconLibrary: draft.iconLibrary,
     base: draft.base,
     activeColorMode: draft.activeColorMode,
     syncToCode: draft.syncToCode,
     ...(trimmedCss ? { css: trimmedCss } : {}),
-    ...(draft.font ? { font: draft.font } : {}),
+    ...(draft.font && draft.font !== "style" ? { font: draft.font } : {}),
     ...(draft.shadow !== undefined ? { shadow: draft.shadow } : {}),
-    ...(draft.mode === "presets" && trimmedPreset ? { presetText: trimmedPreset } : {}),
   };
 }
 
 export function formatThemePreviewCss(preview: ShadcnThemePreview): string {
-  const lines: string[] = [":root {"];
-  if (preview.radius) {
-    lines.push(`  --radius: ${preview.radius};`);
-  }
-  for (const [key, val] of Object.entries({ ...(preview.lightCss ?? preview.lightTokens), ...preview.styleTokens })) {
-    lines.push(`  ${key}: ${val};`);
-  }
-  lines.push("}", "", ".dark {");
-  for (const [key, val] of Object.entries(preview.darkCss ?? preview.darkTokens)) {
-    lines.push(`  ${key}: ${val};`);
-  }
-  lines.push("}", "", "@theme inline {");
+  // The backend has already emitted the exact project declarations.
+  const lines = [preview.cssDeclarations, "@theme inline {"];
   for (const key of Object.keys(preview.lightTokens)) {
     const slug = key.replace(/^--/, "");
     lines.push(`  --color-${slug}: var(${key});`);

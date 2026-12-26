@@ -4,7 +4,7 @@
 use crate::editor::components::{components_of, ComponentChange};
 use crate::editor::history::{EditorHistoryStore, HistoryStatus};
 use crate::editor::modes::VariableChange;
-use crate::editor::{execute_transaction, redo_document, undo_document, TransactionRequest, TransactionResponse};
+use crate::editor::{execute_with_libraries, redo_document, undo_document, TransactionRequest, TransactionResponse};
 use crate::error::{AppError, AppResult};
 use crate::figma::parser::{resolve_cross_file_references, ParsedFigDocument};
 
@@ -49,7 +49,22 @@ pub fn execute_in_workspace(
     history: &mut EditorHistoryStore,
     req: &TransactionRequest,
 ) -> AppResult<TransactionResponse> {
-    follow_in_others(documents, history, &req.doc_id, |doc, history| execute_transaction(doc, history, req))
+    // A mode assignment needs the current library even when the transaction changes no variables.
+    let mut libraries = Vec::new();
+    for op in &req.ops {
+        let super::ops::EditorOp::SetCollectionMode { collection_id, library_id, .. } = op else { continue };
+        if let Some(library) = documents.iter().find(|d| {
+            d.id != req.doc_id && library_id.as_ref().is_none_or(|id| id == &d.id)
+                && d.variable_collections.iter().any(|c| &c.id == collection_id)
+        }) {
+            if !libraries.iter().any(|d: &ParsedFigDocument| d.id == library.id) {
+                libraries.push(library.clone());
+            }
+        }
+    }
+    follow_in_others(documents, history, &req.doc_id, |doc, history| {
+        execute_with_libraries(doc, history, req, &libraries)
+    })
 }
 
 pub fn undo_in_workspace(

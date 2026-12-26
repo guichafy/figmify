@@ -4,6 +4,7 @@ export function installTauri() {
   if (window.top !== window) return;
   const path = "/projects/Loja";
   let repoPath = path;
+  const savedCatalogs = new Map();
   const codeConnect = { version: "1.0", framework: "react", styling: "tailwind", entries: window.codeConnectEntries ?? [] };
   const defaultTokenConfig = {
     format: "shadcn-css-vars",
@@ -461,6 +462,10 @@ export function installTauri() {
   window.requestClose = () => listeners.has("tauri://close-requested")
     ? listeners.get("tauri://close-requested")({ event: "tauri://close-requested", id: 0, payload: null })
     : (window.windowDestroyed = true);
+  window.emitWorkspaceUpdate = (changes) => {
+    const payload = structuredClone({ ...workspace, targetRepoPath: repoPath, ...changes });
+    listeners.get("workspace:updated")?.({ payload });
+  };
   window.emitCatalogUpdate = (changes) => {
     const { activeDesignSystemId, componentCatalog, detectedShadcn } = workspace;
     const payload = { targetRepoPath: repoPath, activeDesignSystemId, componentCatalog, detectedShadcn, ...changes };
@@ -475,6 +480,220 @@ export function installTauri() {
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener: (name) => listeners.delete(name),
   };
+  // Keep resolved colors and per-style measures with the open documents, separate from saved copies.
+  const appliedThemes = new WeakMap();
+  function themeMetrics(input) {
+    const name = input.style?.toLowerCase() ?? "vega";
+    const metrics = { ...(window.shadcnSample?.styles[name] ?? {
+      radiusControl: 8, radiusCard: 12, radiusBadge: 999, spacingControlX: 16,
+      spacingControlY: 8, spacingCard: 24, spacingGap: 12, sizeControlSm: 32,
+      sizeControlMd: 36, sizeControlLg: 40, fontSans: "Inter",
+    }) };
+    const current = appliedThemes.get(workspace.documents)?.styles[name];
+    if (current) {
+      for (const [key, value] of Object.entries(current.metrics)) {
+        if (key.startsWith("radius") && input.radiusSource !== "current") continue;
+        if (key === "fontSans" && input.edits?.includes("font")) continue;
+        metrics[key] = value;
+      }
+    }
+    if (input.saved?.style.toLowerCase() === name) {
+      const saved = input.saved.metrics;
+      for (const key in saved) {
+        if (key.startsWith("radius") && input.radiusSource === "style") continue;
+        if (key !== "fontSans") metrics[key] = saved[key];
+      }
+    }
+    if (input.font) metrics.fontSans = input.font;
+    if (input.metricOverrides) {
+      Object.assign(metrics, input.metricOverrides);
+      const { sizeControlSm: sm, sizeControlMd: md, sizeControlLg: lg } = metrics;
+      if (!(0 < sm && sm < md && md < lg)) throw new Error("Informe alturas positivas em ordem crescente.");
+    }
+    if (input.radiusSource === "custom" && name !== "lyra") {
+      const px = parseFloat(input.radius) * (input.radius.endsWith("rem") ? 16 : 1);
+      metrics.radiusControl = px;
+      metrics.radiusCard = px ? px + 2 : 0;
+      metrics.radiusBadge = px ? Math.max(2, px - 2) : 0;
+    }
+    return metrics;
+  }
+  function themeColors(input, mode) {
+    const light = mode === "light";
+    const defaults = light
+      ? { "--background": "#FFFFFF", "--foreground": "#09090B", "--primary": "#18181B", "--primary-foreground": "#FAFAFA", "--card": "#FFFFFF", "--border": "#E4E4E7" }
+      : { "--background": "#09090B", "--foreground": "#FAFAFA", "--primary": "#FAFAFA", "--primary-foreground": "#18181B", "--card": "#18181B", "--border": "#27272A" };
+    const colors = {
+      "--chart-1": "#2563EB", "--chart-2": "#047857", "--chart-3": "#B45309", "--chart-4": "#9333EA", "--chart-5": "#E11D48",
+      "--secondary": light ? "#F4F4F5" : "#27272A", "--secondary-foreground": light ? "#18181B" : "#FAFAFA",
+      "--card-foreground": defaults["--foreground"], "--popover": defaults["--card"], "--popover-foreground": defaults["--foreground"],
+      "--muted": light ? "#F4F4F5" : "#27272A", "--muted-foreground": light ? "#3F3F46" : "#A1A1AA",
+      "--accent": light ? "#F4F4F5" : "#27272A", "--accent-foreground": light ? "#18181B" : "#FAFAFA", "--input": "#71717A",
+      "--sidebar": defaults["--background"], "--sidebar-foreground": defaults["--foreground"],
+      "--destructive": "#B91C1C", "--destructive-foreground": "#FAFAFA", "--ring": light ? "#52525B" : "#D4D4D8",
+      ...(input.baseColor === "gray" ? window.shadcnSample?.[mode + "Tokens"] ?? defaults : defaults),
+    };
+    if (!input.baseColor || input.baseColor === "custom") {
+      Object.assign(colors, appliedThemes.get(workspace.documents)?.[mode + "Tokens"]);
+    }
+    Object.assign(colors, input.saved?.[mode + "Tokens"]);
+    if (input.baseColor === "neutral") Object.assign(colors, light
+      ? { "--primary": "#171717", "--card": "#FFFFFF", "--border": "#E5E5E5" }
+      : { "--primary-foreground": "#171717", "--background": "#0A0A0A", "--card": "#171717", "--border": "#262626" });
+    const pair = {
+      green: ["#16A34A", "#FFFFFF", "#22C55E", "#09090B"],
+      blue: ["#2563EB", "#FFFFFF", "#3B82F6", "#09090B"],
+      violet: ["#7C3AED", "#FFFFFF", "#8B5CF6", "#FAFAFA"],
+      rose: ["#E11D48", "#FFFFFF", "#F43F5E", "#FAFAFA"],
+      emerald: ["#059669", "#FFFFFF", "#10B981", "#09090B"],
+      orange: ["#EA580C", "#FFFFFF", "#F97316", "#09090B"],
+      amber: ["#D97706", "#FFFFFF", "#F59E0B", "#09090B"],
+      red: ["#DC2626", "#FFFFFF", "#EF4444", "#FAFAFA"],
+      yellow: ["#CA8A04", "#09090B", "#EAB308", "#09090B"],
+      default: input.baseColor === "gray" ? ["#111827", "#F9FAFB", "#F9FAFB", "#111827"] : null,
+    }[input.accentTheme];
+    if (pair) {
+      colors["--primary"] = colors["--ring"] = pair[light ? 0 : 2];
+      colors["--primary-foreground"] = pair[light ? 1 : 3];
+    }
+    const css = input.css?.match(light ? /:root\s*\{([^}]*)/ : /\.dark\s*\{([^}]*)/)?.[1] ?? "";
+    for (const [, key, value] of css.matchAll(/(--[a-z-]+):\s*(#[0-9a-f]{6,8});/gi)) colors[key] = value;
+    return colors;
+  }
+  function defaultPreset() {
+    const values = {
+      style: "nova", font: "Inter", radiusSource: "style", baseColor: "neutral", accentTheme: "default",
+      radius: null, base: null, iconLibrary: "lucide", sourceVersion: "shadcn@4.24.1",
+      lightCss: {}, darkCss: {}, incompatible: [], ignored: ["menuColor (default)", "menuAccent (subtle)", "chartColor (neutral)"],
+    };
+    return {
+      id: "shadcn-default", name: "Padrão do shadcn", source: "shadcn/preset.DEFAULT_PRESET_CONFIG", code: "b0", values,
+      metrics: themeMetrics(values), styleTokens: { "--font-sans": "Inter" },
+      lightTokens: themeColors(values, "light"), darkTokens: themeColors(values, "dark"),
+    };
+  }
+  function themeGallery() {
+    const text = { "--primary-foreground": "#09090B", "--sidebar-primary-foreground": "#09090B" };
+    return [["Vega", "green"], ["Nova", "blue"], ["Maia", "violet"], ["Lyra", "default"]].map(([style, accentTheme]) => {
+      const input = { style, baseColor: "gray", accentTheme };
+      const lightOverrides = style === "Vega" ? text : {};
+      const darkOverrides = style === "Maia" ? text : {};
+      return {
+        ...input, metrics: themeMetrics(input), styleTokens: {}, lightOverrides, darkOverrides,
+        lightTokens: { ...themeColors(input, "light"), ...lightOverrides },
+        darkTokens: { ...themeColors(input, "dark"), ...darkOverrides },
+      };
+    });
+  }
+  // Mock the resolved hex tokens only. The Rust suite covers CSS parsing and formula evaluation.
+  function themeContrast(colors, mode) {
+    const over = (hex, base) => {
+      const channels = hex.slice(1).match(/../g).map((value) => parseInt(value, 16) / 255);
+      const alpha = channels[3] ?? 1;
+      return base.map((v, i) => v * (1 - alpha) + channels[i] * alpha);
+    };
+    const luminance = (rgb) => {
+      const [r, g, b] = rgb.map((v) => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+      return .2126 * r + .7152 * g + .0722 * b + .05;
+    };
+    const page = over(colors["--background"], [1, 1, 1]);
+    const card = over(colors["--card"], page);
+    return ["background", "card", "popover", "muted", "primary", "secondary", "accent", "destructive", "sidebar", "input", "ring"]
+      .map((key) => {
+        const indicator = key === "ring" || key === "input";
+        const foreground = key === "background" ? "--foreground" : "--" + key + (indicator ? "" : "-foreground");
+        const background = key === "ring" ? "--card" : key === "input" ? "--background" : "--" + key;
+        const inside = ["primary", "secondary", "destructive", "sidebar", "input"].includes(key);
+        const surface = key === "background" ? page : over(colors[background], inside ? card : page);
+        const bg = luminance(surface);
+        const contrast = (hex) => {
+          const value = luminance(over(hex, surface));
+          return Math.max(bg / value, value / bg);
+        };
+        const minimum = indicator ? 3 : 4.5;
+        const ratio = contrast(colors[foreground]);
+        const grade = ratio < minimum ? "fail" : indicator ? "pass" : ratio >= 7 ? "AAA" : "AA";
+        const color = grade === "fail" && !indicator && ["#09090B", "#FFFFFF"].find((hex) => contrast(hex) >= minimum);
+        return { mode, foreground, background, minimum, ratio, grade, suggestion: color ? { color, ratio: contrast(color) } : null };
+      });
+  }
+  function themePreview(input) {
+    const metrics = themeMetrics(input);
+    if (!input.edits?.includes("font") && window.appliedThemeFont) metrics.fontSans = window.appliedThemeFont;
+    const lightTokens = themeColors(input, "light");
+    const darkTokens = themeColors(input, "dark");
+    const contrastPairs = [...themeContrast(lightTokens, "light"), ...themeContrast(darkTokens, "dark")];
+    const library = workspace.documents.find((doc) => doc.role === "design_system");
+    const edits = (input.edits ?? []).filter((key) => !["iconLibrary", "siteMode", "metricOverrides"].includes(key));
+    const resolved = { ...input, font: metrics.fontSans, radius: metrics.radiusControl + "px", replace: "Substituir tema", saved: input.saved?.style };
+    const changes = edits.map((token) => {
+      const isMode = token === "style" || token === "activeColorMode";
+      const docId = isMode ? input.docId : library?.id ?? input.docId;
+      return {
+        docId, docName: workspace.documents.find((d) => d.id === docId)?.name,
+        collectionId: "10:2", modeId: "10:21", variableId: isMode ? null : token,
+        frameId: isMode ? input.frameId : null, frameName: isMode ? "Login" : null,
+        mode: "Style", token, before: null, after: String(resolved[token]), conversion: null, derived: false,
+      };
+    });
+    const initial = themeMetrics({ style: input.style });
+    for (const [key, value] of Object.entries(input.metricOverrides ?? {})) {
+      if (value === initial[key]) continue;
+      const token = "--" + key.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+      changes.push({
+        docId: library?.id ?? input.docId, docName: library?.name, collectionId: "10:2", modeId: "10:21",
+        variableId: token, frameId: null, frameName: null, mode: input.style, token,
+        before: initial[key] + "px", after: value + "px", conversion: null, derived: false,
+      });
+    }
+    const files = [];
+    const file = (path, change) => files.push({ path, kind: "update", changes: [change] });
+    if (edits.some((edit) => !["style", "activeColorMode"].includes(edit))) {
+      file(".figmify/design-systems.json", "Salvar os perfis e as referências do tema");
+      file("src/styles/theme.css", "Substituir a folha de variáveis dos modos Claro e Escuro.");
+    }
+    if (input.edits?.some((edit) => ["style", "iconLibrary"].includes(edit))) {
+      file("components.json", "Atualizar a configuração para novas adições");
+    }
+    if (input.siteMode === "light") file("index.html", "Modo inicial do site → Claro");
+    const codeReview = !input.syncToCode ? null : window.ambiguousThemeTarget
+      ? { compatible: false, warnings: ["Não foi possível confirmar a importação de src/styles/theme.css pelo app."], files: [] }
+      : { compatible: true, warnings: [], files };
+    const shadow = input.shadow ?? appliedThemes.get(workspace.documents)?.styles[input.style]?.shadow ?? null;
+    const styleTokens = { "--font-sans": metrics.fontSans };
+    if (shadow != null) {
+      for (const [size, factor] of [["sm", 1], ["md", 2], ["lg", 4]]) {
+        const y = shadow * factor;
+        styleTokens["--shadow-" + size] = y ? `0 ${y}px ${3 * y}px rgb(0 0 0 / 18%)` : "none";
+      }
+    }
+    const preview = {
+      codeReview,
+      style: input.style ? input.style[0].toUpperCase() + input.style.slice(1) : "Vega",
+      iconLibrary: input?.iconLibrary ?? "lucide",
+      base: input?.base ?? "radix",
+      shadow,
+      metrics, radius: metrics.radiusControl / 16 + "rem",
+      lightTokens, darkTokens, contrastPairs,
+      styleTokens,
+      changes, reviewId: "review-" + JSON.stringify([input, codeReview]), warnings: [], profileChanges: [],
+      requiresReview: input.syncToCode || edits.includes("replace") || changes.some((c) => c.docId !== input.docId),
+      affectedFrames: changes.filter((c) => c.frameId),
+      contrastWarnings: contrastPairs.filter((pair) => pair.grade === "fail")
+        .map((pair) => `${pair.mode} · ${pair.foreground} sobre ${pair.background}`),
+      baseMismatchWarning: input?.base === "base" && workspace.detectedShadcn?.base === "radix"
+        ? "O projeto usa Radix UI (`radix-ui`), mas o preset selecionado usa Base UI (`base`)."
+        : null,
+      ignoredTokens: [],
+    };
+    const block = (selector, values) => `${selector} {\n${Object.entries(values).map(([key, value]) => `  ${key}: ${value};`).join("\n")}\n}\n`;
+    return {
+      ...preview,
+      lightCss: preview.lightTokens, darkCss: preview.darkTokens,
+      cssDeclarations: block(":root", { "--radius": preview.radius, ...preview.styleTokens, ...preview.lightTokens })
+        + "\n" + block(".dark", preview.darkTokens),
+    };
+  }
   window.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
     transformCallback: (callback) => callback,
@@ -704,47 +923,123 @@ export function installTauri() {
           if (window.attachedShadcnLibrary) Object.assign(workspace, window.attachedShadcnLibrary);
           return structuredClone({ ...workspace, targetRepoPath: repoPath });
         }
+        case "list_saved_shadcn_themes":
+        case "update_saved_shadcn_themes": {
+          if (!savedCatalogs.has(repoPath)) savedCatalogs.set(repoPath, {
+            version: 1, temporary: !repoPath, revision: crypto.randomUUID(), themes: [], favorites: [],
+          });
+          const catalog = savedCatalogs.get(repoPath);
+          if (args?.operation) {
+            if (args.revision !== catalog.revision) throw new Error("Os temas mudaram. Recarregue a lista.");
+            const { type, id, origin, value, name, values } = args.operation;
+            if (type === "saveCopy") catalog.themes.push({ id: crypto.randomUUID(), name: name.trim(), values });
+            if (type === "rename") catalog.themes.find((item) => item.id === id).name = name.trim();
+            if (type === "delete") catalog.themes = catalog.themes.filter((item) => item.id !== id);
+            if (type === "favorite" || type === "delete") {
+              catalog.favorites = catalog.favorites.filter((item) => item.id !== id || item.origin !== (origin ?? "saved"));
+              if (value) catalog.favorites.push({ origin, id });
+            }
+            catalog.revision = crypto.randomUUID();
+          }
+          return structuredClone(catalog);
+        }
+        case "get_shadcn_theme_context": {
+          (window.shadcnThemeContextRequests ??= []).push(args);
+          const collections = workspace.variableCollections ?? [];
+          const theme = collections.find((c) => c.name === "Theme");
+          const styles = collections.find((c) => c.name === "Style");
+          const library = workspace.documents.find((d) => d.role === "design_system");
+          const frames = workspace.documents.filter((d) => d.role === "screen")
+            .flatMap((doc) => doc.pages.flatMap((page) => page.children.filter((node) => node.nodeType === "FRAME")));
+          const frame = frames.find((node) => node.docId === args.docId && node.id === args.frameId);
+          const mode = (col, node) => col?.modes.find((m) => m.modeId === (node?.activeModes?.[col.id] ?? col.defaultModeId));
+          const color = (node) => mode(theme, node)?.name.toLowerCase() ?? node?.activeModeId ?? "dark";
+          const style = mode(styles, frame)?.name ?? "Vega";
+          const metrics = themeMetrics({ style, radiusSource: "current", font: window.appliedThemeFont });
+          const current = appliedThemes.get(workspace.documents)?.styles[style.toLowerCase()];
+          const profile = workspace.designSystems.find((p) => p.id === workspace.activeDesignSystemId);
+          return {
+            docId: args.docId ?? null, frameId: args.frameId ?? null,
+            targetDocId: library?.id ?? args.docId ?? null, targetName: library?.name ?? null,
+            themeCollectionId: theme?.id ?? null, styleCollectionId: styles?.id ?? null,
+            themeModeId: mode(theme, frame)?.modeId ?? color(frame), styleModeId: mode(styles, frame)?.modeId ?? null,
+            mixedModes: frames.some((node) => color(node) !== color(frames[0]) || mode(styles, node) !== mode(styles, frames[0])),
+            colorMode: color(frame),
+            style, radius: metrics.radiusControl / 16 + "rem",
+            font: metrics.fontSans, shadow: current?.shadow ?? null,
+            lightTokens: themeColors({}, "light"), darkTokens: themeColors({}, "dark"),
+            metrics, styleTokens: current?.styleTokens ?? {}, gallery: themeGallery(),
+            officialPresets: window.hideOfficialThemes ? [] : [defaultPreset()],
+            styleMetrics: Object.fromEntries(Object.keys(window.shadcnSample?.styles ?? {}).map((style) =>
+              [style, themeMetrics({ style, radiusSource: "current" })])),
+            detectedShadcn: workspace.detectedShadcn ?? null,
+            base: workspace.detectedShadcn?.base ?? (profile?.primitives === "base-ui" ? "base" : "radix"),
+            canSync: Boolean(repoPath), sourceRevision: "theme-" + (window.applyShadcnThemeRequests?.length ?? 0),
+          };
+        }
+        case "parse_shadcn_theme_import": {
+          const result = {
+            style: null, baseColor: null, accentTheme: null, radius: null, iconLibrary: null, base: null,
+            sourceVersion: null, font: null, radiusSource: null,
+            lightCss: {}, darkCss: {}, ignored: [], incompatible: [],
+          };
+          if (args.kind === "preset") {
+            if (args.text === "c0") throw new Error("Código de preset inválido ou de versão incompatível. Importe CSS ou parâmetros explícitos do Create.");
+            if (args.text === "b0") return defaultPreset().values;
+            if (args.text === "--preset buHOyOm --base base") return {
+              ...defaultPreset().values, base: "base", style: "lyra", font: "JetBrains Mono", radius: "0rem", radiusSource: null, accentTheme: "blue",
+            };
+            if (args.text === "--style lyra --theme blue") return { ...result, style: "lyra", accentTheme: "blue" };
+            if (args.text === "?style=nova&theme=blue&radius=0.75rem&iconLibrary=tabler&baseColor=slate") {
+              return { ...result, style: "nova", accentTheme: "blue", radius: "0.75rem", iconLibrary: "tabler", baseColor: "slate" };
+            }
+          } else if (args.kind === "css") {
+            if (args.text.includes("invalid")) throw new Error("Cor inválida para --primary.");
+            if (args.text.includes("--primary: #777777")) {
+              return { ...result,
+                lightCss: { "--foreground": "#777777", "--ring": "#FFFFFF", "--input": "#FFFFFF" },
+                darkCss: { "--primary": "#777777", "--primary-foreground": "#FFFFFF", "--card-foreground": "#18181B" },
+              };
+            }
+            if (args.text.includes("--foreground: #777777")) {
+              return { ...result, lightCss: { "--background": "#FFFFFF", "--foreground": "#777777" } };
+            }
+            if (args.text.includes("--primary: #123456")) return { ...result, lightCss: { "--primary": "#123456" } };
+          }
+          throw new Error("Nenhum valor compatível encontrado.");
+        }
         case "preview_shadcn_theme": {
           (window.previewShadcnThemeRequests ??= []).push(args.input);
           if (typeof window.mockThemePreview === "function") {
             return window.mockThemePreview(args.input);
           }
-          const hasLowContrast = Boolean(args.input?.css?.includes("#777777"));
-          return {
-            style: args.input?.style ?? "Vega",
-            iconLibrary: args.input?.iconLibrary ?? "lucide",
-            base: args.input?.base ?? "radix",
-            radius: args.input?.style?.toLowerCase() === "lyra" ? "0rem" : (args.input?.radius ?? "0.5rem"),
-            lightTokens: { "--background": "#FFFFFF", "--foreground": "#09090B", "--primary": "#18181B", "--primary-foreground": "#FAFAFA", "--card": "#FFFFFF", "--border": "#E4E4E7" },
-            darkTokens: { "--background": "#09090B", "--foreground": "#FAFAFA", "--primary": "#FAFAFA", "--primary-foreground": "#18181B", "--card": "#18181B", "--border": "#27272A" },
-            styleTokens: { "--font-sans": args.input?.font, "--shadow-md": args.input?.shadow ? "0 6px 18px rgb(0 0 0 / 18%)" : "none" },
-            changes: hasLowContrast ? [{ mode: "Light", token: "--foreground", before: "#09090B", after: "#777777" }] : [],
-            contrastWarnings: hasLowContrast
-              ? ["Modo Light: contraste insuficiente entre --foreground e --background (1.9:1, recomendado >= 4.5:1)."]
-              : [],
-            baseMismatchWarning: args.input?.base === "base" && workspace.detectedShadcn?.base === "radix"
-              ? "O projeto usa Radix UI (`radix-ui`), mas o preset selecionado usa Base UI (`base`)."
-              : null,
-            ignoredTokens: [],
-          };
+          return themePreview(args.input);
         }
         case "apply_shadcn_theme": {
+          const preview = themePreview(args.input);
+          if (window.staleTheme || args.reviewId !== preview.reviewId) {
+            window.staleTheme = false;
+            throw new Error("O tema mudou. Atualize a revisão antes de aplicar.");
+          }
           (window.applyShadcnThemeRequests ??= []).push(args.input);
-          const preview = {
-            style: args.input?.style ?? "Vega",
-            iconLibrary: args.input?.iconLibrary ?? "lucide",
-            base: args.input?.base ?? "radix",
-            radius: args.input?.radius ?? "0.5rem",
-            lightTokens: { "--background": "#FFFFFF", "--foreground": "#09090B", "--primary": "#18181B", "--primary-foreground": "#FAFAFA" },
-            darkTokens: { "--background": "#09090B", "--foreground": "#FAFAFA", "--primary": "#FAFAFA", "--primary-foreground": "#18181B" },
-            contrastWarnings: [],
-            baseMismatchWarning: null,
-            ignoredTokens: [],
-          };
+          const { lightTokens, darkTokens, metrics, shadow, styleTokens } = preview;
+          appliedThemes.set(workspace.documents, {
+            lightTokens, darkTokens,
+            styles: { ...appliedThemes.get(workspace.documents)?.styles, [args.input.style]: { metrics, shadow, styleTokens } },
+          });
+          if (args.input.edits?.includes("style")) {
+            const styles = workspace.variableCollections?.find((c) => c.name === "Style");
+            const mode = styles?.modes.find((m) => m.name.toLowerCase() === args.input.style);
+            for (const doc of workspace.documents.filter((doc) => doc.role === "screen")) {
+              for (const frame of doc.pages.flatMap((page) => page.children)) {
+                if (mode) frame.activeModes = { ...frame.activeModes, [styles.id]: mode.modeId };
+              }
+            }
+          }
           return {
             workspace: structuredClone({ ...workspace, targetRepoPath: repoPath }),
             preview,
-            syncedFiles: args.input?.syncToCode ? ["src/styles/theme.css", "index.html", "components.json"] : [],
+            syncedFiles: preview.codeReview?.files.map(({ path }) => path) ?? [],
           };
         }
         case "open_fig_file":

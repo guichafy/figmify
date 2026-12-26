@@ -1681,10 +1681,10 @@ fn execute_write(ws: &mut WorkspaceState, tool_name: &str, args: &Value) -> (Str
                 documents, history, ..
             } = ws;
             match undo_in_workspace(documents, history, doc_id) {
-                Ok(status) => (
-                    json!({ "undone": true, "history": status }).to_string(),
-                    true,
-                ),
+                Ok(status) => {
+                    crate::design_systems::shadcn_theme::reconcile_theme_history(ws, doc_id);
+                    (json!({ "undone": true, "history": status }).to_string(), true)
+                }
                 Err(e) => (format!("Undo failed: {}", e), false),
             }
         }
