@@ -8,7 +8,9 @@ default-run = "figmify"
 
 [lib]
 name = "figmify_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Desktop-only Tauri app: staticlib/cdylib are only needed for mobile targets
+# and otherwise emit ~600 MB of unused debug archives per worktree.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -64,3 +66,15 @@ integration-inputs = []
 [[test]]
 name = "figma_compat"
 required-features = ["integration-inputs"]
+
+# Keep local and worktree target/ directories compact and avoid macOS unpacked
+# .rcgu.o debuginfo bloat. Override with CARGO_PROFILE_DEV_DEBUG=2 when stepping
+# through figmify_lib in a debugger; third-party dependencies stay stripped.
+[profile.dev]
+debug = false
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = "symbols"
