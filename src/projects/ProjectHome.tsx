@@ -13,7 +13,7 @@ import {
 import type { WorkspaceSnapshot } from "../types";
 import { FigmifyBrand } from "../shell/TopBar";
 import { ThemeSwitch } from "../shell/ThemeSwitch";
-import { AppDetails, choice, DesignSystemSelect, label, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
+import { AppDetails, choice, DesignSystemSelect, label, PathField, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
 import { TemplateBuilder } from "./TemplateBuilder";
 import { ProjectArt } from "./ProjectArt";
 import "./ProjectHome.css";
@@ -340,11 +340,7 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                 <div className="min-w-0 space-y-5">
                   {mode === "figma" && (
                     <div>
-                      <label className={label} htmlFor="project-file">Arquivo do Figma</label>
-                      <button id="project-file" type="button" onClick={pickFigma} className="project-field" title={figmaPath}>
-                        <FileUp size={17} className="shrink-0 text-accent" aria-hidden="true" />
-                        <span className="truncate">{figmaPath ? pathName(figmaPath) : "Selecionar arquivo .fig"}</span>
-                      </button>
+                      <PathField id="project-file" name="Arquivo do Figma" kind="file" path={figmaPath} empty="Selecionar arquivo .fig" onPick={pickFigma} />
                     </div>
                   )}
                   <div>
@@ -353,15 +349,11 @@ export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSet
                       value={name} onChange={e => { setName(e.target.value); setError(""); }} />
                   </div>
                   <div>
-                    <label className={label} htmlFor="project-location">Local da nova pasta</label>
-                    <button type="button" id="project-location" className="project-field" title={parent}
-                      onClick={() => run("Selecionando pasta…", async () => {
+                    <PathField id="project-location" name="Local da nova pasta" kind="folder" path={parent} empty="Escolher pasta de destino"
+                      onPick={() => void run("Selecionando pasta…", async () => {
                         const path = await pickDirectoryDialog("Onde criar a pasta do projeto?");
                         if (path) setParent(path);
-                      })}>
-                      <FolderOpen size={17} className="shrink-0 text-accent" aria-hidden="true" />
-                      <span className="truncate" dir="rtl"><bdi>{parent || "Escolher pasta de destino"}</bdi></span>
-                    </button>
+                      })} />
                     <p className="mt-1.5 break-words text-xs text-muted">
                       {name.trim() ? <>O projeto será criado na nova pasta <strong className="font-medium">{name.trim()}</strong>.</> : "O Figmify criará uma pasta com o nome do projeto."}
                     </p>

@@ -56,6 +56,19 @@ test("the form says what will be created before it is", async ({ page }) => {
   expect(await commands(page)).toEqual([]);
 });
 
+test("the file and the folder are announced with what was chosen", async ({ page }) => {
+  await page.getByRole("button", { name: /^Importar do Figma/ }).click();
+  const file = page.getByRole("button", { name: /^Arquivo do Figma/ });
+  const folder = page.getByRole("button", { name: /^Local da nova pasta/ });
+  await expect(file).toHaveAccessibleName("Arquivo do Figma Selecionar arquivo .fig");
+  await expect(folder).toHaveAccessibleName("Local da nova pasta Escolher pasta de destino");
+  await folder.click();
+  await expect(folder).toHaveAccessibleName("Local da nova pasta /projects");
+  await page.evaluate(() => { window.dialogPath = "/downloads/Loja.fig"; });
+  await file.click();
+  await expect(file).toHaveAccessibleName("Arquivo do Figma Loja.fig");
+});
+
 test("the form follows the stack of the chosen Design System", async ({ page }) => {
   await page.evaluate(async () => {
     const { designSystems } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});

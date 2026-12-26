@@ -5,7 +5,7 @@ import { pathName, type PersonalTemplate, type ProfileOption, type TemplateDraft
 import { api, pickFigFileDialog } from "../lib/tauri";
 import type { AcpUiEvent, WorkspaceSnapshot } from "../types";
 import { ProjectArt } from "./ProjectArt";
-import { choice, DesignSystemSelect, label, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
+import { choice, DesignSystemSelect, label, PathField, previewPanel, primary, secondary, TemplateCanvas } from "./ProjectFields";
 
 type Permission = Extract<AcpUiEvent, { eventType: "permission_request" }>;
 
@@ -151,11 +151,7 @@ export function TemplateBuilder({ workspace, profiles, initialProfileId, busy, r
             </div>
           ) : (
             <div>
-              <label className={label} htmlFor="template-file">Arquivo do Figma</label>
-              <button id="template-file" type="button" className="project-field" onClick={chooseFile} title={file}>
-                <FileUp size={17} className="shrink-0 text-accent" />
-                <span className="truncate">{file ? pathName(file) : "Selecionar arquivo .fig"}</span>
-              </button>
+              <PathField id="template-file" name="Arquivo do Figma" kind="file" path={file} empty="Selecionar arquivo .fig" onPick={chooseFile} />
               <p className="mt-2 text-xs leading-5 text-muted">O template guarda uma cópia de todas as páginas. O arquivo original e o visual das camadas são preservados.</p>
             </div>
           )}

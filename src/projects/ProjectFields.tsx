@@ -1,14 +1,37 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, FileUp, FolderOpen } from "lucide-react";
 import { DomSvgRenderer } from "../canvas/DomSvgRenderer";
 import { designSystemOptions, shadcnLibrary } from "../lib/designSystems";
-import { appDetails, type ProfileOption, type TemplatePreview } from "../lib/projects";
+import { appDetails, pathName, type ProfileOption, type TemplatePreview } from "../lib/projects";
 import type { DesignSystemProfile } from "../types";
 
 export const primary = "inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-action px-4 text-sm font-medium text-white enabled:hover:bg-action-hover";
 export const secondary = "inline-flex h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium text-body enabled:hover:bg-hover enabled:hover:text-ink";
 export const choice = "flex items-center justify-center gap-2 rounded-lg border border-line bg-panel text-[13px] font-medium text-body hover:border-accent/60 aria-pressed:border-accent aria-pressed:bg-selected aria-pressed:text-accent";
 export const label = "mb-2 block text-[13px] font-medium text-body";
+
+/** A button that opens the system dialog. Its accessible name has the label and the current choice. */
+export function PathField({ id, name, kind, path, empty, onPick }: {
+  id: string;
+  name: string;
+  kind: "file" | "folder";
+  path: string;
+  empty: string;
+  onPick: () => void;
+}) {
+  const Icon = kind === "file" ? FileUp : FolderOpen;
+  return (
+    <>
+      <label id={`${id}-label`} className={label} htmlFor={id}>{name}</label>
+      <button id={id} type="button" className="project-field" title={path} aria-labelledby={`${id}-label ${id}-value`} onClick={onPick}>
+        <Icon size={17} className="shrink-0 text-accent" aria-hidden="true" />
+        {kind === "file"
+          ? <span id={`${id}-value`} className="truncate">{path ? pathName(path) : empty}</span>
+          : <span className="truncate" dir="rtl"><bdi id={`${id}-value`}>{path || empty}</bdi></span>}
+      </button>
+    </>
+  );
+}
 
 export const previewPanel = "project-preview figmify-canvas-grid flex min-h-[412px] min-w-0 flex-col items-center justify-center overflow-hidden rounded-xl border border-line p-4 text-center text-sm text-muted";
 
