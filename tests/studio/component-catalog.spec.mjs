@@ -1590,10 +1590,12 @@ test("shadcn tells what is left to do by hand after an install", async ({ page }
   await page.evaluate(() => {
     window.projectDocuments.detectedShadcn.tailwindCss = "src/styles/index.css";
     window.shadcnDetail = { docs: "Envolva o app com o TooltipProvider.\n<b>texto</b>" };
+    // As in a second install: the first one left `macos.css`, and nobody imported it.
     window.shadcnPlanFiles = [
-      { path: "src/app/macos.css", action: "create" }, { path: "src/styles/extra.css", action: "create" },
-      { path: "src/components/menu.module.css", action: "create" }, { path: "src/app/old.css", action: "overwrite" },
+      { path: "src/app/macos.css", action: "skip" }, { path: "src/styles/extra.css", action: "create" },
+      { path: "src/app/old.css", action: "overwrite" },
     ];
+    window.shadcnUnimported = ["src/app/macos.css", "src/styles/extra.css"];
   });
   await openRegistries(page);
   await registry(page, "@studio").click();

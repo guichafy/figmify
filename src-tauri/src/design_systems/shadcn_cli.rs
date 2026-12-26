@@ -61,6 +61,8 @@ pub struct AddPlan {
     pub dependencies: Vec<String>,
     /// CSS variables, environment variables and fonts, in the words of the CLI.
     pub other: Vec<String>,
+    /// Style sheets of the items that the main one of the project does not import.
+    pub unimported_styles: Vec<String>,
     /// Set when the packages need a confirmation that the project does not have yet.
     pub pending_install: Option<PendingInstall>,
     /// Covers the plan and the configuration of the project. Installing requires the same one.
@@ -282,6 +284,8 @@ impl Cli {
             plan.pending_install = self.installs.pending(root);
         }
         plan.revision = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+        // Left out of the revision: adding the import during a review does not ask for another one.
+        plan.unimported_styles = unimported_styles(&root, &plan.files);
         Ok(plan)
     }
 
@@ -377,6 +381,67 @@ fn missing_packages<'a>(root: &Path, planned: &'a [String]) -> impl Iterator<Ite
             .iter()
             .any(|field| manifest[field].get(name).is_some())
     })
+}
+
+/// The CLI creates style sheets and does not import them. A later plan calls one that stayed behind
+/// identical or existing, so the action alone does not tell whether something is left to do.
+fn unimported_styles(root: &Path, files: &[PlannedFile]) -> Vec<String> {
+    let main = registry::detect_shadcn_components_json(root)
+        .and_then(|config| config.tailwind_css)
+        .map(|name| project_path("", &name));
+    let imported = main.as_deref().and_then(|main| {
+        let css = std::fs::read_to_string(scoped_entry(root, main).ok()?).ok()?;
+        Some(imports(main, &css))
+    });
+    files
+        .iter()
+        .filter(|file| file.path.ends_with(".css") && !file.path.ends_with(".module.css"))
+        .filter(|file| main.as_ref() != Some(&file.path))
+        .filter(|file| match &imported {
+            Some(imported) => !imported.contains(&file.path),
+            // Without a main style sheet to read, only a new one is surely left out.
+            None => file.action == FileAction::Create,
+        })
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+/// The paths in the project that `css`, the content of `sheet`, imports.
+fn imports(sheet: &str, css: &str) -> Vec<String> {
+    // Comments and strings are matched too, so that neither an import in a comment counts nor a
+    // glob such as `"../**/*.tsx"` starts one.
+    static TOKEN: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r#"(?s)/\*.*?\*/|@import\s+(?:url\(\s*)?["']?([^"')\s;]+)|"[^"\n]*"|'[^'\n]*'"#)
+            .unwrap()
+    });
+    let folder = sheet.rsplit_once('/').map_or("", |(folder, _)| folder);
+    TOKEN
+        .captures_iter(css)
+        .filter_map(|found| {
+            let target = found.get(1)?.as_str();
+            // `@` is the usual alias of `src` in Vite projects, including the ones made here.
+            Some(match target.strip_prefix("@/") {
+                Some(rest) => project_path("src", rest),
+                None if target.starts_with('/') => project_path("", target),
+                None => project_path(folder, target),
+            })
+        })
+        .collect()
+}
+
+/// `target` seen from `folder`, in the form of the paths that the CLI prints.
+fn project_path(folder: &str, target: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in folder.split('/').chain(target.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 fn found_items(out: &str, offset: u32) -> AppResult<SearchPage> {

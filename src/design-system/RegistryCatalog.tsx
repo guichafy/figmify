@@ -238,7 +238,7 @@ export function PlanFiles({ plan, stylesheet }: { plan: ShadcnAddPlan; styleshee
       {imports.length > 0 && (
         <div className="space-y-1 text-warning">
           <p>
-            A instalação cria uma folha de estilo, e a CLI não a importa. Se o item não fizer isso, os componentes ficam sem os estilos do registry.
+            O item traz uma folha de estilo, e a CLI não a importa. Se o item não fizer isso, os componentes ficam sem os estilos do registry.
             {" "}Depois de instalar, acrescente em <code className="break-all">{stylesheet ?? "sua folha de estilo principal"}</code>, junto dos outros <code>@import</code>:
           </p>
           <pre className="overflow-x-auto font-mono">{imports.join("\n")}</pre>
@@ -249,16 +249,14 @@ export function PlanFiles({ plan, stylesheet }: { plan: ShadcnAddPlan; styleshee
   );
 }
 
-/** The CLI creates style sheets but does not import them. CSS modules are always used by a component. */
+/** The lines that bring the style sheets of an item into the main one. */
 export function styleImports(plan: ShadcnAddPlan, stylesheet?: string | null): string[] {
   const from = stylesheet?.split("/").slice(0, -1) ?? [];
-  return plan.files
-    .filter(({ action, path }) => action === "create" && path.endsWith(".css") && !path.endsWith(".module.css"))
-    .map(({ path }) => {
-      const to = path.split("/");
-      let shared = 0;
-      while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) shared++;
-      const up = "../".repeat(from.length - shared) || "./";
-      return `@import "${up}${to.slice(shared).join("/")}";`;
-    });
+  return plan.unimportedStyles.map((path) => {
+    const to = path.split("/");
+    let shared = 0;
+    while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) shared++;
+    const up = "../".repeat(from.length - shared) || "./";
+    return `@import "${up}${to.slice(shared).join("/")}";`;
+  });
 }
