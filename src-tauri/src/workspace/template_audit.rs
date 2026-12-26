@@ -128,8 +128,8 @@ fn guid(value: &Value) -> Option<(u64, u64)> {
     Some((value["sessionID"].as_u64()?, value["localID"].as_u64()?))
 }
 
-/// Layers that use what the parser does not read yet, counted in the source of the file.
-fn unsupported(raw: &Value) -> Value {
+/// Count source features independently of the renderer. Keep the original JSON key for older reports.
+fn source_features(raw: &Value) -> Value {
     let layers = raw["nodeChanges"]
         .as_array()
         .map(Vec::as_slice)
@@ -332,7 +332,7 @@ fn community_template_journey() {
             "nodes": doc.node_count,
             "closedInstances": doc.closed_instances,
             "repeatability": repeatability,
-            "unsupported": unsupported(&ws.raw_archives[&doc.id].raw_message),
+            "unsupported": source_features(&ws.raw_archives[&doc.id].raw_message),
             "pages": doc.pages.iter().map(|p| json!({
                 "name": p.name, "items": p.children.len(),
                 "first": p.children.first().map(|f| &f.name),
