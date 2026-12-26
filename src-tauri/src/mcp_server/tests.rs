@@ -603,7 +603,9 @@ fn protocol_version_negotiation_and_initialize_instructions() {
     assert!(!ro_instr.is_empty() && !rw_instr.is_empty());
     assert_ne!(ro_instr, rw_instr);
     assert!(ro_instr.to_ascii_lowercase().contains("read-only"));
+    assert!(ro_instr.contains("get_implementation_context"));
     assert!(rw_instr.to_ascii_lowercase().contains("canvas"));
+    assert!(rw_instr.contains("compose_frame"));
 }
 
 #[test]

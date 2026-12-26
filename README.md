@@ -29,7 +29,7 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 - **Componentes e Code Connect** permitem explorar os componentes TSX do projeto e do perfil ativo, montar templates com JSX, comparar o React em execução via Vite com o Figma e aplicar tokens de cor, tipografia, espaçamento e raio dos cantos diretamente no TSX. Use **Analisar todos** para conferir os vínculos salvos, inclusive componentes fora da página com providers React configuráveis, revisar as correções por arquivo e aplicá-las em vários componentes. **Desfazer tudo** reverte o último lote. Revise os vínculos em **Code → Tokens**.
 - **[Registries do shadcn/ui](docs/guia-de-uso.md#componentes-do-shadcnui):** escolha os registries do projeto, veja os itens de cada um com código, pacotes e base (Radix ou Base UI), revise e instale com a CLI oficial em versão fixa. Também é possível inicializar um projeto e gerar o seu próprio registry.
 - **[Skills e MCPs por Design System](docs/guia-de-uso.md#skills-e-mcps-de-cada-design-system):** cada perfil oferece aos agentes de Code o seu conjunto, com confirmação antes de instalar ou conectar.
-- **Agente ACP multi-provedor com servidor MCP próprio:** integração de primeira classe com **Devin CLI** (`devin acp`), **Claude Code** (`claude-agent-acp` ou fallback `npx` confirmado), **Codex** (`codex-acp` ou fallback `npx` confirmado) e executáveis ACP v1 **Personalizados**, mantendo sessões, histórico e permissões isolados entre **Canvas & IR** (25 ferramentas MCP, edição local e bloqueio de escrita no repositório) e **Code** (13 ferramentas de leitura).
+- **Agente ACP multi-provedor com servidor MCP próprio:** integração de primeira classe com **Devin CLI** (`devin acp`), **Claude Code** (`claude-agent-acp` ou fallback `npx` confirmado), **Codex** (`codex-acp` ou fallback `npx` confirmado) e executáveis ACP v1 **Personalizados**, mantendo sessões, histórico e permissões isolados entre **Canvas & IR** (31 ferramentas MCP, edição local e bloqueio de escrita no repositório) e **Code** (15 ferramentas de leitura e comparação visual).
 - **Navegador compartilhado, Fast Refresh e comparação 1×:** aba controlada do Chrome com Chrome DevTools MCP, detecção e setup assistido de Fast Refresh (React + Vite), salvamento automático de prévias e comparação visual pixel a pixel com o Figma.
 
 ## Fluxo principal
@@ -86,7 +86,7 @@ Suítes opcionais (`pnpm test:template`, `pnpm test:browser`, `pnpm test:fast-re
 | --- | --- |
 | [docs/guia-de-uso.md](docs/guia-de-uso.md) | Projetos, templates, aparência, Canvas & IR, protótipos, copiar/colar com o Figma, imagens/instâncias, Design Systems, Code Connect e Componentes |
 | [docs/code-e-agente.md](docs/code-e-agente.md) | Fluxo em Code, navegador Chrome compartilhado, recuperação de capturas, Fast Refresh, comparação visual 1×, skills, sessão ACP, agentes (**Devin CLI**, **Claude Code**, **Codex**), permissões e limites |
-| [docs/testes-e-qualidade.md](docs/testes-e-qualidade.md) | Suítes automatizadas, manutenção de fixtures e snapshots, Semgrep e compatibilidade com arquivos reais do Figma e Primer React |
+| [docs/testes-e-qualidade.md](docs/testes-e-qualidade.md) | Suítes automatizadas, manutenção de fixtures, Semgrep e compatibilidade com arquivos reais do Figma |
 | [docs/product-decisions.md](docs/product-decisions.md) | Decisões permanentes de produto e contratos comportamentais |
 | [docs/README.md](docs/README.md) | Índice geral de documentação, análises técnicas, especificações e arquivo histórico |
 

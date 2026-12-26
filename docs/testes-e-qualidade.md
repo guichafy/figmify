@@ -16,7 +16,7 @@ A suíte roda sem Figma Desktop, arquivos privados ou credenciais de agentes. Os
 
 | Comando | Cobertura |
 | --- | --- |
-| `pnpm check:harness` | Integridade dos `AGENTS.md`, frontmatter das skills em `.agents/skills/` e paridade de comandos IPC entre Rust e frontend |
+| `pnpm check:harness` | Integridade dos `AGENTS.md`, `CLAUDE.md`, skills em `.agents/skills/` (`.claude/skills`), `.agents/hooks.json`, scripts `pnpm`, paridade de comandos IPC e contagem de ferramentas MCP |
 | `pnpm test` | Testes Node.js do frontend |
 | `pnpm test:agent` | Testes da conversa, da sessão ACP e do preview (Node.js 22.6+) |
 | `pnpm test:rust` | Rust e integrações com os arquivos de referência |
@@ -68,7 +68,7 @@ pnpm test:figma
 
 O workflow [semgrep.yml](../.github/workflows/semgrep.yml) roda em pull requests, na `main` e uma vez por semana. Ele tem duas partes:
 
-- **Regras do projeto**, em [.semgrep/project.yml](../.semgrep/project.yml). `invoke`, `listen` ou `@tauri-apps/api/window` fora de `src/lib/tauri.ts`, chamadas `reqwest`/`api.figma.com` em `src-tauri/src/figma/` e execução de processos/shell em `src-tauri/src/fast_refresh/` derrubam o CI. `fs::write` e comandos Tauri sem `async` aparecem apenas como aviso, porque já existem no código.
+- **Regras do projeto**, em [.semgrep/project.yml](../.semgrep/project.yml). `invoke`, `listen` ou `@tauri-apps/api/window` fora de `src/lib/tauri.ts`, `dangerouslySetInnerHTML` em `src/agent/` ou `src/design-system/`, `enum`/`namespace` nos módulos testados via `node --experimental-strip-types`, chamadas `reqwest`/`api.figma.com` em `src-tauri/src/figma/`, execução de processos em analisadores estáticos (`fast_refresh/config.rs`, `dev_server/detect.rs`, `dev_server/dependencies.rs`, `storybook/mod.rs`, `design_systems/tokens_scanner.rs`) e invocação de shell em runners nativos (`fast_refresh/`, `dev_server/runner.rs`, `design_systems/npx.rs`, `storybook/preview.rs`) derrubam o CI. `fs::write` e comandos Tauri sem `async` aparecem apenas como aviso, porque já existem no código.
 - **Políticas da organização** no Semgrep AppSec Platform, com `semgrep ci`. Essa parte envia os achados e os dados do repositório para o semgrep.dev e exige o secret `SEMGREP_APP_TOKEN` no GitHub. Sem ele, como em pull requests de forks, o passo é pulado com um aviso.
 
 Para rodar na sua máquina, com [uv](https://docs.astral.sh/uv/) instalado:

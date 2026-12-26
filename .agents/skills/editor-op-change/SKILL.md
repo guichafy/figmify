@@ -26,9 +26,10 @@ Leia [src-tauri/src/editor/AGENTS.md](../../../src-tauri/src/editor/AGENTS.md), 
    - Se a operação puder editar um componente mestre (`SYMBOL`), verifique se as instâncias no mesmo arquivo e em outros documentos abertos recebem a atualização preservando overrides locais, marcam os documentos afetados como `dirty` e revertem no `undo`.
    - Mantenha `mutated_node_ids` e `deleted_node_ids` restauráveis no `undo`/`redo` para não perder campos Kiwi ao salvar.
 
-3. **Auto Layout e Variable Modes:**
+3. **Auto Layout, Propriedades Nativas e Variable Modes:**
    - Se a operação alterar dimensões, padding, espaçamento ou filhos de frames com Auto Layout, garanta recálculo determinístico via [src-tauri/src/editor/layout.rs](../../../src-tauri/src/editor/layout.rs) (`taffy`).
-   - Preserve a separação ortogonal entre Active Design System e Variable Modes ([src-tauri/src/editor/modes.rs](../../../src-tauri/src/editor/modes.rs)).
+   - Se alterar propriedades nativas de instância (`VARIANT`, `BOOLEAN`, `TEXT`, `INSTANCE_SWAP`), sincronize [src-tauri/src/editor/components.rs](../../../src-tauri/src/editor/components.rs), [src/editor/InstancePropsEditor.tsx](../../../src/editor/InstancePropsEditor.tsx) e as ferramentas MCP `set_instance_properties` / `instantiate_component`.
+   - Preserve a separação ortogonal entre Active Design System e Variable Modes ([src-tauri/src/editor/modes.rs](../../../src-tauri/src/editor/modes.rs)), mantendo resolução independente por coleção (`active_modes` e `set_collection_mode`).
 
 4. **Composição MCP e Renderizadores:**
    - Se a propriedade puder ser criada por agentes em `compose_frame`, exponha o mapeamento em [src-tauri/src/editor/compose.rs](../../../src-tauri/src/editor/compose.rs) e [src-tauri/src/mcp_server/compose.rs](../../../src-tauri/src/mcp_server/compose.rs) (mantendo o limite de 128 camadas).

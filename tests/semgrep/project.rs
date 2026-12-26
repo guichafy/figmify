@@ -19,6 +19,8 @@ mod tests {
     fn fixture() {
         // ok: non-atomic-file-write
         std::fs::write("fixture", b"data").unwrap();
+        // ok: no-command-in-fast-refresh-config, no-command-in-static-analyzers, no-shell-in-fast-refresh, no-shell-in-process-runners
+        let _ = std::process::Command::new("sh");
     }
 }
 
@@ -57,12 +59,12 @@ async fn fetch_remote() {
 }
 
 fn run_tools(binary: &str) {
-    // ruleid: no-command-in-fast-refresh-config
+    // ruleid: no-command-in-fast-refresh-config, no-command-in-static-analyzers
     let _ = Command::new(binary);
-    // ruleid: no-command-in-fast-refresh-config, no-shell-in-fast-refresh
+    // ruleid: no-command-in-fast-refresh-config, no-command-in-static-analyzers, no-shell-in-fast-refresh, no-shell-in-process-runners
     let _ = Command::new("sh");
-    // ruleid: no-command-in-fast-refresh-config, no-shell-in-fast-refresh
+    // ruleid: no-command-in-fast-refresh-config, no-command-in-static-analyzers, no-shell-in-fast-refresh, no-shell-in-process-runners
     let _ = std::process::Command::new("/bin/bash");
-    // ruleid: no-command-in-fast-refresh-config, no-shell-in-fast-refresh
+    // ruleid: no-command-in-fast-refresh-config, no-command-in-static-analyzers, no-shell-in-fast-refresh, no-shell-in-process-runners
     let _ = tokio::process::Command::new("cmd.exe");
 }

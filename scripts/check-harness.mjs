@@ -1,19 +1,23 @@
 #!/usr/bin/env node
 // Verifies repository agent harness integrity:
-// 1. Relative links in every AGENTS.md and .agents/skills/*/SKILL.md resolve to real files.
+// 1. Relative links, stale paths, and pnpm script refs in AGENTS.md, CLAUDE.md, and .agents/skills/**.
 // 2. Every module AGENTS.md is indexed by root AGENTS.md and stays within the context budget.
-// 3. Every .agents/skills/<name>/SKILL.md has valid frontmatter and is indexed by root AGENTS.md.
+// 3. Every .agents/skills/<name>/SKILL.md has valid frontmatter, is indexed by root AGENTS.md, and matches .claude/skills.
 // 4. Tauri IPC parity between src-tauri/src/lib.rs, src/lib/tauri.ts, and tests/studio/tauri.mjs.
-// 5. No stale paths to removed root files or folders inside AGENTS.md or SKILL.md.
+// 5. MCP tool count parity between src-tauri/src/mcp_server/mod.rs and harness/product docs.
+// 6. Optional .agents/hooks.json schema and local script path integrity.
 
 import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
 const MAX_AGENTS_BYTES = 12_000;
+const WARN_AGENTS_BYTES = 9_600; // 80% of MAX_AGENTS_BYTES
 const IGNORED_DIRS = new Set([
+  ".claude",
   ".git",
   ".pnpm-store",
+  ".superpowers",
   ".worktrees",
   "dist",
   "node_modules",
@@ -25,7 +29,7 @@ const IGNORED_DIRS = new Set([
 
 const STALE_PATH_PATTERNS = [
   { label: "HANDOFF.md", re: /(?<!archive\/)(?<![a-zA-Z0-9_-])HANDOFF\.md\b/ },
-  { label: "src/components/", re: /\bsrc\/components\// },
+  { label: "src/components/", re: /(?<![/\w-])src\/components\// },
   { label: "src-tauri/src/browser.rs", re: /\bsrc-tauri\/src\/browser\.rs\b/ },
   { label: "src-tauri/src/code_browser.rs", re: /\bsrc-tauri\/src\/code_browser\.rs\b/ },
   { label: "src-tauri/src/visual_review.rs", re: /\bsrc-tauri\/src\/visual_review\.rs\b/ },
@@ -34,10 +38,53 @@ const STALE_PATH_PATTERNS = [
   { label: "src-tauri/src/skills.rs", re: /\bsrc-tauri\/src\/skills\.rs\b/ },
   { label: "src-tauri/src/template_studio.rs", re: /\bsrc-tauri\/src\/template_studio\.rs\b/ },
   { label: "src-tauri/src/repository_files.rs", re: /\bsrc-tauri\/src\/repository_files\.rs\b/ },
+  { label: "src-tauri/src/design_systems/mui_modes.rs", re: /\bsrc-tauri\/src\/design_systems\/mui_modes\.rs\b/ },
+  { label: "templates/web/stacks/mui/", re: /\btemplates\/web\/stacks\/mui\// },
+  { label: "templates/web/stacks/cupertino/", re: /\btemplates\/web\/stacks\/cupertino\// },
+  { label: "templates/web/profiles/acme-ds/", re: /\btemplates\/web\/profiles\/acme-ds\// },
+  { label: "tests/storybook/snapshots/", re: /\btests\/storybook\/snapshots\// },
 ];
+
+const PNPM_BUILTINS = new Set([
+  "add",
+  "audit",
+  "config",
+  "create",
+  "dedupe",
+  "dlx",
+  "env",
+  "exec",
+  "fetch",
+  "help",
+  "i",
+  "init",
+  "install",
+  "link",
+  "list",
+  "ls",
+  "outdated",
+  "pack",
+  "patch",
+  "prune",
+  "publish",
+  "rebuild",
+  "remove",
+  "rm",
+  "run",
+  "start",
+  "store",
+  "test",
+  "unlink",
+  "up",
+  "update",
+  "why",
+]);
 
 const errors = [];
 const warnings = [];
+
+const packageJson = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"));
+const packageScripts = new Set(Object.keys(packageJson.scripts ?? {}));
 
 function rel(filePath) {
   return path.relative(ROOT, filePath).split(path.sep).join("/");
@@ -59,6 +106,29 @@ function walk(dir, matchFn, out = []) {
 function stripCode(markdown) {
   const withoutFences = markdown.replace(/```[\s\S]*?```/g, "");
   return withoutFences.replace(/`[^`\n]*`/g, "");
+}
+
+function extractCodeSegments(markdown) {
+  const segments = [];
+  for (const m of markdown.matchAll(/```[^\n]*\n([\s\S]*?)```/g)) {
+    segments.push(m[1]);
+  }
+  const withoutFences = markdown.replace(/```[\s\S]*?```/g, "");
+  for (const m of withoutFences.matchAll(/`([^`\n]+)`/g)) {
+    segments.push(m[1]);
+  }
+  return segments;
+}
+
+function checkPnpmScripts(filePath, content) {
+  const fileRel = rel(filePath);
+  for (const segment of extractCodeSegments(content)) {
+    for (const match of segment.matchAll(/\bpnpm\s+(?:run\s+)?([a-z0-9][a-z0-9:_-]*)/g)) {
+      const script = match[1];
+      if (PNPM_BUILTINS.has(script) || packageScripts.has(script)) continue;
+      errors.push(`${fileRel}: script inexistente em package.json -> pnpm ${script}`);
+    }
+  }
 }
 
 function checkLinksAndStaleRefs(filePath, content) {
@@ -93,6 +163,8 @@ function checkLinksAndStaleRefs(filePath, content) {
       errors.push(`${fileRel}: referência a caminho movido/arquivado (${label})`);
     }
   }
+
+  checkPnpmScripts(filePath, content);
 }
 
 // 1. Check all AGENTS.md files
@@ -111,14 +183,42 @@ for (const filePath of agentsFiles) {
     errors.push(`${fileRel}: arquivo vazio.`);
   } else if (bytes > MAX_AGENTS_BYTES) {
     errors.push(`${fileRel}: ${bytes} bytes excede o teto de ${MAX_AGENTS_BYTES} bytes.`);
+  } else if (bytes > WARN_AGENTS_BYTES) {
+    warnings.push(
+      `${fileRel}: ${bytes}/${MAX_AGENTS_BYTES} bytes (${Math.round((bytes / MAX_AGENTS_BYTES) * 100)}% do teto). Considere mover detalhes para references/ de uma skill.`
+    );
   }
   checkLinksAndStaleRefs(filePath, content);
   if (filePath !== rootAgentsPath && !rootAgentsText.includes(`(${fileRel})`)) {
     errors.push(`AGENTS.md raiz não referencia ${fileRel}.`);
   }
+
+  // Warn about unmentioned source files inside module AGENTS.md
+  const isModuleAgents =
+    fileRel.startsWith("src/") && fileRel !== "src/AGENTS.md" ||
+    fileRel.startsWith("src-tauri/src/");
+  if (isModuleAgents) {
+    const modDir = path.dirname(filePath);
+    const codeFiles = walk(modDir, (name) => {
+      if (name === "AGENTS.md" || name === "tests.rs" || name.endsWith("_tests.rs")) return false;
+      return /\.(rs|ts|tsx|js|mjs)$/.test(name);
+    }).map((f) => path.relative(modDir, f).split(path.sep).join("/"));
+    const unmentioned = codeFiles.filter(
+      (cf) => !content.includes(cf) && !content.includes(path.basename(cf))
+    );
+    if (unmentioned.length > 0) {
+      warnings.push(`${fileRel}: arquivos sem menção no mapa -> ${unmentioned.join(", ")}`);
+    }
+  }
 }
 
-// 2. Check all .agents/skills/*/SKILL.md files
+// 1b. Check CLAUDE.md
+const claudePath = path.join(ROOT, "CLAUDE.md");
+if (fs.existsSync(claudePath)) {
+  checkLinksAndStaleRefs(claudePath, fs.readFileSync(claudePath, "utf8"));
+}
+
+// 2. Check all .agents/skills/*/SKILL.md (+ references/*.md) and .claude/skills symlink
 const skillsDir = path.join(ROOT, ".agents", "skills");
 const skillNames = [];
 if (!fs.existsSync(skillsDir)) {
@@ -127,7 +227,8 @@ if (!fs.existsSync(skillsDir)) {
   for (const entry of fs.readdirSync(skillsDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const skillName = entry.name;
-    const skillFile = path.join(skillsDir, skillName, "SKILL.md");
+    const skillDir = path.join(skillsDir, skillName);
+    const skillFile = path.join(skillDir, "SKILL.md");
     const skillRel = rel(skillFile);
     if (!fs.existsSync(skillFile)) {
       errors.push(`.agents/skills/${skillName}: SKILL.md ausente.`);
@@ -154,8 +255,23 @@ if (!fs.existsSync(skillsDir)) {
     if (!rootAgentsText.includes(`(${skillRel})`)) {
       errors.push(`AGENTS.md raiz não referencia a skill ${skillRel}.`);
     }
+
+    const refsDir = path.join(skillDir, "references");
+    if (fs.existsSync(refsDir)) {
+      for (const refFile of walk(refsDir, (name) => name.endsWith(".md"))) {
+        checkLinksAndStaleRefs(refFile, fs.readFileSync(refFile, "utf8"));
+      }
+    }
+
     skillNames.push(skillName);
   }
+}
+
+const claudeSkillsPath = path.join(ROOT, ".claude", "skills");
+if (!fs.existsSync(claudeSkillsPath)) {
+  errors.push(".claude/skills ausente (esperado symlink para ../.agents/skills).");
+} else if (fs.realpathSync(claudeSkillsPath) !== fs.realpathSync(skillsDir)) {
+  errors.push(".claude/skills não aponta para .agents/skills.");
 }
 
 // 3. Check Tauri IPC parity: src-tauri/src/lib.rs <-> src/lib/tauri.ts <-> tests/studio/tauri.mjs
@@ -214,6 +330,80 @@ if (unmocked.length > 0) {
   );
 }
 
+// 4. Check MCP tool count parity between src-tauri/src/mcp_server/mod.rs and docs
+const mcpModPath = path.join(ROOT, "src-tauri", "src", "mcp_server", "mod.rs");
+const mcpMod = fs.readFileSync(mcpModPath, "utf8");
+const schemasFnMatch = mcpMod.match(
+  /fn schemas_for\([\s\S]*?let mut tools = json!\(\[([\s\S]*?)\]\);\s*if access == Access::ReadOnly[\s\S]*?let mut writes = json!\(\[([\s\S]*?)\]\);/
+);
+let mcpSummary = "";
+if (schemasFnMatch) {
+  const countToolsInBlock = (block) => {
+    const inlineNames = [...block.matchAll(/"name":\s*"([a-z0-9_]+)"/g)].length;
+    const schemaCalls = [...block.matchAll(/\b[a-z_]+::schema\(\)/g)].length;
+    return inlineNames + schemaCalls;
+  };
+  const readCount = countToolsInBlock(schemasFnMatch[1]);
+  const writeCount = countToolsInBlock(schemasFnMatch[2]);
+  const canvasRemoved = mcpMod.includes('tool["name"] != "save_fig_document"') ? 1 : 0;
+  const codeCompare = mcpMod.includes("name\": COMPARE_PREVIEW") ? 1 : 0;
+  const canvasCount = readCount + writeCount - canvasRemoved;
+  const codeCount = readCount + codeCompare;
+  mcpSummary = `, ${canvasCount}/${codeCount} ferramentas MCP`;
+
+  const mcpDocs = [
+    path.join(ROOT, "src-tauri", "src", "mcp_server", "AGENTS.md"),
+    path.join(ROOT, "README.md"),
+    path.join(ROOT, "docs", "code-e-agente.md"),
+  ];
+  for (const docPath of mcpDocs) {
+    if (!fs.existsSync(docPath)) continue;
+    const text = fs.readFileSync(docPath, "utf8");
+    const docRel = rel(docPath);
+    const matches = [...text.matchAll(/\b(\d+)\s+ferramentas\b/g)].map((m) => Number(m[1]));
+    for (const n of matches) {
+      if (n !== canvasCount && n !== codeCount) {
+        errors.push(
+          `${docRel}: contagem de ferramentas MCP desatualizada (${n} ferramentas; atual: ${canvasCount} em Canvas, ${codeCount} em Code).`
+        );
+      }
+    }
+  }
+}
+
+// 5. Validate optional .agents/hooks.json
+const hooksPath = path.join(ROOT, ".agents", "hooks.json");
+if (fs.existsSync(hooksPath)) {
+  try {
+    const hooksConfig = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+    const hooksDir = path.dirname(hooksPath);
+    const checkHookList = (list) => {
+      if (!Array.isArray(list)) return;
+      for (const item of list) {
+        if (Array.isArray(item?.hooks)) {
+          checkHookList(item.hooks);
+        } else if (typeof item?.command === "string") {
+          const localScript = item.command.match(/(?:^|\s)(?:\.\/([^\s"']+))/);
+          if (localScript) {
+            const scriptPath = path.resolve(hooksDir, localScript[1]);
+            if (!fs.existsSync(scriptPath)) {
+              errors.push(`.agents/hooks.json: script inexistente -> ./${localScript[1]}`);
+            }
+          }
+        }
+      }
+    };
+    for (const hookGroup of Object.values(hooksConfig)) {
+      if (!hookGroup || typeof hookGroup !== "object") continue;
+      for (const eventKey of ["SessionStart", "PreToolUse", "PostToolUse", "PreInvocation", "PostInvocation", "Stop"]) {
+        checkHookList(hookGroup[eventKey]);
+      }
+    }
+  } catch (err) {
+    errors.push(`.agents/hooks.json: JSON inválido (${err.message}).`);
+  }
+}
+
 // Report
 if (errors.length > 0) {
   console.error("Falha na verificação do harness:");
@@ -224,7 +414,7 @@ if (errors.length > 0) {
 }
 
 console.log(
-  `✓ Harness íntegro: ${agentsFiles.length} AGENTS.md, ${skillNames.length} skills, ${rustCommands.size} comandos IPC em paridade.`
+  `✓ Harness íntegro: ${agentsFiles.length} AGENTS.md, ${skillNames.length} skills, ${rustCommands.size} comandos IPC em paridade${mcpSummary}.`
 );
 for (const warn of warnings) {
   console.log(`  ℹ ${warn}`);

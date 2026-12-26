@@ -14,7 +14,7 @@ Concentra os testes unitários TypeScript/Node, os testes E2E da interface (Play
 
 1. **Contrato de mock IPC (`tests/studio/tauri.mjs`):** qualquer comando Tauri acionado pela interface durante um teste Playwright precisa estar simulado em [studio/tauri.mjs](studio/tauri.mjs); comandos não simulados falham o teste propositalmente.
 2. **Build antes de Playwright Studio:** `tests/studio/` serve o conteúdo compilado de `dist/`. Ao rodar `playwright test` diretamente com `-g`, execute `pnpm build` antes (o script `pnpm test:studio` já faz isso).
-3. **Sem regenerar referências para "fazer passar":** nunca atualize snapshots em `tests/storybook/snapshots/` nem fixtures em `src-tauri/tests/fixtures/figma/` para silenciar um teste quebrado; atualize apenas após mudança visual/estrutural intencional seguindo [docs/testes-e-qualidade.md](../docs/testes-e-qualidade.md).
+3. **Sem regenerar referências para "fazer passar":** nunca atualize fixtures em `src-tauri/tests/fixtures/figma/` para silenciar um teste quebrado; atualize apenas após mudança estrutural intencional seguindo [docs/testes-e-qualidade.md](../docs/testes-e-qualidade.md).
 4. **Restrições do Node strip-types:** módulos importados por `tests/*.test.mjs` devem evitar `enum`, `namespace` e JSX, usar `import type` e incluir extensão `.ts` nos imports de valores.
 5. **Regras Semgrep sempre testadas:** toda nova regra em [.semgrep/project.yml](../.semgrep/project.yml) deve ter pelo menos um caso `ruleid` e um caso `ok` em `tests/semgrep/`.
 
@@ -25,6 +25,6 @@ Use a skill [`studio-e2e-test`](../.agents/skills/studio-e2e-test/SKILL.md) ao c
 ```bash
 pnpm test
 pnpm test:studio
-pnpm test:storybook
 pnpm test:semgrep
+pnpm check:harness
 ```

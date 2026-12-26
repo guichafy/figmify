@@ -22,9 +22,12 @@ Expõe o estado do Figmify ao agente ACP via MCP stdio e ponte HTTP loopback aut
 - **Rótulos neutros:** operações de escrita registram rótulos `"Agente: ..."` no histórico Undo/Redo e `create_document` usa `"AgentScreen.fig"` como nome padrão.
 - **Segurança da ponte:** credenciais/tokens de loopback passam apenas via `FIGMIFY_MCP_BRIDGE_TOKEN` no ambiente do servidor filho e nunca devem aparecer em logs, erros ou `acp/details.rs`.
 
-## Validação
+## Validação e skill
+
+Use a skill [`mcp-server-and-acp-change`](../../../.agents/skills/mcp-server-and-acp-change/SKILL.md) ao alterar ferramentas, schemas ou privilégios do servidor MCP.
 
 ```bash
 pnpm test:rust
 cargo test --manifest-path src-tauri/Cargo.toml --locked --lib -- --ignored
+pnpm check:harness
 ```

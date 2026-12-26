@@ -13,7 +13,8 @@ export function clipboardError(error: unknown) {
 
 /** Display hint only. Both applications use the same Figma scene format. */
 export function clipboardSource(payload: string): "Figmify" | "Figma" | null {
-  const meta = /<!--\(figmeta\)([A-Za-z0-9+/=]{1,8192})\(\/figmeta\)-->/.exec(payload);
+  // Escape '<' so static analyzers do not parse '<!--' as an Annex B JS comment.
+  const meta = /\x3c!--\(figmeta\)([A-Za-z0-9+/=]{1,8192})\(\/figmeta\)-->/.exec(payload);
   if (!meta) return null;
   try {
     const { fileKey, dataType } = JSON.parse(atob(meta[1]));
