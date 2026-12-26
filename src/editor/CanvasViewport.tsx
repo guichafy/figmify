@@ -18,7 +18,6 @@ import {
   Ruler,
   Save,
   Search,
-  ShieldCheck,
   FilePlus2,
   FolderOpen,
   Square,
@@ -45,7 +44,6 @@ import {
 import { resolveActiveCollectionModeId } from "../lib/shadcnAssets";
 import type {
   CodeConnectRegistry,
-  DesignIRDocument,
   DesignSystemProfile,
   EditorOp,
   FigNode,
@@ -87,7 +85,6 @@ interface CanvasViewportProps {
   activeDesignSystem: DesignSystemProfile | null;
   availableModes: VariableMode[];
   variableCollections?: VariableCollection[];
-  frameIr: DesignIRDocument | null;
   historyStatus: HistoryStatus | null;
   onSelectNode: (nodeId: string) => void;
   onHoverNode: (nodeId: string | null) => void;
@@ -160,7 +157,6 @@ export function CanvasViewport({
   activeDesignSystem,
   availableModes,
   variableCollections = [],
-  frameIr,
   historyStatus,
   onSelectNode,
   onHoverNode,
@@ -1367,7 +1363,6 @@ export function CanvasViewport({
             ? "cursor-crosshair"
             : "figmify-cursor-select";
 
-  const coverage = frameIr?.audit.coveragePercent ?? 100;
   const rulerOffset = showRulers ? RULER_SIZE : 0;
   const viewportW = Math.max(stageSize.width - rulerOffset, 100);
   const viewportH = Math.max(stageSize.height - rulerOffset, 100);
@@ -1456,7 +1451,7 @@ export function CanvasViewport({
           })}
         </nav>
 
-        {/* Right Controls: Undo/Redo, Copy as Figma, Save .fig, Coords, DS Coverage, Zoom */}
+        {/* Right Controls: Undo/Redo, Copy as Figma, Save .fig, Coords, Zoom */}
         <div className="flex shrink-0 items-center gap-1 min-[1400px]:gap-1.5">
           <div className="flex items-center gap-0.5 rounded-md border border-line bg-workspace p-0.5">
             <button
@@ -1695,23 +1690,6 @@ export function CanvasViewport({
               Y <strong className="font-normal text-body">{cursorCanvasPos ? cursorCanvasPos.y : "—"}</strong>
             </span>
           </div>
-
-          {frameIr && (
-            <button
-              type="button"
-              title="Mostrar mapeamentos do Code Connect (Shift+O)"
-              aria-pressed={showOverlay}
-              onClick={() => setShowOverlay((v) => !v)}
-              className={`flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium whitespace-nowrap aria-pressed:ring-1 ${
-                coverage >= 80
-                  ? "bg-success/8 text-success"
-                  : "bg-warning/8 text-warning"
-              }`}
-            >
-              <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-              DS {coverage.toFixed(0)}%
-            </button>
-          )}
 
           {/* Zoom Dropdown */}
           <div className="relative">

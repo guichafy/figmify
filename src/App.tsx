@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Layers, SwatchBook } from "lucide-react";
 import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
 import { CodeSidebar } from "./agent/CodeSidebar";
 import { CodeToolbar, CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
@@ -21,7 +20,8 @@ import { TokensView, type FigmaVariableEditInput } from "./design-system/TokensV
 import { CanvasViewport } from "./editor/CanvasViewport";
 import { findFigmaNodeForPreview } from "./lib/figmaGeometry";
 import { readImageFile, type ImportImages } from "./editor/ImagePicker";
-import { InspectorPanel, type InspectorTab } from "./editor/InspectorPanel";
+import { CanvasToolbar } from "./editor/CanvasToolbar";
+import { InspectorPanel } from "./editor/InspectorPanel";
 import { LayerTree, type CanvasSidebarTab } from "./editor/LayerTree";
 import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, missingImageCount } from "./lib/figmaClipboard";
 import { unsavedDocuments } from "./lib/projects";
@@ -127,7 +127,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<StudioTab>("canvas");
   const [canvasPage, setCanvasPage] = useState<CanvasPage>("canvas");
   const [canvasSidebarTab, setCanvasSidebarTab] = useState<CanvasSidebarTab>("chat");
-  const [inspector, setInspector] = useState<InspectorTab>("design");
+  const [inspectorOpen, setInspectorOpen] = useState({ canvas: true, prototype: true });
   const [codePage, setCodePage] = useState<CodePage>("files");
   const [projectRevision, setProjectRevision] = useState(0);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
@@ -135,7 +135,8 @@ export default function App() {
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
-  const [frameIr, setFrameIr] = useState<DesignIRDocument | null>(null);
+  const [irResult, setIrResult] = useState<{ docId: string; ir: DesignIRDocument } | null>(null);
+  const frameIr = irResult?.docId === selectedDocId && irResult.ir.frameId === selectedFrameId ? irResult.ir : null;
   const [startupError, setStartupError] = useState<string | null>(null);
   const [tokenError, setTokenError] = useState<string | null>(null);
   const tokenRequest = useRef(0);
@@ -206,7 +207,8 @@ export default function App() {
   );
   const agentBusy = canvas.busy || code.busy;
   const inTokens = activeTab === "canvas" && canvasPage === "tokens";
-  const inCanvasEditor = activeTab === "canvas" && canvasPage === "canvas";
+  const inCanvasEditor = activeTab === "canvas" && canvasPage !== "tokens";
+  const showInspector = canvasPage !== "tokens" && inspectorOpen[canvasPage];
   const activeAgent = activeTab === "code" || inTokens ? code : canvas;
   const lastCodeTurn = code.turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
   const devServer = useDevServer(projectPath, workspace?.targetRepoPath ?? null, activeTab === "code", lastCodeTurn, notify);
@@ -342,17 +344,17 @@ export default function App() {
   // Refresh Semantic Design IR whenever selected frame or Code Connect registry changes
   useEffect(() => {
     if (!isTauriRuntime() || !selectedDocId || !selectedFrameId) {
-      setFrameIr(null);
+      setIrResult(null);
       return;
     }
     let cancelled = false;
     api
       .getFrameIr(selectedDocId, selectedFrameId)
       .then((ir) => {
-        if (!cancelled) setFrameIr(ir);
+        if (!cancelled) setIrResult({ docId: selectedDocId, ir });
       })
       .catch(() => {
-        if (!cancelled) setFrameIr(null);
+        if (!cancelled) setIrResult(null);
       });
     return () => {
       cancelled = true;
@@ -589,12 +591,12 @@ export default function App() {
     setCodePage("files");
     setCanvasPage("canvas");
     setCanvasSidebarTab("chat");
-    setInspector("design");
+    setInspectorOpen({ canvas: true, prototype: true });
     setSelectedDocId(init.docId);
     setSelectedFrameId(init.frameId);
     setSelectedNodeId(init.nodeId);
     setHoveredNodeId(null);
-    setFrameIr(null);
+    setIrResult(null);
     setClipboardSourcePath(null);
     setDraftCodeConnect(null);
     setSelectedCodeConnectId(null);
@@ -1278,50 +1280,29 @@ export default function App() {
       )}
       {projectPath && <main key={projectPath} className="flex flex-1 flex-col overflow-hidden">
         {activeTab === "canvas" && (
-          <nav
-            aria-label="Ferramentas de Canvas & IR"
-            className="@container flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-panel px-3"
-          >
-            <button
-              type="button"
-              aria-current={canvasPage === "canvas" ? "page" : undefined}
-              onClick={() => setCanvasPage("canvas")}
-              className="flex shrink-0 items-center gap-1.5 rounded-md px-2 @min-[850px]:px-3 py-1.5 text-xs font-medium text-muted hover:bg-hover aria-[current=page]:bg-selected aria-[current=page]:text-accent"
-            >
-              <Layers size={15} aria-hidden="true" />
-              Canvas
-            </button>
-            <button
-              type="button"
-              aria-current={canvasPage === "tokens" ? "page" : undefined}
-              onClick={() => {
-                setTokenFilter("");
-                setCanvasPage("tokens");
-              }}
-              className="flex shrink-0 items-center gap-1.5 rounded-md px-2 @min-[850px]:px-3 py-1.5 text-xs font-medium text-muted hover:bg-hover aria-[current=page]:bg-selected aria-[current=page]:text-accent"
-            >
-              <SwatchBook size={15} aria-hidden="true" />
-              Tokens
-              {code.permissions.length > 0 && canvasPage !== "tokens" && (
-                <span className="size-1.5 rounded-full bg-warning" title="Permissão pendente em Code" />
-              )}
-            </button>
-            <div className="ml-auto flex shrink-0 items-center gap-2">
-              {activeDesignSystem && (
-                <button
-                  type="button"
-                  onClick={() => setDesignSystemsOpen(true)}
-                  className="hidden @min-[900px]:flex max-w-60 min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
-                  title="Abrir gerenciador de Design Systems"
-                >
-                  <span className="size-2 shrink-0 rounded-full" style={{ background: activeDesignSystem.brandColor }} />
-                  <span className="truncate">
-                    {activeDesignSystem.name} · {tokensBundle?.tokens.length ?? activeDesignSystem.referenceTokens.length} tokens
-                  </span>
-                </button>
-              )}
-            </div>
-          </nav>
+          <CanvasToolbar
+            page={canvasPage}
+            onPage={(page) => {
+              if (page === "tokens") setTokenFilter("");
+              setCanvasPage(page);
+            }}
+            pendingPermission={code.permissions.length > 0}
+            profile={activeDesignSystem}
+            tokenCount={tokensBundle?.tokens.length ?? activeDesignSystem?.referenceTokens.length ?? 0}
+            onOpenDesignSystems={() => setDesignSystemsOpen(true)}
+            inspectorOpen={showInspector}
+            onToggleInspector={() => {
+              if (canvasPage !== "tokens") {
+                setInspectorOpen((open) => ({ ...open, [canvasPage]: !open[canvasPage] }));
+              }
+            }}
+            frameIr={frameIr}
+            onInspectNode={(id) => {
+              setSelectedNodeId(id);
+              setCanvasPage("canvas");
+              setInspectorOpen((open) => ({ ...open, canvas: true }));
+            }}
+          />
         )}
         <CodeToolbar
           workspace={workspace}
@@ -1419,7 +1400,6 @@ export default function App() {
               activeDesignSystem={activeDesignSystem}
               availableModes={workspace.availableModes ?? []}
               variableCollections={workspace.variableCollections ?? []}
-              frameIr={frameIr}
               historyStatus={selectedDocId ? workspace.history?.[selectedDocId] ?? null : null}
               onSelectNode={(nid) => setSelectedNodeId(nid)}
               onHoverNode={setHoveredNodeId}
@@ -1441,11 +1421,15 @@ export default function App() {
               onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
           )}
-          <div className={inCanvasEditor ? "flex" : "hidden"}>
+          <div
+            aria-hidden={!showInspector}
+            inert={!showInspector}
+            className={inCanvasEditor
+              ? `flex shrink-0 overflow-clip motion-safe:transition-[max-width] ${showInspector ? "max-w-80" : "max-w-0"}`
+              : "hidden"}
+          >
             <InspectorPanel
-              tab={inspector}
-              setTab={setInspector}
-              prototype={selectedDoc && selectedNode && (
+              prototype={canvasPage === "prototype" && selectedDoc && selectedNode && (
                 <PrototypePanel doc={selectedDoc} node={selectedNode} onDispatchOps={handleDispatchOps}
                   onSelectNode={setSelectedNodeId} onAddScreen={(duplicate) => void handleAddScreen(duplicate)}
                   onPlay={() => setPlayFrom(startingScreen(selectedDoc, selectedNode.id))} />
@@ -1465,9 +1449,8 @@ export default function App() {
               componentSets={workspace.componentSets ?? []}
               availableModes={workspace.availableModes ?? []}
               variableCollections={workspace.variableCollections ?? []}
-              frameIr={frameIr}
+              canImplement={!!frameIr}
               codeConnect={workspace.codeConnect}
-              onSelectNode={(nid) => setSelectedNodeId(nid)}
               onCreateMappingForNode={handleCreateMappingForNode}
               onGenerateWithDevin={handleGenerateFromInspector}
               onJumpToCodeConnect={(entryId) => {

@@ -310,12 +310,11 @@ test("instantiates real shadcn library Button from Assets, edits VARIANT/BOOLEAN
     symbolNodeId: "sym:btn-default-default",
   });
 
-  // 2. Select instantiated Button in Layers, open Design tab, edit VARIANT, BOOLEAN, INSTANCE_SWAP and TEXT
+  // 2. Select instantiated Button in Layers, edit VARIANT, BOOLEAN, INSTANCE_SWAP and TEXT
   await page.getByRole("tab", { name: /Layers/ }).click();
   await sidebar.getByRole("button", { name: /^Button/ }).click();
 
   const inspector = page.getByRole("complementary", { name: "Inspetor de propriedades" });
-  await inspector.getByRole("tab", { name: "Design" }).click();
 
   // Switch VARIANT -> outline
   await inspector.getByLabel("Propriedade variant").selectOption("outline");

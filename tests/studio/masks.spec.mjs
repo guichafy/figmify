@@ -74,7 +74,6 @@ test("both Canvas engines cut the layers above a mask", async ({ page }) => {
 });
 
 test("the exported PNG respects the mask", async ({ page }) => {
-  await page.getByRole("tab", { name: "Design" }).click();
   await button(page, "PNG @2x").click();
   await expect.poll(() => page.evaluate(() => window.exportedAssets.length)).toBe(1);
   const payload = await page.evaluate(() => window.exportedAssets[0].payload);
@@ -82,7 +81,7 @@ test("the exported PNG respects the mask", async ({ page }) => {
 });
 
 test("a masked group does not take the clicks of the layers below it", async ({ page }) => {
-  await page.getByRole("tab", { name: "Protótipo" }).click();
+  await button(page.getByRole("navigation", { name: "Ferramentas de Canvas & IR" }), "Protótipo").click();
   await button(page, "Reproduzir").click();
   const player = page.getByRole("dialog", { name: "Reprodução do protótipo" });
   await expect(button(player, "Fundo. Ir para Próxima")).toBeVisible();
