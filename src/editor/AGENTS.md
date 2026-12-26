@@ -9,7 +9,9 @@ Interface interativa da área **Canvas & IR**: manipulação direta no Canvas in
 - [InstancePropsEditor.tsx](InstancePropsEditor.tsx) — edição de propriedades `VARIANT`, `BOOLEAN`, `TEXT` e `INSTANCE_SWAP` (seletor pesquisável de ícones SVG) em instâncias de `ComponentSet`.
 - [InspectorPanel.tsx](InspectorPanel.tsx) — abas do inspetor direito (**Design**, **Protótipo** e **IR & Audit**), identidade da camada e auditoria.
 - [CodeConnectCard.tsx](CodeConnectCard.tsx) — cartão **Code Connect** da aba **Design**: componente vinculado à camada ou atalho para criar o vínculo.
-- [LayerTree.tsx](LayerTree.tsx) — sidebar esquerda unificada de **Canvas & IR** com alternância **Chat** (redimensionável) | **Layers** | **Assets**, documentos abertos, páginas, busca/filtro, aba **Assets** com `ComponentSet`s reais da biblioteca `.ds.fig` por categoria (arraste e `+`), atalho para anexar `Biblioteca.ds.fig` shadcn/ui, cópia de página inteira para o Figma e remoção segura de documentos.
+- [LayerTree.tsx](LayerTree.tsx) — sidebar esquerda unificada de **Canvas & IR** com alternância **Chat** | **Layers** | **Assets** (largura ajustável), criação de `.fig`, busca/filtro, aba **Assets** com `ComponentSet`s reais da biblioteca `.ds.fig` por categoria (arraste e `+`) e atalho para anexar `Biblioteca.ds.fig` shadcn/ui.
+- [LayersPanel.tsx](LayersPanel.tsx) — aba **Layers**: lista de páginas por arquivo (remoção segura de documentos), árvore da página ativa, revelação da seleção e cópia de página inteira para o Figma. A lógica pura fica em [../lib/layerTree.ts](../lib/layerTree.ts).
+- [SidebarDivider.tsx](SidebarDivider.tsx) — divisor de largura da sidebar (ponteiro e teclado).
 - [ImagePicker.tsx](ImagePicker.tsx) — leitura e validação de arquivos de imagem importados para preenchimentos.
 - [FigmaMiniPreview.tsx](FigmaMiniPreview.tsx) — busca e prévia reduzida de camadas Figma (compartilhada com `CodeConnectView`).
 
@@ -17,7 +19,7 @@ Interface interativa da área **Canvas & IR**: manipulação direta no Canvas in
 
 - **Edições sempre via `EditorOp`:** o frontend nunca muta `ParsedFigDocument` localmente como fonte de verdade; toda edição despacha `EditorOp` via [../lib/tauri.ts](../lib/tauri.ts) e aplica o `WorkspaceSnapshot` retornado pelo Rust.
 - **Mapeamentos ocultos por padrão:** o Canvas abre com o overlay de cobertura do Code Connect oculto até o usuário clicar na cobertura, no ícone de olho ou pressionar `Shift+O`.
-- **Proteção contra perda de dados (`LayerTree.tsx`):** remover um documento ou reabrir o mesmo caminho deve sempre confirmar quando houver alterações não salvas (`unsavedDocuments`).
+- **Proteção contra perda de dados (`LayersPanel.tsx` + `App.tsx`):** remover um documento ou reabrir o mesmo caminho deve sempre confirmar quando houver alterações não salvas (`unsavedDocuments`).
 - **Instâncias vs camadas soltas:** respeite a semântica do Figma ao editar camadas dentro de `INSTANCE` (excluir oculta; reorganizar filhos exige **Desvincular instância**).
 - **Cuidados de manutenção em `CanvasViewport.tsx`:** o componente tem alta densidade de estados e atalhos; ao adicionar gestos ou cálculos geométricos, extraia lógica pura para `src/lib/` com testes em `tests/` em vez de inflar handlers inline.
 
