@@ -15,11 +15,13 @@ O backend calcula as caixas que DOM/SVG e Skia desenham. O arquivo usa o modo na
 3. Clique em **Reproduzir**. Use Tab e Shift+Tab para mover o foco. Espaço alterna Switch e Checkbox. Input e Textarea aceitam edição. Select permite selecionar pelo teclado. Em Tabs, use as setas, Home e End. Uma instância com chave `shadcn:slider` também aceita as setas.
 4. **Reiniciar**, trocar o fluxo ou fechar o reprodutor descarta os valores. O arquivo conserva apenas a escolha de ativar o controle.
 
+Ao salvar e reabrir um arquivo, cada instância aninhada mantém suas próprias configurações de grade e de **Controle interativo**. Ao editar o componente de origem, as instâncias acompanham as propriedades herdadas e preservam os ajustes locais. Por exemplo, mudar a quantidade de linhas de uma célula na instância ainda permite que a quantidade de colunas acompanhe o componente.
+
 O reprodutor reconhece as chaves da biblioteca e usa elementos HTML locais com semântica de teclado. Respeita o estado inicial e as variantes desabilitadas. Os componentes de código do repositório não são carregados. Em Select, personalize o texto da instância usando `Cidade | Recife | Curitiba`. Sem opções explícitas, o protótipo oferece três opções de exemplo.
 
 ## Executar ações importadas
 
-Abra um arquivo com ligações de variáveis e reproduza a tela. **Definir variável** aceita números, texto, booleanos e cores. **Trocar modo de variável** escolhe um modo da coleção. **Ação condicional** avalia os ramos em ordem e executa o primeiro verdadeiro ou o último sem condição. A sequência pode, por exemplo, somar um a um contador e navegar quando ele alcançar três. Valores, modos e variantes são locais a cada reprodução.
+Abra um arquivo com ligações de variáveis e reproduza a tela. **Definir variável** aceita números, texto, booleanos e cores. **Trocar modo de variável** escolhe um modo da coleção. **Ação condicional** avalia os ramos em ordem e executa o primeiro verdadeiro ou o último sem condição. A sequência pode, por exemplo, somar um a um contador e navegar quando ele alcançar três. A troca de variante pode aparecer sozinha, em uma sequência ou no ramo de uma condição. Valores, modos e variantes são locais a cada reprodução.
 
 O reprodutor interpreta os dados Kiwi das ligações. Aceita referências e aliases, aritmética, comparação, lógica, conversão de texto e expressão ternária. Atualiza vínculos de texto, visibilidade, opacidade, dimensões, raio, preenchimentos e traços em uma cópia da tela. O cálculo de variáveis durante a reprodução não refaz o Auto Layout. O painel identifica as ações importadas e permite removê-las. A criação de expressões no inspetor está fora deste marco.
 

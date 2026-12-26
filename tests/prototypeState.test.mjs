@@ -67,6 +67,30 @@ test("legacy Kiwi variable fields, nested expressions and sequential assignments
   assert.deepEqual(result.state.values, { "1:10": 5, "1:13": true });
 });
 
+test("multiple actions and nested conditions swap a complete variant from the internal library", () => {
+  const swap = { ...navigate(32), navigationType: "SWAP_STATE" };
+  const variant = (id, child) => node(id, { nodeType: "SYMBOL", children: [node(child)] });
+  const variants = node(30, { isComponentSet: true, children: [variant(31, 41), variant(32, 42)] });
+  for (const interaction of [
+    link(increment, swap),
+    link(conditional(
+      { condition: alias(13), actions: [navigate(6)] },
+      { actions: [increment, conditional({ condition: expr("EQUALS", alias(10), number(1)), actions: [swap] })] },
+    )),
+  ]) {
+    const host = node(33, {
+      nodeType: "INSTANCE", instanceRef: { symbolId: "1:31" }, interactions: [interaction], children: [node(41)],
+    });
+    const project = { ...doc, internalSets: [variants], pages: [node(1, { children: [node(2, { children: [host] })] })] };
+    const played = fireAt(start("1:2"), project, host.id, "ON_CLICK");
+    const after = shownScreen(project, played).children[0];
+    assert.equal(played.local.values["1:10"], 1);
+    assert.equal(after.instanceRef.symbolId, "1:32");
+    assert.deepEqual(after.children.map((child) => child.name), ["N42"]);
+    assert.equal(host.children[0].name, "N41");
+  }
+});
+
 test("unknown expressions, cycles, invalid targets and over-budget actions fail atomically", () => {
   const cycle = structuredClone(doc);
   cycle.variables[0].value = alias(10).value;

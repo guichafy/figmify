@@ -229,6 +229,143 @@ fn editing_an_inner_layer_is_saved_with_its_whole_path() {
 }
 
 #[test]
+fn nested_grid_and_live_control_survive_history_save_and_relayout() {
+    use crate::editor::{layout::recompute_document_layouts, redo_document, undo_document};
+    use crate::figma::grid::{Grid, Kind, Track};
+
+    let mut changes = nested();
+    changes[4]["overrideKey"] = key("6:11");
+    changes.push(change("5:21", "0:1", "INSTANCE", "Outra lista", of(LIST, json!([]))));
+    let (mut doc, raw) = file(changes);
+    let first = &node(&doc, USE).children[0];
+    let track = |id: &str, value| Track { id: id.into(), kind: Kind::Fixed, value };
+    let grid = Some(Box::new(Grid {
+        columns: vec![track("7:1", 20.), track("7:2", 30.), track("7:3", 40.)],
+        rows: vec![track("7:4", 50.)], column_gap: 5., column_span: 2, ..Grid::default()
+    }));
+    let cell = Some(Box::new(Grid {
+        column_anchor: Some("7:2".into()), row_anchor: Some("7:4".into()), column_span: 2, ..Grid::default()
+    }));
+    let layout = AutoLayout {
+        mode: "GRID".into(), spacing: 0., padding_left: 0., padding_right: 0., padding_top: 0., padding_bottom: 0.,
+        primary_align: "MIN".into(), counter_align: "MIN".into(), primary_sizing: "FIXED".into(),
+        counter_sizing: "FIXED".into(), wrap: false,
+    };
+    let request = TransactionRequest {
+        doc_id: doc.id.clone(), label: "Editar grade".into(), source: "user".into(), coalesce_key: None,
+        ops: vec![
+            update(&first.id, NodePatch { auto_layout: Some(layout), grid: grid.clone(), live_control: Some(true), ..Default::default() }),
+            update(&first.children[0].id, NodePatch { grid: cell.clone(), ..Default::default() }),
+        ],
+    };
+    let check = |doc: &ParsedFigDocument| {
+        let first = &node(doc, USE).children[0];
+        assert_eq!(first.live_control, Some(true));
+        assert_eq!(first.grid, grid);
+        assert_eq!(first.auto_layout.as_ref().unwrap().mode, "GRID");
+        let photo = &first.children[0];
+        assert_eq!(photo.grid, cell);
+        assert_eq!((photo.x, photo.y, photo.width, photo.height), (25., 0., 75., 50.));
+        for other in [node(doc, FIRST), &node(doc, "5:21").children[0], &node(doc, USE).children[1]] {
+            assert!(other.grid.is_none() && other.live_control.is_none() && other.children[0].grid.is_none());
+        }
+    };
+    let mut history = EditorHistoryStore::default();
+    let edited = execute_transaction(&mut doc, &mut history, &request).unwrap().outcome.mutated_node_ids;
+    check(&doc);
+    undo_document(&mut doc, &mut history).unwrap();
+    let first = &node(&doc, USE).children[0];
+    assert!(first.grid.is_none() && first.live_control.is_none() && first.children[0].grid.is_none());
+    redo_document(&mut doc, &mut history).unwrap();
+    check(&doc);
+    let (mut opened, after) = open(&save(&doc, &raw, &edited));
+    check(&opened);
+    recompute_document_layouts(&mut opened);
+    check(&opened);
+    assert_eq!(edit_at(&after, USE, &["6:11"])["gridColumnSpan"], 2);
+    assert_eq!(edit_at(&after, USE, &["6:11", PHOTO])["gridColumnAnchor"], key("7:2"));
+    assert_eq!(raw_change(&after, FIRST)["symbolData"], raw_change(&raw, FIRST)["symbolData"]);
+    assert_eq!(raw_change(&after, "5:21")["symbolData"], raw_change(&raw, "5:21")["symbolData"]);
+
+    // Older files cannot encode GRID in stackMode. Use those same paths in their own schema.
+    let mut legacy = raw.schema.clone();
+    let mode = legacy.definitions.iter_mut().find(|d| d.name == "StackMode").unwrap();
+    mode.fields.retain(|f| f.name != "GRID");
+    let (_, archive) = open(&encode_kiwi_canvas_payload(
+        &legacy, None, &raw.root_name, &raw.magic, raw.figma_version, true, &raw.raw_message,
+    ).unwrap());
+    let (mut reopened, _) = open(&save(&doc, &archive, &edited));
+    recompute_document_layouts(&mut reopened);
+    check(&reopened);
+}
+
+#[test]
+fn an_inner_instance_can_override_placement_and_control_then_follow_its_component_again() {
+    let mut changes = nested();
+    changes[4]["gridColumnSpan"] = json!(2);
+    changes[4]["gridColumnAnchor"] = key("7:1");
+    changes[4]["pluginData"] = json!([
+        { "pluginID": "figmify", "key": "liveControl", "value": "true" },
+        { "pluginID": "figmify", "key": "boundVariables", "value": r#"{"opacity":"7:2"}"# },
+    ]);
+    let (mut doc, raw) = file(changes);
+    let first = node(&doc, USE).children[0].id.clone();
+    let base = node(&doc, FIRST).clone();
+    let automatic = Some(Box::default());
+    let edited = apply(&mut doc, vec![update(&first, NodePatch {
+        grid: automatic.clone(), live_control: Some(false), ..Default::default()
+    })]);
+    let (mut opened, saved) = open(&save(&doc, &raw, &edited));
+    let child = node(&opened, &first);
+    assert_eq!(child.grid, automatic);
+    assert_eq!(child.live_control, Some(false));
+    assert_eq!(child.bound_variables["opacity"], "7:2");
+    let edited = apply(&mut opened, vec![update(&first, NodePatch {
+        grid: base.grid.clone(), live_control: base.live_control, ..Default::default()
+    })]);
+    let (again, reset) = open(&save(&opened, &saved, &edited));
+    assert_eq!(node(&again, &first).grid, base.grid);
+    assert_eq!(node(&again, &first).live_control, Some(true));
+    assert!(edit_at(&reset, USE, &[FIRST]).is_null());
+}
+
+#[test]
+fn editing_a_component_cell_does_not_pin_its_old_grid_or_control_on_outer_instances() {
+    use crate::figma::grid::Grid;
+    let mut changes = nested();
+    changes[4]["gridColumnSpan"] = json!(2);
+    changes[4]["pluginData"] = json!([{ "pluginID": "figmify", "key": "liveControl", "value": "true" }]);
+    changes.push(change("5:21", "0:1", "INSTANCE", "Duas linhas", of(LIST, json!([
+        { "guidPath": { "guids": [key(FIRST)] }, "gridRowSpan": 2 },
+    ]))));
+    changes.push(change("5:22", "0:1", "INSTANCE", "Quatro colunas", of(LIST, json!([
+        { "guidPath": { "guids": [key(FIRST)] }, "gridColumnSpan": 4,
+          "pluginData": [{ "pluginID": "figmify", "key": "liveControl", "value": "false" }] },
+    ]))));
+    let (mut doc, raw) = file(changes);
+    let mut edited = apply(&mut doc, vec![update(FIRST, NodePatch {
+        grid: Some(Box::new(Grid { column_span: 3, ..Default::default() })), live_control: Some(false), ..Default::default()
+    })]);
+    let check = |doc: &ParsedFigDocument| {
+        for (id, spans) in [(USE, (3, 1)), ("5:21", (3, 2)), ("5:22", (4, 1))] {
+            let cell = &node(doc, id).children[0];
+            let grid = cell.grid.as_ref().unwrap();
+            assert_eq!((grid.column_span, grid.row_span), spans, "{id}");
+            assert_eq!(cell.live_control, Some(false), "{id}");
+        }
+    };
+    check(&doc);
+    edited.extend(apply(&mut doc, [USE, "5:21", "5:22"].map(|id|
+        update(id, NodePatch { opacity: Some(0.5), ..Default::default() })
+    ).to_vec()));
+    let (opened, saved) = open(&save(&doc, &raw, &edited));
+    check(&opened);
+    for id in [USE, "5:21", "5:22"] {
+        assert_eq!(edit_at(&saved, id, &[FIRST]), edit_at(&raw, id, &[FIRST]), "{id}");
+    }
+}
+
+#[test]
 fn editing_a_component_reaches_its_instances_without_becoming_their_own_change() {
     let (mut doc, raw) = file(nested());
     let mut edited = apply(&mut doc, vec![update(PHOTO, NodePatch { fills: Some(red(0.4)), ..Default::default() })]);
@@ -1173,9 +1310,11 @@ fn mirrored_layers_keep_their_flip() {
         ("5:5", [cos, -sin, 7., sin, cos, 7.], (7., 7., 30., None)),
     ];
     let size = |id: &str| if id == "5:1" { (1440., 1024.) } else { (80., 40.) };
+    let mut paint = solid(0.5);
+    paint[0]["blendMode"] = json!("MULTIPLY");
     let (mut doc, raw) = file(cases.iter().map(|(id, m, _)| {
         let (x, y) = size(id);
-        change(id, "0:1", "RECTANGLE", id, json!({ "transform": transform(*m), "size": { "x": x, "y": y } }))
+        change(id, "0:1", "RECTANGLE", id, json!({ "transform": transform(*m), "size": { "x": x, "y": y }, "fillPaints": paint }))
     }).collect());
     for (id, _, (x, y, rotation, mirror)) in &cases {
         let layer = node(&doc, id);
@@ -1188,6 +1327,11 @@ fn mirrored_layers_keep_their_flip() {
     let (_, saved) = open(&save(&doc, &raw, &other));
     for (id, m, _) in &cases {
         assert!(near(matrix(&raw_change(&saved, id)), *m), "{id}");
+        if *id != "5:5" {
+            assert_eq!(raw_change(&raw, id)["fillPaints"][0]["blendMode"], "MULTIPLY");
+            assert_eq!(raw_change(&saved, id)["fillPaints"], raw_change(&raw, id)["fillPaints"], "{id}");
+            assert_eq!(raw_change(&saved, id)["transform"], raw_change(&raw, id)["transform"], "{id}");
+        }
     }
     // Moved and resized, the flip stays inside the new box.
     let edited = cases.map(|(id, ..)| {

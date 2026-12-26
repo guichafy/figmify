@@ -298,9 +298,19 @@ mod tests {
     fn layers_of_a_component_reach_the_saved_screen() {
         let mut ws = Workspace::open();
         let label = ws.node(LIBRARY, BUTTON).children[0].id.clone();
-        ws.patch(LIBRARY, &label, json!({ "opacity": 0.5 }));
-        assert_eq!(ws.node(SCREEN, USE).children[0].opacity, 0.5);
-        assert_eq!(find_node(&ws.saved_screen(), USE).unwrap().children[0].opacity, 0.5);
+        ws.patch(LIBRARY, &label, json!({ "opacity": 0.5, "grid": { "columnSpan": 2 }, "liveControl": true }));
+        let check = |layer: &FigNode| {
+            assert_eq!(layer.opacity, 0.5);
+            assert_eq!(layer.grid.as_ref().unwrap().column_span, 2);
+            assert_eq!(layer.live_control, Some(true));
+        };
+        check(&ws.node(SCREEN, USE).children[0]);
+        check(&find_node(&ws.saved_screen(), USE).unwrap().children[0]);
+        ws.undo(LIBRARY);
+        let layer = &ws.node(SCREEN, USE).children[0];
+        assert!(layer.grid.is_none() && layer.live_control.is_none());
+        ws.redo(LIBRARY);
+        check(&ws.node(SCREEN, USE).children[0]);
     }
 
     #[test]

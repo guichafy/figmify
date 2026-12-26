@@ -153,24 +153,33 @@ pub fn read(nc: &Value) -> Option<Box<Grid>> {
         return None;
     }
     let span = |k: &str| nc[k].as_u64().unwrap_or(1).clamp(1, LIMIT as u64) as u16;
+    let anchor =
+        |v: &Value| key(v).filter(|_| v["sessionID"] != u32::MAX || v["localID"] != u32::MAX);
     Some(Box::new(Grid {
         columns: tracks(&nc["gridColumns"], &nc["gridColumnsSizing"]),
         rows: tracks(&nc["gridRows"], &nc["gridRowsSizing"]),
         column_gap: nc["gridColumnGap"].as_f64().unwrap_or(0.),
         row_gap: nc["gridRowGap"].as_f64().unwrap_or(0.),
-        column_anchor: key(&nc["gridColumnAnchor"]),
-        row_anchor: key(&nc["gridRowAnchor"]),
+        column_anchor: anchor(&nc["gridColumnAnchor"]),
+        row_anchor: anchor(&nc["gridRowAnchor"]),
         column_span: span("gridColumnSpan"),
         row_span: span("gridRowSpan"),
     }))
 }
 
-fn write_axis(obj: &mut Map<String, Value>, axis: &str, lines: &[Track]) {
+fn write_axis(obj: &mut Map<String, Value>, axis: &str, lines: &[Track], base: Option<&[Track]>) {
     let sizing = format!("{axis}Sizing");
     let old = obj.get(axis).unwrap_or(&Value::Null);
     let old_sizes = obj.get(&sizing).unwrap_or(&Value::Null);
     let previous = tracks(old, old_sizes);
-    if previous == lines {
+    // An empty axis still needs an explicit map to replace tracks from the component.
+    let clearing = lines.is_empty() && old.is_null() && base.is_some_and(|b| !b.is_empty());
+    if previous == lines && !clearing {
+        return;
+    }
+    if base == Some(lines) {
+        obj.remove(axis);
+        obj.remove(&sizing);
         return;
     }
     let same_order = lines
@@ -199,7 +208,7 @@ fn write_axis(obj: &mut Map<String, Value>, axis: &str, lines: &[Track]) {
         })
         .collect::<Vec<_>>();
     obj.insert(sizing, json!({"entries":entries}));
-    if !same_order {
+    if !same_order || clearing {
         let positions = lines
             .iter()
             .enumerate()
@@ -210,9 +219,19 @@ fn write_axis(obj: &mut Map<String, Value>, axis: &str, lines: &[Track]) {
 }
 
 pub fn write(obj: &mut Map<String, Value>, grid: Option<&Grid>, container: bool, native: bool) {
-    let Some(g) = grid else {
-        return;
-    };
+    if let Some(g) = grid {
+        write_with_base(obj, g, container, native, None);
+    }
+}
+
+/// In an instance, an omitted field takes the value of the component.
+pub(super) fn write_with_base(
+    obj: &mut Map<String, Value>,
+    g: &Grid,
+    container: bool,
+    native: bool,
+    base: Option<&Grid>,
+) {
     if !native {
         set_figmify_plugin_data(obj, "grid", &json!(g).to_string());
         set_figmify_plugin_data(
@@ -223,10 +242,23 @@ pub fn write(obj: &mut Map<String, Value>, grid: Option<&Grid>, container: bool,
         return;
     }
     if container {
-        write_axis(obj, "gridColumns", &g.columns);
-        write_axis(obj, "gridRows", &g.rows);
-        obj.insert("gridColumnGap".into(), json!(g.column_gap));
-        obj.insert("gridRowGap".into(), json!(g.row_gap));
+        write_axis(
+            obj,
+            "gridColumns",
+            &g.columns,
+            base.map(|b| b.columns.as_slice()),
+        );
+        write_axis(obj, "gridRows", &g.rows, base.map(|b| b.rows.as_slice()));
+        for (key, value, inherited) in [
+            ("gridColumnGap", g.column_gap, base.map(|b| b.column_gap)),
+            ("gridRowGap", g.row_gap, base.map(|b| b.row_gap)),
+        ] {
+            if inherited != Some(value) {
+                obj.insert(key.into(), json!(value));
+            } else if obj.get(key).and_then(Value::as_f64) != Some(value) {
+                obj.remove(key);
+            }
+        }
     } else {
         for k in [
             "gridColumns",
@@ -239,20 +271,37 @@ pub fn write(obj: &mut Map<String, Value>, grid: Option<&Grid>, container: bool,
             obj.remove(k);
         }
     }
-    for (name, anchor, span) in [
-        ("Column", &g.column_anchor, g.column_span),
-        ("Row", &g.row_anchor, g.row_span),
+    for (name, anchor, span, old_anchor, old_span) in [
+        (
+            "Column",
+            &g.column_anchor,
+            g.column_span,
+            base.and_then(|b| b.column_anchor.as_ref()),
+            base.map_or(1, |b| b.column_span),
+        ),
+        (
+            "Row",
+            &g.row_anchor,
+            g.row_span,
+            base.and_then(|b| b.row_anchor.as_ref()),
+            base.map_or(1, |b| b.row_span),
+        ),
     ] {
         let k = format!("grid{name}Anchor");
-        if let Some(id) = anchor {
-            obj.insert(k, guid(id));
-        } else {
+        if anchor.as_ref() != old_anchor {
+            // An invalid GUID explicitly switches an inherited anchor back to automatic.
+            let value = anchor
+                .as_deref()
+                .map(guid)
+                .unwrap_or_else(|| json!({"sessionID":u32::MAX,"localID":u32::MAX}));
+            obj.insert(k, value);
+        } else if obj.get(&k).and_then(key).as_ref() != old_anchor {
             obj.remove(&k);
         }
         let k = format!("grid{name}Span");
-        if span > 1 {
+        if span != old_span {
             obj.insert(k, json!(span));
-        } else {
+        } else if obj.get(&k).and_then(Value::as_u64) != Some(u64::from(span)) {
             obj.remove(&k);
         }
     }
