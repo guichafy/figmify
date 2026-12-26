@@ -46,6 +46,41 @@ export function templateOptions(profileId: string, configured: ProfileOption[], 
   ];
 }
 
+/** What a `.fig` shows about itself without being opened. */
+export interface FigPreview {
+  bytes: number;
+  images: number;
+  thumbnail: string | null;
+}
+
+/** Files duplicated from the Figma Community carry its name, which nobody wants in the folder and in the app. */
+export function suggestedName(path: string): string {
+  return pathName(path)
+    .replace(/\.fig$/i, "")
+    .replace(/(\s*\((community|comunidade|copy|cópia|\d+)\))+\s*$/i, "")
+    .replace(/[\s/\\:]+/g, " ")
+    .replace(/^[\s.]+|[\s.]+$/g, "");
+}
+
+export function fileSize(bytes: number): string {
+  const mega = bytes / 1e6;
+  const [value, unit] = mega >= 1 ? [mega, "MB"] : [Math.max(bytes / 1e3, 1), "KB"];
+  return `${value.toLocaleString("pt-BR", { maximumFractionDigits: value < 10 ? 1 : 0 })} ${unit}`;
+}
+
+export type CreationStep = "reading" | "app" | "copying" | "opening";
+
+export function creationStatus(step: CreationStep, mode: ProjectSource["mode"]): string {
+  const steps: Record<CreationStep, string> = {
+    reading: mode === "figma" ? "Lendo o arquivo do Figma…" : "Preparando a tela…",
+    app: "Montando o app React…",
+    copying: "Copiando os arquivos para a pasta…",
+    opening: "Abrindo as telas…",
+  };
+  const names = Object.keys(steps);
+  return `${steps[step]} Etapa ${names.indexOf(step) + 1} de ${names.length}`;
+}
+
 export type ProjectSource =
   | { mode: "blank"; preset: keyof typeof screenSizes }
   | { mode: "template"; template: ProjectTemplate }

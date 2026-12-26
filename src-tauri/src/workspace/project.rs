@@ -26,7 +26,7 @@ use crate::figma::{
         SHADCN_STYLE_COLLECTION_ID, SHADCN_THEME_COLLECTION_ID, SHADCN_THEME_DARK_MODE_ID,
     },
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -71,6 +71,16 @@ pub(crate) enum Template {
     Custom(String),
 }
 
+/// What the creation is doing, for the person to follow.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Step {
+    Reading,
+    App,
+    Copying,
+    Opening,
+}
+
 pub(super) fn invalid(message: impl Into<String>) -> AppError {
     AppError::InvalidInput(message.into())
 }
@@ -97,14 +107,24 @@ pub(crate) fn profile(store: &DesignSystemStore, id: &str) -> AppResult<DesignSy
 }
 
 impl ProjectRequest {
+    #[cfg(test)]
     pub(crate) fn load(self, profiles: &DesignSystemStore) -> AppResult<WorkspaceState> {
-        self.load_with(profiles, Library::local)
+        self.load_reporting(profiles, &|_| ())
+    }
+
+    pub(crate) fn load_reporting(
+        self,
+        profiles: &DesignSystemStore,
+        report: &dyn Fn(Step),
+    ) -> AppResult<WorkspaceState> {
+        self.load_with(profiles, Library::local, report)
     }
 
     pub(super) fn load_with(
         self,
         profiles: &DesignSystemStore,
         library: impl FnOnce() -> AppResult<Library>,
+        report: &dyn Fn(Step),
     ) -> AppResult<WorkspaceState> {
         match self {
             Self::Open { path } => open(&directory(&path)?),
@@ -113,11 +133,10 @@ impl ProjectRequest {
                 name,
                 profile_id,
                 source,
-            } => create(
-                &parent,
-                &name,
-                source.resolve(profiles, &profile_id, library)?,
-            ),
+            } => {
+                report(Step::Reading);
+                create(&parent, &name, source.resolve(profiles, &profile_id, library)?, report)
+            }
         }
     }
 }
@@ -165,7 +184,7 @@ fn open(dir: &Path) -> AppResult<WorkspaceState> {
     Ok(ws)
 }
 
-fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<WorkspaceState> {
+fn create(parent: &Path, name: &str, files: ProjectFiles, report: &dyn Fn(Step)) -> AppResult<WorkspaceState> {
     let name = name.trim();
     if name.is_empty()
         || name.starts_with('.')
@@ -179,6 +198,7 @@ fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<Workspace
     }
     let parent = directory(parent)?;
     let ProjectFiles { mut ds, screen, library } = files;
+    report(Step::App);
     let app = web_app::render(name, &ds)?;
     ds.token_config.target_files = vec![web_app::THEME_FILE.into()];
     let mut profiles = DesignSystemStore::with_builtin_presets();
@@ -193,14 +213,16 @@ fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<Workspace
         serde_json::to_vec_pretty(&profiles)?,
     ));
     contents.extend(app.into_iter().map(|file| (file.path, file.bytes)));
-    write_project(&parent.join(name), contents)
+    write_project(&parent.join(name), contents, report)
 }
 
 /// Writes a new project folder and opens it. On failure nothing it wrote is left behind.
 fn write_project(
     target: &Path,
     files: impl IntoIterator<Item = (String, Vec<u8>)>,
+    report: &dyn Fn(Step),
 ) -> AppResult<WorkspaceState> {
+    report(Step::Copying);
     let mut created = Created::folder(target).map_err(|err| match err.kind() {
         std::io::ErrorKind::AlreadyExists => {
             invalid("Essa pasta já existe. Escolha outro nome ou abra o projeto existente.")
@@ -210,7 +232,10 @@ fn write_project(
     let result = files
         .into_iter()
         .try_for_each(|(path, bytes)| created.write(&path, &bytes))
-        .and_then(|()| open(target));
+        .and_then(|()| {
+            report(Step::Opening);
+            open(target)
+        });
     if result.is_err() {
         created.remove();
     }
@@ -438,7 +463,9 @@ mod tests {
                 "kind":"create", "parent":parent.path(), "name":preset, "profileId":"shadcn-ui",
                 "source":{"mode":"blank", "preset":preset}
             })).unwrap();
-            let created = request.load(&current.design_systems).unwrap();
+            let steps = std::cell::RefCell::new(Vec::new());
+            let created = request.load_reporting(&current.design_systems, &|step| steps.borrow_mut().push(step)).unwrap();
+            assert_eq!(steps.into_inner(), [Step::Reading, Step::App, Step::Copying, Step::Opening]);
             let ws = open(created.target_repo_path.as_deref().unwrap()).unwrap();
             assert_eq!(ws.active_ds().id, "shadcn-ui");
             assert_eq!(ws.documents.len(), 2);
@@ -570,16 +597,16 @@ mod tests {
         };
         fs::write(&path, b"broken").unwrap();
         for name in ["../escape", "a/b", "..", " ", "Projeto"] {
-            assert!(create(parent.path(), name, source()).is_err());
+            assert!(create(parent.path(), name, source(), &|_| ()).is_err());
         }
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 1);
         let original = generate_sample_screen_fig().unwrap();
         fs::write(&path, &original).unwrap();
-        let ws = create(parent.path(), "Projeto", source()).unwrap();
+        let ws = create(parent.path(), "Projeto", source(), &|_| ()).unwrap();
         let destination = Path::new(ws.documents[0].file_path.as_ref().unwrap());
         assert_eq!(fs::read(destination).unwrap(), original);
         fs::write(destination, b"edited").unwrap();
-        assert!(create(parent.path(), "Projeto", source()).is_err());
+        assert!(create(parent.path(), "Projeto", source(), &|_| ()).is_err());
         assert_eq!(fs::read(destination).unwrap(), b"edited");
         assert_eq!(fs::read(path).unwrap(), original);
     }
@@ -661,7 +688,7 @@ mod tests {
             (path.to_owned(), bytes)
         });
 
-        assert!(write_project(&target, files).is_err());
+        assert!(write_project(&target, files, &|_| ()).is_err());
 
         let mut left: Vec<_> = walkdir::WalkDir::new(&target)
             .min_depth(1)
@@ -683,7 +710,7 @@ mod tests {
             screen: b"broken".to_vec(),
             library: Some(generate_sample_design_system_fig().unwrap()),
         };
-        assert!(create(parent.path(), "Projeto", files).is_err());
+        assert!(create(parent.path(), "Projeto", files, &|_| ()).is_err());
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);
     }
 

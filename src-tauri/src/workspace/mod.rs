@@ -2,6 +2,7 @@
 //! target React/TypeScript repository path, Design System profiles, components
 //! catalog, and ACP harness config.
 
+pub(crate) mod fig_preview;
 pub(crate) mod library;
 pub(crate) mod project;
 pub(crate) mod repository_files;

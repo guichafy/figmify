@@ -268,7 +268,7 @@ mod tests {
                 "source":{"mode":"template", "template":{"custom":item.id}}
             }))
             .unwrap();
-            let ws = request.load_with(&store, library).unwrap();
+            let ws = request.load_with(&store, library, &|_| ()).unwrap();
             assert_eq!(ws.active_ds().brand_color, ds.brand_color);
             assert_eq!(ws.active_ds().id, ds.id);
             assert_eq!(ws.documents[0].pages[0].children[0].name, frame.name);

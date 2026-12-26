@@ -3,7 +3,7 @@ import type { ConflictAction, DevServerSnapshot, EnvironmentReport } from "../ag
 import type { VisualCapture, VisualReference } from "../agent/visualReview";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { PersonalTemplate, ProfileOption, ProjectRequest, ProjectTemplate, TemplateDraft, TemplateInput, TemplatePreview } from "./projects";
+import type { CreationStep, FigPreview, PersonalTemplate, ProfileOption, ProjectRequest, ProjectTemplate, TemplateDraft, TemplateInput, TemplatePreview } from "./projects";
 import { confirm, open, save } from "@tauri-apps/plugin-dialog";
 import { applyUpdate, type Received, type WorkspaceUpdate } from "./workspaceSync";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -171,7 +171,12 @@ export interface FastRefreshPlan {
 
 export const api = {
   getWorkspaceState: () => invokeWorkspace("get_workspace_state"),
-  startProject: (request: ProjectRequest) => invokeWorkspace("start_project", { request }),
+  startProject: (request: ProjectRequest, receive: (step: CreationStep) => void) => {
+    const onStep = new Channel<CreationStep>();
+    onStep.onmessage = receive;
+    return invokeWorkspace("start_project", { request, onStep });
+  },
+  previewFigFile: (path: string) => invoke<FigPreview>("preview_fig_file", { path }),
   previewTemplate: (profileId: string, template: ProjectTemplate) =>
     invoke<TemplatePreview>("preview_template", { profileId, template }),
   listTemplates: () => invoke<PersonalTemplate[]>("list_templates"),
