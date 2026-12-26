@@ -12,6 +12,7 @@ Gerencia o estado agregado do workspace aberto (documentos `.fig`, biblioteca `.
 - [library.rs](library.rs) — biblioteca local de templates pessoais e isolamento de cópias.
 - [template_studio.rs](template_studio.rs) — comandos Tauri do construtor de templates (`list_templates`, `prepare_template`, `save_template`, etc.) com sessão ACP e workspace separados.
 - [repository_files.rs](repository_files.rs) — leitor preguiçoso da árvore do repositório (`list_repository_directory`, `read_repository_file`) e `implementation_digest` usado pelo salvamento automático de prévia em Code.
+- [template_audit.rs](template_audit.rs) — percurso opcional que mede a importação de um `.fig` da Community com `pnpm audit:template`. Só existe nos testes com `integration-inputs`.
 
 ## Invariantes críticos
 
