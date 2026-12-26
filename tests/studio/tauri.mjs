@@ -1207,6 +1207,7 @@ export function installTauri() {
               { path: "src/components/ui/button.tsx", action: "overwrite" },
               ...(window.shadcnPlanFiles ?? []),
             ],
+            unimportedStyles: window.shadcnUnimported ?? [],
             pendingInstall: window.pendingInstall ?? null,
             revision: "r1",
           };

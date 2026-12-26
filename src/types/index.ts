@@ -910,6 +910,8 @@ export interface ShadcnAddPlan {
   files: { path: string; action: "create" | "overwrite" | "skip" }[];
   dependencies: string[];
   other: string[];
+  /** Style sheets of the items that the main one of the project does not import. */
+  unimportedStyles: string[];
   pendingInstall: PendingInstall | null;
   revision: string;
 }

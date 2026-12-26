@@ -182,6 +182,37 @@ mod process {
 touch \"$root/src/components/ui/button.tsx\" \"$root/src/components/ui/sidebar.tsx\" \"$root/src/hooks/use mobile.ts\" \"$root/src/lib/utils.ts\"\n";
 
     #[tokio::test]
+    async fn a_style_sheet_is_reported_until_the_main_one_imports_it() {
+        let project = project(DRY_RUN);
+        // A second install: the CLI left the sheet of the first one and calls it identical.
+        let sheets = "├ Files (4) +1 new, ~1 overwrite, =2 skip
+│ = src/app/macos.css               skip (identical)
+│ ~ src/styles/index.css            overwrite
+│ = src/components/menu.module.css  skip (identical)
+│ + src/app/extra.css               create
+└ Run without --dry-run to apply.
+";
+        fs::write(project.base.join("plan.txt"), sheets).unwrap();
+        let items = ["dialog".to_owned()];
+        let plan = || async { project.cli.plan(&project.root, &items).await.unwrap() };
+        // Without a main style sheet to read, only a new one is known to be left out.
+        assert_eq!(plan().await.unimported_styles, ["src/app/extra.css"]);
+
+        fs::write(project.root.join("components.json"), r#"{"tailwind":{"css":"./src/styles/index.css"}}"#).unwrap();
+        fs::create_dir_all(project.root.join("src/styles")).unwrap();
+        let main = project.root.join("src/styles/index.css");
+        fs::write(&main, "@import \"tailwindcss\" source(\"../**/*.tsx\");\n/* @import \"../app/macos.css\"; */\n").unwrap();
+        let before = plan().await;
+        assert_eq!(before.unimported_styles, ["src/app/macos.css", "src/app/extra.css"]);
+
+        fs::write(&main, "@import \"../app/macos.css\";\n@import url('@/app/extra.css');\n").unwrap();
+        let after = plan().await;
+        assert!(after.unimported_styles.is_empty(), "{:?}", after.unimported_styles);
+        // Adding the import during a review does not ask for another one.
+        assert_eq!(after.revision, before.revision);
+    }
+
+    #[tokio::test]
     async fn existing_files_are_kept_unless_the_person_replaces_them() {
         // Like the CLI, asks twice and drops what was typed before each question.
         let ask = "for i in 1 2; do dd bs=65536 count=1 of=/dev/null 2>/dev/null; read answer || exit 0; echo \"$answer\" >> \"$base/answers\"; done\n";
