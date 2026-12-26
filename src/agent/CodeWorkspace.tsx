@@ -1,9 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Component, Files, Globe, Link2, SwatchBook } from "lucide-react";
+import { Component, Files, Globe, Link2 } from "lucide-react";
 import type { FigNode, VisualIssue, WorkspaceSnapshot } from "../types";
 import type { InspectedElement } from "./browser";
 import type { AgentController } from "./useAgent";
-import { CodeSidebar } from "./CodeSidebar";
 import { CodeBrowser } from "./CodeBrowser";
 import {
   DevServerOutputPanel,
@@ -21,9 +20,66 @@ const pages = [
   ["browser", "Navegador", Globe],
   ["components", "Componentes", Component],
   ["connect", "Code Connect", Link2],
-  ["tokens", "Tokens", SwatchBook],
 ] as const;
 export type CodePage = (typeof pages)[number][0];
+
+interface CodeToolbarProps {
+  workspace: WorkspaceSnapshot;
+  devServer: DevServerController;
+  visible: boolean;
+  page: CodePage;
+  shared: boolean;
+  onPage: (page: CodePage) => void;
+}
+
+export function CodeToolbar({
+  workspace,
+  devServer,
+  visible,
+  page,
+  shared,
+  onPage,
+}: CodeToolbarProps) {
+  const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
+  return (
+    <nav
+      aria-label="Ferramentas de Code"
+      className="@container h-11 overflow-x-auto shrink-0 items-center gap-1 border-b border-line bg-panel px-3"
+      style={{ display: visible ? "flex" : "none" }}
+    >
+      {pages.map(([id, name, Icon]) => (
+        <button
+          key={id}
+          aria-current={page === id ? "page" : undefined}
+          onClick={() => onPage(id)}
+          className="flex shrink-0 items-center gap-1.5 rounded-md px-2 @min-[850px]:px-3 py-1.5 text-xs font-medium text-muted hover:bg-hover aria-[current=page]:bg-selected aria-[current=page]:text-accent"
+        >
+          <Icon size={15} />
+          {name}
+          {id === "browser" && shared && (
+            <span className="size-1.5 rounded-full bg-success" title="Página compartilhada com Code" />
+          )}
+        </button>
+      ))}
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <DevServerToolbar
+          controller={devServer}
+          onOpenBrowser={() => onPage("browser")}
+        />
+        <button
+          className="hidden @min-[970px]:flex max-w-60 min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
+          title="Revisar os vínculos do Design System"
+          onClick={() => onPage("connect")}
+        >
+          <span className="size-2 shrink-0 rounded-full" style={{ background: profile?.brandColor }} />
+          <span className="truncate">
+            {profile?.name} · {workspace.codeConnect.entries.length} vínculos
+          </span>
+        </button>
+      </div>
+    </nav>
+  );
+}
 
 interface Props {
   workspace: WorkspaceSnapshot;
@@ -49,55 +105,16 @@ interface Props {
 }
 
 export function CodeWorkspace({
-  contentKey, showChat, chat, ...props
-}: Props & { contentKey: string; showChat: boolean; chat: ReactNode }) {
-  const { workspace, visible, page, onPage, shared, devServer } = props;
-  const profile = workspace.designSystems.find((ds) => ds.id === workspace.activeDesignSystemId);
+  contentKey,
+  ...props
+}: Props & { contentKey: string }) {
   return (
     <section
       aria-label="Code"
-      className="min-w-0 flex-1 flex-col"
-      style={{ display: visible ? "flex" : "none" }}
+      className="min-h-0 min-w-0 flex-1 flex-col"
+      style={{ display: props.visible ? "flex" : "none" }}
     >
-      <nav
-        aria-label="Ferramentas de Code"
-        className="@container flex h-11 overflow-x-auto shrink-0 items-center gap-1 border-b border-line bg-panel px-3"
-      >
-        {pages.map(([id, name, Icon]) => (
-          <button
-            key={id}
-            aria-current={page === id ? "page" : undefined}
-            onClick={() => onPage(id)}
-            className="flex shrink-0 items-center gap-1.5 rounded-md px-2 @min-[850px]:px-3 py-1.5 text-xs font-medium text-muted hover:bg-hover aria-[current=page]:bg-selected aria-[current=page]:text-accent"
-          >
-            <Icon size={15} />
-            {name}
-            {id === "browser" && shared && (
-              <span className="size-1.5 rounded-full bg-success" title="Página compartilhada com Code" />
-            )}
-          </button>
-        ))}
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          <DevServerToolbar
-            controller={devServer}
-            onOpenBrowser={() => onPage("browser")}
-          />
-          <button
-            className="hidden @min-[970px]:flex max-w-60 min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
-            title="Revisar os vínculos do Design System"
-            onClick={() => onPage("connect")}
-          >
-            <span className="size-2 shrink-0 rounded-full" style={{ background: profile?.brandColor }} />
-            <span className="truncate">
-              {profile?.name} · {workspace.codeConnect.entries.length} vínculos
-            </span>
-          </button>
-        </div>
-      </nav>
-      <div className="flex min-h-0 flex-1">
-        <CodeSidebar visible={showChat}>{chat}</CodeSidebar>
-        <CodeContent key={contentKey} {...props} />
-      </div>
+      <CodeContent key={contentKey} {...props} />
     </section>
   );
 }
@@ -136,7 +153,7 @@ function CodeContent({
   }, [visible, page]);
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {visible && workspace.targetRepoPath && (
         <>
           <FastRefresh
@@ -158,7 +175,7 @@ function CodeContent({
           <DevServerTrustDialog controller={devServer} repoPath={workspace.targetRepoPath} />
         </>
       )}
-      {visible && children}
+      {children}
       <div className={page !== "files" && page !== "browser" ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
         <div className="flex min-h-0 min-w-0 flex-1">
           {filesVisited && (

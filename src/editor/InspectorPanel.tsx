@@ -1,6 +1,5 @@
 import { useState } from "react";
 import {
-  MessageSquare,
   Check,
   Code2,
   Component,
@@ -27,11 +26,9 @@ import type {
 } from "../types";
 
 interface InspectorPanelProps {
-  chat: React.ReactNode;
   prototype: React.ReactNode;
   tab: InspectorTab;
   setTab: (tab: InspectorTab) => void;
-  needsPermission: boolean;
   onImportImages: ImportImages;
   notify: (message: string) => void;
   activeDesignSystem: DesignSystemProfile | null;
@@ -67,14 +64,12 @@ interface InspectorPanelProps {
   onExportAsset: (node: FigNode, format: "png" | "svg" | "pdf", scale?: number) => void;
 }
 
-export type InspectorTab = "chat" | "design" | "prototype" | "ir";
+export type InspectorTab = "design" | "prototype" | "ir";
 
 export function InspectorPanel({
-  chat,
   prototype,
   tab,
   setTab,
-  needsPermission,
   onImportImages,
   notify,
   activeDesignSystem,
@@ -129,7 +124,6 @@ export function InspectorPanel({
         <div role="tablist" aria-label="Modo do inspetor" className="flex w-full items-center justify-between gap-0.5">
           {(
             [
-              ["chat", "Chat"],
               ["design", "Design"],
               ["prototype", "Protótipo"],
               ["ir", "IR & Audit"],
@@ -149,9 +143,7 @@ export function InspectorPanel({
                     : "text-muted hover:text-body"
                 }`}
               >
-                {id === "chat" && <MessageSquare size={14} aria-hidden="true" />}
                 {label}
-                {id === "chat" && needsPermission && <span className="size-2 rounded-full bg-warning" aria-label="Permissão pendente" />}
                 {id === "ir" && frameIr && frameIr.audit.unmappedInstances > 0 && (
                   <span className="ml-1.5 rounded-full bg-warning/15 px-1.5 py-px font-mono text-[9px] text-warning">
                     {frameIr.audit.unmappedInstances}
@@ -163,8 +155,6 @@ export function InspectorPanel({
         </div>
 
       </div>
-      <div className={tab === "chat" ? "flex min-h-0 flex-1" : "hidden"}>{chat}</div>
-      {tab !== "chat" && <>
       {/* Selected Layer Identity Header */}
       {selectedNode && (
         <div className="flex items-center justify-between gap-2 border-b border-line px-3.5 py-2.5">
@@ -408,7 +398,6 @@ export function InspectorPanel({
           <span>Implementar em Code</span>
         </button>
       </div>
-      </>}
     </aside>
   );
 }

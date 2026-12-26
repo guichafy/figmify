@@ -398,7 +398,9 @@ test("keeps token checks separate when Vite is unavailable and preserves drafts 
   await expect.poll(() => page.evaluate(() => window.tokenConfigRequests.at(-1)?.input.tokenConfig.mappings[0].codeToken)).toBe("--action");
   await page.getByLabel("Notas de uso para o agente").fill("Manter este rascunho");
   await button(page, "Ver em Tokens").click();
+  await expect(page.getByRole("navigation", { name: "Ferramentas de Canvas & IR" }).getByRole("button", { name: "Tokens", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByLabel("Filtrar tokens")).toHaveValue("Brand/Primary");
+  await button(areas(page), "Code").click();
   await button(tools(page), "Code Connect").click();
   await expect(page.getByLabel("Notas de uso para o agente")).toHaveValue("Manter este rascunho");
   await expect(page.getByText("Token igual ao Figma")).toBeVisible();
@@ -467,7 +469,7 @@ test("a refused start shows the current plan, which can then be confirmed", asyn
 
   // An approval that the change ended asks again instead of failing with the previous plan.
   await change({ trusted: true });
-  await button(tools(page), "Tokens").click();
+  await button(tools(page), "Arquivos").click();
   await button(tools(page), "Componentes").click();
   await page.getByRole("list", { name: /Componentes do projeto/ }).getByRole("button", { name: /ChristmasScene/ }).click();
   await change({ revision: "rev-wb-4", trusted: false });
@@ -542,6 +544,7 @@ test("measures the exact Vite export, tracks theme changes and invalidates stale
     await app.locator("html").evaluate(() => history.pushState(null, "", "/checkout"));
     await button(page, "Pedir ajuste ao agente").click();
     await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/Fundo no Figma #CC0000 e no React #6366F1/);
+    await button(areas(page), "Code").click();
     await button(tools(page), "Code Connect").click();
     await expect(readings).toContainText("#6366F1");
     await expect(instances).toHaveValue("1");
@@ -1079,7 +1082,7 @@ test("configures ordered React providers and distinguishes inherited values and 
     await expect(offers).toContainText("5 medidas");
     await button(offers, "Rever vínculo").click();
     await expect(dialog).toHaveCount(0);
-    await button(tools(page), "Tokens").click();
+    await button(tools(page), "Arquivos").click();
     await button(tools(page), "Code Connect").click();
     await button(page, "Contexto das prévias (2)").click();
     await expect(dialog.getByLabel("Props do provider 1")).toHaveValue('{"theme":"dark"}');

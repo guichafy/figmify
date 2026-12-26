@@ -674,6 +674,15 @@ export function AgentPanel({
           </button>
         )}
       </header>
+      {tokensContext && (
+        <div
+          role="note"
+          className="flex shrink-0 items-center gap-1.5 border-b border-line bg-selected/60 px-3 py-1.5 text-[11px] font-medium text-accent"
+        >
+          <CodeXml className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">Sessão de Code · acesso ao repositório</span>
+        </div>
+      )}
       {tab === "history" ? (
         <ChatHistoryView
           mode={mode}

@@ -4,6 +4,7 @@ import { installTauri } from "./tauri.mjs";
 const button = (container, name) => container.getByRole("button", { name, exact: true });
 const bar = (page) => page.getByRole("banner");
 const areas = (page) => page.getByRole("navigation", { name: "Áreas do projeto" });
+const canvasTools = (page) => page.getByRole("navigation", { name: "Ferramentas de Canvas & IR" });
 const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Code" });
 const browser = (page) => page.getByRole("region", { name: "Navegador local" });
 const canvasArea = (page) => button(areas(page), "Canvas & IR");
@@ -676,13 +677,13 @@ for (const back of [false, true]) {
     const read = await holdReading(page);
     await openFrom(page, blog);
     await codeArea(page).click();
-    await codeTool(page, "Tokens").click();
+    await codeTool(page, "Code Connect").click();
     if (back) await canvasArea(page).click();
     await read();
     await expect(run(page)).toBeVisible();
     await twoFrames(page);
     if (back) await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
-    else await expect(codeTool(page, "Tokens")).toHaveAttribute("aria-current", "page");
+    else await expect(codeTool(page, "Code Connect")).toHaveAttribute("aria-current", "page");
   });
 }
 
@@ -921,7 +922,8 @@ test("the manager stays as it was when the switch is cancelled", async ({ page }
   await tokens.click();
   await button(question(page), "Trocar mesmo assim").click();
   await expect(manager(page)).toHaveCount(0);
-  await expect(codeTool(page, "Tokens")).toHaveAttribute("aria-current", "page");
+  await expect(canvasArea(page)).toHaveAttribute("aria-current", "page");
+  await expect(button(canvasTools(page), "Tokens")).toHaveAttribute("aria-current", "page");
   await expect(profileButton(page)).toContainText("Material 3");
 });
 

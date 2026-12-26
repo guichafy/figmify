@@ -671,6 +671,9 @@ mod tests {
             token_type: "color".into(),
             value: "#4F46E5".into(),
             source_doc: "DS.fig".into(),
+            source_doc_id: None,
+            collection_id: None,
+            raw_value_type: Some("COLOR".into()),
             source_kind: "figma_variable".into(),
             mode_values: BTreeMap::from([
                 ("Light".into(), "#4F46E5".into()),

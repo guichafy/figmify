@@ -6,6 +6,7 @@ import { installTauri } from "./tauri.mjs";
 // development server or a real agent. No external requests leave Chromium.
 const button = (container, name) => container.getByRole("button", { name, exact: true });
 const areas = (page) => page.getByRole("navigation", { name: "Áreas do projeto" });
+const canvasTools = (page) => page.getByRole("navigation", { name: "Ferramentas de Canvas & IR" });
 const tools = (page) => page.getByRole("navigation", { name: "Ferramentas de Code" });
 const prompt = (page) => page.getByRole("textbox", { name: "Pedido ao agente" });
 
@@ -40,9 +41,10 @@ test("opens an empty project on Canvas with the design chat and two project area
   await button(areas(page), "Code").click();
   await button(tools(page), "Componentes").click();
   await expect(page.getByRole("heading", { name: "Catálogo", exact: true })).toBeVisible();
-  await button(tools(page), "Tokens").click();
-  await expect(page.getByRole("heading", { name: "Design tokens" })).toBeVisible();
   await button(areas(page), "Canvas & IR").click();
+  await button(canvasTools(page), "Tokens").click();
+  await expect(page.getByRole("heading", { name: "Design tokens" })).toBeVisible();
+  await button(canvasTools(page), "Canvas").click();
   await expect(prompt(page)).toBeEditable();
 });
 
@@ -99,7 +101,7 @@ test("keeps drafts, ACP sessions and streamed responses separate", async ({ page
   const log = page.getByRole("log");
   const model = page.getByRole("button", { name: /modelo-/ });
   await input.fill("Crie um login");
-  await page.getByRole("tab", { name: "Design", exact: true }).click();
+  await page.getByRole("tab", { name: /^Layers/ }).click();
   await expect(input).toBeHidden();
   await page.getByRole("tab", { name: "Chat" }).click();
   await expect(input).toHaveValue("Crie um login");
@@ -1107,7 +1109,8 @@ test("keeps chat header, session panel and Tokens free of Devin labels for Claud
     await expect(chat).not.toContainText("Devin");
     await chat.getByTitle("Voltar à conversa").click();
 
-    await button(tools(page), "Tokens").click();
+    await button(areas(page), "Canvas & IR").click();
+    await button(canvasTools(page), "Tokens").click();
     const tokensView = page.getByRole("region", { name: "Design Tokens e integração com Design System" });
     await expect(tokensView).toBeVisible();
     await expect(tokensView).not.toContainText("Devin");
@@ -1116,6 +1119,7 @@ test("keeps chat header, session panel and Tokens free of Devin labels for Claud
     await expect(chat).toContainText("Configure tokens com o agente");
     await expect(chat).not.toContainText("Devin");
     await button(tokensView, "Ocultar agente").click();
+    await areas(page).getByRole("button", { name: /^Code/ }).click();
     await button(tools(page), "Arquivos").click();
   }
 });

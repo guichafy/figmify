@@ -44,6 +44,7 @@ const opened = (page) => page.evaluate(() => window.openedFiles);
 
 test("closing the window with unsaved files asks first", async ({ page }) => {
   await openProject(page);
+  await page.getByRole("tab", { name: /^Layers/ }).click();
   await expect(button(page, "Remover documento Editado.fig")).toBeVisible();
 
   await answer(page, false);
@@ -66,6 +67,7 @@ test("closing the window with nothing to lose does not ask", async ({ page }) =>
 
 test("removing a file with unsaved changes asks first", async ({ page }) => {
   await openProject(page);
+  await page.getByRole("tab", { name: /^Layers/ }).click();
   await answer(page, false);
   await button(page, "Remover documento Editado.fig").click();
   await expect.poll(async () => (await asked(page)).length).toBe(1);
@@ -78,6 +80,7 @@ test("removing a file with unsaved changes asks first", async ({ page }) => {
 
 test("removing a saved file does not ask", async ({ page }) => {
   await openProject(page);
+  await page.getByRole("tab", { name: /^Layers/ }).click();
   await button(page, "Remover documento Salvo.fig").click();
   await expect.poll(() => removed(page)).toEqual(["b"]);
   expect(await asked(page)).toEqual([]);

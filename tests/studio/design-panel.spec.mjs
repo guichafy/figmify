@@ -33,6 +33,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto(origin);
   await button(page, "Abrir projeto").click();
   await button(page, "Criar tela em branco").click();
+  await page.getByRole("tab", { name: /^Layers/ }).click();
   await page.getByRole("tab", { name: "Design", exact: true }).click();
 });
 
@@ -45,7 +46,7 @@ const select = (page, name) => page.getByText(name, { exact: true }).first().cli
 
 test("Design shows the linked component and there is no Inspect tab", async ({ page }) => {
   await expect(page.getByRole("tablist", { name: "Modo do inspetor" }).getByRole("tab"))
-    .toHaveText(["Chat", "Design", "Protótipo", "IR & Audit"]);
+    .toHaveText(["Design", "Protótipo", "IR & Audit"]);
   await select(page, "Button/Primary");
   await expect(card(page)).toContainText("<Button />");
   await expect(card(page)).toContainText("@/components/ui/button");

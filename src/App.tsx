@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Layers, SwatchBook } from "lucide-react";
 import { AgentPanel, type AgentPrefillOptions } from "./agent/AgentPanel";
-import { CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
+import { CodeSidebar } from "./agent/CodeSidebar";
+import { CodeToolbar, CodeWorkspace, type CodePage } from "./agent/CodeWorkspace";
 import type { RequestedRepositoryFile } from "./agent/RepositoryFiles";
 import { useAgent } from "./agent/useAgent";
 import { buildInspectPrompt, type InspectedElement } from "./agent/browser";
@@ -14,12 +16,12 @@ import { AgentToolkit } from "./design-system/AgentToolkit";
 import { ShadcnRegistries } from "./design-system/ShadcnRegistries";
 import { ComponentCatalogView } from "./design-system/ComponentCatalogView";
 import { ShadcnThemeDialog } from "./design-system/ShadcnThemeDialog";
-import { TokensView } from "./design-system/TokensView";
+import { TokensView, type FigmaVariableEditInput } from "./design-system/TokensView";
 import { CanvasViewport } from "./editor/CanvasViewport";
 import { findFigmaNodeForPreview } from "./editor/FigmaMiniPreview";
 import { readImageFile, type ImportImages } from "./editor/ImagePicker";
 import { InspectorPanel, type InspectorTab } from "./editor/InspectorPanel";
-import { LayerTree } from "./editor/LayerTree";
+import { LayerTree, type CanvasSidebarTab } from "./editor/LayerTree";
 import { clipboardError, clipboardSource, figmaSelection, hasMissingImages, missingImageCount } from "./lib/figmaClipboard";
 import { unsavedDocuments } from "./lib/projects";
 import { nextScreenX, screenOf, screenParent, startingScreen } from "./lib/prototype";
@@ -44,6 +46,7 @@ import {
 import type {
   AcpHarnessConfig,
   AgentTaskKind,
+  CanvasPage,
   CodeConnectEntry,
   DesignIRDocument,
   EditorOp,
@@ -108,7 +111,9 @@ export default function App() {
   const [showProjects, setShowProjects] = useState(true);
   const [projectPath, setProjectPath] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<StudioTab>("canvas");
-  const [inspector, setInspector] = useState<InspectorTab>("chat");
+  const [canvasPage, setCanvasPage] = useState<CanvasPage>("canvas");
+  const [canvasSidebarTab, setCanvasSidebarTab] = useState<CanvasSidebarTab>("chat");
+  const [inspector, setInspector] = useState<InspectorTab>("design");
   const [codePage, setCodePage] = useState<CodePage>("files");
   const [projectRevision, setProjectRevision] = useState(0);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot | null>(null);
@@ -129,6 +134,8 @@ export default function App() {
   const [codeBrowserShared, setCodeBrowserShared] = useState(false);
   const [inspectRequestNonce, setInspectRequestNonce] = useState(0);
   const [tokensChatOpen, setTokensChatOpen] = useState(false);
+  const [lastTokenEditedDocId, setLastTokenEditedDocId] = useState<string | null>(null);
+  const [tokensPendingCodeSync, setTokensPendingCodeSync] = useState(false);
   const [colorRevision, setColorRevision] = useState(0);
   const [requestedCodeFile, setRequestedCodeFile] = useState<RequestedRepositoryFile | null>(null);
   const [designSystemsOpen, setDesignSystemsOpen] = useState(false);
@@ -176,7 +183,9 @@ export default function App() {
     handleAcpConfigChange,
   );
   const agentBusy = canvas.busy || code.busy;
-  const activeAgent = activeTab === "code" ? code : canvas;
+  const inTokens = activeTab === "canvas" && canvasPage === "tokens";
+  const inCanvasEditor = activeTab === "canvas" && canvasPage === "canvas";
+  const activeAgent = activeTab === "code" || inTokens ? code : canvas;
   const lastCodeTurn = code.turns.filter((turn) => turn.result || turn.error).at(-1)?.id ?? "";
   const devServer = useDevServer(projectPath, workspace?.targetRepoPath ?? null, activeTab === "code", lastCodeTurn, notify);
   const [entry, setEntry] = useState<ProjectEntry | null>(null);
@@ -184,25 +193,30 @@ export default function App() {
     openArea("code");
     if (page) setCodePage(page);
   }, entry?.created ? entry : null);
-  const moved = showProjects || activeTab !== "canvas" || codePage !== "files";
+  const moved = showProjects || activeTab !== "canvas" || canvasPage !== "canvas" || codePage !== "files";
   useLanding(entry, devServer, workspace?.documents.length ?? 0, moved, () => {
     openArea("code");
     setCodePage("browser");
   });
 
-  const inTokens = activeTab === "code" && codePage === "tokens";
-  const showCodeChat = activeTab === "code" && (codePage === "files" || codePage === "browser" || (inTokens && tokensChatOpen));
+  const showCodeChat =
+    (activeTab === "code" && (codePage === "files" || codePage === "browser")) ||
+    (inTokens && tokensChatOpen);
   const [tokenFilter, setTokenFilter] = useState("");
   function openTokens(filter = "") {
     setTokenFilter(filter);
-    setCodePage("tokens");
-    setActiveTab("code");
+    setCanvasPage("tokens");
+    setActiveTab("canvas");
   }
 
   function openArea(tab: StudioTab) {
-    if (tab === "canvas" && canvas.permissions.length) setInspector("chat");
+    if (tab === "canvas" && canvas.permissions.length) {
+      setCanvasPage("canvas");
+      setCanvasSidebarTab("chat");
+    } else if (tab === "canvas" && canvasPage === "tokens" && code.permissions.length) {
+      setTokensChatOpen(true);
+    }
     if (tab === "code" && code.permissions.length && (codePage === "connect" || codePage === "components")) setCodePage("files");
-    if (tab === "code" && codePage === "tokens" && code.permissions.length) setTokensChatOpen(true);
     setActiveTab(tab);
   }
 
@@ -211,12 +225,18 @@ export default function App() {
   }, [scope]);
 
   useEffect(() => {
-    if (canvas.permissions.length) setInspector("chat");
+    if (canvas.permissions.length) {
+      setCanvasPage("canvas");
+      setCanvasSidebarTab("chat");
+    }
   }, [canvas.permissions.length]);
   useEffect(() => {
     if (code.permissions.length) {
-      setCodePage((page) => (page === "connect" || page === "components" ? "files" : page));
-      if (inTokens) setTokensChatOpen(true);
+      if (inTokens) {
+        setTokensChatOpen(true);
+      } else {
+        setCodePage((page) => (page === "connect" || page === "components" ? "files" : page));
+      }
     }
   }, [code.permissions.length, inTokens]);
 
@@ -540,7 +560,9 @@ export default function App() {
     setProjectRevision((revision) => revision + 1);
     setEntry(snap.targetRepoPath ? { path: snap.targetRepoPath, created: isNew } : null);
     setCodePage("files");
-    setInspector("chat");
+    setCanvasPage("canvas");
+    setCanvasSidebarTab("chat");
+    setInspector("design");
     setSelectedDocId(init.docId);
     setSelectedFrameId(init.frameId);
     setSelectedNodeId(init.nodeId);
@@ -552,6 +574,8 @@ export default function App() {
     setAgentPrefillPrompt(null);
     setAgentPrefillOptions(null);
     setTokensChatOpen(false);
+    setLastTokenEditedDocId(null);
+    setTokensPendingCodeSync(false);
     setToast(null);
     setActiveTab("canvas");
     setShowProjects(false);
@@ -606,25 +630,65 @@ export default function App() {
     }
   };
 
-  const handleUndo = useCallback(async () => {
-    if (!selectedDocId) return;
+  const handleUndoDoc = useCallback(async (docId: string) => {
     try {
-      const snap = await api.undoDocumentEdit(selectedDocId);
+      const snap = await api.undoDocumentEdit(docId);
       setWorkspace(snap);
+      await refreshTokens();
     } catch {
       // nothing to undo
     }
-  }, [selectedDocId]);
+  }, [refreshTokens]);
 
-  const handleRedo = useCallback(async () => {
-    if (!selectedDocId) return;
+  const handleRedoDoc = useCallback(async (docId: string) => {
     try {
-      const snap = await api.redoDocumentEdit(selectedDocId);
+      const snap = await api.redoDocumentEdit(docId);
       setWorkspace(snap);
+      await refreshTokens();
     } catch {
       // nothing to redo
     }
-  }, [selectedDocId]);
+  }, [refreshTokens]);
+
+  const handleUndo = useCallback(async () => {
+    if (!selectedDocId) return;
+    await handleUndoDoc(selectedDocId);
+  }, [selectedDocId, handleUndoDoc]);
+
+  const handleRedo = useCallback(async () => {
+    if (!selectedDocId) return;
+    await handleRedoDoc(selectedDocId);
+  }, [selectedDocId, handleRedoDoc]);
+
+  const handleUpdateFigmaVariable = useCallback(
+    async (input: FigmaVariableEditInput) => {
+      const res = await api.dispatchEditorOps({
+        docId: input.docId,
+        label: `Atualizar token ${input.variableName}`,
+        source: "user",
+        coalesceKey: null,
+        ops: [
+          {
+            op: "update_document_variables",
+            createMissing: false,
+            updates: [
+              {
+                collectionName: input.collection,
+                variableName: input.variableName,
+                valueType: input.valueType,
+                modeValues: { [input.mode]: input.value },
+              },
+            ],
+          },
+        ],
+      });
+      setWorkspace(res.workspace);
+      setLastTokenEditedDocId(input.docId);
+      setTokensPendingCodeSync(true);
+      await refreshTokens();
+    },
+    [refreshTokens],
+  );
 
   const handleSaveFig = useCallback(async (saveAs = false) => {
     if (!selectedDocId) return;
@@ -1183,36 +1247,134 @@ export default function App() {
           </button>
         </div>
       )}
-      {projectPath && <main key={projectPath} className="flex flex-1 overflow-hidden">
-        {activeTab === "canvas" && workspace && (
-          <>
-            <LayerTree
-              documents={workspace.documents}
-              historyByDoc={workspace.history ?? {}}
-              codeConnect={workspace.codeConnect}
-              activeDesignSystem={activeDesignSystem}
-              componentCatalog={workspace.componentCatalog}
-              componentSets={workspace.componentSets ?? []}
-              selectedDocId={selectedDocId}
-              selectedFrameId={selectedFrameId}
-              selectedNodeId={selectedNodeId}
-              hoveredNodeId={hoveredNodeId}
-              onSelectNode={(docId, nodeId, rootId) => {
-                setSelectedDocId(docId);
-                setSelectedNodeId(nodeId);
-                setHoveredNodeId(null);
-                if (rootId) setSelectedFrameId(rootId);
+      {projectPath && <main key={projectPath} className="flex flex-1 flex-col overflow-hidden">
+        {activeTab === "canvas" && (
+          <nav
+            aria-label="Ferramentas de Canvas & IR"
+            className="@container flex h-11 shrink-0 items-center gap-1 overflow-x-auto border-b border-line bg-panel px-3"
+          >
+            <button
+              type="button"
+              aria-current={canvasPage === "canvas" ? "page" : undefined}
+              onClick={() => setCanvasPage("canvas")}
+              className="flex shrink-0 items-center gap-1.5 rounded-md px-2 @min-[850px]:px-3 py-1.5 text-xs font-medium text-muted hover:bg-hover aria-[current=page]:bg-selected aria-[current=page]:text-accent"
+            >
+              <Layers size={15} aria-hidden="true" />
+              Canvas
+            </button>
+            <button
+              type="button"
+              aria-current={canvasPage === "tokens" ? "page" : undefined}
+              onClick={() => {
+                setTokenFilter("");
+                setCanvasPage("tokens");
               }}
-              onHoverNode={setHoveredNodeId}
-              onRemoveDocument={handleRemoveDoc}
-              onCopyPage={handleCopyAsFigma}
-              onCreateNewDocument={(preset) => void handleCreateNewDocument(preset)}
-              onInstantiateComponent={(sdoc, snode) =>
-                void handleInstantiateComponent(sdoc, snode)
-              }
-              onAttachShadcnLibrary={() => void handleAttachShadcnLibrary()}
-              onDispatchOps={handleDispatchOps}
+              className="flex shrink-0 items-center gap-1.5 rounded-md px-2 @min-[850px]:px-3 py-1.5 text-xs font-medium text-muted hover:bg-hover aria-[current=page]:bg-selected aria-[current=page]:text-accent"
+            >
+              <SwatchBook size={15} aria-hidden="true" />
+              Tokens
+              {code.permissions.length > 0 && canvasPage !== "tokens" && (
+                <span className="size-1.5 rounded-full bg-warning" title="Permissão pendente em Code" />
+              )}
+            </button>
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              {activeDesignSystem && (
+                <button
+                  type="button"
+                  onClick={() => setDesignSystemsOpen(true)}
+                  className="hidden @min-[900px]:flex max-w-60 min-w-0 items-center gap-2 rounded-md px-3 py-1.5 text-xs text-muted hover:bg-hover"
+                  title="Abrir gerenciador de Design Systems"
+                >
+                  <span className="size-2 shrink-0 rounded-full" style={{ background: activeDesignSystem.brandColor }} />
+                  <span className="truncate">
+                    {activeDesignSystem.name} · {tokensBundle?.tokens.length ?? activeDesignSystem.referenceTokens.length} tokens
+                  </span>
+                </button>
+              )}
+            </div>
+          </nav>
+        )}
+        <CodeToolbar
+          workspace={workspace}
+          devServer={devServer}
+          visible={activeTab === "code"}
+          page={codePage}
+          shared={codeBrowserShared}
+          onPage={(page) => {
+            setTokenFilter("");
+            setCodePage(page);
+          }}
+        />
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <LayerTree
+            visible={inCanvasEditor}
+            tab={canvasSidebarTab}
+            onTabChange={setCanvasSidebarTab}
+            needsPermission={!!canvas.permissions.length}
+            chat={
+              <AgentPanel
+                key={projectScope}
+                {...chat}
+                agent={canvas}
+                busyElsewhere={code.busy}
+                visible={inCanvasEditor && canvasSidebarTab === "chat"}
+                onImplement={handleGenerateFromInspector}
+              />
+            }
+            documents={workspace.documents}
+            historyByDoc={workspace.history ?? {}}
+            codeConnect={workspace.codeConnect}
+            activeDesignSystem={activeDesignSystem}
+            componentCatalog={workspace.componentCatalog}
+            componentSets={workspace.componentSets ?? []}
+            selectedDocId={selectedDocId}
+            selectedFrameId={selectedFrameId}
+            selectedNodeId={selectedNodeId}
+            hoveredNodeId={hoveredNodeId}
+            onSelectNode={(docId, nodeId, rootId) => {
+              setSelectedDocId(docId);
+              setSelectedNodeId(nodeId);
+              setHoveredNodeId(null);
+              if (rootId) setSelectedFrameId(rootId);
+            }}
+            onHoverNode={setHoveredNodeId}
+            onRemoveDocument={handleRemoveDoc}
+            onCopyPage={handleCopyAsFigma}
+            onCreateNewDocument={(preset) => void handleCreateNewDocument(preset)}
+            onInstantiateComponent={(sdoc, snode) =>
+              void handleInstantiateComponent(sdoc, snode)
+            }
+            onAttachShadcnLibrary={() => void handleAttachShadcnLibrary()}
+            onDispatchOps={handleDispatchOps}
+          />
+          <CodeSidebar visible={showCodeChat}>
+            <AgentPanel
+              key={projectScope}
+              {...chat}
+              agent={code}
+              contextArea={inTokens ? "tokens" : "code"}
+              busyElsewhere={canvas.busy}
+              blocked={devServer.snapshot.status === "installing" || (devServer.pending && devServer.pendingInstall())
+                ? "Aguarde a instalação das dependências." : ""}
+              visible={showCodeChat}
+              prefill={agentPrefillPrompt}
+              prefillOptions={agentPrefillOptions}
+              onClearPrefill={() => {
+                setAgentPrefillPrompt(null);
+                setAgentPrefillOptions(null);
+              }}
+              onAttach={setCodeAttached}
+              onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleOpenBrowserOrInspect}
+              browserOpen={codeBrowserShared}
+              onMappings={openMappings}
+              onOpenTokens={inTokens ? undefined : () => {
+                setTokensChatOpen(true);
+                openTokens();
+              }}
+              onClosePanel={inTokens ? () => setTokensChatOpen(false) : undefined}
             />
+          </CodeSidebar>
+          {inCanvasEditor && workspace && (
             <CanvasViewport
               docId={selectedDocId}
               docName={selectedDoc?.name ?? null}
@@ -1245,199 +1407,57 @@ export default function App() {
               }
               onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
-          </>
-        )}
-        <div className={activeTab === "canvas" ? "flex" : "hidden"}>
-          <InspectorPanel
-            tab={inspector}
-            setTab={setInspector}
-            needsPermission={!!canvas.permissions.length}
-            chat={<AgentPanel key={projectScope} {...chat} agent={canvas} busyElsewhere={code.busy}
-              visible={activeTab === "canvas" && inspector === "chat"}
-              onImplement={handleGenerateFromInspector} />}
-            prototype={selectedDoc && selectedNode && (
-              <PrototypePanel doc={selectedDoc} node={selectedNode} onDispatchOps={handleDispatchOps}
-                onSelectNode={setSelectedNodeId} onAddScreen={(duplicate) => void handleAddScreen(duplicate)}
-                onPlay={() => setPlayFrom(startingScreen(selectedDoc, selectedNode.id))} />
-            )}
-            onImportImages={handleImageFiles}
-            notify={notify}
-            activeDesignSystem={activeDesignSystem}
-            documents={workspace?.documents ?? []}
-            selectedNode={selectedNode}
-            isRootFrame={!!selectedNode && selectedNode.id === rootFrame?.id}
-            parentHasAutoLayout={
-              !!selectedNode &&
-              !!rootFrame &&
-              !!findParentInTree(rootFrame, selectedNode.id)?.autoLayout
-            }
-            tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
-            componentSets={workspace.componentSets ?? []}
-            availableModes={workspace.availableModes ?? []}
-            variableCollections={workspace.variableCollections ?? []}
-            frameIr={frameIr}
-            codeConnect={workspace.codeConnect}
-            onSelectNode={(nid) => setSelectedNodeId(nid)}
-            onCreateMappingForNode={handleCreateMappingForNode}
-            onGenerateWithDevin={handleGenerateFromInspector}
-            onJumpToCodeConnect={(entryId) => {
-              setDraftCodeConnect(null);
-              setSelectedCodeConnectId(entryId ?? null);
-              openMappings();
-            }}
-            onDispatchOps={handleDispatchOps}
-            onSwitchVariant={(nid, props) => void handleSwitchVariant(nid, props)}
-            onSetInstanceProperty={(nid, prop, val) =>
-              void handleSetInstanceProperty(nid, prop, val)
-            }
-            onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
-            onApplyCollectionMode={(nid, cid, mid) =>
-              void handleApplyCollectionMode(nid, cid, mid)
-            }
-            onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
-            onInstantiateComponent={(sdoc, snode) =>
-              void handleInstantiateComponent(sdoc, snode)
-            }
-            onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
-          />
-        </div>
-
-        <CodeWorkspace
-          contentKey={scope}
-          showChat={showCodeChat}
-          chat={
-            <AgentPanel
-              key={projectScope}
-              {...chat}
-              agent={code}
-              contextArea={inTokens ? "tokens" : "code"}
-              busyElsewhere={canvas.busy}
-              blocked={devServer.snapshot.status === "installing" || (devServer.pending && devServer.pendingInstall())
-                ? "Aguarde a instalação das dependências." : ""}
-              visible={showCodeChat}
-              prefill={agentPrefillPrompt}
-              prefillOptions={agentPrefillOptions}
-              onClearPrefill={() => {
-                setAgentPrefillPrompt(null);
-                setAgentPrefillOptions(null);
-              }}
-              onAttach={setCodeAttached}
-              onBrowse={activeTab === "code" && codePage === "browser" ? undefined : handleOpenBrowserOrInspect}
-              browserOpen={codeBrowserShared}
-              onMappings={openMappings}
-              onOpenTokens={inTokens ? undefined : () => {
-                setTokensChatOpen(true);
-                openTokens();
-              }}
-              onClosePanel={inTokens ? () => setTokensChatOpen(false) : undefined}
-            />
-          }
-          workspace={workspace}
-          agent={code}
-          devServer={devServer}
-          runner={runner}
-          docId={selectedDocId}
-          selection={selectedNode}
-          busyElsewhere={canvas.busy}
-          visible={activeTab === "code"}
-          page={codePage}
-          shared={codeBrowserShared}
-          onShared={setCodeBrowserShared}
-          onPage={(page) => {
-            setTokenFilter("");
-            setCodePage(page);
-          }}
-          onPrepare={(text) => {
-            setAgentPrefillOptions({ attach: true, taskKind: "general" });
-            setAgentPrefillPrompt(text);
-          }}
-          onSelectRepo={handleSelectRepo}
-          onInspectSite={handleInspectSite}
-          inspectRequestNonce={inspectRequestNonce}
-          onReportIssue={(issue) => void handleReportVisualIssue(issue)}
-          colorRevision={colorRevision}
-          requestedFile={requestedCodeFile}
-        >
-          {(codePage === "connect" || codePage === "tokens") && (
-            <div className={codePage === "connect" ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
-              <CodeConnectView
-                key={catalogKey}
-                contextKey={`figmify.previewContext.${catalogKey}`}
-                onOpenComponentCode={handleOpenComponentCode}
-                tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
-                active={codePage === "connect"}
-                onCodeChanged={() => setColorRevision((n) => n + 1)}
-                onOpenTokens={openTokens}
-                onSaveTokenConfig={handleSaveTokenConfig}
-                onAdjustColor={(text) => prepareCodePrompt(text, { attach: false, taskKind: "tokens_configure", stayInTokens: true })}
-                selection={selectedNode}
-                onSelectRepo={handleSelectRepo}
-                onOpenLibrary={() => handleOpenFig("design_system")}
-                notify={notify}
-                activeDesignSystem={activeDesignSystem}
-                documents={workspace.documents}
-                registry={workspace.codeConnect}
-                componentCatalog={workspace.componentCatalog}
-                frameIr={frameIr}
-                draftEntry={draftCodeConnect}
-                selectedEntryId={selectedCodeConnectId}
-                onClearDraft={() => {
-                  setDraftCodeConnect(null);
-                  setSelectedCodeConnectId(null);
-                }}
-                onUpsert={async (entry) => {
-                  const [snap, saved] = await api.upsertCodeConnect(entry);
-                  setWorkspace(snap);
-                  setDraftCodeConnect(null);
-                  setSelectedCodeConnectId(saved.id);
-                  return saved;
-                }}
-                onDelete={async (id) => {
-                  const snap = await api.deleteCodeConnect(id);
-                  setWorkspace(snap);
-                }}
-                onSaveToRepo={async () => {
-                  const savedPath = await api.saveCodeConnectToRepo();
-                  notify(`Salvo em ${savedPath}`);
-                }}
-                onAutoDiscover={() => api.autoDiscoverCodeConnect()}
-                onAskDevinToCreateComponent={handleAskDevinToCreateComponent}
-              />
-            </div>
           )}
-          {codePage === "components" && (
-            <ComponentCatalogView
-              key={catalogKey}
-              onSelectRepo={handleSelectRepo}
-              onUseInAgent={requestImplementation}
-              onOpenComponentCode={handleOpenComponentCode}
+          <div className={inCanvasEditor ? "flex" : "hidden"}>
+            <InspectorPanel
+              tab={inspector}
+              setTab={setInspector}
+              prototype={selectedDoc && selectedNode && (
+                <PrototypePanel doc={selectedDoc} node={selectedNode} onDispatchOps={handleDispatchOps}
+                  onSelectNode={setSelectedNodeId} onAddScreen={(duplicate) => void handleAddScreen(duplicate)}
+                  onPlay={() => setPlayFrom(startingScreen(selectedDoc, selectedNode.id))} />
+              )}
+              onImportImages={handleImageFiles}
+              notify={notify}
               activeDesignSystem={activeDesignSystem}
-              catalog={workspace.componentCatalog}
-              registries={activeDesignSystem?.spec === "shadcn-registry" && (
-                <ShadcnRegistries
-                  project={workspace.detectedShadcn}
-                  hasRepo={!!workspace.targetRepoPath}
-                  busy={agentBusy}
-                  onDraft={(text) => prepareCodePrompt(text, { attach: false })}
-                  onUpdate={(detectedShadcn, componentCatalog) => setWorkspace((current) =>
-                    current && current.targetRepoPath === workspace.targetRepoPath
-                      ? { ...current, detectedShadcn, componentCatalog: componentCatalog ?? current.componentCatalog }
-                      : current
-                  )}
-                />
-              )}
-              toolkit={activeDesignSystem && (
-                <AgentToolkit
-                  profile={activeDesignSystem.name}
-                  hasRepo={!!workspace.targetRepoPath}
-                  config={workspace.acpConfig}
-                  agent={code}
-                  busy={agentBusy}
-                />
-              )}
-              storageKey={`figmify.componentTemplates.${catalogKey}`}
+              documents={workspace?.documents ?? []}
+              selectedNode={selectedNode}
+              isRootFrame={!!selectedNode && selectedNode.id === rootFrame?.id}
+              parentHasAutoLayout={
+                !!selectedNode &&
+                !!rootFrame &&
+                !!findParentInTree(rootFrame, selectedNode.id)?.autoLayout
+              }
+              tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
+              componentSets={workspace.componentSets ?? []}
+              availableModes={workspace.availableModes ?? []}
+              variableCollections={workspace.variableCollections ?? []}
+              frameIr={frameIr}
+              codeConnect={workspace.codeConnect}
+              onSelectNode={(nid) => setSelectedNodeId(nid)}
+              onCreateMappingForNode={handleCreateMappingForNode}
+              onGenerateWithDevin={handleGenerateFromInspector}
+              onJumpToCodeConnect={(entryId) => {
+                setDraftCodeConnect(null);
+                setSelectedCodeConnectId(entryId ?? null);
+                openMappings();
+              }}
+              onDispatchOps={handleDispatchOps}
+              onSwitchVariant={(nid, props) => void handleSwitchVariant(nid, props)}
+              onSetInstanceProperty={(nid, prop, val) =>
+                void handleSetInstanceProperty(nid, prop, val)
+              }
+              onApplyVariableMode={(nid, mid) => void handleApplyVariableMode(nid, mid)}
+              onApplyCollectionMode={(nid, cid, mid) =>
+                void handleApplyCollectionMode(nid, cid, mid)
+              }
+              onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
+              onInstantiateComponent={(sdoc, snode) =>
+                void handleInstantiateComponent(sdoc, snode)
+              }
+              onExportAsset={(node, fmt, scale) => void handleExportAsset(node, fmt, scale)}
             />
-          )}
+          </div>
 
           {inTokens && (
             <TokensView
@@ -1460,6 +1480,13 @@ export default function App() {
               onOpenShadcnTheme={() => setShadcnThemeOpen(true)}
               onSaveTokenConfig={handleSaveTokenConfig}
               onSyncFigmaToDs={handleSyncFigmaTokensToDs}
+              onUpdateVariable={handleUpdateFigmaVariable}
+              onUndoDoc={handleUndoDoc}
+              onRedoDoc={handleRedoDoc}
+              documents={workspace.documents}
+              historyByDoc={workspace.history ?? {}}
+              lastEditedDocId={lastTokenEditedDocId}
+              pendingCodeSync={tokensPendingCodeSync}
               activeDesignSystem={activeDesignSystem}
               targetRepoPath={workspace.targetRepoPath}
               bundle={tokensBundle}
@@ -1469,11 +1496,122 @@ export default function App() {
               agentBusy={agentBusy}
               onExportTokensFile={async (rel, content) => {
                 const written = await api.writeGeneratedFile(rel, content);
+                setTokensPendingCodeSync(false);
                 notify(`Tokens salvos em ${written}`);
               }}
             />
           )}
-        </CodeWorkspace>
+
+          <CodeWorkspace
+            contentKey={scope}
+            workspace={workspace}
+            agent={code}
+            devServer={devServer}
+            runner={runner}
+            docId={selectedDocId}
+            selection={selectedNode}
+            busyElsewhere={canvas.busy}
+            visible={activeTab === "code"}
+            page={codePage}
+            shared={codeBrowserShared}
+            onShared={setCodeBrowserShared}
+            onPage={(page) => {
+              setTokenFilter("");
+              setCodePage(page);
+            }}
+            onPrepare={(text) => {
+              setAgentPrefillOptions({ attach: true, taskKind: "general" });
+              setAgentPrefillPrompt(text);
+            }}
+            onSelectRepo={handleSelectRepo}
+            onInspectSite={handleInspectSite}
+            inspectRequestNonce={inspectRequestNonce}
+            onReportIssue={(issue) => void handleReportVisualIssue(issue)}
+            colorRevision={colorRevision}
+            requestedFile={requestedCodeFile}
+          >
+            {codePage === "connect" && (
+              <div className={activeTab === "code" ? "flex min-h-0 min-w-0 flex-1" : "hidden"}>
+                <CodeConnectView
+                  key={catalogKey}
+                  contextKey={`figmify.previewContext.${catalogKey}`}
+                  onOpenComponentCode={handleOpenComponentCode}
+                  tokens={tokensBundle?.tokens ?? activeDesignSystem?.referenceTokens ?? []}
+                  active={activeTab === "code" && codePage === "connect"}
+                  onCodeChanged={() => setColorRevision((n) => n + 1)}
+                  onOpenTokens={openTokens}
+                  onSaveTokenConfig={handleSaveTokenConfig}
+                  onAdjustColor={(text) => prepareCodePrompt(text, { attach: false, taskKind: "tokens_configure", stayInTokens: true })}
+                  selection={selectedNode}
+                  onSelectRepo={handleSelectRepo}
+                  onOpenLibrary={() => handleOpenFig("design_system")}
+                  notify={notify}
+                  activeDesignSystem={activeDesignSystem}
+                  documents={workspace.documents}
+                  registry={workspace.codeConnect}
+                  componentCatalog={workspace.componentCatalog}
+                  frameIr={frameIr}
+                  draftEntry={draftCodeConnect}
+                  selectedEntryId={selectedCodeConnectId}
+                  onClearDraft={() => {
+                    setDraftCodeConnect(null);
+                    setSelectedCodeConnectId(null);
+                  }}
+                  onUpsert={async (entry) => {
+                    const [snap, saved] = await api.upsertCodeConnect(entry);
+                    setWorkspace(snap);
+                    setDraftCodeConnect(null);
+                    setSelectedCodeConnectId(saved.id);
+                    return saved;
+                  }}
+                  onDelete={async (id) => {
+                    const snap = await api.deleteCodeConnect(id);
+                    setWorkspace(snap);
+                  }}
+                  onSaveToRepo={async () => {
+                    const savedPath = await api.saveCodeConnectToRepo();
+                    notify(`Salvo em ${savedPath}`);
+                  }}
+                  onAutoDiscover={() => api.autoDiscoverCodeConnect()}
+                  onAskDevinToCreateComponent={handleAskDevinToCreateComponent}
+                />
+              </div>
+            )}
+            {activeTab === "code" && codePage === "components" && (
+              <ComponentCatalogView
+                key={catalogKey}
+                onSelectRepo={handleSelectRepo}
+                onUseInAgent={requestImplementation}
+                onOpenComponentCode={handleOpenComponentCode}
+                activeDesignSystem={activeDesignSystem}
+                catalog={workspace.componentCatalog}
+                registries={activeDesignSystem?.spec === "shadcn-registry" && (
+                  <ShadcnRegistries
+                    project={workspace.detectedShadcn}
+                    hasRepo={!!workspace.targetRepoPath}
+                    busy={agentBusy}
+                    onDraft={(text) => prepareCodePrompt(text, { attach: false })}
+                    onUpdate={(detectedShadcn, componentCatalog) => setWorkspace((current) =>
+                      current && current.targetRepoPath === workspace.targetRepoPath
+                        ? { ...current, detectedShadcn, componentCatalog: componentCatalog ?? current.componentCatalog }
+                        : current
+                    )}
+                  />
+                )}
+                toolkit={activeDesignSystem && (
+                  <AgentToolkit
+                    profile={activeDesignSystem.name}
+                    hasRepo={!!workspace.targetRepoPath}
+                    config={workspace.acpConfig}
+                    agent={code}
+                    busy={agentBusy}
+                  />
+                )}
+                storageKey={`figmify.componentTemplates.${catalogKey}`}
+              />
+            )}
+          </CodeWorkspace>
+        </div>
       </main>}
 
       {workspace && (
@@ -1577,6 +1715,13 @@ export default function App() {
           onApplied={(res) => {
             setWorkspace(res.workspace);
             void refreshTokens();
+            if (res.syncedFiles.length > 0) {
+              setTokensPendingCodeSync(false);
+            } else {
+              const libDoc = res.workspace.documents.find((d) => d.role === "design_system");
+              if (libDoc) setLastTokenEditedDocId(libDoc.id);
+              setTokensPendingCodeSync(true);
+            }
             const synced =
               res.syncedFiles.length > 0
                 ? ` · código sincronizado (${res.syncedFiles.join(", ")})`

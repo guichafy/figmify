@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -13,6 +13,7 @@ import {
   Layers,
   Library,
   Lock,
+  MessageSquare,
   Plus,
   Search,
   Sparkles,
@@ -34,7 +35,14 @@ import type {
   ComponentCatalog,
 } from "../types";
 
+export type CanvasSidebarTab = "chat" | "layers" | "assets";
+
 interface LayerTreeProps {
+  visible?: boolean;
+  tab: CanvasSidebarTab;
+  onTabChange: (tab: CanvasSidebarTab) => void;
+  needsPermission?: boolean;
+  chat: ReactNode;
   documents: ParsedFigDocument[];
   historyByDoc: Record<string, HistoryStatus>;
   codeConnect: CodeConnectRegistry;
@@ -94,6 +102,11 @@ function NodeIcon({ node }: { node: FigNode }) {
 }
 
 export function LayerTree({
+  visible = true,
+  tab: sidebarTab,
+  onTabChange: setSidebarTab,
+  needsPermission = false,
+  chat,
   documents,
   historyByDoc,
   codeConnect,
@@ -113,13 +126,27 @@ export function LayerTree({
   onAttachShadcnLibrary,
   onDispatchOps,
 }: LayerTreeProps) {
-  const [sidebarTab, setSidebarTab] = useState<"layers" | "assets">("layers");
+  const [viewport, setViewport] = useState(window.innerWidth);
+  const [preferredChatWidth, setPreferredChatWidth] = useState<number>();
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [filterText, setFilterText] = useState("");
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const query = filterText.trim().toLowerCase();
+
+  useEffect(() => {
+    const onResize = () => setViewport(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const chatMin = 350;
+  const chatMax = Math.max(chatMin, Math.min(560, viewport - 700));
+  const clampChatWidth = (value: number) => Math.max(chatMin, Math.min(value, chatMax));
+  const chatWidth = clampChatWidth(preferredChatWidth ?? Math.round(viewport * 0.28));
+  const isChatTab = sidebarTab === "chat";
+  const sidebarWidth = isChatTab ? chatWidth : 280;
 
   const toggle = (id: string) =>
     setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -199,12 +226,34 @@ export function LayerTree({
 
   return (
     <aside
-      aria-label="Arquivos Figma, camadas e biblioteca de Assets do Design System"
-      className="flex w-68 shrink-0 flex-col border-r border-line bg-panel"
+      aria-label="Arquivos Figma, camadas, Assets e Chat do Canvas"
+      className={
+        visible
+          ? "relative flex shrink-0 flex-col border-r border-line bg-panel"
+          : "hidden"
+      }
+      style={{ width: sidebarWidth }}
     >
-      {/* Top Figma-style Segmented Layers / Assets Switcher */}
-      <div className="flex h-11 shrink-0 items-center justify-between border-b border-line px-2">
-        <div role="tablist" aria-label="Painel esquerdo" className="flex items-center gap-1">
+      {/* Top Unified Chat / Layers / Assets Switcher */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-b border-line px-2">
+        <div role="tablist" aria-label="Painel esquerdo" className="flex items-center gap-0.5">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={isChatTab}
+            onClick={() => setSidebarTab("chat")}
+            className={`flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+              isChatTab
+                ? "bg-selected text-accent"
+                : "text-muted hover:text-body"
+            }`}
+          >
+            <MessageSquare className="h-3 w-3" aria-hidden="true" />
+            <span>Chat</span>
+            {needsPermission && (
+              <span className="size-1.5 rounded-full bg-warning" aria-label="Permissão pendente" />
+            )}
+          </button>
           <button
             type="button"
             role="tab"
@@ -234,84 +283,88 @@ export function LayerTree({
           </button>
         </div>
 
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setNewMenuOpen((o) => !o)}
-            title="Adicionar arquivo .fig ao projeto"
-            aria-label="Novo arquivo .fig"
-            aria-expanded={newMenuOpen}
-            className="flex items-center gap-1 rounded-md border border-line bg-workspace px-1.5 py-0.5 text-[10px] font-medium text-body hover:border-accent/60 hover:text-ink"
-          >
-            <FilePlus2 className="h-3 w-3 text-accent" aria-hidden="true" />
-            <span>Novo</span>
-            <ChevronDown className="h-2.5 w-2.5 text-muted" aria-hidden="true" />
-          </button>
+        {!isChatTab && (
+          <div className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setNewMenuOpen((o) => !o)}
+              title="Adicionar arquivo .fig ao projeto"
+              aria-label="Novo arquivo .fig"
+              aria-expanded={newMenuOpen}
+              className="flex items-center gap-1 rounded-md border border-line bg-workspace px-1.5 py-0.5 text-[10px] font-medium text-body hover:border-accent/60 hover:text-ink"
+            >
+              <FilePlus2 className="h-3 w-3 text-accent" aria-hidden="true" />
+              <span>Novo</span>
+              <ChevronDown className="h-2.5 w-2.5 text-muted" aria-hidden="true" />
+            </button>
 
-          {newMenuOpen && (
-            <>
-              <div
-                className="fixed inset-0 z-30"
-                onClick={() => setNewMenuOpen(false)}
-              />
-              <div className="absolute top-full right-0 z-40 mt-1.5 w-56 rounded-xl border border-line bg-panel p-1.5 shadow-popover">
-                <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-muted uppercase">
-                  Criar .fig em branco
+            {newMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setNewMenuOpen(false)}
+                />
+                <div className="absolute top-full right-0 z-40 mt-1.5 w-56 rounded-xl border border-line bg-panel p-1.5 shadow-popover">
+                  <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-muted uppercase">
+                    Criar .fig em branco
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewMenuOpen(false);
+                      onCreateNewDocument("desktop");
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-body hover:bg-hover"
+                  >
+                    <span>Tela Desktop</span>
+                    <span className="font-mono text-[9px] text-muted">1440×900</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewMenuOpen(false);
+                      onCreateNewDocument("mobile");
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-body hover:bg-hover"
+                  >
+                    <span>Tela Mobile</span>
+                    <span className="font-mono text-[9px] text-muted">390×844</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewMenuOpen(false);
-                    onCreateNewDocument("desktop");
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-body hover:bg-hover"
-                >
-                  <span>Tela Desktop</span>
-                  <span className="font-mono text-[9px] text-muted">1440×900</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewMenuOpen(false);
-                    onCreateNewDocument("mobile");
-                  }}
-                  className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-[11px] text-body hover:bg-hover"
-                >
-                  <span>Tela Mobile</span>
-                  <span className="font-mono text-[9px] text-muted">390×844</span>
-                </button>
-              </div>
-            </>
-          )}
-        </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Filter Input */}
-      <div className="border-b border-line px-2.5 py-2">
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
-            aria-hidden="true"
-          />
-          <label htmlFor="layer-filter-input" className="visually-hidden">
-            {sidebarTab === "layers" ? "Filtrar camadas" : "Filtrar componentes do DS"}
-          </label>
-          <input
-            id="layer-filter-input"
-            type="search"
-            value={filterText}
-            onChange={(e) => setFilterText(e.target.value)}
-            placeholder={
-              sidebarTab === "layers"
-                ? "Filtrar camadas..."
-                : `Buscar em ${activeDesignSystem?.name ?? "DS"}...`
-            }
-            className="w-full rounded-md border border-line bg-workspace py-1 pr-2 pl-7 text-[11px] text-body placeholder:text-muted"
-          />
-        </div>
-      </div>
+      {!isChatTab && (
+        <>
+          {/* Filter Input */}
+          <div className="border-b border-line px-2.5 py-2">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2 h-3.5 w-3.5 -translate-y-1/2 text-muted"
+                aria-hidden="true"
+              />
+              <label htmlFor="layer-filter-input" className="visually-hidden">
+                {sidebarTab === "layers" ? "Filtrar camadas" : "Filtrar componentes do DS"}
+              </label>
+              <input
+                id="layer-filter-input"
+                type="search"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder={
+                  sidebarTab === "layers"
+                    ? "Filtrar camadas..."
+                    : `Buscar em ${activeDesignSystem?.name ?? "DS"}...`
+                }
+                className="w-full rounded-md border border-line bg-workspace py-1 pr-2 pl-7 text-[11px] text-body placeholder:text-muted"
+              />
+            </div>
+          </div>
 
-      {sidebarTab === "assets" ? (
+          {sidebarTab === "assets" ? (
         <div className="figmify-scroll flex flex-1 flex-col gap-2.5 overflow-y-auto p-2.5">
           <div className="flex items-center justify-between rounded-lg border border-line bg-workspace px-2.5 py-2">
             <div className="flex min-w-0 items-center gap-2">
@@ -606,6 +659,56 @@ export function LayerTree({
             );
           })}
         </div>
+      )}
+        </>
+      )}
+
+      {/* Persistent Canvas Agent Chat (kept after Layers/Assets so hidden select options never precede visible rows) */}
+      <div className={isChatTab ? "flex min-h-0 flex-1" : "hidden"}>{chat}</div>
+
+      {isChatTab && chatMax > chatMin && (
+        <div
+          className="agent-divider"
+          role="separator"
+          aria-label="Largura do chat do Canvas"
+          aria-orientation="vertical"
+          aria-valuemin={chatMin}
+          aria-valuemax={chatMax}
+          aria-valuenow={chatWidth}
+          title="Arraste para redimensionar ou clique duas vezes para restaurar"
+          tabIndex={0}
+          onDoubleClick={() => setPreferredChatWidth(undefined)}
+          onPointerDown={(event) => {
+            if (event.button === 0) event.currentTarget.setPointerCapture(event.pointerId);
+          }}
+          onPointerMove={(event) => {
+            if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            const left = event.currentTarget.parentElement!.getBoundingClientRect().left;
+            setPreferredChatWidth(clampChatWidth(event.clientX - left));
+          }}
+          onKeyDown={(event) => {
+            switch (event.key) {
+              case "ArrowLeft":
+                setPreferredChatWidth(clampChatWidth(chatWidth - 16));
+                break;
+              case "ArrowRight":
+                setPreferredChatWidth(clampChatWidth(chatWidth + 16));
+                break;
+              case "Home":
+                setPreferredChatWidth(chatMin);
+                break;
+              case "End":
+                setPreferredChatWidth(chatMax);
+                break;
+              case "Enter":
+                setPreferredChatWidth(undefined);
+                break;
+              default:
+                return;
+            }
+            event.preventDefault();
+          }}
+        />
       )}
     </aside>
   );

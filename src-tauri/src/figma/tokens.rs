@@ -23,6 +23,15 @@ pub struct DesignToken {
     pub token_type: String,
     pub value: String,
     pub source_doc: String,
+    /// Document ID owning this variable or style (for live editing via EditorOp)
+    #[serde(default)]
+    pub source_doc_id: Option<String>,
+    /// Variable collection ID in the owning document (for Figma variables)
+    #[serde(default)]
+    pub collection_id: Option<String>,
+    /// Raw Figma variable value type ("COLOR" | "FLOAT" | "STRING" | "BOOLEAN")
+    #[serde(default)]
+    pub raw_value_type: Option<String>,
     /// figma_variable | figma_style | inferred_layer | profile | repo
     #[serde(default = "default_source_kind")]
     pub source_kind: String,
@@ -58,6 +67,9 @@ impl DesignToken {
             token_type: token_type.into(),
             value: value.into(),
             source_doc: source_doc.into(),
+            source_doc_id: None,
+            collection_id: None,
+            raw_value_type: None,
             source_kind: "profile".into(),
             mode_values: BTreeMap::new(),
             alias_of: None,
@@ -177,6 +189,9 @@ pub fn extract_design_tokens_with_config(
                 token_type,
                 value,
                 source_doc: doc.name.clone(),
+                source_doc_id: Some(doc.id.clone()),
+                collection_id: Some(var.collection_id.clone()),
+                raw_value_type: Some(var.value_type.clone()),
                 source_kind: "figma_variable".into(),
                 mode_values,
                 alias_of: var.alias_target.clone(),
@@ -223,6 +238,9 @@ pub fn extract_design_tokens_with_config(
                 token_type,
                 value,
                 source_doc: doc.name.clone(),
+                source_doc_id: Some(doc.id.clone()),
+                collection_id: None,
+                raw_value_type: None,
                 source_kind: "figma_style".into(),
                 mode_values: BTreeMap::new(),
                 alias_of: None,
@@ -1121,9 +1139,15 @@ mod tests {
         let bundle = extract_design_tokens_with_config(&[doc], &[], Some(&cfg));
         assert_eq!(bundle.tokens.len(), 2);
         assert_eq!(bundle.tokens[0].source_kind, "figma_variable");
+        assert_eq!(bundle.tokens[0].source_doc_id.as_deref(), Some("doc-1"));
+        assert_eq!(bundle.tokens[0].collection_id.as_deref(), Some("1:1"));
+        assert_eq!(bundle.tokens[0].raw_value_type.as_deref(), Some("COLOR"));
         assert_eq!(bundle.tokens[0].mapped_code_token.as_deref(), Some("--primary"));
         assert_eq!(bundle.tokens[0].mode_values.get("Dark").map(String::as_str), Some("#818CF8"));
         assert_eq!(bundle.tokens[1].source_kind, "figma_style");
+        assert_eq!(bundle.tokens[1].source_doc_id.as_deref(), Some("doc-1"));
+        assert_eq!(bundle.tokens[1].collection_id, None);
+        assert_eq!(bundle.tokens[1].raw_value_type, None);
         assert!(bundle.css_variables.contains("--primary: #4F46E5;"));
         assert!(bundle.css_variables.contains(".dark {\n  --primary: #818CF8;"));
         assert!(bundle.observed_tokens.iter().any(|o| o.kind == "color"));

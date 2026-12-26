@@ -9,12 +9,15 @@ import {
   Link2,
   LoaderCircle,
   Palette,
+  Pencil,
+  Redo2,
   RefreshCw,
   Save,
   Search,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Undo2,
   WandSparkles,
   X,
 } from "lucide-react";
@@ -23,19 +26,34 @@ import { api } from "../lib/tauri";
 import {
   defaultTokenExportPath,
   extractTokenProposal,
+  isEditableFigmaVariable,
   mergeProposalIntoTokenConfig,
+  normalizeHexForColorInput,
+  parseVariableEditValue,
+  resolveVariableValueType,
 } from "../lib/tokenConfig";
 import type {
   DesignIRDocument,
   DesignSystemProfile,
   DesignSystemTokenConfig,
   DesignToken,
+  HistoryStatus,
+  ParsedFigDocument,
   RepoTokensScan,
   TokenExportBundle,
   TokenMappingEntry,
   TokenProposal,
   UpdateDsTokenConfigInput,
 } from "../types";
+
+export interface FigmaVariableEditInput {
+  docId: string;
+  collection: string;
+  variableName: string;
+  valueType: string;
+  mode: string;
+  value: string | number | boolean;
+}
 
 interface TokensViewProps {
   initialFilter?: string;
@@ -51,6 +69,13 @@ interface TokensViewProps {
   onSaveTokenConfig: (input: UpdateDsTokenConfigInput) => Promise<void>;
   onSyncFigmaToDs: () => Promise<void>;
   onExportTokensFile: (relativePath: string, content: string) => Promise<void>;
+  onUpdateVariable?: (input: FigmaVariableEditInput) => Promise<void>;
+  onUndoDoc?: (docId: string) => Promise<void>;
+  onRedoDoc?: (docId: string) => Promise<void>;
+  documents?: ParsedFigDocument[];
+  historyByDoc?: Record<string, HistoryStatus>;
+  lastEditedDocId?: string | null;
+  pendingCodeSync?: boolean;
   activeDesignSystem?: DesignSystemProfile | null;
   targetRepoPath: string | null;
   bundle: TokenExportBundle | null;
@@ -116,6 +141,13 @@ export function TokensView({
   onSaveTokenConfig,
   onSyncFigmaToDs,
   onExportTokensFile,
+  onUpdateVariable,
+  onUndoDoc,
+  onRedoDoc,
+  documents = [],
+  historyByDoc = {},
+  lastEditedDocId = null,
+  pendingCodeSync = false,
   activeDesignSystem,
   targetRepoPath,
   bundle,
@@ -159,6 +191,16 @@ export function TokensView({
     usageHint: string;
   } | null>(null);
 
+  // Inline live editing state for Figma `.fig` variable values
+  const [editingValue, setEditingValue] = useState<{
+    tokenId: string;
+    mode: string;
+    draft: string;
+    boolDraft: boolean;
+    error: string | null;
+  } | null>(null);
+  const [savingVariable, setSavingVariable] = useState(false);
+
   const allTokens = bundle?.tokens ?? [];
   const observedTokens = bundle?.observedTokens ?? [];
   const formalTokens = useMemo(
@@ -193,6 +235,12 @@ export function TokensView({
   useEffect(() => {
     setScanResult(null);
   }, [targetRepoPath, activeDesignSystem?.id]);
+
+  useEffect(() => {
+    if (!initialFilter) return;
+    setSearch(initialFilter);
+    if (initialFilter.startsWith("#")) setFilter("observed");
+  }, [initialFilter]);
 
   // Automatically show observed layer values when there are no formal tokens yet,
   // avoiding an empty table on pasted frames or `.fig` files without Variables/Styles.
@@ -320,6 +368,75 @@ export function TokensView({
       return tok.modeValues[selectedMode];
     }
     return tok.value;
+  };
+
+  const historyTargetDocId = (() => {
+    if (lastEditedDocId && historyByDoc[lastEditedDocId]) return lastEditedDocId;
+    const variableDocIds = new Set(
+      formalTokens
+        .map((t) => t.sourceDocId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    for (const docId of variableDocIds) {
+      const h = historyByDoc[docId];
+      if (h && (h.canUndo || h.canRedo)) return docId;
+    }
+    return lastEditedDocId;
+  })();
+  const tokenDocHistory = historyTargetDocId ? historyByDoc[historyTargetDocId] ?? null : null;
+  const tokenDocName = historyTargetDocId
+    ? documents.find((d) => d.id === historyTargetDocId)?.name ??
+      formalTokens.find((t) => t.sourceDocId === historyTargetDocId)?.sourceDoc ??
+      "documento .fig"
+    : null;
+
+  const startEditingVariable = (tok: DesignToken) => {
+    const modeNames = Object.keys(tok.modeValues ?? {});
+    const targetMode =
+      selectedMode !== "default" && tok.modeValues?.[selectedMode] !== undefined
+        ? selectedMode
+        : modeNames[0] ?? "default";
+    const initialVal =
+      (targetMode !== "default" ? tok.modeValues?.[targetMode] : undefined) ?? tok.value;
+    setEditingRow(null);
+    setEditingValue({
+      tokenId: tok.id,
+      mode: targetMode,
+      draft: initialVal,
+      boolDraft: initialVal.trim().toLowerCase() === "true",
+      error: null,
+    });
+  };
+
+  const handleSaveVariableValue = async (tok: DesignToken) => {
+    if (!editingValue || !onUpdateVariable || !tok.sourceDocId) return;
+    const valueType = resolveVariableValueType(tok);
+    const parsed = parseVariableEditValue(
+      valueType,
+      valueType === "BOOLEAN" ? editingValue.boolDraft : editingValue.draft,
+    );
+    if (!parsed.ok) {
+      setEditingValue({ ...editingValue, error: parsed.error });
+      return;
+    }
+    setSavingVariable(true);
+    try {
+      await onUpdateVariable({
+        docId: tok.sourceDocId,
+        collection: tok.collectionId || tok.collection,
+        variableName: tok.name,
+        valueType,
+        mode: editingValue.mode,
+        value: parsed.value,
+      });
+      setEditingValue(null);
+      const modeHint = editingValue.mode === "default" ? "" : ` (${editingValue.mode})`;
+      notify(`Token ${tok.name}${modeHint} atualizado no Figma.`);
+    } catch (err) {
+      setEditingValue({ ...editingValue, error: String(err) });
+    } finally {
+      setSavingVariable(false);
+    }
   };
 
   const handleScanRepo = async () => {
@@ -594,7 +711,41 @@ export function TokensView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {historyTargetDocId && tokenDocHistory && (tokenDocHistory.canUndo || tokenDocHistory.canRedo) && (
+            <div className="flex items-center gap-1 rounded-lg border border-line bg-panel p-0.5">
+              <button
+                type="button"
+                disabled={!tokenDocHistory.canUndo || savingVariable || !onUndoDoc}
+                onClick={() => void onUndoDoc?.(historyTargetDocId)}
+                aria-label="Desfazer alteração de token"
+                title={
+                  tokenDocHistory.undoLabel
+                    ? `Desfazer: ${tokenDocHistory.undoLabel} (${tokenDocName})`
+                    : `Desfazer em ${tokenDocName}`
+                }
+                className="flex min-h-7 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-body hover:bg-hover hover:text-ink disabled:opacity-40"
+              >
+                <Undo2 className="size-3.5" aria-hidden="true" />
+                <span>Desfazer</span>
+              </button>
+              <button
+                type="button"
+                disabled={!tokenDocHistory.canRedo || savingVariable || !onRedoDoc}
+                onClick={() => void onRedoDoc?.(historyTargetDocId)}
+                aria-label="Refazer alteração de token"
+                title={
+                  tokenDocHistory.redoLabel
+                    ? `Refazer: ${tokenDocHistory.redoLabel} (${tokenDocName})`
+                    : `Refazer em ${tokenDocName}`
+                }
+                className="flex min-h-7 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-body hover:bg-hover hover:text-ink disabled:opacity-40"
+              >
+                <Redo2 className="size-3.5" aria-hidden="true" />
+                <span>Refazer</span>
+              </button>
+            </div>
+          )}
           {isShadcnProfile && onOpenShadcnTheme && (
             <button
               type="button"
@@ -1137,9 +1288,171 @@ export function TokensView({
                       </td>
 
                       <td className="px-3 py-2 font-mono text-[11px] text-body">
-                        <div>{shownValue}</div>
-                        {modeCount > 1 && (
-                          <div className="text-[10px] text-muted">{modeCount} modos</div>
+                        {editingValue?.tokenId === tok.id ? (
+                          (() => {
+                            const valueType = resolveVariableValueType(tok);
+                            const modeNames = Object.keys(tok.modeValues ?? {});
+                            return (
+                              <div className="space-y-1.5 font-sans">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {modeNames.length > 1 && (
+                                    <select
+                                      aria-label={`Modo de ${tok.name}`}
+                                      value={editingValue.mode}
+                                      onChange={(e) => {
+                                        const nextMode = e.target.value;
+                                        const nextVal = tok.modeValues?.[nextMode] ?? tok.value;
+                                        setEditingValue({
+                                          ...editingValue,
+                                          mode: nextMode,
+                                          draft: nextVal,
+                                          boolDraft: nextVal.trim().toLowerCase() === "true",
+                                          error: null,
+                                        });
+                                      }}
+                                      className="rounded border border-line bg-workspace px-1.5 py-1 text-[11px] text-ink"
+                                    >
+                                      {modeNames.map((m) => (
+                                        <option key={m} value={m}>
+                                          {m}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  )}
+                                  {valueType === "COLOR" ? (
+                                    <>
+                                      <input
+                                        type="color"
+                                        aria-label={`Seletor de cor de ${tok.name}`}
+                                        value={normalizeHexForColorInput(editingValue.draft)}
+                                        onChange={(e) =>
+                                          setEditingValue({
+                                            ...editingValue,
+                                            draft: e.target.value.toUpperCase(),
+                                            error: null,
+                                          })
+                                        }
+                                        className="h-7 w-7 cursor-pointer rounded border border-line bg-workspace p-0.5"
+                                      />
+                                      <input
+                                        type="text"
+                                        aria-label={`Valor de ${tok.name}`}
+                                        value={editingValue.draft}
+                                        onChange={(e) =>
+                                          setEditingValue({
+                                            ...editingValue,
+                                            draft: e.target.value,
+                                            error: null,
+                                          })
+                                        }
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") {
+                                            e.preventDefault();
+                                            void handleSaveVariableValue(tok);
+                                          } else if (e.key === "Escape") {
+                                            setEditingValue(null);
+                                          }
+                                        }}
+                                        placeholder="#4F46E5"
+                                        className="w-24 rounded border border-accent bg-workspace px-2 py-1 font-mono text-[11px] text-ink"
+                                      />
+                                    </>
+                                  ) : valueType === "BOOLEAN" ? (
+                                    <button
+                                      type="button"
+                                      role="switch"
+                                      aria-checked={editingValue.boolDraft}
+                                      aria-label={`Valor de ${tok.name}`}
+                                      onClick={() =>
+                                        setEditingValue({
+                                          ...editingValue,
+                                          boolDraft: !editingValue.boolDraft,
+                                          error: null,
+                                        })
+                                      }
+                                      className={`rounded border px-2.5 py-1 font-mono text-[11px] font-medium ${
+                                        editingValue.boolDraft
+                                          ? "border-accent bg-selected text-accent"
+                                          : "border-line bg-workspace text-muted"
+                                      }`}
+                                    >
+                                      {editingValue.boolDraft ? "true" : "false"}
+                                    </button>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      inputMode={valueType === "FLOAT" ? "decimal" : undefined}
+                                      aria-label={`Valor de ${tok.name}`}
+                                      value={editingValue.draft}
+                                      onChange={(e) =>
+                                        setEditingValue({
+                                          ...editingValue,
+                                          draft: e.target.value,
+                                          error: null,
+                                        })
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          e.preventDefault();
+                                          void handleSaveVariableValue(tok);
+                                        } else if (e.key === "Escape") {
+                                          setEditingValue(null);
+                                        }
+                                      }}
+                                      placeholder={valueType === "FLOAT" ? "8px" : "Texto"}
+                                      className="w-28 rounded border border-accent bg-workspace px-2 py-1 font-mono text-[11px] text-ink"
+                                    />
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={savingVariable}
+                                    onClick={() => void handleSaveVariableValue(tok)}
+                                    className="rounded bg-action px-2 py-1 text-[11px] font-semibold text-white hover:bg-action-hover disabled:opacity-40"
+                                  >
+                                    {savingVariable ? "…" : "Aplicar"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingVariable}
+                                    onClick={() => setEditingValue(null)}
+                                    className="rounded border border-line px-2 py-1 text-[11px] text-muted hover:text-ink"
+                                  >
+                                    Cancelar
+                                  </button>
+                                </div>
+                                {tok.aliasOf && (
+                                  <p className="text-[10px] text-warning">
+                                    Alias de <code className="font-mono">{tok.aliasOf}</code> — salvar converte em valor direto.
+                                  </p>
+                                )}
+                                {editingValue.error && (
+                                  <p role="alert" className="text-[10px] text-danger">
+                                    {editingValue.error}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })()
+                        ) : (
+                          <div className="flex items-start gap-1.5">
+                            <div>
+                              <div>{shownValue}</div>
+                              {modeCount > 1 && (
+                                <div className="text-[10px] text-muted">{modeCount} modos</div>
+                              )}
+                            </div>
+                            {isEditableFigmaVariable(tok) && onUpdateVariable && (
+                              <button
+                                type="button"
+                                onClick={() => startEditingVariable(tok)}
+                                aria-label={`Editar valor de ${tok.name}`}
+                                title="Editar valor da variável no .fig"
+                                className="rounded p-1 text-muted hover:bg-hover hover:text-ink"
+                              >
+                                <Pencil className="size-3" aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
                         )}
                       </td>
 
@@ -1247,6 +1560,43 @@ export function TokensView({
           </div>
         )}
       </div>
+
+      {/* Pending Code Reflection Banner after live Figma variable edits */}
+      {pendingCodeSync && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/35 bg-warning/8 px-4 py-2.5 text-xs"
+        >
+          <div className="flex min-w-0 items-center gap-2 text-body">
+            <AlertTriangle className="size-4 shrink-0 text-warning" aria-hidden="true" />
+            <span>
+              Tokens alterados no Figma — o Canvas e a prévia já refletem a mudança. Exporte ou peça ao agente para atualizar no código.
+            </span>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={exporting || allTokens.length === 0}
+              onClick={exportFile}
+              className="flex min-h-7 items-center gap-1.5 rounded-lg bg-action px-3 py-1 text-[11px] font-semibold text-white hover:bg-action-hover disabled:opacity-40"
+            >
+              <Download className="size-3" aria-hidden="true" />
+              <span>Exportar ({targetFile})</span>
+            </button>
+            {targetRepoPath && (
+              <button
+                type="button"
+                disabled={agentBusy}
+                onClick={() => triggerDevinConfigure()}
+                className="flex min-h-7 items-center gap-1.5 rounded-lg border border-line bg-panel px-2.5 py-1 text-[11px] font-medium text-body hover:border-edge hover:text-ink disabled:opacity-50"
+              >
+                <Sparkles className="size-3 text-accent" aria-hidden="true" />
+                <span>Atualizar no código</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Drift Audit + Multi-format Exporter */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

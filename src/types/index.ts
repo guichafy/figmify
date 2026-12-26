@@ -377,6 +377,9 @@ export interface DesignToken {
   tokenType: string;
   value: string;
   sourceDoc: string;
+  sourceDocId?: string | null;
+  collectionId?: string | null;
+  rawValueType?: "COLOR" | "FLOAT" | "STRING" | "BOOLEAN" | string | null;
   sourceKind?: TokenSourceKind;
   modeValues?: Record<string, string>;
   aliasOf?: string | null;
@@ -986,7 +989,7 @@ export interface NodePatch {
 export interface VariableUpdate {
   collectionName: string;
   variableName: string;
-  valueType: "COLOR" | "FLOAT" | "STRING" | string;
+  valueType: "COLOR" | "FLOAT" | "STRING" | "BOOLEAN" | string;
   modeValues: Record<string, unknown>;
 }
 
@@ -1119,6 +1122,7 @@ export interface WorkspaceSnapshot {
 }
 
 export type StudioTab = "canvas" | "code";
+export type CanvasPage = "canvas" | "tokens";
 
 export interface ProjectSkill {
   id: string;
