@@ -18,11 +18,9 @@ use crate::editor::components::{list_component_sets, ComponentSetInfo};
 use crate::editor::history::{EditorHistoryStore, HistoryStatus};
 use crate::editor::modes::builtin_theme_modes;
 use crate::error::AppResult;
-use crate::figma::parser::{
-    parse_fig_bytes_with_archive, resolve_cross_file_references, DocumentRole, ParsedFigDocument,
-    RawFigArchive, VariableMode,
-};
-use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
+use crate::figma::parser::{ParsedFigDocument, RawFigArchive, VariableMode};
+#[cfg(test)]
+use crate::figma::parser::{parse_fig_bytes_with_archive, resolve_cross_file_references, DocumentRole};
 use crate::figma::tokens::{extract_design_tokens_with_config, TokenExportBundle, EXPORT_HEADER};
 use crate::mcp_server::persist_read_only_snapshot;
 use crate::storybook::{
@@ -123,12 +121,16 @@ impl Repository {
 }
 
 impl WorkspaceState {
-    /// Load the Acme example independently of the current repository.
-    pub fn initialize_with_sample() -> Self {
-        Self::sample_documents(
+    /// A screen and its library, with the components of the library connected to code.
+    #[cfg(test)]
+    pub(crate) fn initialize_with_sample() -> Self {
+        use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
+        let mut ws = Self::sample_documents(
             ("AcmeDesignSystem.fig", generate_sample_design_system_fig()),
             ("CheckoutDashboard.fig", generate_sample_screen_fig()),
-        )
+        );
+        ws.active_ds_mut().code_connect = CodeConnectRegistry::sample_acme_registry();
+        ws
     }
 
     /// Exercise the original multi-page archive without exposing its former
@@ -142,6 +144,7 @@ impl WorkspaceState {
         )
     }
 
+    #[cfg(test)]
     fn sample_documents(
         library: (&str, AppResult<Vec<u8>>),
         screen: (&str, AppResult<Vec<u8>>),

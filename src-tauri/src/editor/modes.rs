@@ -2,7 +2,7 @@
 //!
 //! Architectural boundary (zero conflict with TopBar Active Design System):
 //! - **Active Design System (TopBar)** owns brand identity (`brandColor`), stack, components,
-//!   and semantic `referenceTokens` (e.g. Material 3 `#6750A4`, Cupertino `#007AFF`).
+//!   and semantic `referenceTokens` (e.g. shadcn/ui `--primary`).
 //! - **Variable Modes (Canvas / Frame)** own orthogonal appearance/context modes *within* the active DS
 //!   (`dark`, `light`, `high-contrast`, or any native `VariableCollection` modes imported from a `.fig` file).
 
@@ -37,7 +37,6 @@ fn resolve_ds_aware_mode_color(
 ) -> Option<RgbaColor> {
     let norm = token_name.to_lowercase();
     let mode = mode_id.to_lowercase();
-    let ds_id = active_ds.map(|d| d.id.as_str()).unwrap_or("");
     let ds_brand = active_ds
         .map(|d| d.brand_color.as_str())
         .unwrap_or("#6366F1");
@@ -48,12 +47,6 @@ fn resolve_ds_aware_mode_color(
         || norm == "primary"
         || norm.contains("accent")
     {
-        if mode == "dark" && ds_id == "material-design-3" {
-            return parse_hex_color("#D0BCFF");
-        }
-        if mode == "dark" && ds_id == "cupertino-ui" {
-            return parse_hex_color("#0A84FF");
-        }
         return parse_hex_color(ds_brand);
     }
 
@@ -80,26 +73,13 @@ fn resolve_ds_aware_mode_color(
     let hex = match mode.as_str() {
         "light" => {
             if norm.contains("surface/canvas") || norm.contains("bg/canvas") || norm.contains("background") {
-                match ds_id {
-                    "material-design-3" => "#FEF7FF",
-                    "cupertino-ui" => "#F5F5F7",
-                    _ => "#F8FAFC",
-                }
+                "#F8FAFC"
             } else if norm.contains("surface/card") || norm.contains("surface") || norm.contains("card") {
-                match ds_id {
-                    "material-design-3" => "#F3EDF7",
-                    _ => "#FFFFFF",
-                }
+                "#FFFFFF"
             } else if norm.contains("text/primary") || norm.contains("foreground") {
-                match ds_id {
-                    "material-design-3" => "#1D1B20",
-                    _ => "#0F172A",
-                }
+                "#0F172A"
             } else if norm.contains("text/muted") || norm.contains("muted") {
-                match ds_id {
-                    "material-design-3" => "#49454F",
-                    _ => "#475569",
-                }
+                "#475569"
             } else if norm.contains("success") {
                 "#16A34A"
             } else if norm.contains("border") {
@@ -128,17 +108,9 @@ fn resolve_ds_aware_mode_color(
         // "dark" (default)
         _ => {
             if norm.contains("surface/canvas") || norm.contains("bg/canvas") || norm.contains("background") {
-                match ds_id {
-                    "material-design-3" => "#141218",
-                    "cupertino-ui" => "#000000",
-                    _ => "#0F1118",
-                }
+                "#0F1118"
             } else if norm.contains("surface/card") || norm.contains("surface") || norm.contains("card") {
-                match ds_id {
-                    "material-design-3" => "#211F26",
-                    "cupertino-ui" => "#1C1C1E",
-                    _ => "#191C27",
-                }
+                "#191C27"
             } else if norm.contains("text/primary") || norm.contains("foreground") {
                 "#F3F5FA"
             } else if norm.contains("text/muted") || norm.contains("muted") {

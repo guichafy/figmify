@@ -1150,7 +1150,7 @@ mod tests {
         for (strategy, selector) in [
             ("none", "[data-theme=\"dark\"]"),
             ("data-theme", "[data-theme=\"dark\"]"),
-            ("mui-color-schemes", "[data-theme=\"dark\"]"),
+            ("unknown", "[data-theme=\"dark\"]"),
             ("class-dark", ".dark"),
             ("media", "@media (prefers-color-scheme: dark)"),
         ] {

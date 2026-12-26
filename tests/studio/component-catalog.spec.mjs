@@ -1103,20 +1103,37 @@ const shadcnProject = (page) => page.evaluate(() => {
   window.projectDocuments = {
     detectedShadcn: { uiAlias: "@app/ui", registries: ["@studio"], base: "base", style: "base-nova" },
   };
-  window.shadcnItems = [
+  window.shadcnPages = () => ({ total: 2, items: [
     { id: "@studio/login-01", kind: "block", description: "A login form." },
     { id: "@studio/menu", kind: "ui", description: "" },
-  ];
+  ] });
 });
+const registry = (page, name) => page.getByRole("group", { name: "Registries do projeto" }).getByRole("button", { name, exact: true });
+const searchOf = (source, query = "", kind = null, offset = 0) => ({ command: "search_shadcn_items", source, query, kind, offset });
 
-test("shadcn searches, reviews and installs items, and keeps existing files by default", async ({ page }) => {
+test("shadcn shows the code, base and files of an item, then installs it keeping existing files", async ({ page }) => {
   await shadcnProject(page);
+  await page.evaluate(() => {
+    window.shadcnDetail = {
+      description: "Entrada com e-mail.", bases: ["radix"], dependencies: ["radix-ui"], registryDependencies: ["button"],
+      files: [{ path: "login-form.tsx", content: "export const LoginForm = 1;" }, { path: "login.css", content: ".login {}" }],
+    };
+  });
   await openRegistries(page);
-  await page.getByRole("button", { name: /@studio/ }).click();
+  expect(await requests(page)).toEqual([]);
+  await registry(page, "@studio").click();
   await page.getByLabel("Componente ou descrição").fill("login");
   await button(page, "Buscar").click();
-  await page.getByLabel(/@studio\/login-01/).check();
-  await button(page, "Revisar instalação").click();
+  await page.getByRole("button", { name: /^login-01/ }).click();
+  const item = page.getByRole("article", { name: "@studio/login-01" });
+  await expect(item.locator("pre")).toHaveText("export const LoginForm = 1;");
+  await item.getByLabel("Arquivo do item").selectOption("login.css");
+  await expect(item.locator("pre")).toHaveText(".login {}");
+  await expect(item).toContainText("radix-ui");
+  await expect(item).toContainText("Este item usa Radix, e o projeto usa Base UI.");
+  await expect(item.getByRole("region", { name: "Arquivos no projeto" })).toContainText("Já existesrc/components/ui/button.tsx");
+  await expect(item).toContainText("Se forem mantidos, o item usa a versão do projeto");
+  await button(item, "Revisar instalação").click();
   const review = page.getByRole("region", { name: "Revisão da instalação" });
   await expect(review.getByRole("listitem")).toHaveText(["Criarsrc/components/login-form.tsx", "Já existesrc/components/ui/button.tsx"]);
   await expect(review.getByRole("checkbox")).not.toBeChecked();
@@ -1127,42 +1144,183 @@ test("shadcn searches, reviews and installs items, and keeps existing files by d
   await button(review, "Instalar no projeto").click();
   await expect(page.getByRole("status").filter({ hasText: "Instalação concluída" })).toContainText("Mantidos: 1");
   await expect(review).toHaveCount(0);
+  // The item stays open and its files are read again.
+  await expect(item).toBeVisible();
   const add = { command: "add_shadcn_items", items: ["@studio/login-01"], overwrite: false, revision: "r1" };
-  expect(await requests(page)).toEqual([
-    { command: "search_shadcn_items", source: "@studio", query: "login" },
-    { command: "plan_shadcn_add", items: ["@studio/login-01"] }, add, add,
+  const view = { command: "view_shadcn_item", id: "@studio/login-01" };
+  const plan = { command: "plan_shadcn_add", items: ["@studio/login-01"] };
+  await expect.poll(() => requests(page)).toEqual([
+    searchOf("@studio"), searchOf("@studio", "login"), view, plan, plan, add, add, view, plan,
   ]);
 });
 
-test("shadcn recovers from an offline directory and prepares a request without sending it", async ({ page }) => {
+test("shadcn reviews items of several registries together", async ({ page }) => {
+  await shadcnProject(page);
+  await page.evaluate(() => {
+    window.shadcnPages = ({ source, offset }) => source
+      ? { total: 1, items: [{ id: `${source}/card`, kind: "ui", description: "" }] }
+      : { total: 2, failed: ["@studio"], next: offset ? null : 50, items: [{ id: offset ? "@shadcn/b" : "@shadcn/a", kind: "ui", description: "" }] };
+  });
+  await openRegistries(page);
+  await registry(page, "Todos").click();
+  await expect(page.getByRole("alert")).toContainText("Sem resposta de @studio");
+  // What is typed after the search does not change the next page.
+  await page.getByLabel("Componente ou descrição").fill("outra coisa");
+  await button(page, "Carregar mais").click();
+  await expect(page.getByText("2 de 2 itens")).toBeVisible();
+  await page.getByLabel("Selecionar @shadcn/b").check();
+  await registry(page, "@studio").click();
+  await page.getByLabel("Selecionar @studio/card").check();
+  await button(page, "Revisar seleção (2)").click();
+  await expect(page.getByRole("region", { name: "Revisão da instalação" })).toBeVisible();
+  await button(page, "Cancelar").click();
+  await expect(page.getByLabel("Selecionar @studio/card")).toBeChecked();
+  await page.getByLabel("Tipo de item").selectOption("block");
+  await expect.poll(() => requests(page)).toEqual([
+    searchOf(null), searchOf(null, "", null, 50), searchOf("@studio"),
+    { command: "plan_shadcn_add", items: ["@shadcn/b", "@studio/card"] }, searchOf("@studio", "", "block"),
+  ]);
+});
+
+test("shadcn ignores late answers and opens what it can of a broken item", async ({ page }) => {
+  await shadcnProject(page);
+  await page.evaluate(() => {
+    window.shadcnPages = ({ source, query }) => ({ total: 1, items: [{ id: `${source}/${query || "first"}`, kind: "ui", description: "" }] });
+    window.shadcnSearchDelay = ({ query }) => query === "slow" && new Promise((done) => { window.answerSlow = done; });
+    window.shadcnPlanError = "O item grava em um caminho protegido";
+  });
+  await openRegistries(page);
+  await registry(page, "@studio").click();
+  await expect(page.getByLabel("Selecionar @studio/first")).toBeVisible();
+  await page.getByLabel("Componente ou descrição").fill("slow");
+  await button(page, "Buscar").click();
+  await expect(page.getByText("Consultando @studio…")).toBeVisible();
+  await registry(page, "@shadcn").click();
+  await expect(page.getByLabel("Selecionar @shadcn/first")).toBeVisible();
+  await page.evaluate(() => window.answerSlow());
+  await expect(page.getByLabel(/^Selecionar/)).toHaveCount(1);
+  await page.getByRole("button", { name: /^first/ }).click();
+  const item = page.getByRole("article", { name: "@shadcn/first" });
+  await expect(item.getByRole("region", { name: "Instruções do registry" })).toHaveCount(0);
+  await expect(item).toContainText("O registry não publicou código para este item.");
+  await expect(item).toContainText("BaseNão declarada");
+  await expect(item).toContainText("Não foi possível simular a instalação. O item grava em um caminho protegido");
+  await expect(item).not.toContainText("Este item usa");
+});
+
+test("shadcn recovers from an offline directory and lets a registry be seen before it is chosen", async ({ page }) => {
   await shadcnProject(page);
   await page.evaluate(() => { window.directoryOffline = true; });
   await openRegistries(page);
-  expect(await requests(page)).toEqual([]);
-  await button(page, "Consultar diretório").click();
+  await button(page, "Adicionar registry").click();
   await expect(page.getByRole("alert")).toContainText("Diretório indisponível");
   await page.evaluate(() => { window.directoryOffline = false; });
-  await button(page, "Consultar diretório").click();
+  await button(page, "Atualizar diretório").click();
+  const community = page.getByRole("listitem", { name: "@community" });
+  await expect(community).toContainText("12 itens");
+  await expect(page.getByRole("listitem", { name: "@offline" })).toContainText("Indisponível na última checagem");
   await page.getByLabel("Filtrar registries").fill("forms");
-  await page.getByRole("button", { name: /@community/ }).click();
+  await expect(page.getByText("1 de 2 registries")).toBeVisible();
+  await button(community, "Ver itens").click();
+  await button(page, "Usar no projeto").click();
+  await expect(registry(page, "@community")).toBeVisible();
   await page.getByLabel("Componente ou descrição").fill("menu lateral");
   await button(page, "Pedir ao agente").click();
   await expect(page.getByRole("textbox", { name: "Pedido ao agente" })).toHaveValue(/@community.*menu lateral/);
   expect(await page.evaluate(() => window.prompts)).toEqual([]);
+  const list = "list_shadcn_registries";
+  expect(await requests(page)).toEqual([list, list, searchOf("@community"), { command: "use_shadcn_registry", name: "@community" }]);
+});
+
+test("shadcn keeps a long item inside the window and the typed names as they are", async ({ page }) => {
+  await shadcnProject(page);
+  await page.evaluate(() => {
+    window.shadcnDetail = { files: [{ path: "menu.tsx", content: `const classes = "${"rounded-md ".repeat(200)}";` }] };
+  });
+  await openRegistries(page);
+  await registry(page, "@studio").click();
+  const literal = async (field) => {
+    await expect(field).toHaveAttribute("autocorrect", "off");
+    await expect(field).toHaveAttribute("autocapitalize", "none");
+    await expect(field).toHaveAttribute("spellcheck", "false");
+  };
+  await literal(page.getByLabel("Componente ou descrição"));
+  const list = page.getByRole("list", { name: "Itens encontrados" });
+  const before = await list.boundingBox();
+  await page.getByRole("button", { name: /^menu/ }).click();
+  const code = page.getByRole("article", { name: "@studio/menu" }).locator("pre");
+  await expect(code).toContainText("rounded-md");
+  expect((await list.boundingBox()).width).toBe(before.width);
+  const box = await code.boundingBox();
+  expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize().width);
+  await button(page, "Adicionar registry").click();
+  await literal(page.getByLabel("Filtrar registries"));
+  await page.getByText("Cadastrar outro endereço").click();
+  await literal(page.getByLabel("Nome do registry"));
+  await literal(page.getByLabel("Modelo de URL do registry"));
+});
+
+test("shadcn tells what is left to do by hand after an install", async ({ page }) => {
+  await shadcnProject(page);
+  await page.evaluate(() => {
+    window.projectDocuments.detectedShadcn.tailwindCss = "src/styles/index.css";
+    window.shadcnDetail = { docs: "Envolva o app com o TooltipProvider.\n<b>texto</b>" };
+    window.shadcnPlanFiles = [
+      { path: "src/app/macos.css", action: "create" }, { path: "src/styles/extra.css", action: "create" },
+      { path: "src/components/menu.module.css", action: "create" }, { path: "src/app/old.css", action: "overwrite" },
+    ];
+  });
+  await openRegistries(page);
+  await registry(page, "@studio").click();
+  await page.getByRole("button", { name: /^menu/ }).click();
+  const item = page.getByRole("article", { name: "@studio/menu" });
+  await expect(item.getByRole("region", { name: "Instruções do registry" })).toContainText("<b>texto</b>");
+  await expect(item).toContainText("acrescente em src/styles/index.css");
+  await expect(item.getByText("@import \"")).toHaveText('@import "../app/macos.css";\n@import "./extra.css";');
+  await button(item, "Revisar instalação").click();
+  await button(page, "Instalar no projeto").click();
+  await expect(page.getByRole("status").filter({ hasText: "Instalação concluída" })).toContainText('Falta acrescentar @import "../app/macos.css"; @import "./extra.css"; em src/styles/index.css.');
+});
+
+test("shadcn removes a registry only after a confirmation and explains a refusal", async ({ page }) => {
+  await shadcnProject(page);
+  await openRegistries(page);
+  await registry(page, "@shadcn").click();
+  await expect(button(page, "Remover")).toHaveCount(0);
+  await registry(page, "@studio").click();
+  await page.getByLabel("Selecionar @studio/menu").check();
+  await button(page, "Remover").click();
+  await button(page, "Cancelar").click();
+  await button(page, "Remover").click();
+  await page.evaluate(() => { window.shadcnConfigError = "Essa origem tem configuração própria"; });
+  await button(page, "Remover registry").click();
+  await expect(page.getByRole("alert")).toContainText("configuração própria");
+  await expect(registry(page, "@studio")).toBeVisible();
+  await page.evaluate(() => { window.shadcnConfigError = ""; });
+  await button(page, "Remover registry").click();
+  await expect(registry(page, "@studio")).toHaveCount(0);
+  await expect(registry(page, "Todos")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Itens selecionados" })).toHaveCount(0);
+  expect((await requests(page)).filter(({ command }) => command === "remove_shadcn_registry")).toHaveLength(2);
 });
 
 test("shadcn keeps project origins separate and updates the local configuration explicitly", async ({ page }) => {
   await shadcnProject(page);
   await openRegistries(page);
+  await button(page, "Configuração").click();
   await expect(page.getByText(/@app\/ui · base-nova/)).toBeVisible();
-  await page.getByText("Cadastrar registry em components.json").click();
+  await button(page, "Atualizar projeto").click();
+  await expect(page.getByText(/catálogo local atualizados/)).toBeVisible();
+  await button(page, "Adicionar registry").click();
+  await page.getByText("Cadastrar outro endereço").click();
   await page.getByLabel("Nome do registry").fill("@equipe");
   await page.getByLabel("Modelo de URL").fill("https://example.org/r/{name}.json");
   await button(page, "Salvar em components.json").click();
   await expect(page.getByRole("heading", { name: "@equipe" })).toBeVisible();
-  await button(page, "Atualizar projeto").click();
-  await expect(page.getByText(/catálogo local atualizados/)).toBeVisible();
-  expect(await requests(page)).toEqual(["add_shadcn_registry", "refresh_shadcn_project"]);
+  await expect(registry(page, "@equipe")).toBeVisible();
+  expect(await requests(page)).toEqual([
+    "refresh_shadcn_project", "list_shadcn_registries", "add_shadcn_registry", searchOf("@equipe"),
+  ]);
 });
 
 test("shadcn initializes a project and builds the registry that it publishes", async ({ page }) => {
@@ -1178,6 +1336,7 @@ test("shadcn initializes a project and builds the registry that it publishes", a
   await expect(button(page, "Buscar")).toHaveCount(0);
   await page.evaluate(() => { window.shadcnProject.registry.problems = []; });
   await button(page, "Inicializar").click();
+  await button(page, "Configuração").click();
   await expect(page.getByText(/@\/components\/ui · radix-nova/)).toBeVisible();
   await button(own, "Gerar arquivos").click();
   await expect(own.getByText(/Arquivos em public\/r/)).toBeVisible();
@@ -1189,12 +1348,12 @@ test("shadcn asks for the install consent of a project that has none, and sends 
   await openRegistries(page);
   await expect(page.getByText(/A CLI usa pnpm add neste projeto/)).toBeVisible();
   await button(page, "Confiar e inicializar").click();
-  await button(page, "Buscar").click();
+  await registry(page, "@shadcn").click();
   await expect(page.getByText("Nenhum item encontrado em @shadcn.")).toBeVisible();
-  await page.evaluate(() => { window.shadcnItems = [{ id: "@shadcn/login-01", kind: "block", description: "" }]; });
+  await page.evaluate(() => { window.shadcnPages = () => ({ total: 1, items: [{ id: "@shadcn/login-01", kind: "block", description: "" }] }); });
   await button(page, "Buscar").click();
-  await page.getByLabel(/@shadcn\/login-01/).check();
-  await button(page, "Revisar instalação").click();
+  await page.getByLabel("Selecionar @shadcn/login-01").check();
+  await button(page, "Revisar seleção (1)").click();
   const review = page.getByRole("region", { name: "Revisão da instalação" });
   await expect(review.getByText(/A CLI usa pnpm add neste projeto/)).toBeVisible();
   await button(review, "Confiar e instalar").click();
@@ -1212,7 +1371,7 @@ test("each design system offers its own skills and MCP servers, always after a c
   await button(page, "Skills e MCPs").click();
   const skill = page.getByRole("article", { name: "shadcn" }).first();
   await expect(skill).toContainText("Alerta de auditoria");
-  await expect(page.getByRole("article", { name: "material-ui-styling" })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: "outra-skill" })).toHaveCount(0);
   await button(skill, "Instalar").click();
   expect(await requests(page)).toEqual([]);
   await button(skill, "Instalar skill").click();
@@ -1223,48 +1382,48 @@ test("each design system offers its own skills and MCP servers, always after a c
   await expect(page.getByText(/Skill shadcn: encontrada/)).toBeVisible();
   await button(page, "Personalizar conjunto").click();
   const own = page.getByRole("region", { name: "Conjunto do perfil" });
-  await own.getByLabel(/material-ui-styling/).check();
+  await own.getByLabel(/outra-skill/).check();
   await own.getByLabel(/^shadcn · MCP/).uncheck();
   await button(own, "Salvar conjunto").click();
-  await expect(page.getByRole("article", { name: "material-ui-styling" })).toBeVisible();
+  await expect(page.getByRole("article", { name: "outra-skill" })).toBeVisible();
   await expect(page.getByText("Nenhum MCP neste perfil.")).toBeVisible();
   // The session keeps the server that it already received.
   const mcps = page.getByRole("region", { name: "MCPs" });
   await expect(mcps.getByText(/Fora do conjunto do perfil/)).toBeVisible();
   await expect(button(mcps, "Desconectar agente")).toBeVisible();
   await button(own, "Voltar ao padrão").click();
-  await expect(page.getByRole("article", { name: "material-ui-styling" })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: "outra-skill" })).toHaveCount(0);
   expect(await requests(page)).toEqual([
     { command: "install_design_skill", id: "shadcn" },
     { mode: "code", packages: ["shadcn@4.24.1"] },
-    { command: "set_design_toolkit", choice: { skills: ["shadcn", "material-ui-styling"], servers: [] } },
+    { command: "set_design_toolkit", choice: { skills: ["shadcn", "outra-skill"], servers: [] } },
     { command: "set_design_toolkit", choice: null },
   ]);
 });
 
-test("shadcn registries stay out of Cupertino projects that are not configured for them", async ({ page }) => {
-  const open = async (detectedShadcn) => {
-    await page.evaluate((detected) => {
+test("only shadcn profiles have registries, even before the project is configured for them", async ({ page }) => {
+  const open = async (spec) => {
+    await page.evaluate((spec) => {
       window.projectDocuments = {
-        detectedShadcn: detected,
-        activeDesignSystemId: "cupertino-ui",
+        detectedShadcn: null,
+        activeDesignSystemId: "minha-marca",
         designSystems: [{
-          id: "cupertino-ui", name: "Cupertino UI", brandColor: "#007AFF", spec: "shadcn-registry",
-          packageScope: "@/components/ui", primitives: "base-ui", styling: "tailwind", isBuiltin: true,
+          id: "minha-marca", name: "Minha marca", brandColor: "#007AFF", spec,
+          packageScope: "@/components/ui", primitives: "base-ui", styling: "tailwind", isBuiltin: false,
           description: "", promptGuidelines: "", registryUrl: null, utilsImport: null, framework: "react",
           codeConnect: { version: "1.0", framework: "react", styling: "tailwind", entries: [] },
           referenceTokens: [], catalogComponents: [],
         }],
       };
-    }, detectedShadcn);
+    }, spec);
     await button(page, "Abrir projeto").click();
     await button(areas(page), "Code").click();
     await button(page.getByRole("navigation", { name: "Ferramentas de Code" }), "Componentes").click();
     await expect(button(page, "Templates")).toBeVisible();
   };
-  await open(null);
+  await open("npm-package");
   await expect(button(page, "Registries")).toHaveCount(0);
   await page.reload();
-  await open({ uiAlias: "@/components/ui", registries: [], base: "base", style: "base-nova" });
+  await open("shadcn-registry");
   await expect(button(page, "Registries")).toBeVisible();
 });

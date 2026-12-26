@@ -1,6 +1,6 @@
 //! Renders the runnable React app written next to the design of a new project.
 //! The files come from `templates/web`, embedded in the binary. Later layers
-//! replace earlier ones: common, shared by some stacks, stack, profile.
+//! replace earlier ones: common, shared by some stacks, stack.
 mod color;
 mod export;
 mod imports;
@@ -35,16 +35,23 @@ pub(crate) struct WebFile {
 pub(crate) enum Stack {
     Tailwind,
     Shadcn,
-    Cupertino,
-    Mui,
 }
 
 pub(crate) fn stack_for(ds: &DesignSystemProfile) -> Stack {
-    match ds.id.as_str() {
-        "shadcn-ui" => Stack::Shadcn,
-        "cupertino-ui" => Stack::Cupertino,
-        _ if ds.spec == "material-design" || ds.styling == "mui_sx" => Stack::Mui,
-        _ => Stack::Tailwind,
+    // There is no app with React Aria yet. The person can run `init` with that base in a plain one.
+    if ds.spec == "shadcn-registry" && ds.primitives != "react-aria" {
+        Stack::Shadcn
+    } else {
+        Stack::Tailwind
+    }
+}
+
+/// The components that depend on the primitives, and how they compose. Like `init` of the shadcn
+/// CLI in `shadcn_cli.rs`, everything that is not Base UI starts with Radix.
+fn primitives(ds: &DesignSystemProfile) -> (&'static str, &'static str) {
+    match ds.primitives.as_str() {
+        "base-ui" => ("stacks/shadcn-base", BASE_UI_GUIDE),
+        _ => ("stacks/shadcn", RADIX_GUIDE),
     }
 }
 
@@ -54,25 +61,21 @@ pub(crate) fn render(name: &str, ds: &DesignSystemProfile) -> AppResult<Vec<WebF
     let stack = stack_for(ds);
     let layers: &[&str] = match stack {
         Stack::Tailwind => &["shared/tailwind", "stacks/tailwind"],
-        Stack::Shadcn => &["shared/tailwind", "shared/shadcn", "stacks/shadcn"],
-        Stack::Cupertino => &["shared/tailwind", "shared/shadcn", "stacks/cupertino"],
-        Stack::Mui => &["stacks/mui"],
+        Stack::Shadcn => &["shared/tailwind", "shared/shadcn", primitives(ds).0],
     };
     for layer in layers {
         add_layer(&mut files, layer);
     }
     if stack == Stack::Shadcn {
-        files.get_mut("AGENTS.md").expect("template file").extend(SHADCN_GUIDE.as_bytes());
-    }
-    if ds.id == "acme-ds" {
-        add_layer(&mut files, "profiles/acme-ds");
+        let guide = files.get_mut("AGENTS.md").expect("template file");
+        guide.extend(SHADCN_GUIDE.as_bytes());
+        guide.extend(primitives(ds).1.as_bytes());
     }
 
     let theme = scheme::theme(ds, stack);
-    if theme.light {
-        for (file, from, to) in light_changes(stack) {
-            replace(&mut files, file, from, to);
-        }
+    if theme.light && stack == Stack::Shadcn {
+        // The page of the template is dark.
+        replace(&mut files, "index.html", r#" class="dark""#, "");
     }
 
     // Replaced as text: parsing would reorder the keys, and npm would then rewrite the lock.
@@ -107,41 +110,13 @@ npm run shadcn -- add @shadcn/login-01
 Antes de instalar, revise os arquivos e pacotes com `--dry-run`. Mesmo com `--yes`, `add` pergunta antes de substituir um arquivo e, sem resposta, para no meio sem indicar erro: confira se todos os arquivos previstos foram criados. Use `--overwrite` somente quando a substituição for pedida. O projeto já tem `components.json`: não rode `init`.
 "#;
 
-/// What a light page needs besides the colors in `theme.css`. The templates are dark, except for Tailwind.
-fn light_changes(stack: Stack) -> &'static [(&'static str, &'static str, &'static str)] {
-    match stack {
-        Stack::Tailwind => &[],
-        Stack::Shadcn | Stack::Cupertino => &[("index.html", r#" class="dark""#, "")],
-        // The mode stays a literal: with a variable, the app would seem to have two modes.
-        Stack::Mui => &[
-            (
-                "src/theme.ts",
-                "    mode: \"dark\",\n",
-                r##"    mode: "light",
-    secondary: {
-      main: "var(--md-sys-color-secondary, #7B1FA2)",
-      dark: "var(--md-sys-color-secondary, #7B1FA2)",
-      contrastText: "var(--md-sys-color-on-secondary, #FFFFFF)",
-    },
-    // Darker than the defaults, which are hard to read as text or behind white text.
-    success: { main: "#1B5E20", contrastText: "#FFFFFF" },
-    warning: { main: "#6F3C00", contrastText: "#FFFFFF" },
-    info: { main: "#0842A0", contrastText: "#FFFFFF" },
-    action: { disabled: "rgba(0, 0, 0, 0.5)" },
-"##,
-            ),
-            (
-                "src/theme.ts",
-                "    MuiInputBase: {\n",
-                r##"    MuiOutlinedInput: {
-      styleOverrides: { notchedOutline: { borderColor: "var(--md-sys-color-outline, #747775)" } },
-    },
-    MuiInputBase: {
-"##,
-            ),
-        ],
-    }
-}
+const RADIX_GUIDE: &str = r#"
+A base é o Radix UI: componha com `asChild` e prefira itens de registries feitos para ele.
+"#;
+
+const BASE_UI_GUIDE: &str = r#"
+A base é o Base UI (`@base-ui/react`): componha com `render`, não com `asChild`, e prefira itens de registries feitos para ele. Para um link com aparência de botão, use `buttonVariants` em um `<a>`.
+"#;
 
 fn add_layer(files: &mut Files, layer: &str) {
     let dir = TEMPLATES.get_dir(layer).expect("embedded template layer");

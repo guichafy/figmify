@@ -317,7 +317,9 @@ mod tests {
     #[test]
     fn catalog_props_follow_the_mapped_module_and_export() {
         let mut ws = WorkspaceState::initialize_with_sample();
-        let button = ws.active_ds().catalog_components[0].clone();
+        let mut button = ws.active_ds().catalog_components[0].clone();
+        button.import_path = ws.active_ds().code_connect.entries[0].import_path.clone();
+        ws.active_ds_mut().catalog_components = vec![button.clone()];
         let mut other_module = button.clone();
         other_module.import_path = "@project/other".into();
         other_module.props.clear();

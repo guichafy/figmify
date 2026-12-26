@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 export interface BadgeProps extends ComponentProps<"span"> {
   variant?: "default" | "secondary" | "destructive" | "outline";
-  children: ReactNode;
+  children?: ReactNode;
 }
 
 const badgeVariants = cva(

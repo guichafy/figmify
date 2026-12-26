@@ -3,7 +3,7 @@ use super::*;
 use crate::design_systems::tokens_scanner::scan_repository_tokens;
 use crate::design_systems::{CreateDesignSystemInput, DesignSystemStore};
 use crate::figma::tokens::{extract_design_tokens_with_config, normalize_css_var, DesignToken};
-use crate::storybook::{scan_repository_components, ComponentCatalog, ScannedComponent};
+use crate::storybook::{scan_repository_components, ScannedComponent};
 use serde_json::Value;
 use std::path::Path;
 
@@ -33,8 +33,21 @@ fn custom(spec: &str, styling: &str) -> DesignSystemProfile {
         .unwrap()
 }
 
-fn builtins() -> Vec<DesignSystemProfile> {
-    DesignSystemStore::with_builtin_presets().profiles
+/// A profile of a person without tokens, whose app is the plain Tailwind one.
+fn personal() -> DesignSystemProfile {
+    let mut ds = custom("local-custom", "tailwind");
+    ds.id = "personal".into();
+    ds.reference_tokens.clear();
+    ds
+}
+
+/// One profile for each app.
+fn profiles() -> [DesignSystemProfile; 3] {
+    [builtin("shadcn-ui"), builtin("shadcn-base-ui"), personal()]
+}
+
+fn profile(id: &str) -> DesignSystemProfile {
+    profiles().into_iter().find(|ds| ds.id == id).unwrap()
 }
 
 fn token(css_var: &str, token_type: &str, value: &str) -> DesignToken {
@@ -43,11 +56,11 @@ fn token(css_var: &str, token_type: &str, value: &str) -> DesignToken {
     )
 }
 
-/// A built-in profile after **Sincronizar** with a Figma file that has a light theme. The file has
+/// A profile after **Sincronizar** with a Figma file that has a light theme. The file has
 /// only some of the tokens, under Figma names, and some are too weak for text or controls.
 fn synced_light(id: &str) -> DesignSystemProfile {
     let variables: &[(&str, &str)] = match id {
-        "shadcn-ui" => &[
+        "shadcn-ui" | "shadcn-base-ui" => &[
             ("color/background", "#FFFFFF"),
             ("color/foreground", "#09090B"),
             ("color/muted-foreground", "#A1A1AA"),
@@ -55,12 +68,6 @@ fn synced_light(id: &str) -> DesignSystemProfile {
             ("color/input", "#E4E4E7"),
             ("color/destructive", "#EF4444"),
             ("color/destructive-foreground", "#FAFAFA"),
-        ],
-        "cupertino-ui" => &[("color/macos/window-bg", "#F5F5F7")],
-        "material-design-3" => &[
-            ("md/sys/color/surface", "#FEF7FF"),
-            ("md/sys/color/on-surface", "#1D1B20"),
-            ("md/sys/color/outline", "#CAC4D0"),
         ],
         _ => &[("color/background", "#09090B")],
     };
@@ -76,7 +83,8 @@ fn synced_light(id: &str) -> DesignSystemProfile {
             "DS.fig",
         )
     });
-    let mut store = DesignSystemStore::with_builtin_presets();
+    let mut store = DesignSystemStore::default();
+    store.profiles = profiles().into();
     store.active_id = id.into();
     store.sync_reference_tokens_into_active(tokens.collect());
     store.active().clone()
@@ -136,7 +144,7 @@ fn package_names_are_valid_for_npm() {
 
 #[test]
 fn hostile_names_and_tokens_never_become_code() {
-    let mut ds = builtin("acme-ds");
+    let mut ds = personal();
     ds.brand_color = "red;}</style><script>".into();
     ds.reference_tokens = vec![
         token("--ok", "color", "#12AB78"),
@@ -240,22 +248,31 @@ fn theme_keeps_only_values_that_css_can_use() {
 #[test]
 fn profiles_choose_their_stack() {
     for (id, stack) in [
-        ("acme-ds", Stack::Tailwind),
+        ("personal", Stack::Tailwind),
         ("shadcn-ui", Stack::Shadcn),
-        ("cupertino-ui", Stack::Cupertino),
-        ("material-design-3", Stack::Mui),
+        ("shadcn-base-ui", Stack::Shadcn),
     ] {
-        assert_eq!(stack_for(&builtin(id)), stack, "{id}");
+        assert_eq!(stack_for(&profile(id)), stack, "{id}");
     }
-    assert_eq!(
-        stack_for(&custom("material-design", "tokens_css")),
-        Stack::Mui
-    );
-    assert_eq!(stack_for(&custom("npm-package", "mui_sx")), Stack::Mui);
-    assert_eq!(
-        stack_for(&custom("shadcn-registry", "tailwind")),
-        Stack::Tailwind
-    );
+    for (primitives, style, package) in [
+        ("base-ui", "base-vega", "@base-ui/react"),
+        ("radix-ui", "new-york", "radix-ui"),
+        ("native", "new-york", "radix-ui"),
+    ] {
+        let mut ds = custom("shadcn-registry", "tailwind");
+        ds.primitives = primitives.into();
+        let files = render("Loja", &ds).unwrap();
+        let json = |path: &str| serde_json::from_str::<Value>(&text(&files, path)).unwrap();
+        assert_eq!(json("components.json")["style"], style, "{primitives}");
+        let installed = json("package.json")["dependencies"].clone();
+        for name in ["@base-ui/react", "radix-ui"] {
+            assert_eq!(installed.get(name).is_some(), name == package, "{primitives}: {name}");
+        }
+        assert_eq!(text(&files, "AGENTS.md").contains("componha com `asChild`"), package == "radix-ui");
+    }
+    let mut aria = custom("shadcn-registry", "tailwind");
+    aria.primitives = "react-aria".into();
+    assert_eq!(stack_for(&aria), Stack::Tailwind);
     assert_eq!(
         stack_for(&custom("npm-package", "css_modules")),
         Stack::Tailwind
@@ -263,16 +280,8 @@ fn profiles_choose_their_stack() {
 }
 
 #[test]
-fn only_the_acme_profile_ships_acme_components() {
-    let button = |files: &[WebFile]| {
-        files
-            .iter()
-            .any(|f| f.path == "src/components/ui/Button.tsx")
-    };
-    let acme = render("Loja", &builtin("acme-ds")).unwrap();
-    assert!(button(&acme) && text(&acme, "src/components/Examples.tsx").contains("MetricCard"));
-
-    let plain = render("Loja", &custom("local-custom", "tailwind")).unwrap();
+fn personal_apps_start_without_components() {
+    let plain = render("Loja", &personal()).unwrap();
     assert!(!plain
         .iter()
         .any(|file| file.path.starts_with("src/components/ui/")));
@@ -288,43 +297,21 @@ fn prop_summaries(component: &ScannedComponent) -> Vec<PropSummary> {
         .collect()
 }
 
-// The components also accept native attributes, which must not reach the catalog.
-#[test]
-fn acme_components_are_scanned_with_the_catalog_props() {
-    let dir = tempfile::tempdir().unwrap();
-    write_all(dir.path(), &render("Loja", &builtin("acme-ds")).unwrap());
-    let scanned = scan_repository_components(dir.path()).unwrap();
-    let summary = |component: &ScannedComponent| {
-        (
-            component.import_path.clone(),
-            component.export_type.clone(),
-            prop_summaries(component),
-        )
-    };
-    for expected in ComponentCatalog::sample_workbench_catalog().local_components {
-        let found = scanned.iter().find(|c| c.name == expected.name);
-        let found = found.unwrap_or_else(|| panic!("missing {}", expected.name));
-        assert_eq!(summary(found), summary(&expected), "{}", expected.name);
-    }
-}
-
 // These may have more props than the catalog lists, such as `asChild`.
 #[test]
-fn shadcn_and_cupertino_components_are_scanned_with_the_catalog_props() {
-    for id in ["shadcn-ui", "cupertino-ui"] {
-        let ds = builtin(id);
-        let dir = tempfile::tempdir().unwrap();
-        write_all(dir.path(), &render("Loja", &ds).unwrap());
+fn shadcn_components_are_scanned_with_the_catalog_props() {
+    for ds in [builtin("shadcn-ui"), builtin("shadcn-base-ui")] {
+        let dir = app(&ds);
         let scanned = scan_repository_components(dir.path()).unwrap();
         for expected in &ds.catalog_components {
             let found = scanned.iter().find(|c| c.name == expected.name);
-            let found = found.unwrap_or_else(|| panic!("{id} lacks {}", expected.name));
+            let found = found.unwrap_or_else(|| panic!("{}: missing {}", ds.id, expected.name));
             assert_eq!(found.file_path, expected.file_path);
             assert_eq!(found.import_path, expected.import_path);
             assert_eq!(found.export_type, expected.export_type);
             let props = prop_summaries(found);
             for prop in prop_summaries(expected) {
-                assert!(props.contains(&prop), "{id} {}: {prop:?}", expected.name);
+                assert!(props.contains(&prop), "{} {}: {prop:?}", ds.id, expected.name);
             }
         }
     }
@@ -332,27 +319,24 @@ fn shadcn_and_cupertino_components_are_scanned_with_the_catalog_props() {
 
 #[test]
 fn every_builtin_import_exists_in_its_own_app() {
-    for ds in builtins() {
-        let dir = tempfile::tempdir().unwrap();
-        write_all(dir.path(), &render("Loja", &ds).unwrap());
-        let missing = unresolved_imports(&ds, dir.path());
-        assert_eq!(missing, Vec::<String>::new(), "{}", ds.id);
+    for ds in [builtin("shadcn-ui"), builtin("shadcn-base-ui")] {
+        assert_eq!(unresolved_imports(&ds, app(&ds).path()), Vec::<String>::new(), "{}", ds.id);
     }
 }
 
 #[test]
 fn another_profile_reports_what_the_app_lacks() {
-    let dir = tempfile::tempdir().unwrap();
-    write_all(dir.path(), &render("Loja", &builtin("shadcn-ui")).unwrap());
-    let missing = unresolved_imports(&builtin("material-design-3"), dir.path());
-    assert!(missing.contains(&"@mui/material/Button".to_owned()));
+    let dir = app(&builtin("shadcn-ui"));
     // The app has `button.tsx`. Only case-insensitive disks would find `Button.tsx`.
-    let missing = unresolved_imports(&builtin("acme-ds"), dir.path());
-    assert!(missing.contains(&"@/components/ui/Button".to_owned()));
+    let lacking = importing(&["@studio/ui/Button", "@/components/ui/Button", "@/components/ui/button"]);
+    assert_eq!(
+        unresolved_imports(&lacking, dir.path()),
+        ["@/components/ui/Button", "@studio/ui/Button"]
+    );
 }
 
 fn importing(paths: &[&str]) -> DesignSystemProfile {
-    let mut ds = builtin("acme-ds");
+    let mut ds = builtin("shadcn-ui");
     let component = ds.catalog_components[0].clone();
     ds.code_connect.entries.clear();
     ds.catalog_components = paths
@@ -402,7 +386,7 @@ fn imports_resolve_to_modules_and_declared_packages() {
     ];
 
     let mut ds = importing(&[&found[..], &missing[..], &missing[..]].concat());
-    let mut entry = builtin("acme-ds").code_connect.entries.remove(0);
+    let mut entry = builtin("shadcn-ui").code_connect.entries.remove(0);
     entry.import_path = "Aaa".into();
     ds.code_connect.entries = vec![entry.clone(), entry];
     let expected = [
@@ -489,22 +473,17 @@ fn hostile_imports_are_unresolved_and_never_leave_the_root() {
 #[test]
 fn tokens_used_by_the_styles_have_a_fallback() {
     let variable = regex::Regex::new(r"var\(\s*(--[\w-]+)\s*\)").unwrap();
-    for (ds, file) in [
-        ("acme-ds", "src/styles/index.css"),
-        ("shadcn-ui", "src/styles/index.css"),
-        ("cupertino-ui", "src/styles/index.css"),
-        ("material-design-3", "src/theme.ts"),
-    ] {
-        let source = text(&render("Loja", &builtin(ds)).unwrap(), file);
+    for ds in profiles() {
+        let source = text(&render("Loja", &ds).unwrap(), "src/styles/index.css");
         for found in variable.captures_iter(&source) {
-            assert!(found[1].starts_with("--brand"), "{ds}: {}", &found[0]);
+            assert!(found[1].starts_with("--brand"), "{}: {}", ds.id, &found[0]);
         }
     }
 }
 
 // Components written by hand or added by the shadcn CLI use these names.
 #[test]
-fn shadcn_and_cupertino_styles_define_every_standard_color() {
+fn shadcn_styles_define_every_standard_color() {
     let pairs = ["card", "popover", "primary", "secondary", "accent"];
     let sidebar = ["sidebar", "sidebar-primary", "sidebar-accent"];
     let mut names: Vec<String> = [&pairs[..], &sidebar[..]]
@@ -518,77 +497,47 @@ fn shadcn_and_cupertino_styles_define_every_standard_color() {
             .split(' ')
             .map(String::from),
     );
-    for ds in ["shadcn-ui", "cupertino-ui"] {
-        let styles = text(
-            &render("Loja", &builtin(ds)).unwrap(),
-            "src/styles/index.css",
-        );
-        for name in &names {
-            assert!(
-                styles.contains(&format!("--color-{name}: ")),
-                "{ds}: {name}"
-            );
-        }
+    let styles = text(
+        &render("Loja", &builtin("shadcn-ui")).unwrap(),
+        "src/styles/index.css",
+    );
+    for name in &names {
+        assert!(styles.contains(&format!("--color-{name}: ")), "{name}");
     }
 }
 
 // The `dark:` utilities and the `.dark` tokens apply only below that class.
 #[test]
 fn dark_stacks_only_add_the_dark_class_to_the_page() {
-    let page = |ds: &str| text(&render("Loja", &builtin(ds)).unwrap(), "index.html");
-    let light = page("acme-ds");
+    let page = |ds: &str| text(&render("Loja", &profile(ds)).unwrap(), "index.html");
+    let light = page("personal");
     assert!(!light.contains("class="));
-    assert_eq!(page("material-design-3"), light);
     let dark = light.replace(
         "<html lang=\"pt-BR\">",
         "<html lang=\"pt-BR\" class=\"dark\">",
     );
-    for ds in ["shadcn-ui", "cupertino-ui"] {
-        assert_eq!(page(ds), dark, "{ds}");
-        assert_eq!(builtin(ds).token_config.mode_strategy, "class-dark");
-    }
-    for ds in ["acme-ds", "shadcn-ui", "cupertino-ui"] {
-        let styles = text(
-            &render("Loja", &builtin(ds)).unwrap(),
-            "src/styles/index.css",
-        );
+    assert_eq!(page("shadcn-ui"), dark);
+    for ds in profiles() {
+        assert_eq!(ds.token_config.mode_strategy, "class-dark", "{}", ds.id);
+        let styles = text(&render("Loja", &ds).unwrap(), "src/styles/index.css");
         assert!(
             styles.contains("@custom-variant dark (&:where(.dark, .dark *));"),
-            "{ds}"
+            "{}",
+            ds.id
         );
     }
 }
 
 #[test]
 fn synced_light_profiles_render_light_apps() {
-    for (id, page, value, leftover) in [
-        ("shadcn-ui", "--background", "#FFFFFF", "#18181B"),
-        ("cupertino-ui", "--cupertino-window", "#F5F5F7", "#2C2C2E"),
-        (
-            "material-design-3",
-            "--md-sys-color-surface",
-            "#FEF7FF",
-            "#1E1F20",
-        ),
-    ] {
-        let files = render("Loja", &synced_light(id)).unwrap();
-        assert!(!text(&files, "index.html").contains("class="), "{id}");
-        let theme = text(&files, THEME_FILE);
-        assert!(
-            theme.contains(&format!("  {page}: {value};\n")),
-            "{id}: {theme}"
-        );
-        assert!(
-            !theme.contains(leftover),
-            "{id} kept a color of the dark preset: {theme}"
-        );
-    }
-    let theme = text(
-        &render("Loja", &synced_light("material-design-3")).unwrap(),
-        "src/theme.ts",
+    let files = render("Loja", &synced_light("shadcn-ui")).unwrap();
+    assert!(!text(&files, "index.html").contains("class="));
+    let theme = text(&files, THEME_FILE);
+    assert!(theme.contains("  --background: #FFFFFF;\n"), "{theme}");
+    assert!(
+        !theme.contains("#18181B"),
+        "kept a color of the dark preset: {theme}"
     );
-    assert!(theme.contains("mode: \"light\"") && !theme.contains("mode: \"dark\""));
-    assert!(theme.contains("MuiOutlinedInput"));
 }
 
 /// The value of each variable on a page whose `<html>` matches only the given selectors.
@@ -632,18 +581,15 @@ fn with_modes(id: &str, strategy: &str) -> DesignSystemProfile {
 const LIGHT_PAGE: [&str; 2] = [":root", ":root:not(.dark):not([data-theme])"];
 const DARK_PAGE: [&str; 2] = [":root, .dark", ":root.dark:not([data-theme])"];
 
-/// The dark page of a stack. Material has it in the theme, without a class in the page.
-fn dark_page(id: &str) -> [&'static str; 2] {
-    match id {
-        "material-design-3" => LIGHT_PAGE,
-        _ => DARK_PAGE,
-    }
+/// The page of a new app. The one of a personal profile is always light.
+fn page_of(id: &str) -> [&'static str; 2] {
+    if id == "personal" { LIGHT_PAGE } else { DARK_PAGE }
 }
 
 #[test]
 fn exports_keep_what_the_app_needs() {
-    for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
-        for (ds, page) in [(builtin(id), dark_page(id)), (synced_light(id), LIGHT_PAGE)] {
+    for id in ["personal", "shadcn-ui"] {
+        for (ds, page) in [(profile(id), page_of(id)), (synced_light(id), LIGHT_PAGE)] {
             for format in ["css", "tailwind"] {
                 let dir = tempfile::tempdir().unwrap();
                 let files = render("Loja", &ds).unwrap();
@@ -673,25 +619,14 @@ fn exports_keep_what_the_app_needs() {
     }
 }
 
-// `index.html` and `theme.ts` may have been edited, so the export cannot make the page light.
+// `index.html` may have been edited, so the export cannot make the page light.
 #[test]
 fn an_export_follows_the_page_that_the_app_already_has() {
-    for (id, name) in [
-        ("shadcn-ui", "--background"),
-        ("cupertino-ui", "--cupertino-window"),
-        ("material-design-3", "--md-sys-color-surface"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        write_all(dir.path(), &render("Loja", &builtin(id)).unwrap());
-        export(dir.path(), &synced_light(id), "css");
-        let css = std::fs::read_to_string(dir.path().join(THEME_FILE)).unwrap();
-        let value = &values(&css, &dark_page(id))[name];
-        assert!(
-            !color::Color::parse(value).unwrap().is_light(),
-            "{id}: {css}"
-        );
-        assert!(css.contains(&format!("\n * {name}: ")), "{id}: {css}");
-    }
+    let dir = app(&builtin("shadcn-ui"));
+    let css = exported(dir.path(), &synced_light("shadcn-ui"), "css");
+    let value = &values(&css, &DARK_PAGE)["--background"];
+    assert!(!color::Color::parse(value).unwrap().is_light(), "{css}");
+    assert!(css.contains("\n * --background: "), "{css}");
 }
 
 #[test]
@@ -714,7 +649,7 @@ fn an_export_keeps_the_modes_of_the_file() {
 #[test]
 fn an_export_keeps_a_brand_changed_in_the_styles() {
     let dir = tempfile::tempdir().unwrap();
-    let ds = builtin("acme-ds");
+    let ds = personal();
     write_all(dir.path(), &render("Loja", &ds).unwrap());
     let theme = dir.path().join(THEME_FILE);
     let changed = ":root {\n  --brand: oklch(0.7 0.1 150);\n  --brand-foreground: #111;\n}\n";
@@ -728,7 +663,7 @@ fn an_export_keeps_a_brand_changed_in_the_styles() {
 // A token of the file may have the name of the brand of the app, before and after an earlier export.
 #[test]
 fn repeated_exports_keep_the_brand_of_the_app() {
-    let mut ds = builtin("acme-ds");
+    let mut ds = personal();
     let app = render("Loja", &ds).unwrap();
     ds.token_config.css_prefix = None;
     ds.reference_tokens
@@ -743,23 +678,6 @@ fn repeated_exports_keep_the_brand_of_the_app() {
     let brand = &values(&text(&app, THEME_FILE), &[":root"])["--brand"];
     assert_eq!(&values(&written[0], &[":root"])["--brand"], brand);
     assert_eq!(written[0], written[1]);
-}
-
-// The person made the app switch modes, so no value is right for all of them.
-#[test]
-fn an_export_does_not_choose_a_mode_for_an_app_that_switches() {
-    let ds = synced_light("material-design-3");
-    let dir = tempfile::tempdir().unwrap();
-    write_all(dir.path(), &render("Loja", &ds).unwrap());
-    let theme = dir.path().join("src/theme.ts");
-    let source = std::fs::read_to_string(&theme).unwrap();
-    std::fs::write(&theme, source.replace("mode: \"light\"", "mode")).unwrap();
-    export(dir.path(), &ds, "css");
-    let css = std::fs::read_to_string(dir.path().join(THEME_FILE)).unwrap();
-    assert!(
-        css.contains("--brand: #4285F4;") && !css.contains(":root:not("),
-        "{css}"
-    );
 }
 
 /// Changes a file of the app like a person would.
@@ -785,16 +703,11 @@ fn exported(root: &Path, ds: &DesignSystemProfile, format: &str) -> String {
 // Prettier with `singleQuote` rewrites every file of the app.
 #[test]
 fn an_app_with_single_quotes_is_exported_like_any_other() {
-    for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
-        for ds in [builtin(id), synced_light(id)] {
+    for id in ["personal", "shadcn-ui"] {
+        for ds in [profile(id), synced_light(id)] {
             let (double, single) = (app(&ds), app(&ds));
             for file in ["src/styles/index.css", "src/project.ts", "index.html"] {
                 edit(single.path(), file, |source| source.replace('"', "'"));
-            }
-            if id == "material-design-3" {
-                edit(single.path(), "src/theme.ts", |source| {
-                    source.replace('"', "'")
-                });
             }
             assert_eq!(
                 exported(single.path(), &ds, "css"),
@@ -807,8 +720,8 @@ fn an_app_with_single_quotes_is_exported_like_any_other() {
 
 #[test]
 fn an_export_keeps_the_brand_of_a_large_theme() {
-    for id in ["acme-ds", "shadcn-ui"] {
-        let ds = builtin(id);
+    for id in ["personal", "shadcn-ui"] {
+        let ds = profile(id);
         let dir = app(&ds);
         let edited = format!(":root {{\n  --brand: #ff0066;\n}}\n/*{}*/\n", "x".repeat(600 * 1024));
         std::fs::write(dir.path().join(THEME_FILE), edited).unwrap();
@@ -819,8 +732,8 @@ fn an_export_keeps_the_brand_of_a_large_theme() {
 
 #[test]
 fn an_export_keeps_any_valid_brand_and_lists_the_others() {
-    for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
-        let ds = builtin(id);
+    for id in ["personal", "shadcn-ui"] {
+        let ds = profile(id);
         let created = ds.brand_color.clone();
         let export = |brand: &str| {
             let dir = app(&ds);
@@ -936,14 +849,14 @@ fn with_brand_token(id: &str, light: &str, dark: &str) -> DesignSystemProfile {
 
 #[test]
 fn a_token_mapped_to_the_brand_becomes_the_brand_of_the_app() {
-    for id in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
+    for id in ["personal", "shadcn-ui"] {
         for format in ["css", "tailwind"] {
             let ds = with_brand_token(id, "#FDE047", "#1E3A8A");
             for (page, matching, brand, foreground) in [
                 (synced_light(id), LIGHT_PAGE, "#FDE047", "#000000"),
-                (builtin(id), dark_page(id), "#1E3A8A", "#FFFFFF"),
+                (profile(id), page_of(id), "#1E3A8A", "#FFFFFF"),
             ] {
-                if id == "acme-ds" && brand != "#FDE047" {
+                if id == "personal" && brand != "#FDE047" {
                     continue; // Its page is always light.
                 }
                 let dir = app(&page);
@@ -963,50 +876,15 @@ fn a_token_mapped_to_the_brand_becomes_the_brand_of_the_app() {
                 );
             }
             // A value that is not a color changes nothing.
-            let dir = app(&builtin(id));
+            let dir = app(&profile(id));
             let css = exported(dir.path(), &with_brand_token(id, "azul", "azul"), format);
             assert_eq!(
-                values(&css, &dark_page(id))["--brand"],
-                builtin(id).brand_color,
+                values(&css, &[":root"])["--brand"],
+                profile(id).brand_color,
                 "{id}"
             );
         }
     }
-}
-
-// `primary` mixes the brand with the text. This text is barely legible, so only a dark brand fits.
-#[test]
-fn the_brand_tone_of_material_follows_the_exported_brand() {
-    let share = |brand: &str| {
-        let mut ds = with_brand_token("material-design-3", brand, brand);
-        ds.reference_tokens
-            .retain(|token| token.css_var != "--md-sys-color-on-surface");
-        ds.reference_tokens
-            .push(token("--md-sys-color-on-surface", "color", "#6B6B6B"));
-        let dir = app(&synced_light("material-design-3"));
-        let css = exported(dir.path(), &ds, "css");
-        values(&css, &LIGHT_PAGE).get("--brand-tone-share").cloned()
-    };
-    // Without a value, the theme uses its own, 30%.
-    assert_eq!(share("#000080"), None);
-    assert_eq!(share("#FFFDE7").as_deref(), Some("0%"));
-}
-
-// The theme may have been written before it read the brand from the styles.
-#[test]
-fn a_material_theme_that_ignores_the_styles_keeps_the_brand_of_the_project() {
-    let dir = app(&synced_light("material-design-3"));
-    edit(dir.path(), "src/theme.ts", |theme| {
-        theme.replace("var(--brand, ${project.brand})", "${project.brand}")
-    });
-    let ds = with_brand_token("material-design-3", "#FDE047", "#FDE047");
-    let css = exported(dir.path(), &ds, "css");
-    assert_eq!(
-        values(&css, &LIGHT_PAGE)["--brand"],
-        ds.brand_color,
-        "{css}"
-    );
-    assert!(css.contains("\n * --brand: #FDE047 (ignored)\n"), "{css}");
 }
 
 // The values for one mode would win over the ones that the page has for the other.
@@ -1015,33 +893,23 @@ fn pages_that_switch_modes_only_receive_the_brand() {
     let is_brand_only = |css: &str| {
         css.contains("  --brand: ") && !css.contains(":root:not(") && !css.contains(":root.dark")
     };
-    for id in ["shadcn-ui", "cupertino-ui", "material-design-3"] {
-        for format in ["css", "tailwind"] {
-            // A new page has one mode, whatever the project exports.
-            let ds = with_modes("shadcn-ui", "media");
-            let dir = app(&synced_light(id));
+    for format in ["css", "tailwind"] {
+        // A new page has one mode, whatever the project exports.
+        let ds = with_modes("shadcn-ui", "media");
+        let css = exported(app(&synced_light("shadcn-ui")).path(), &ds, format);
+        assert!(
+            css.contains("@media (prefers-color-scheme: dark)") && !is_brand_only(&css),
+            "{format}: {css}"
+        );
+        for scheme in ["dark", "light"] {
+            let dir = app(&synced_light("shadcn-ui"));
+            edit(dir.path(), "src/styles/index.css", |css| {
+                format!("{css}\n@media (prefers-color-scheme: {scheme}) {{\n  :root {{\n    color-scheme: {scheme};\n  }}\n}}\n")
+            });
             let css = exported(dir.path(), &ds, format);
-            assert!(
-                css.contains("@media (prefers-color-scheme: dark)") && !is_brand_only(&css),
-                "{id} {format}: {css}"
-            );
-            for scheme in ["dark", "light"] {
-                let dir = app(&synced_light(id));
-                edit(dir.path(), "src/styles/index.css", |css| {
-                    format!("{css}\n@media (prefers-color-scheme: {scheme}) {{\n  :root {{\n    color-scheme: {scheme};\n  }}\n}}\n")
-                });
-                let css = exported(dir.path(), &ds, format);
-                assert!(is_brand_only(&css), "{id} {format} {scheme}: {css}");
-            }
+            assert!(is_brand_only(&css), "{format} {scheme}: {css}");
         }
     }
-    // A Material theme for each mode.
-    let ds = synced_light("material-design-3");
-    let dir = app(&ds);
-    edit(dir.path(), "src/theme.ts", |theme| {
-        format!("{theme}\nexport const dark = createTheme(theme, {{ palette: {{ mode: \"dark\" }} }});\n")
-    });
-    assert!(is_brand_only(&exported(dir.path(), &ds, "css")));
 }
 
 // A class or an attribute that the person adds to the page chooses the values of the file.
@@ -1050,9 +918,6 @@ fn values_for_the_page_give_way_to_other_modes() {
     for (ds, end) in [
         (synced_light("shadcn-ui"), "gets the class dark"),
         (builtin("shadcn-ui"), "loses the class dark"),
-        (builtin("cupertino-ui"), "loses the class dark"),
-        (synced_light("material-design-3"), "gets the class dark"),
-        (builtin("material-design-3"), "gets the class dark"),
     ] {
         let css = exported(app(&ds).path(), &ds, "tailwind");
         let selector = if end.starts_with("gets") {
@@ -1120,7 +985,7 @@ fn apps_whose_files_cannot_be_inspected_are_exported_as_they_are() {
 #[test]
 fn tailwind_apps_only_read_the_brand() {
     let variable = regex::Regex::new(r"var\(\s*(--[\w-]+)").unwrap();
-    let files = render("Loja", &synced_light("acme-ds")).unwrap();
+    let files = render("Loja", &synced_light("personal")).unwrap();
     for file in files
         .iter()
         .filter(|file| file.path.starts_with("src/") && file.path != THEME_FILE)
@@ -1136,49 +1001,21 @@ fn tailwind_apps_only_read_the_brand() {
     }
 }
 
-// The shadcn CLI would replace the Cupertino button with an incompatible one.
 #[test]
 fn only_shadcn_apps_are_configured_for_the_shadcn_cli() {
-    for ds in builtins() {
+    for ds in profiles() {
         let files = render("Loja", &ds).unwrap();
         let configured = files.iter().any(|file| file.path == "components.json");
-        assert_eq!(configured, ds.id == "shadcn-ui", "{}", ds.id);
+        assert_eq!(configured, ds.id != "personal", "{}", ds.id);
         let script = format!(r#""shadcn": "npx --yes {}""#, crate::design_systems::shadcn_cli::PACKAGE);
         assert_eq!(text(&files, "package.json").contains(&script), configured, "{}", ds.id);
         assert_eq!(text(&files, "AGENTS.md").contains("npm run shadcn"), configured, "{}", ds.id);
     }
 }
 
-// The agent reads the tokens of the profile and then writes the app.
-#[test]
-fn material_tokens_of_the_app_are_in_the_profile() {
-    let ds = builtin("material-design-3");
-    let theme = text(&render("Loja", &ds).unwrap(), "src/theme.ts");
-    let used = regex::Regex::new(r"var\((--md-[\w-]+), ([^)]+)\)").unwrap();
-    assert!(used.is_match(&theme));
-    for found in used.captures_iter(&theme) {
-        let token = ds.reference_tokens.iter().find(|t| t.css_var == found[1]);
-        assert_eq!(
-            token.map(|t| t.value.as_str()),
-            Some(&found[2]),
-            "{}",
-            &found[1]
-        );
-    }
-}
-
-#[test]
-fn material_apps_use_no_tailwind() {
-    let files = render("Loja", &custom("material-design", "mui_sx")).unwrap();
-    for file in &files {
-        let source = String::from_utf8_lossy(&file.bytes);
-        assert!(!source.contains("tailwind"), "{}", file.path);
-    }
-}
-
 #[test]
 fn fast_refresh_is_already_configured() {
-    for ds in [builtins(), vec![custom("local-custom", "tailwind")]].concat() {
+    for ds in profiles() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         write_all(&root, &render("Loja", &ds).unwrap());
@@ -1189,7 +1026,7 @@ fn fast_refresh_is_already_configured() {
 
 #[test]
 fn each_file_is_written_once_with_its_final_name() {
-    for ds in builtins() {
+    for ds in profiles() {
         check_file_names(&render("Loja", &ds).unwrap());
     }
 }
@@ -1223,12 +1060,11 @@ fn check_file_names(files: &[WebFile]) {
 #[test]
 fn manifests_only_differ_from_the_template_in_the_name() {
     for (id, stack) in [
-        ("acme-ds", "tailwind"),
+        ("personal", "tailwind"),
         ("shadcn-ui", "shadcn"),
-        ("cupertino-ui", "cupertino"),
-        ("material-design-3", "mui"),
+        ("shadcn-base-ui", "shadcn-base"),
     ] {
-        let files = render("Portal da Ação", &builtin(id)).unwrap();
+        let files = render("Portal da Ação", &profile(id)).unwrap();
         for (file, names) in [("package.json", 1), ("package-lock.json", 2)] {
             let source = TEMPLATES
                 .get_file(format!("stacks/{stack}/{file}"))
@@ -1249,7 +1085,7 @@ fn stacks_pin_the_same_shared_versions() {
         serde_json::from_slice(file.unwrap().contents()).unwrap()
     };
     let base = manifest("tailwind");
-    for stack in ["tailwind", "shadcn", "cupertino", "mui"] {
+    for stack in ["tailwind", "shadcn", "shadcn-base"] {
         let mut manifest = manifest(stack);
         // Checked in `only_shadcn_apps_are_configured_for_the_shadcn_cli`.
         manifest["scripts"].as_object_mut().unwrap().remove("shadcn");
@@ -1289,28 +1125,9 @@ fn templates_never_ship_build_output() {
 
 // Type-checked by the build of the generated app.
 #[cfg(feature = "integration-inputs")]
-const ACME_USAGE: &str = r#"
-import { Button } from "@/components/ui/Button";
-import { MetricCard } from "@/components/ui/MetricCard";
-import { StatusBadge } from "@/components/ui/StatusBadge";
-import { TextField } from "@/components/ui/TextField";
-
-export const usage = (
-  <form>
-    <TextField label="E-mail" name="email" type="email" value="" onChange={(e) => e.target.value} required />
-    <Button type="submit" className="w-full" onClick={(e) => e.preventDefault()} aria-label="Enviar">Enviar</Button>
-    <StatusBadge title="Plano" className="ml-2">Ativo</StatusBadge>
-    <MetricCard label="Pedidos" value="10" id="orders" onClick={() => {}} />
-  </form>
-);
-// @ts-expect-error the catalog only allows text
-export const badge = <StatusBadge><b>Ativo</b></StatusBadge>;
-// @ts-expect-error the catalog defines the variants
-export const button = <Button variant="link">Abrir</Button>;
-// @ts-expect-error browser code has no Node.js globals
-export const node = process;
-"#;
-
+const AS_CHILD: &str = r#"<Button asChild><a href="/">x</a></Button>"#;
+#[cfg(feature = "integration-inputs")]
+const RENDER: &str = r#"<Button nativeButton={false} render={<a href="/" />}>x</Button>"#;
 #[cfg(feature = "integration-inputs")]
 const SHADCN_USAGE: &str = r#"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -1323,7 +1140,7 @@ export const usage = (
   <form>
     <Input name="email" type="email" value="" onChange={(e) => e.target.value} required />
     <Button type="submit" className="w-full" onClick={(e) => e.preventDefault()}>Enviar</Button>
-    <Button asChild><a href="/">x</a></Button>
+    COMPOSED
     <Badge title="Plano">Ativo</Badge>
     <Card id="orders" label="Pedidos" value="10"><CardContent>Hoje</CardContent></Card>
     <Card><CardHeader><CardTitle>Pedidos</CardTitle><CardDescription>Hoje</CardDescription></CardHeader></Card>
@@ -1332,60 +1149,9 @@ export const usage = (
 );
 // @ts-expect-error the catalog defines the variants
 export const button = <Button variant="primary">Abrir</Button>;
-// @ts-expect-error Radix composes with asChild
-export const link = <Button render={<a href="/" />}>x</Button>;
+// @ts-expect-error the other primitives compose in another way
+export const link = OTHER;
 "#;
-
-#[cfg(feature = "integration-inputs")]
-const CUPERTINO_USAGE: &str = r#"
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
-import { SegmentedControl } from "@/components/ui/segmented-control";
-
-export const usage = (
-  <form>
-    <Input name="search" type="search" value="" onChange={(e) => e.target.value} required />
-    <Button type="submit" className="w-full" onClick={(e) => e.preventDefault()}>Enviar</Button>
-    <Button render={<a href="/" />}>x</Button>
-    <Badge title="Plano">Ativo</Badge>
-    <Card id="orders" label="Pedidos" value="10">Hoje</Card>
-    <SegmentedControl id="period" aria-label="Intervalo" value="day" onValueChange={(value) => value === "month"} />
-  </form>
-);
-// @ts-expect-error the catalog defines the variants
-export const button = <Button variant="outline">Abrir</Button>;
-// @ts-expect-error Base UI composes with render
-export const link = <Button asChild><a href="/">x</a></Button>;
-// @ts-expect-error the catalog defines the values
-export const period = <SegmentedControl value="year" />;
-"#;
-
-#[cfg(feature = "integration-inputs")]
-const MATERIAL_USAGE: &str = r#"
-import Button from "@mui/material/Button";
-import Card from "@mui/material/Card";
-import CardContent from "@mui/material/CardContent";
-import Typography from "@mui/material/Typography";
-
-export const usage = (
-  <Card id="orders" variant="outlined">
-    <CardContent>
-      <Typography variant="h6">Pedidos</Typography>
-      <Typography variant="body2" color="text.secondary">Hoje</Typography>
-      <Button type="submit" onClick={(e) => e.preventDefault()} startIcon={<svg />}>Enviar</Button>
-    </CardContent>
-  </Card>
-);
-// @ts-expect-error MUI has no filled card
-export const card = <Card variant="filled">Pedidos</Card>;
-"#;
-
-/// Required props that Code Connect does not map, because a layer has nothing to give them. The
-/// check fills them, so a new one must be added here on purpose.
-#[cfg(feature = "integration-inputs")]
-const UNMAPPED_REQUIRED_PROPS: [&str; 1] = ["acme-ds TextField label"];
 
 /// A module that renders every component of the profile: with the default props, with each option of
 /// each prop, and as Code Connect describes. The build checks its types and the script opens it.
@@ -1440,7 +1206,6 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
         let c = component;
         add(&c.name, &c.import_path, &c.export_type, variations);
     }
-    let mut filled = Vec::new();
     for entry in &ds.code_connect.entries {
         let mapped = entry.prop_mappings.iter().filter_map(|p| {
             let example = p.fixed_value.as_ref().or(p.default_value.as_ref())?;
@@ -1455,12 +1220,6 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
             if prop.required && !props.iter().any(|(name, _)| *name == prop.name) {
                 let example = prop.default_value.as_ref().unwrap();
                 props.push((prop.name.clone(), value(&prop.prop_type, example)));
-                filled.push(format!(
-                    "{} {} {}",
-                    ds.id,
-                    component.unwrap().name,
-                    prop.name
-                ));
             }
         }
         add(
@@ -1470,38 +1229,21 @@ fn catalog_check(ds: &DesignSystemProfile) -> String {
             vec![props],
         );
     }
-    let expected = UNMAPPED_REQUIRED_PROPS.iter().map(|prop| prop.to_string());
-    let expected: Vec<_> = expected
-        .filter(|prop| prop.starts_with(&format!("{} ", ds.id)))
-        .collect();
-    assert_eq!(filled, expected);
-    // Components use the theme that the page gives them.
-    let (provider, open, close) = match stack_for(ds) {
-        Stack::Mui => (
-            "import { ThemeProvider } from \"@mui/material/styles\";\nimport { theme } from \"@/theme\";",
-            "<ThemeProvider theme={theme}>",
-            "</ThemeProvider>",
-        ),
-        _ => ("", "<>", "</>"),
-    };
     // Utilities that components from shadcn use and that depend on the styles and on the page.
     let dark = text(&render("Loja", ds).unwrap(), "index.html").contains("class=\"dark\"");
     let probe = match stack_for(ds) {
-        Stack::Shadcn | Stack::Cupertino => format!(
+        Stack::Shadcn => format!(
             r#"<p id="dark-popover" data-dark={{{dark}}} className="bg-popover text-popover-foreground dark:underline">x</p>"#
         ),
-        _ => String::new(),
+        Stack::Tailwind => String::new(),
     };
     format!(
         r#"import {{ createRoot }} from "react-dom/client";
-{provider}
 {imports}
 export const usage = (
-  {open}
   <div id="catalog">
 {usages}    {probe}
   </div>
-  {close}
 );
 export const mount = () => createRoot(document.body).render(usage);
 "#
@@ -1532,10 +1274,9 @@ fn generated_apps_install_build_and_run() {
         token("--spacing", "dimension", "16px"),
         token("--font-weight-bold", "dimension", "700px"),
     ];
-    let light = ["shadcn-ui", "cupertino-ui", "material-design-3"];
-    let light = light.map(|id| (format!("Portal claro {id}"), synced_light(id)));
+    let light = ("Portal claro".to_owned(), synced_light("shadcn-ui"));
     // After **Exportar** in Tokens, whose default target is the theme file of the app.
-    let mut branded = builtin("acme-ds");
+    let mut branded = personal();
     branded.brand_color = "#0F766E".into();
     // With its prefix, no token could have the name of a Tailwind variable.
     branded.token_config.css_prefix = None;
@@ -1555,8 +1296,8 @@ fn generated_apps_install_build_and_run() {
         token("--container-md", "string", "Até 640!"),
     ];
     let exported = [
-        ("Acme", branded.clone(), "css"),
-        ("Acme Tailwind", branded, "tailwind"),
+        ("pessoal", branded.clone(), "css"),
+        ("pessoal Tailwind", branded, "tailwind"),
         ("shadcn", synced_light("shadcn-ui"), "css"),
         (
             "shadcn com modos",
@@ -1564,16 +1305,9 @@ fn generated_apps_install_build_and_run() {
             "css",
         ),
         ("shadcn Tailwind", synced_light("shadcn-ui"), "tailwind"),
-        ("Cupertino", synced_light("cupertino-ui"), "css"),
-        ("Material", synced_light("material-design-3"), "css"),
         (
-            "Material Tailwind",
-            synced_light("material-design-3"),
-            "tailwind",
-        ),
-        (
-            "Material com outra marca",
-            with_brand_token("material-design-3", "#FDE047", "#1E3A8A"),
+            "shadcn com outra marca",
+            with_brand_token("shadcn-ui", "#FDE047", "#1E3A8A"),
             "css",
         ),
         ("shadcn sistema", with_modes("shadcn-ui", "media"), "css"),
@@ -1582,27 +1316,16 @@ fn generated_apps_install_build_and_run() {
             with_modes("shadcn-ui", "media"),
             "tailwind",
         ),
-        (
-            "Material sistema",
-            with_modes("material-design-3", "media"),
-            "css",
-        ),
-        (
-            "Material Tailwind sistema",
-            with_modes("material-design-3", "media"),
-            "tailwind",
-        ),
     ];
     let exported = exported.map(|(name, mut ds, format)| {
         ds.reference_tokens.extend(texts.clone());
         (format!("Exportado {name}"), ds, format)
     });
     let named = |ds: DesignSystemProfile| (format!("Portal da Ação {}", ds.id), ds);
-    let pending: Vec<_> = [builtins(), vec![plain]]
-        .concat()
+    let pending: Vec<_> = [builtin("shadcn-ui"), builtin("shadcn-base-ui"), plain]
         .into_iter()
         .map(named)
-        .chain(light)
+        .chain([light])
         .map(|(name, ds)| (name, ds, ""))
         .chain(exported)
         .map(|(name, ds, format)| {
@@ -1612,11 +1335,9 @@ fn generated_apps_install_build_and_run() {
                 export(&root, &ds, format);
             }
             let usage = match ds.id.as_str() {
-                "acme-ds" => ACME_USAGE,
-                "shadcn-ui" => SHADCN_USAGE,
-                "cupertino-ui" => CUPERTINO_USAGE,
-                "material-design-3" => MATERIAL_USAGE,
-                _ => "export {};",
+                "shadcn-ui" => SHADCN_USAGE.replace("COMPOSED", AS_CHILD).replace("OTHER", RENDER),
+                "shadcn-base-ui" => SHADCN_USAGE.replace("COMPOSED", RENDER).replace("OTHER", AS_CHILD),
+                _ => "export {};".into(),
             };
             // Tailwind only writes the queries of the classes that it finds, also in comments.
             let usage = format!("{usage}\n// sm:flex @md:flex\n");
@@ -1627,12 +1348,7 @@ fn generated_apps_install_build_and_run() {
                 false => ds.brand_color.clone(),
             };
             let colors = scheme::theme(&ds, stack_for(&ds)).colors;
-            let page = [
-                "--background",
-                "--cupertino-window",
-                "--md-sys-color-surface",
-            ];
-            let page = page.iter().find_map(|name| colors.get(name).cloned());
+            let page = colors.get("--background").cloned();
             // Without a design system of its own, the page is `bg-slate-50` of Tailwind.
             let page = page.unwrap_or_else(|| "oklch(98.4% 0.003 247.858)".into());
             (name, root, [brand, page])

@@ -9,7 +9,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - [DesignSystemPreview.tsx](DesignSystemPreview.tsx) — renderização de prévia simulada ou indisponível de componente no catálogo.
 - [LiveComponentPreview.tsx](LiveComponentPreview.tsx) — host iframe da aplicação real via Vite com inspetor visual React (`postMessage` autenticado por token de sessão, modos **Na página** / **Focar**, seletor de instâncias, picker de componentes no DOM e escala externa do viewport real).
 - [ComponentCatalogView.tsx](ComponentCatalogView.tsx) e [ComponentTemplates.tsx](ComponentTemplates.tsx) — catálogo local do perfil e do projeto com prévia Vite opcional e templates de JSX por repositório e perfil.
-- [ShadcnRegistries.tsx](ShadcnRegistries.tsx) — origens do projeto, diretório público, busca, revisão e instalação pela CLI, inicialização e registry próprio.
+- [ShadcnRegistries.tsx](ShadcnRegistries.tsx) — registries do projeto, seleção de itens, revisão e instalação pela CLI. As telas ficam em [RegistryCatalog.tsx](RegistryCatalog.tsx) (busca e detalhe do item), [RegistryDirectory.tsx](RegistryDirectory.tsx) (escolha de registries) e [RegistryProject.tsx](RegistryProject.tsx) (inicialização, configuração e registry próprio). [registryUi.tsx](registryUi.tsx) reúne os estilos e as ações comuns com `AgentToolkit`.
 - [AgentToolkit.tsx](AgentToolkit.tsx) — skills e MCPs do perfil ativo: instalação confirmada, conexão por sessão e personalização do conjunto.
 - [MetricComparison.tsx](MetricComparison.tsx) — medidas de tipografia, espaçamentos e raios agrupadas por propriedade e declaração no TSX.
 - [ComponentStyleFix.tsx](ComponentStyleFix.tsx) — sugestão de variáveis CSS medidas na instância React, revisão da troca, aplicação direta no TSX e reversão do último ajuste.
@@ -26,6 +26,7 @@ Telas e diálogos responsáveis por configurar Design Systems em 3 camadas, vinc
 - **Estilos:** em Code Connect, separe as cores e medidas observadas na instância React dos valores dos tokens do repositório. Reserve a simulação do perfil ao catálogo.
 - **Transparência no Workbench:** nunca adicione novos mocks estáticos em `DesignSystemPreview.tsx` para componentes customizados do repositório; indique explicitamente prévia real (Vite) vs. prévia simulada vs. indisponível. Ver [docs/storybook-workbench-preview.md](../../docs/storybook-workbench-preview.md).
 - **Cadastrar ≠ instalar:** diálogos de criação de perfil e cadastro de componente npm nunca disparam instalações de pacote. Em **Registries** e **Skills e MCPs**, toda execução parte de um clique que mostra antes o que será feito.
+- **Código de registry é texto:** o catálogo mostra código e instruções de terceiros sem interpretar HTML nem executar nada. Consultas à rede só partem de um clique.
 
 ## Validação
 

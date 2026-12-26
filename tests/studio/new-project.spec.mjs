@@ -60,8 +60,9 @@ test("the form follows the stack of the chosen Design System", async ({ page }) 
     const { designSystems } = await window.__TAURI_INTERNALS__.invoke("get_workspace_state", {});
     const [base] = structuredClone(designSystems);
     designSystems.push(
-      { ...base, id: "shadcn-ui", name: "shadcn real" },
-      { ...base, id: "material-design-3", name: "Material", spec: "material-design", primitives: "material-ui", styling: "mui_sx" },
+      { ...base, id: "shadcn-ui", name: "shadcn real", primitives: "radix-ui" },
+      { ...base, id: "shadcn-base-ui", name: "shadcn com Base UI", primitives: "base-ui" },
+      { ...base, id: "minha-marca", name: "Minha marca", isBuiltin: false, spec: "npm-package" },
     );
   });
   await page.getByRole("button", { name: /^Em branco/ }).click();
@@ -69,8 +70,10 @@ test("the form follows the stack of the chosen Design System", async ({ page }) 
   const tools = page.getByRole("list", { name: "Tecnologias" }).getByRole("listitem");
   await page.getByLabel("Design System", { exact: true }).selectOption("shadcn-ui");
   await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Tailwind CSS", "Radix UI", "npm"]);
-  await page.getByLabel("Design System", { exact: true }).selectOption("material-design-3");
-  await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Material UI", "npm"]);
+  await page.getByLabel("Design System", { exact: true }).selectOption("shadcn-base-ui");
+  await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Tailwind CSS", "Base UI", "npm"]);
+  await page.getByLabel("Design System", { exact: true }).selectOption("minha-marca");
+  await expect(tools).toHaveText(["React", "Vite", "TypeScript", "Tailwind CSS", "npm"]);
 });
 
 async function open(page, path) {

@@ -9,44 +9,79 @@ use serde_json::{json, Value};
 use std::path::Path;
 use tauri::State;
 
+const DIRECTORY: &str = "https://ui.shadcn.com/r/registries.json";
+
 #[derive(Serialize)]
 pub struct RegistryListing {
     name: String,
     description: String,
+    homepage: Option<String>,
+    /// How many items the directory counted, when it did.
+    items: Option<u64>,
+    unavailable: bool,
 }
 
+fn directory_entries(raw: &str) -> AppResult<Vec<Value>> {
+    serde_json::from_str(raw).map_err(|_| invalid_directory())
+}
+
+fn invalid_directory() -> AppError {
+    AppError::InvalidInput("Diretório do shadcn inválido.".into())
+}
+
+/// `@shadcn` is always available, so it is not something to choose.
+fn listed(item: &Value) -> Option<&str> {
+    let name = item["name"].as_str()?;
+    let visible = registry::namespace(name) && item["health"]["hidden"] != true && name != "@shadcn";
+    visible.then_some(name)
+}
+
+/// The best ranked registries come first.
 fn directory(raw: &str) -> AppResult<Vec<RegistryListing>> {
-    let invalid = || AppError::InvalidInput("Diretório do shadcn inválido.".into());
-    let items: Vec<Value> = serde_json::from_str(raw).map_err(|_| invalid())?;
-    let mut listings: Vec<_> = items
-        .into_iter()
+    let mut entries = directory_entries(raw)?;
+    entries.retain(|item| listed(item).is_some());
+    let score = |item: &Value| item["ranking"]["score"].as_f64().unwrap_or(-1.0);
+    entries.sort_by(|a, b| {
+        score(b).total_cmp(&score(a)).then_with(|| listed(a).cmp(&listed(b)))
+    });
+    let mut seen = std::collections::HashSet::new();
+    let listings: Vec<_> = entries
+        .iter()
         .filter_map(|item| {
-            let name = item["name"].as_str()?;
-            if !registry::namespace(name) || item["health"]["hidden"] == true || name == "@shadcn" {
-                return None;
-            }
+            let name = listed(item).filter(|name| seen.insert(name.to_ascii_lowercase()))?;
+            let text = |field: &str| item[field].as_str().unwrap_or_default();
             Some(RegistryListing {
                 name: name.to_owned(),
-                description: item["description"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(300)
-                    .collect(),
+                description: text("description").chars().take(300).collect(),
+                homepage: reqwest::Url::parse(text("homepage"))
+                    .ok()
+                    .filter(|url| url.scheme() == "https" && url.username().is_empty())
+                    .map(String::from),
+                items: item["ranking"]["itemCount"].as_u64(),
+                unavailable: item["health"]["status"] == "unavailable",
             })
         })
         .collect();
-    listings.sort_by(|a, b| a.name.cmp(&b.name));
-    listings.dedup_by(|a, b| a.name == b.name);
     if listings.is_empty() {
-        return Err(invalid());
+        return Err(invalid_directory());
     }
     Ok(listings)
 }
 
+/// Saves a registry of the directory with the address that the directory gives.
+fn use_listed(repo: &Path, name: &str, raw: &str) -> AppResult<DetectedShadcnConfig> {
+    let entries = directory_entries(raw)?;
+    let template = entries
+        .iter()
+        .find(|item| listed(item) == Some(name))
+        .and_then(|item| item["url"].as_str())
+        .ok_or_else(|| AppError::InvalidInput("Esse registry não está no diretório do shadcn.".into()))?;
+    add_registry(repo, name, template)
+}
+
 #[tauri::command]
 pub async fn list_shadcn_registries() -> AppResult<Vec<RegistryListing>> {
-    let raw = registry::download("https://ui.shadcn.com/r/registries.json").await?;
+    let raw = registry::download(DIRECTORY).await?;
     tokio::task::spawn_blocking(move || directory(&raw))
         .await
         .map_err(|_| AppError::InvalidInput("Falha ao ler o diretório do shadcn.".into()))?
@@ -106,7 +141,35 @@ fn add_registry(repo: &Path, name: &str, template: &str) -> AppResult<DetectedSh
         ));
     }
     origins.insert(name.into(), json!(template));
-    let output = serde_json::to_string_pretty(&config)? + "\n";
+    save(repo, &config)
+}
+
+/// Only removes what this screen could write again. An origin with authentication or parameters is
+/// the work of someone, and removing it here would lose it.
+fn remove_registry(repo: &Path, name: &str) -> AppResult<DetectedShadcnConfig> {
+    let mut config = registry::read_config(repo)
+        .ok_or_else(|| AppError::InvalidInput("components.json inválido.".into()))?;
+    let origins = config["registries"]
+        .as_object_mut()
+        .filter(|origins| origins.contains_key(name))
+        .ok_or_else(|| AppError::InvalidInput("Esse registry não está em components.json.".into()))?;
+    let plain = |url: &str| {
+        !url.contains('$')
+            && reqwest::Url::parse(url).is_ok_and(|url| {
+                url.username().is_empty() && url.password().is_none() && url.query().is_none()
+            })
+    };
+    if !origins[name].as_str().is_some_and(plain) {
+        return Err(AppError::InvalidInput(
+            "Essa origem tem configuração própria, como autenticação ou parâmetros. Remova-a direto em components.json.".into(),
+        ));
+    }
+    origins.remove(name);
+    save(repo, &config)
+}
+
+fn save(repo: &Path, config: &Value) -> AppResult<DetectedShadcnConfig> {
+    let output = serde_json::to_string_pretty(config)? + "\n";
     if output.len() as u64 > registry::MAX_CONFIG_BYTES {
         return Err(AppError::InvalidInput(
             "components.json excederia 256 KiB.".into(),
@@ -114,7 +177,33 @@ fn add_registry(repo: &Path, name: &str, template: &str) -> AppResult<DetectedSh
     }
     write_scoped_file(repo, "components.json", &output)
         .map_err(|_| AppError::InvalidInput("Não foi possível gravar components.json.".into()))?;
-    Ok(registry::project_config(&config))
+    Ok(registry::project_config(config))
+}
+
+/// Changes `components.json` of `repo` while the agent is idle.
+async fn configure(
+    state: &ManagedAppState,
+    repo: std::path::PathBuf,
+    change: impl FnOnce(&Path) -> AppResult<DetectedShadcnConfig> + Send + 'static,
+) -> AppResult<DetectedShadcnConfig> {
+    let _turn = state.reserve_turn()?;
+    let workspace = state.workspace.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut ws = workspace.lock();
+        if ws.target_repo_path.as_ref() != Some(&repo) {
+            return Err(AppError::InvalidInput("O projeto mudou. Tente novamente.".into()));
+        }
+        let config = change(&repo)?;
+        ws.detected_shadcn = Some(config.clone());
+        Ok(config)
+    })
+    .await
+    .map_err(|_| AppError::InvalidInput("Erro ao configurar o registry.".into()))?
+}
+
+fn repository(state: &ManagedAppState) -> AppResult<std::path::PathBuf> {
+    let repo = state.workspace.lock().target_repo_path.clone();
+    repo.ok_or_else(|| AppError::InvalidInput("Selecione um repositório.".into()))
 }
 
 #[tauri::command]
@@ -123,20 +212,26 @@ pub async fn add_shadcn_registry(
     template: String,
     state: State<'_, ManagedAppState>,
 ) -> AppResult<DetectedShadcnConfig> {
-    let _turn = state.reserve_turn()?;
-    let workspace = state.workspace.clone();
-    tokio::task::spawn_blocking(move || {
-        let mut ws = workspace.lock();
-        let repo = ws
-            .target_repo_path
-            .as_deref()
-            .ok_or_else(|| AppError::InvalidInput("Selecione um repositório.".into()))?;
-        let config = add_registry(repo, name.trim(), template.trim())?;
-        ws.detected_shadcn = Some(config.clone());
-        Ok(config)
-    })
-    .await
-    .map_err(|_| AppError::InvalidInput("Erro ao configurar o registry.".into()))?
+    let change = move |repo: &Path| add_registry(repo, name.trim(), template.trim());
+    configure(&state, repository(&state)?, change).await
+}
+
+#[tauri::command]
+pub async fn use_shadcn_registry(
+    name: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<DetectedShadcnConfig> {
+    let repo = repository(&state)?;
+    let raw = registry::download(DIRECTORY).await?;
+    configure(&state, repo, move |repo: &Path| use_listed(repo, &name, &raw)).await
+}
+
+#[tauri::command]
+pub async fn remove_shadcn_registry(
+    name: String,
+    state: State<'_, ManagedAppState>,
+) -> AppResult<DetectedShadcnConfig> {
+    configure(&state, repository(&state)?, move |repo: &Path| remove_registry(repo, &name)).await
 }
 
 #[tauri::command]
@@ -144,12 +239,7 @@ pub async fn refresh_shadcn_project(
     state: State<'_, ManagedAppState>,
 ) -> AppResult<WorkspaceSnapshot> {
     let _turn = state.reserve_turn()?;
-    let repo = state
-        .workspace
-        .lock()
-        .target_repo_path
-        .clone()
-        .ok_or_else(|| AppError::InvalidInput("Selecione um repositório.".into()))?;
+    let repo = repository(&state)?;
     rescan(&state, repo).await
 }
 
@@ -186,11 +276,8 @@ pub(crate) fn current_config(
     }
 }
 
-/// The shadcn CLI would replace the components of Cupertino UI with incompatible ones, so that
-/// profile only uses registries in a project already configured for them.
 pub(crate) fn uses_registry(ws: &crate::workspace::WorkspaceState) -> bool {
-    let ds = ws.active_ds();
-    ds.spec == "shadcn-registry" && (ds.id != "cupertino-ui" || current_config(ws).is_some())
+    ws.active_ds().spec == "shadcn-registry"
 }
 
 pub(crate) fn context(ws: &crate::workspace::WorkspaceState) -> Value {
@@ -234,20 +321,13 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn cupertino_uses_registries_only_when_the_project_is_configured() {
-        let repo = tempfile::tempdir().unwrap();
+    fn only_shadcn_profiles_use_registries() {
         let mut ws = crate::workspace::WorkspaceState::empty();
-        ws.target_repo_path = Some(repo.path().into());
-        for (profile, unconfigured) in
-            [("shadcn-ui", true), ("cupertino-ui", false), ("material-design-3", false)]
-        {
-            ws.design_systems.set_active(profile).unwrap();
-            assert_eq!(uses_registry(&ws), unconfigured, "{profile}");
-            assert_eq!(context(&ws)["active"], unconfigured, "{profile}");
+        for (spec, active) in [("shadcn-registry", true), ("npm-package", false)] {
+            ws.active_ds_mut().spec = spec.into();
+            assert_eq!(uses_registry(&ws), active, "{spec}");
+            assert_eq!(context(&ws)["active"], active, "{spec}");
         }
-        fs::write(repo.path().join("components.json"), r#"{"aliases":{}}"#).unwrap();
-        ws.design_systems.set_active("cupertino-ui").unwrap();
-        assert!(uses_registry(&ws));
     }
 
     #[test]
@@ -262,22 +342,68 @@ mod tests {
     }
 
     #[test]
-    fn directory_only_exposes_visible_unique_names_and_descriptions() {
+    fn the_directory_puts_the_best_ranked_first_and_hides_addresses() {
         let entries = directory(
             r#"[
-          {"name":"@z", "url":"unused","description":"Forms"},
+          {"name":"@z","url":"https://z.dev/{name}.json","description":"Forms"},
           {"name":"@hidden","health":{"hidden":true}},
-          {"name":"@z"},{"name":"@a"},{"name":"@shadcn"},{"name":"@invalid/path"}
+          {"name":"@best","homepage":"https://best.dev","ranking":{"score":92.1,"itemCount":71},"health":{"status":"healthy"}},
+          {"name":"@z"},{"name":"@a","homepage":"javascript:alert(1)","health":{"status":"unavailable"}},
+          {"name":"@shadcn"},{"name":"@invalid/path"}
         ]"#,
         )
         .unwrap();
         assert_eq!(
             json!(entries),
             json!([
-                {"name":"@a","description":""},{"name":"@z","description":"Forms"}
+                {"name":"@best","description":"","homepage":"https://best.dev/","items":71,"unavailable":false},
+                {"name":"@a","description":"","homepage":null,"items":null,"unavailable":true},
+                {"name":"@z","description":"Forms","homepage":null,"items":null,"unavailable":false},
             ])
         );
-        assert!(directory("{}").is_err());
+        assert!(directory("{}").is_err() && directory("[]").is_err());
+    }
+
+    #[test]
+    fn a_listed_registry_is_saved_with_the_address_of_the_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("components.json");
+        fs::write(&path, r#"{"aliases":{},"style":"new-york"}"#).unwrap();
+        let raw = r#"[{"name":"@ui","url":"https://ui.dev/{style}/{name}.json"},
+            {"name":"@bad","url":"http://ui.dev/{name}.json"},{"name":"@off","url":"https://off.dev/{name}","health":{"hidden":true}}]"#;
+        assert_eq!(use_listed(dir.path(), "@ui", raw).unwrap().registries, ["@ui"]);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["registries"]["@ui"], "https://ui.dev/{style}/{name}.json");
+        for name in ["@ui", "@bad", "@off", "@other", "@shadcn"] {
+            assert!(use_listed(dir.path(), name, raw).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_plain_origins_are_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("components.json");
+        let original = json!({
+            "style":"new-york","aliases":{},
+            "registries":{
+                "@first":"https://a.dev/{name}.json",
+                "@private":{"url":"https://b.dev/{name}","headers":{"Authorization":"Bearer ${TOKEN}"}},
+                "@token":"https://c.dev/{name}?token=${TOKEN}",
+                "@last":"https://d.dev/{name}.json"
+            }
+        });
+        fs::write(&path, serde_json::to_string_pretty(&original).unwrap()).unwrap();
+        let before = fs::read(&path).unwrap();
+        for name in ["@private", "@token", "@none", "@shadcn"] {
+            assert!(remove_registry(dir.path(), name).is_err(), "{name}");
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let config = remove_registry(dir.path(), "@first").unwrap();
+        assert_eq!(config.registries, ["@last", "@private", "@token"]);
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut expected = original;
+        expected["registries"].as_object_mut().unwrap().remove("@first");
+        assert_eq!(saved, expected);
     }
 
     #[test]

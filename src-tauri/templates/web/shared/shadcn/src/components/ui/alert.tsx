@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 export interface AlertProps extends ComponentProps<"div"> {
   variant?: "default" | "destructive";
-  children: ReactNode;
+  children?: ReactNode;
 }
 
 const alertVariants = cva(

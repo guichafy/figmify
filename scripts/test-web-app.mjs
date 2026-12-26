@@ -270,7 +270,7 @@ async function checkContrast(page) {
       color[3] *= opacity;
       const [high, low] = [over(color, background), background].map(luminance).sort((a, b) => b - a);
       const contrast = (high + 0.05) / (low + 0.05);
-      const minimum = element.closest(":disabled, .Mui-disabled") ? 2.5 : 4.5;
+      const minimum = element.closest(":disabled") ? 2.5 : 4.5;
       if (contrast < minimum) found.push(`${text}: ${contrast.toFixed(2)}`);
     }
     return found;
@@ -373,22 +373,8 @@ try {
       { "px-6": "24px", "font-bold": "700" },
     );
   }
-  const shown = await page.evaluate((brand) => {
-    const element = document.body.appendChild(document.createElement("i"));
-    element.style.backgroundColor = brand;
-    const fill = (node) => node && getComputedStyle(node).backgroundColor;
-    const colors = {
-      styles: getComputedStyle(document.documentElement).getPropertyValue("--brand").trim(),
-      expected: fill(element),
-      button: fill(document.querySelector(".MuiButton-contained.MuiButton-colorPrimary")),
-    };
-    element.remove();
-    return colors;
-  }, brand);
-  assert.equal(shown.styles, brand, "Os estilos perderam a cor da marca.");
-  if (JSON.parse(before[0]).dependencies["@mui/material"]) {
-    assert.equal(shown.button, shown.expected, "O botão do Material não tem a cor da marca.");
-  }
+  const shown = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--brand").trim());
+  assert.equal(shown, brand, "Os estilos perderam a cor da marca.");
   await checkMocks(page);
   await checkContrast(page);
   await checkBackground(page);

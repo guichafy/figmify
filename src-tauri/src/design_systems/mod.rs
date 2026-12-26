@@ -7,7 +7,6 @@
 //! 3. **Headless Primitives Engine (`primitives`):** behavioral/a11y composition API
 //!    (`radix-ui` -> `asChild`, `base-ui` -> `render` prop, `react-aria` -> `onPress`, `native` -> HTML5).
 
-pub(crate) mod mui_modes;
 mod npx;
 pub(crate) mod own_registry;
 pub mod registry;
@@ -69,14 +68,14 @@ pub struct TokenMappingEntry {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesignSystemTokenConfig {
-    /// "tailwind-v4" | "shadcn-css-vars" | "css-vars" | "mui-theme" | "dtcg-json" | "custom"
+    /// "tailwind-v4" | "shadcn-css-vars" | "css-vars" | "dtcg-json" | "custom"
     #[serde(default = "default_token_format")]
     pub format: String,
     #[serde(default)]
     pub target_files: Vec<String>,
     #[serde(default)]
     pub css_prefix: Option<String>,
-    /// "class-dark" | "data-theme" | "media" | "mui-color-schemes" | "none"
+    /// "class-dark" | "data-theme" | "media" | "none"
     #[serde(default = "default_mode_strategy")]
     pub mode_strategy: String,
     #[serde(default)]
@@ -101,14 +100,6 @@ impl Default for DesignSystemTokenConfig {
 impl DesignSystemTokenConfig {
     pub fn default_for_stack(spec: &str, styling: &str) -> Self {
         match (spec, styling) {
-            ("material-design", _) | (_, "mui_sx") => Self {
-                format: "mui-theme".into(),
-                target_files: Vec::new(),
-                css_prefix: Some("--md-sys-".into()),
-                mode_strategy: "mui-color-schemes".into(),
-                mappings: Vec::new(),
-                notes: None,
-            },
             ("shadcn-registry", _) => Self {
                 format: "shadcn-css-vars".into(),
                 target_files: Vec::new(),
@@ -178,7 +169,8 @@ pub struct DesignSystemProfile {
 
 impl DesignSystemProfile {
     pub(crate) fn is_retired_preset(&self) -> bool {
-        self.is_builtin && self.id == "banco-laranja"
+        self.is_builtin
+            && matches!(self.id.as_str(), "banco-laranja" | "acme-ds" | "material-design-3" | "cupertino-ui")
     }
 
     /// Generate precise technical API rules derived automatically from Layer 2 (`spec`)
@@ -197,10 +189,6 @@ impl DesignSystemProfile {
                 "100% independent proprietary Design System (`{}`) — DO NOT introduce shadcn, Tailwind, Radix, or third-party UI kits unless explicitly listed in Code Connect.",
                 self.package_scope
             ),
-            "material-design" => format!(
-                "Google Material Design 3 (`{}`) — use official Material components, `ThemeProvider`, `sx` prop, and M3 color/shape tokens (DO NOT use Tailwind or shadcn).",
-                self.package_scope
-            ),
             "npm-package" => format!(
                 "Published NPM package (`{}` — import directly from package entrypoints, never fork internal files)",
                 self.package_scope
@@ -212,8 +200,7 @@ impl DesignSystemProfile {
         };
 
         let primitives_note = match self.primitives.as_str() {
-            "proprietary" => "Proprietary Design System primitives: follow strictly the component props documented in Code Connect and the component catalog; do NOT assume Radix `asChild`, Base UI `render`, or MUI `sx`.",
-            "material-ui" => "Material UI / M3 primitives (`@mui/material`): use `variant` (`contained`/`outlined`/`text`), `slotProps`, `sx` prop (8px spacing grid), and M3 theme palette tokens.",
+            "proprietary" => "Proprietary Design System primitives: follow strictly the component props documented in Code Connect and the component catalog; do NOT assume Radix `asChild` or Base UI `render`.",
             "base-ui" => "Base UI (`@base-ui/react`): use the `render` prop for polymorphic composition (DO NOT use Radix `asChild`), and style states with `data-open`, `data-checked`, `data-disabled`.",
             "radix-ui" => "Radix UI: use `asChild` for polymorphic composition and `data-[state=...]` attributes for state styling.",
             "react-aria" => "React Aria Components: prefer `onPress` over `onClick`, render props for state, and `data-hovered`/`data-pressed`/`data-focus-visible` selectors.",
@@ -339,13 +326,8 @@ fn profiles_path(dir: &Path) -> AppResult<PathBuf> {
 impl DesignSystemStore {
     pub fn with_builtin_presets() -> Self {
         Self {
-            active_id: "acme-ds".into(),
-            profiles: vec![
-                preset_acme_ds(),
-                preset_material_design_3(),
-                preset_shadcn_ui(),
-                preset_cupertino_ui(),
-            ],
+            active_id: "shadcn-ui".into(),
+            profiles: vec![preset_shadcn_ui(), preset_shadcn_base_ui()],
         }
     }
 
@@ -726,35 +708,12 @@ impl DesignSystemStore {
     }
 }
 
-fn preset_acme_ds() -> DesignSystemProfile {
-    DesignSystemProfile {
-        id: "acme-ds".into(),
-        name: "Acme Design System".into(),
-        description: "Design System de exemplo integrado ao arquivo AcmeDesignSystem.fig.".into(),
-        brand_color: "#6366F1".into(),
-        spec: "local-custom".into(),
-        registry_url: None,
-        package_scope: "@/components/ui".into(),
-        utils_import: None,
-        primitives: "native".into(),
-        framework: "react".into(),
-        styling: "tailwind".into(),
-        prompt_guidelines: "- Reutilize os componentes de `@/components/ui/*` quando confirmar esses módulos no projeto. O catálogo Acme é uma demonstração.\n- `leftIcon` e `rightIcon` do `Button` são espaços do design, não props: coloque os ícones em `children`.\n- Substitua cores hardcoded por CSS variables `--color-*` extraídas do `.fig`. Declare no arquivo de tema do projeto (`src/styles/theme.css` em apps criados pelo Figmify) as que ainda não existirem.\n- Em apps criados pelo Figmify, a cor da marca já está em `bg-brand` e `text-brand-foreground`.\n- Marque componentes sem Code Connect com `TODO(code-connect)`.".into(),
-        is_builtin: true,
-        code_connect: CodeConnectRegistry::sample_acme_registry(),
-        reference_tokens: vec![],
-        token_config: DesignSystemTokenConfig::default_for_stack("local-custom", "tailwind"),
-        catalog_components: crate::storybook::ComponentCatalog::sample_workbench_catalog().local_components,
-        agent_toolkit: None,
-    }
-}
-
-/// Preset 2: `shadcn/ui Default` — Spec: `shadcn-registry` + Primitives: `radix-ui`
+/// `shadcn/ui Default` — Spec: `shadcn-registry` + Primitives: `radix-ui`
 fn preset_shadcn_ui() -> DesignSystemProfile {
     let entries = vec![
         CodeConnectEntry {
             id: "shadcn-btn-primary".into(),
-            figma_component_key: Some("acme-ds:button-primary".into()),
+            figma_component_key: Some("shadcn-ui:button-primary".into()),
             figma_name_pattern: "Button/Primary".into(),
             component_name: "Button".into(),
             import_path: "@/components/ui/button".into(),
@@ -782,7 +741,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         },
         CodeConnectEntry {
             id: "shadcn-btn-secondary".into(),
-            figma_component_key: Some("acme-ds:button-secondary".into()),
+            figma_component_key: Some("shadcn-ui:button-secondary".into()),
             figma_name_pattern: "Button/Secondary".into(),
             component_name: "Button".into(),
             import_path: "@/components/ui/button".into(),
@@ -810,7 +769,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         },
         CodeConnectEntry {
             id: "shadcn-badge".into(),
-            figma_component_key: Some("acme-ds:badge-status".into()),
+            figma_component_key: Some("shadcn-ui:badge-status".into()),
             figma_name_pattern: "Badge/Status".into(),
             component_name: "Badge".into(),
             import_path: "@/components/ui/badge".into(),
@@ -838,7 +797,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         },
         CodeConnectEntry {
             id: "shadcn-input".into(),
-            figma_component_key: Some("acme-ds:input-textfield".into()),
+            figma_component_key: Some("shadcn-ui:input-textfield".into()),
             figma_name_pattern: "Input/TextField".into(),
             component_name: "Input".into(),
             import_path: "@/components/ui/input".into(),
@@ -857,7 +816,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
         },
         CodeConnectEntry {
             id: "shadcn-card".into(),
-            figma_component_key: Some("acme-ds:card-metric".into()),
+            figma_component_key: Some("shadcn-ui:card-metric".into()),
             figma_name_pattern: "Card/Metric".into(),
             component_name: "Card".into(),
             import_path: "@/components/ui/card".into(),
@@ -931,15 +890,15 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
                 },
                 ComponentPropSpec {
                     name: "size".into(),
-                    prop_type: "'default' | 'sm' | 'lg' | 'icon'".into(),
+                    prop_type: "'default' | 'xs' | 'sm' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg'".into(),
                     required: false,
-                    options: vec!["default".into(), "sm".into(), "lg".into(), "icon".into()],
+                    options: ["default", "xs", "sm", "lg", "icon", "icon-xs", "icon-sm", "icon-lg"].map(Into::into).into(),
                     default_value: Some("default".into()),
                 },
                 ComponentPropSpec {
                     name: "children".into(),
                     prop_type: "ReactNode".into(),
-                    required: true,
+                    required: false,
                     options: vec![],
                     default_value: Some("Upgrade Plan".into()),
                 },
@@ -964,7 +923,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
                 ComponentPropSpec {
                     name: "children".into(),
                     prop_type: "ReactNode".into(),
-                    required: true,
+                    required: false,
                     options: vec![],
                     default_value: Some("Pro Active".into()),
                 },
@@ -1005,7 +964,7 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
             description: Some("shadcn/ui Alert callout (AlertTitle + AlertDescription).".into()),
             props: vec![
                 ComponentPropSpec { name: "variant".into(), prop_type: "'default' | 'destructive'".into(), required: false, options: vec!["default".into(), "destructive".into()], default_value: Some("default".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Save 20% by switching to annual enterprise billing.".into()) },
+                ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Save 20% by switching to annual enterprise billing.".into()) },
             ],
             source_preview: "import { Alert, AlertTitle, AlertDescription } from '@/components/ui/alert';".into(),
         },
@@ -1042,371 +1001,20 @@ fn preset_shadcn_ui() -> DesignSystemProfile {
     }
 }
 
-/// Preset 3: `Cupertino UI` — macOS HIG Design System built on **shadcn Registry + Base UI**!
-fn preset_cupertino_ui() -> DesignSystemProfile {
-    let entries = vec![
-        CodeConnectEntry {
-            id: "cup-btn-primary".into(),
-            figma_component_key: Some("acme-ds:button-primary".into()),
-            figma_name_pattern: "Button/Primary".into(),
-            component_name: "Button".into(),
-            import_path: "@/components/ui/button".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("primary".into()), default_value: Some("primary".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Continue".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Cupertino UI macOS tinted primary button (Base UI)".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "cup-btn-secondary".into(),
-            figma_component_key: Some("acme-ds:button-secondary".into()),
-            figma_name_pattern: "Button/Secondary".into(),
-            component_name: "Button".into(),
-            import_path: "@/components/ui/button".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("secondary".into()), default_value: Some("secondary".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Export PDF".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Cupertino UI macOS bevel secondary button".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "cup-badge".into(),
-            figma_component_key: Some("acme-ds:badge-status".into()),
-            figma_name_pattern: "Badge/Status".into(),
-            component_name: "Badge".into(),
-            import_path: "@/components/ui/badge".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "tone".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("tinted".into()), default_value: Some("tinted".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Pro Active".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Cupertino UI translucent macOS badge".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "cup-input".into(),
-            figma_component_key: Some("acme-ds:input-textfield".into()),
-            figma_name_pattern: "Input/TextField".into(),
-            component_name: "Input".into(),
-            import_path: "@/components/ui/input".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![PropMapping { figma_prop: "placeholder".into(), code_prop: "placeholder".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("billing@acme.dev".into()) }],
-            slots: vec![],
-            notes: Some("Cupertino UI inset macOS field".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "cup-card".into(),
-            figma_component_key: Some("acme-ds:card-metric".into()),
-            figma_name_pattern: "Card/Metric".into(),
-            component_name: "Card".into(),
-            import_path: "@/components/ui/card".into(),
-            export_type: "named".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "title".into(), code_prop: "label".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Monthly Spend".into()) },
-                PropMapping { figma_prop: "value".into(), code_prop: "value".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("$2,480".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Cupertino UI vibrancy card panel".into()),
-            source: "manual".into(),
-        },
-    ];
-
-    let catalog_components = vec![
-        ScannedComponent {
-            id: "cup-comp-button".into(),
-            name: "Button".into(),
-            file_path: "src/components/ui/button.tsx".into(),
-            import_path: "@/components/ui/button".into(),
-            export_type: "named".into(),
-            description: Some("Cupertino UI macOS Button (Base UI `render` prop).".into()),
-            props: vec![
-                ComponentPropSpec { name: "variant".into(), prop_type: "'primary' | 'secondary' | 'ghost' | 'destructive'".into(), required: false, options: vec!["primary".into(), "secondary".into(), "ghost".into(), "destructive".into()], default_value: Some("primary".into()) },
-                ComponentPropSpec { name: "size".into(), prop_type: "'sm' | 'md' | 'lg'".into(), required: false, options: vec!["sm".into(), "md".into(), "lg".into()], default_value: Some("md".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Continue".into()) },
-            ],
-            source_preview: "import { Button } from '@/components/ui/button'; // Cupertino UI (Base UI)".into(),
-        },
-        ScannedComponent {
-            id: "cup-comp-badge".into(),
-            name: "Badge".into(),
-            file_path: "src/components/ui/badge.tsx".into(),
-            import_path: "@/components/ui/badge".into(),
-            export_type: "named".into(),
-            description: Some("Cupertino UI macOS tinted status pill.".into()),
-            props: vec![
-                ComponentPropSpec { name: "variant".into(), prop_type: "'tinted' | 'solid' | 'outline'".into(), required: false, options: vec!["tinted".into(), "solid".into(), "outline".into()], default_value: Some("tinted".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Pro Active".into()) },
-            ],
-            source_preview: "import { Badge } from '@/components/ui/badge';".into(),
-        },
-        ScannedComponent {
-            id: "cup-comp-card".into(),
-            name: "Card".into(),
-            file_path: "src/components/ui/card.tsx".into(),
-            import_path: "@/components/ui/card".into(),
-            export_type: "named".into(),
-            description: Some("Cupertino UI translucent macOS surface card.".into()),
-            props: vec![
-                ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Monthly Spend".into()) },
-                ComponentPropSpec { name: "value".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("$2,480".into()) },
-            ],
-            source_preview: "import { Card } from '@/components/ui/card';".into(),
-        },
-        ScannedComponent {
-            id: "cup-comp-input".into(),
-            name: "Input".into(),
-            file_path: "src/components/ui/input.tsx".into(),
-            import_path: "@/components/ui/input".into(),
-            export_type: "named".into(),
-            description: Some("Cupertino UI macOS inset text field.".into()),
-            props: vec![ComponentPropSpec { name: "placeholder".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Search...".into()) }],
-            source_preview: "import { Input } from '@/components/ui/input';".into(),
-        },
-        ScannedComponent {
-            id: "cup-comp-segmented".into(),
-            name: "SegmentedControl".into(),
-            file_path: "src/components/ui/segmented-control.tsx".into(),
-            import_path: "@/components/ui/segmented-control".into(),
-            export_type: "named".into(),
-            description: Some("Cupertino UI macOS segmented tab control powered by Base UI.".into()),
-            props: vec![ComponentPropSpec { name: "value".into(), prop_type: "'day' | 'week' | 'month'".into(), required: false, options: vec!["day".into(), "week".into(), "month".into()], default_value: Some("week".into()) }],
-            source_preview: "import { SegmentedControl } from '@/components/ui/segmented-control';".into(),
-        },
-    ];
-
-    let reference_tokens = vec![
-        DesignToken::profile_token("cup-accent", "color/macos/accent-blue", "--cupertino-accent", "Cupertino UI", "color", "#007AFF", "Preset: Cupertino UI"),
-        DesignToken::profile_token("cup-surface", "color/macos/window-bg", "--cupertino-window", "Cupertino UI", "color", "#1C1C1E", "Preset: Cupertino UI"),
-        DesignToken::profile_token("cup-card", "color/macos/material-card", "--cupertino-material", "Cupertino UI", "color", "#2C2C2E", "Preset: Cupertino UI"),
-        DesignToken::profile_token("cup-radius", "radius/macos/control", "--cupertino-radius", "Cupertino UI", "dimension", "10px", "Preset: Cupertino UI"),
-    ];
-
-    DesignSystemProfile {
-        id: "cupertino-ui".into(),
-        name: "Cupertino UI".into(),
-        description: "Design System inspirado no macOS/HIG com componentes locais no estilo shadcn, Base UI e Tailwind.".into(),
-        brand_color: "#007AFF".into(),
-        spec: "shadcn-registry".into(),
-        registry_url: None,
-        package_scope: "@/components/ui".into(),
-        utils_import: Some("@/lib/utils".into()),
-        primitives: "base-ui".into(),
-        framework: "react".into(),
-        styling: "tailwind".into(),
-        prompt_guidelines: "- Este Design System segue a estética macOS (Apple HIG) com componentes locais no estilo shadcn e primitivos Base UI.\n- Use superfícies translúcidas (`backdrop-blur`), bordas hairline (`border-border`) e acento azul macOS (`#007AFF`).\n- Sempre use a prop `render` do Base UI para composição polimórfica (nunca `asChild` do Radix).\n- Escreva os componentes que faltarem em `src/components/ui`, seguindo os existentes. Apps criados pelo Figmify com este perfil não têm `components.json`: não use registry nem a CLI do shadcn, porque os componentes instalados conflitam com os locais.".into(),
-        is_builtin: true,
-        code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "tailwind".into(), entries },
-        reference_tokens,
-        token_config: DesignSystemTokenConfig {
-            format: "tailwind-v4".into(),
-            target_files: Vec::new(),
-            css_prefix: Some("--cupertino-".into()),
-            mode_strategy: "class-dark".into(),
-            mappings: Vec::new(),
-            notes: None,
-        },
-        catalog_components,
-        agent_toolkit: None,
+/// The same components and tokens, with Base UI below them.
+fn preset_shadcn_base_ui() -> DesignSystemProfile {
+    let mut ds = preset_shadcn_ui();
+    ds.id = "shadcn-base-ui".into();
+    ds.name = "shadcn/ui · Base UI".into();
+    ds.description = "shadcn/ui com Base UI no lugar do Radix UI, a base de registries como o Cupertino UI.".into();
+    ds.primitives = "base-ui".into();
+    ds.registry_url = Some("https://ui.shadcn.com/r/styles/base-vega/registry.json".into());
+    for component in &mut ds.catalog_components {
+        if component.name == "Button" {
+            component.description = Some("shadcn/ui Button (cva variants + Base UI render).".into());
+        }
     }
-}
-
-/// Preset 4: `Material Design 3 (Google / MUI)` — `@mui/material` + `sx` + M3 tokens.
-fn preset_material_design_3() -> DesignSystemProfile {
-    let entries = vec![
-        CodeConnectEntry {
-            id: "m3-btn-primary".into(),
-            figma_component_key: Some("acme-ds:button-primary".into()),
-            figma_name_pattern: "Button/Primary".into(),
-            component_name: "Button".into(),
-            import_path: "@mui/material/Button".into(),
-            export_type: "default".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("contained".into()), default_value: Some("contained".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Continue".into()) },
-            ],
-            slots: vec!["startIcon".into(), "endIcon".into()],
-            notes: Some("Material Design 3 Filled/Contained button. Pass an inline SVG to startIcon/endIcon unless the project already has an icon package; apps created by Figmify have none".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "m3-btn-secondary".into(),
-            figma_component_key: Some("acme-ds:button-secondary".into()),
-            figma_name_pattern: "Button/Secondary".into(),
-            component_name: "Button".into(),
-            import_path: "@mui/material/Button".into(),
-            export_type: "default".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outlined".into()), default_value: Some("outlined".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Export PDF".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Material Design 3 Outlined button".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "m3-chip".into(),
-            figma_component_key: Some("acme-ds:badge-status".into()),
-            figma_name_pattern: "Badge/Status".into(),
-            component_name: "Chip".into(),
-            import_path: "@mui/material/Chip".into(),
-            export_type: "default".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "tone".into(), code_prop: "color".into(), prop_type: "enum".into(), fixed_value: Some("success".into()), default_value: Some("success".into()) },
-                PropMapping { figma_prop: "label".into(), code_prop: "label".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Pro Active".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Material 3 Chip (uses `label` prop instead of children)".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "m3-textfield".into(),
-            figma_component_key: Some("acme-ds:input-textfield".into()),
-            figma_name_pattern: "Input/TextField".into(),
-            component_name: "TextField".into(),
-            import_path: "@mui/material/TextField".into(),
-            export_type: "default".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outlined".into()), default_value: Some("outlined".into()) },
-                PropMapping { figma_prop: "placeholder".into(), code_prop: "placeholder".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("billing@acme.dev".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Material 3 Outlined TextField".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "m3-card".into(),
-            figma_component_key: Some("acme-ds:card-metric".into()),
-            figma_name_pattern: "Card/Metric".into(),
-            component_name: "Card".into(),
-            import_path: "@mui/material/Card".into(),
-            export_type: "default".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "variant".into(), code_prop: "variant".into(), prop_type: "enum".into(), fixed_value: Some("outlined".into()), default_value: Some("outlined".into()) },
-                PropMapping { figma_prop: "title".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Monthly Spend".into()) },
-            ],
-            slots: vec!["CardContent".into(), "Typography".into()],
-            notes: Some("Inside <CardContent>, put the title and the value each in its own <Typography>".into()),
-            source: "manual".into(),
-        },
-        CodeConnectEntry {
-            id: "m3-alert".into(),
-            figma_component_key: Some("external:unmapped-promo-banner".into()),
-            figma_name_pattern: "PromoBanner/*".into(),
-            component_name: "Alert".into(),
-            import_path: "@mui/material/Alert".into(),
-            export_type: "default".into(),
-            storybook_id: None,
-            prop_mappings: vec![
-                PropMapping { figma_prop: "severity".into(), code_prop: "severity".into(), prop_type: "enum".into(), fixed_value: Some("warning".into()), default_value: Some("warning".into()) },
-                PropMapping { figma_prop: "message".into(), code_prop: "children".into(), prop_type: "string".into(), fixed_value: None, default_value: Some("Save 20% by switching to annual enterprise billing.".into()) },
-            ],
-            slots: vec![],
-            notes: Some("Material UI Alert with severity prop".into()),
-            source: "manual".into(),
-        },
-    ];
-
-    let catalog_components = vec![
-        ScannedComponent {
-            id: "m3-comp-button".into(), name: "Button".into(), file_path: "node_modules/@mui/material/Button/index.d.ts".into(), import_path: "@mui/material/Button".into(), export_type: "default".into(),
-            description: Some("Google Material Design 3 Button (contained / outlined / text).".into()),
-            props: vec![
-                ComponentPropSpec { name: "variant".into(), prop_type: "'contained' | 'outlined' | 'text'".into(), required: false, options: vec!["contained".into(), "outlined".into(), "text".into()], default_value: Some("contained".into()) },
-                ComponentPropSpec { name: "color".into(), prop_type: "'primary' | 'secondary' | 'error'".into(), required: false, options: vec!["primary".into(), "secondary".into(), "error".into()], default_value: Some("primary".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Upgrade Plan".into()) },
-            ],
-            source_preview: "import Button from '@mui/material/Button';\n\n<Button variant=\"contained\">Upgrade Plan</Button>".into(),
-        },
-        ScannedComponent {
-            id: "m3-comp-chip".into(), name: "Chip".into(), file_path: "node_modules/@mui/material/Chip/index.d.ts".into(), import_path: "@mui/material/Chip".into(), export_type: "default".into(),
-            description: Some("Material Design 3 Chip for status, filters, and tags.".into()),
-            props: vec![
-                ComponentPropSpec { name: "color".into(), prop_type: "'primary' | 'success' | 'warning' | 'default'".into(), required: false, options: vec!["primary".into(), "success".into(), "warning".into(), "default".into()], default_value: Some("success".into()) },
-                ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Pro Active".into()) },
-            ],
-            source_preview: "import Chip from '@mui/material/Chip';\n\n<Chip color=\"success\" label=\"Pro Active\" />".into(),
-        },
-        ScannedComponent {
-            id: "m3-comp-card".into(), name: "Card".into(), file_path: "node_modules/@mui/material/Card/index.d.ts".into(), import_path: "@mui/material/Card".into(), export_type: "default".into(),
-            description: Some("Material Design 3 Surface Card (elevation / outlined).".into()),
-            props: vec![
-                ComponentPropSpec { name: "variant".into(), prop_type: "'elevation' | 'outlined'".into(), required: false, options: vec!["elevation".into(), "outlined".into()], default_value: Some("outlined".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "ReactNode".into(), required: true, options: vec![], default_value: Some("Monthly Spend: $2,480".into()) },
-            ],
-            source_preview: "import Card from '@mui/material/Card';\nimport CardContent from '@mui/material/CardContent';".into(),
-        },
-        ScannedComponent {
-            id: "m3-comp-textfield".into(), name: "TextField".into(), file_path: "node_modules/@mui/material/TextField/index.d.ts".into(), import_path: "@mui/material/TextField".into(), export_type: "default".into(),
-            description: Some("Material Design 3 TextField (outlined / filled / standard).".into()),
-            props: vec![
-                ComponentPropSpec { name: "variant".into(), prop_type: "'outlined' | 'filled' | 'standard'".into(), required: false, options: vec!["outlined".into(), "filled".into(), "standard".into()], default_value: Some("outlined".into()) },
-                ComponentPropSpec { name: "label".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("Billing Email".into()) },
-                ComponentPropSpec { name: "placeholder".into(), prop_type: "string".into(), required: false, options: vec![], default_value: Some("billing@acme.dev".into()) },
-            ],
-            source_preview: "import TextField from '@mui/material/TextField';".into(),
-        },
-        ScannedComponent {
-            id: "m3-comp-alert".into(), name: "Alert".into(), file_path: "node_modules/@mui/material/Alert/index.d.ts".into(), import_path: "@mui/material/Alert".into(), export_type: "default".into(),
-            description: Some("Material Design 3 Alert banner (success / info / warning / error).".into()),
-            props: vec![
-                ComponentPropSpec { name: "severity".into(), prop_type: "'info' | 'success' | 'warning' | 'error'".into(), required: false, options: vec!["info".into(), "success".into(), "warning".into(), "error".into()], default_value: Some("warning".into()) },
-                ComponentPropSpec { name: "children".into(), prop_type: "string".into(), required: true, options: vec![], default_value: Some("Save 20% by switching to annual enterprise billing.".into()) },
-            ],
-            source_preview: "import Alert from '@mui/material/Alert';".into(),
-        },
-    ];
-
-    let reference_tokens = vec![
-        DesignToken::profile_token("m3-primary", "md/sys/color/primary", "--md-sys-color-primary", "Material Design 3", "color", "#A8C7FA", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-on-primary", "md/sys/color/on-primary", "--md-sys-color-on-primary", "Material Design 3", "color", "#062E6F", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-surface", "md/sys/color/surface", "--md-sys-color-surface", "Material Design 3", "color", "#131314", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-surface-container", "md/sys/color/surface-container", "--md-sys-color-surface-container", "Material Design 3", "color", "#1E1F20", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-on-surface", "md/sys/color/on-surface", "--md-sys-color-on-surface", "Material Design 3", "color", "#E3E3E3", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-on-surface-variant", "md/sys/color/on-surface-variant", "--md-sys-color-on-surface-variant", "Material Design 3", "color", "#C4C7C5", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-outline", "md/sys/color/outline", "--md-sys-color-outline", "Material Design 3", "color", "#8E918F", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-error", "md/sys/color/error", "--md-sys-color-error", "Material Design 3", "color", "#F2B8B5", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-on-error", "md/sys/color/on-error", "--md-sys-color-on-error", "Material Design 3", "color", "#601410", "Preset: Material Design 3"),
-        DesignToken::profile_token("m3-shape-md", "md/sys/shape/corner-medium", "--md-sys-shape-corner-medium", "Material Design 3", "dimension", "12px", "Preset: Material Design 3"),
-    ];
-
-    DesignSystemProfile {
-        id: "material-design-3".into(),
-        name: "Material Design 3 (Google / MUI)".into(),
-        description: "Stack Google Material Design 3 totalmente independente (`@mui/material`, `Stack`/`Box`, prop `sx`, tokens `--md-sys-*`, zero shadcn/Tailwind).".into(),
-        brand_color: "#4285F4".into(),
-        spec: "material-design".into(),
-        registry_url: None,
-        package_scope: "@mui/material".into(),
-        utils_import: None,
-        primitives: "material-ui".into(),
-        framework: "react".into(),
-        styling: "mui_sx".into(),
-        prompt_guidelines: "- Stack Google Material Design 3 (MUI) 100% independente: NÃO use Tailwind CSS nem shadcn/ui.\n- Use componentes de layout `@mui/material/Stack`, `@mui/material/Box` e `@mui/material/Grid` com a prop `sx` baseada na grade de 8px (`gap: 3`, `p: 4`).\n- Use `Typography` com as variantes do MUI (`h5`, `h6`, `subtitle1`, `body1`, `body2`), `Chip` com prop `label`, `Button` com `variant=\"contained\" | \"outlined\"` e `Alert` com `severity`.\n- Para cores, use a paleta do tema (`primary.main`, `text.secondary`, `background.paper`), sem valores fixos.\n- Em apps criados pelo Figmify, a cor da marca fica em `--brand`, em `src/styles/theme.css`, e preenche `Button`, `Chip` e `Fab`. `primary.main` é um tom dela, legível em textos e controles. Superfícies, textos, erro, contorno e cantos vêm dos tokens `--md-sys-*` de `src/styles/theme.css`. `--md-sys-color-primary` e `--md-sys-color-on-primary` são só referência do Material e não alimentam o tema.".into(),
-        is_builtin: true,
-        code_connect: CodeConnectRegistry { version: "1.0".into(), framework: "react".into(), styling: "mui_sx".into(), entries },
-        reference_tokens,
-        token_config: DesignSystemTokenConfig::default_for_stack("material-design", "mui_sx"),
-        catalog_components,
-        agent_toolkit: None,
-    }
+    ds
 }
 
 #[cfg(test)]
@@ -1430,13 +1038,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_shadcn_profile_points_to_the_shadcn_registry() {
-        let profiles = DesignSystemStore::with_builtin_presets().profiles;
-        let context = |id: &str| profiles.iter().find(|p| p.id == id).unwrap().build_acp_context_block();
-        assert!(context("shadcn-ui").contains("shadcn Registry (`components.json`"));
-        let cupertino = context("cupertino-ui");
-        assert!(!cupertino.contains("Registry URL"));
-        assert!(cupertino.contains("não têm `components.json`"));
+    fn shadcn_is_the_only_builtin_profile() {
+        let store = DesignSystemStore::with_builtin_presets();
+        let ids: Vec<_> = store.profiles.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["shadcn-ui", "shadcn-base-ui"]);
+        assert_eq!(store.active_id, "shadcn-ui");
+        assert!(store.active().build_acp_context_block().contains("shadcn Registry (`components.json`"));
     }
 
     #[test]
@@ -1449,23 +1056,17 @@ mod tests {
                 ..new_profile()
             })
             .is_err());
-        let m3 = store.set_active("material-design-3").unwrap();
-        assert_eq!(m3.spec, "material-design");
-        assert_eq!(m3.primitives, "material-ui");
-        assert_eq!(m3.styling, "mui_sx");
-
-        let cupertino = store.set_active("cupertino-ui").unwrap();
-        assert_eq!(cupertino.spec, "shadcn-registry");
-        assert_eq!(cupertino.primitives, "base-ui");
-        let acp_block = cupertino.build_acp_context_block();
-        assert!(acp_block.contains("Base UI"));
-        assert!(acp_block.contains("DO NOT use Radix `asChild`"));
+        let shadcn = store.active_mut();
+        assert_eq!(shadcn.spec, "shadcn-registry");
+        assert!(shadcn.build_acp_context_block().contains("Radix UI: use `asChild`"));
+        shadcn.primitives = "base-ui".into();
+        assert!(shadcn.build_acp_context_block().contains("DO NOT use Radix `asChild`"));
         store.active_mut().code_connect.entries[1].import_path =
             "@/components/ui-extras/Button".into();
 
         let created = store
             .create_profile(CreateDesignSystemInput {
-                clone_from_id: Some("cupertino-ui".into()),
+                clone_from_id: Some("shadcn-ui".into()),
                 ..new_profile()
             })
             .unwrap();
@@ -1544,7 +1145,7 @@ mod tests {
     fn catalogs_preserve_same_named_exports_on_add_edit_merge_and_clone() {
         let mut store = DesignSystemStore::default();
         let profile = store.create_profile(new_profile()).unwrap();
-        let mut first = preset_cupertino_ui().catalog_components.remove(0);
+        let mut first = preset_shadcn_ui().catalog_components.remove(0);
         let mut other = first.clone();
         other.id = "other".into();
         other.import_path = "@other/ui".into();
@@ -1604,35 +1205,37 @@ mod tests {
 
     #[test]
     fn migration_keeps_project_edits_and_backs_up_the_original_only_on_save() {
-        let repo = tempfile::tempdir().unwrap();
-        let mut old = DesignSystemStore::default();
-        let custom = old.create_profile(new_profile()).unwrap();
-        let mut retired = preset_acme_ds();
-        retired.id = "banco-laranja".into();
-        retired.code_connect.entries[0].import_path = "@private/updated-button".into();
-        old.profiles.insert(0, retired);
-        old.active_id = "banco-laranja".into();
-        let path = old.save_to_path(repo.path()).unwrap();
-        let original = std::fs::read(&path).unwrap();
+        for retired_id in ["banco-laranja", "acme-ds", "material-design-3", "cupertino-ui"] {
+            let repo = tempfile::tempdir().unwrap();
+            let mut old = DesignSystemStore::default();
+            let custom = old.create_profile(new_profile()).unwrap();
+            let mut retired = preset_shadcn_ui();
+            retired.id = retired_id.into();
+            retired.code_connect.entries[0].import_path = "@private/updated-button".into();
+            old.profiles.insert(0, retired);
+            old.active_id = retired_id.into();
+            let path = old.save_to_path(repo.path()).unwrap();
+            let original = std::fs::read(&path).unwrap();
 
-        let loaded = DesignSystemStore::load_from_path(repo.path())
-            .unwrap()
-            .unwrap();
-        assert_eq!(loaded.active_id, DesignSystemStore::default().active_id);
-        assert!(loaded.profiles.iter().all(|p| p.id != "banco-laranja"));
-        assert!(loaded.profiles.iter().any(|p| p.id == custom.id));
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-        let count_files = || std::fs::read_dir(path.parent().unwrap()).unwrap().count();
-        assert_eq!(count_files(), 1);
-        loaded.save_to_path(repo.path()).unwrap();
-        loaded.save_to_path(repo.path()).unwrap();
-        assert_eq!(count_files(), 2);
-        let backup = std::fs::read_dir(path.parent().unwrap())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .find(|p| p != &path)
-            .unwrap();
-        assert_eq!(std::fs::read(backup).unwrap(), original);
+            let loaded = DesignSystemStore::load_from_path(repo.path())
+                .unwrap()
+                .unwrap();
+            assert_eq!(loaded.active_id, DesignSystemStore::default().active_id);
+            assert!(loaded.profiles.iter().all(|p| p.id != retired_id));
+            assert!(loaded.profiles.iter().any(|p| p.id == custom.id));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            let count_files = || std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+            assert_eq!(count_files(), 1);
+            loaded.save_to_path(repo.path()).unwrap();
+            loaded.save_to_path(repo.path()).unwrap();
+            assert_eq!(count_files(), 2);
+            let backup = std::fs::read_dir(path.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p != &path)
+                .unwrap();
+            assert_eq!(std::fs::read(backup).unwrap(), original);
+        }
     }
 
     #[test]

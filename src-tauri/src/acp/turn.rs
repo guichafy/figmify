@@ -261,7 +261,7 @@ mod tests {
         for expected in [
             "Priorize os vínculos do Code Connect",
             "@/components/ui/Button",
-            "acme-ds:button-primary",
+            "shadcn-ui:button-primary",
             r#""codeProp":"children""#,
             "leftIcon",
             "Primary brand action button",
@@ -269,7 +269,7 @@ mod tests {
         ] {
             assert!(code.contains(expected), "missing {expected}");
         }
-        assert!(!code.contains("acme-ds:button-secondary"));
+        assert!(!code.contains("shadcn-ui:button-secondary"));
         assert!(!code.contains("get_code_connect"));
         let design = prepare(&ws, Mode::Design, true);
         assert!(!design.contains("Priorize os vínculos do Code Connect"));

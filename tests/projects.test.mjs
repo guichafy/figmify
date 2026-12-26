@@ -2,14 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { existsSync, readFileSync } from "node:fs";
 import {
-  appDetails, missingComponents, pathName, projectTemplates, recentProjects, saveRecents, templateOptions, templateProfiles, unsavedDocuments,
+  appDetails, missingComponents, pathName, recentProjects, saveRecents, templateOptions, templateProfiles, unsavedDocuments,
 } from "../src/lib/projects.ts";
-
-test("every profile has editable templates and only matching profiles offer their examples", () => {
-  assert.deepEqual(projectTemplates("my-brand").map(t => t.id), ["login", "dashboard", "checkout"]);
-  assert.equal(projectTemplates("banco-laranja").some(t => t.id === "example"), false);
-  assert.equal(projectTemplates("acme-ds").find(t => t.id === "example").label, "Acme Checkout");
-});
 
 test("switching projects protects modified files and new documents without a path", () => {
   const docs = [
@@ -66,37 +60,36 @@ test("the switch warning counts components, not imports or repeated entries", ()
   const component = (name, importPath) => ({ name, importPath });
   const entry = (componentName, importPath) => ({ componentName, importPath });
   const profile = {
-    name: "Material 3",
+    name: "Estúdio",
     catalogComponents: [
-      component("Button", "@mui/material"), component("Chip", "@mui/material"), component("Card", "@/components/Card"),
+      component("Button", "@studio/ui"), component("Chip", "@studio/ui"), component("Card", "@/components/Card"),
     ],
-    codeConnect: { entries: [entry("Button", "@mui/material"), entry("Button", "@mui/material"), entry("Tela", "@/Tela")] },
+    codeConnect: { entries: [entry("Button", "@studio/ui"), entry("Button", "@studio/ui"), entry("Tela", "@/Tela")] },
   };
   const warning = (missing) => missingComponents(profile, missing);
   assert.equal(
-    warning(["@mui/material", "@/Tela"]),
-    "3 componentes de Material 3 não existem neste projeto",
+    warning(["@studio/ui", "@/Tela"]),
+    "3 componentes de Estúdio não existem neste projeto",
   );
   assert.equal(
     warning(["@/components/Card"]),
-    "1 componente de Material 3 não existe neste projeto",
+    "1 componente de Estúdio não existe neste projeto",
   );
   // The profile changed on disk after this window read it.
-  assert.match(warning(["@/a", "@/b"]), /\b2 componentes de Material 3 não existem\b/);
+  assert.match(warning(["@/a", "@/b"]), /\b2 componentes de Estúdio não existem\b/);
 });
 
 test("the form lists only what the app of each profile installs", () => {
   const templates = new URL("../src-tauri/templates/web/", import.meta.url);
   const packages = {
     React: "react", Vite: "vite", TypeScript: "typescript", "Tailwind CSS": "tailwindcss",
-    "Radix UI": "radix-ui", "Base UI": "@base-ui/react", "Material UI": "@mui/material",
+    "Radix UI": "radix-ui", "Base UI": "@base-ui/react",
   };
   const cases = [
-    ["shadcn", { id: "shadcn-ui", spec: "shadcn-registry", styling: "tailwind" }],
-    ["cupertino", { id: "cupertino-ui", spec: "npm-package", styling: "tailwind" }],
-    ["mui", { id: "material-design-3", spec: "material-design", styling: "mui_sx" }],
-    ["mui", { id: "minha-marca", spec: "npm-package", styling: "mui_sx" }],
-    ["tailwind", { id: "acme-ds", spec: "npm-package", styling: "tailwind" }],
+    ["shadcn", { spec: "shadcn-registry", primitives: "radix-ui" }],
+    ["shadcn-base", { spec: "shadcn-registry", primitives: "base-ui" }],
+    ["tailwind", { spec: "shadcn-registry", primitives: "react-aria" }],
+    ["tailwind", { spec: "npm-package", primitives: "base-ui" }],
   ];
   for (const [stack, profile] of cases) {
     const manifest = JSON.parse(readFileSync(new URL(`stacks/${stack}/package.json`, templates), "utf8"));

@@ -44,10 +44,7 @@ export function DesignSystemPreview({
   }
 
   const lower = name.toLowerCase();
-  const isShadcn = profile?.id === "shadcn-ui";
-  const isCupertino = profile?.id === "cupertino-ui";
-  const isMaterial =
-    profile?.spec === "material-design" || profile?.id === "material-design-3";
+  const isShadcn = profile?.id === "shadcn-ui" || profile?.id === "shadcn-base-ui";
   const brand = profile?.brandColor || "#6366F1";
 
   // Only the built-in workbench has to supply a surface for transparent controls.
@@ -111,48 +108,6 @@ export function DesignSystemPreview({
       );
     }
 
-    if (isMaterial) {
-      const isOutlined = variant === "outlined" || variant === "outline" || variant === "secondary";
-      const isText = variant === "text" || variant === "ghost";
-      return (
-        <button
-          type="button"
-          disabled={disabled}
-          className={`rounded-full font-medium tracking-wide transition ${
-            isOutlined
-              ? "border border-[#8E918F] bg-transparent text-[light-dark(#174ea6,#A8C7FA)] hover:bg-[#4285F4]/10"
-              : isText
-                ? "bg-transparent text-[light-dark(#174ea6,#A8C7FA)] hover:bg-[#4285F4]/10"
-                : "bg-[light-dark(#0b57d0,#A8C7FA)] text-[light-dark(#fff,#062E6F)] shadow-sm hover:brightness-105"
-          } ${sizeCls} disabled:opacity-40`}
-        >
-          {props.children || props.label || "Continue"}
-        </button>
-      );
-    }
-
-    if (isCupertino) {
-      return (
-        <button
-          type="button"
-          disabled={disabled}
-          style={{
-            color: isSecondary || isGhost ? brandText : "white",
-            backgroundColor: isSecondary
-              ? "var(--color-panel)"
-              : isGhost
-                ? "transparent"
-                : isDanger
-                  ? "#FF453A"
-                  : brand,
-          }}
-          className={`rounded-lg border border-line font-medium shadow-sm backdrop-blur transition hover:brightness-110 ${sizeCls} disabled:opacity-40`}
-        >
-          {props.children || props.label || "Continue"}
-        </button>
-      );
-    }
-
     if (isSecondary) {
       return (
         <button
@@ -198,21 +153,6 @@ export function DesignSystemPreview({
     lower.includes("chip")
   ) {
     const tone = (props.tone || props.color || props.variant || "success").toLowerCase();
-    if (isMaterial) {
-      const cls =
-        tone === "success"
-          ? "border-success/40 bg-success/10 text-success"
-          : tone === "warning"
-            ? "border-warning/40 bg-warning/10 text-warning"
-            : "border-edge bg-panel text-body";
-      return (
-        <span
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-medium ${cls}`}
-        >
-          {props.label || props.children || "Pro Active"}
-        </span>
-      );
-    }
     if (isShadcn) {
       const cls =
         tone === "destructive"
@@ -269,15 +209,15 @@ export function DesignSystemPreview({
     return (
       <article
         style={{
-          borderTopColor: isShadcn || isMaterial ? undefined : `${brand}aa`,
-          borderTopWidth: isShadcn || isMaterial ? undefined : 2,
+          borderTopColor: isShadcn ? undefined : `${brand}aa`,
+          borderTopWidth: isShadcn ? undefined : 2,
         }}
         className={`rounded-xl border border-line bg-panel shadow-control ${compact ? "w-52 p-3.5" : "w-68 p-5"}`}
       >
         <p className="text-xs font-medium text-muted">
           {props.label || props.title || props.children || "Monthly Spend"}
         </p>
-        {/* A card that takes only children, as in Material, has no separate value. */}
+        {/* A card that takes only children, as in shadcn/ui, has no separate value. */}
         {(props.value || !props.children) && (
           <p
             className={`font-bold tabular-nums text-ink ${
@@ -332,15 +272,6 @@ export function DesignSystemPreview({
   }
 
   if (lower.includes("alert") || lower.includes("banner")) {
-    if (isMaterial) {
-      return (
-        <div className="max-w-sm rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning shadow">
-          {props.children ||
-            props.message ||
-            "Save 20% by switching to annual enterprise billing."}
-        </div>
-      );
-    }
     if (isShadcn) {
       return (
         <div className="max-w-sm rounded-lg border border-edge bg-panel px-4 py-3 text-xs text-body shadow">

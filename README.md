@@ -27,7 +27,7 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 - **Canvas & IR + Protótipos:** canvas infinito 2D com redlines, réguas e inspetor (`Chat`, `Design`, `Protótipo`, `IR & Audit`), edição visual com desfazer/refazer, gravação atômica e reprodução de protótipos navegáveis com troca de variantes.
 - **Multi-Design System e Tokens:** perfis em 3 camadas (marca, arquitetura/spec e primitivos headless), templates reutilizáveis, importação `shadcn` e exportação de tokens em **W3C DTCG**, CSS e Tailwind v4 `@theme` com detecção de drift.
 - **Componentes e Code Connect** permitem explorar os componentes TSX do projeto e do perfil ativo, montar templates com JSX, comparar o React em execução via Vite com o Figma e aplicar tokens de cor, tipografia, espaçamento e raio dos cantos diretamente no TSX. Use **Analisar todos** para conferir os vínculos salvos, inclusive componentes fora da página com providers React configuráveis, revisar as correções por arquivo e aplicá-las em vários componentes. **Desfazer tudo** reverte o último lote. Revise os vínculos em **Code → Tokens**.
-- **[Registries do shadcn/ui](docs/guia-de-uso.md#componentes-do-shadcnui):** busque, revise e instale componentes com a CLI oficial em versão fixa, inicialize um projeto e gere o seu próprio registry.
+- **[Registries do shadcn/ui](docs/guia-de-uso.md#componentes-do-shadcnui):** escolha os registries do projeto, veja os itens de cada um com código, pacotes e base (Radix ou Base UI), revise e instale com a CLI oficial em versão fixa. Também é possível inicializar um projeto e gerar o seu próprio registry.
 - **[Skills e MCPs por Design System](docs/guia-de-uso.md#skills-e-mcps-de-cada-design-system):** cada perfil oferece aos agentes de Code o seu conjunto, com confirmação antes de instalar ou conectar.
 - **Agente ACP multi-provedor com servidor MCP próprio:** integração de primeira classe com **Devin CLI** (`devin acp`), **Claude Code** (`claude-agent-acp` ou fallback `npx` confirmado), **Codex** (`codex-acp` ou fallback `npx` confirmado) e executáveis ACP v1 **Personalizados**, mantendo sessões, histórico e permissões isolados entre **Canvas & IR** (25 ferramentas MCP, edição local e bloqueio de escrita no repositório) e **Code** (13 ferramentas de leitura).
 - **Navegador compartilhado, Fast Refresh e comparação 1×:** aba controlada do Chrome com Chrome DevTools MCP, detecção e setup assistido de Fast Refresh (React + Vite), salvamento automático de prévias e comparação visual pixel a pixel com o Figma.
@@ -39,7 +39,7 @@ Construído com **Tauri v2**, **Rust**, **React 19**, **TypeScript** e **Tailwin
 3. **Implementação (`Code`):** clique em **Implementar** para levar a seleção, o Design System e os vínculos do **Code Connect** para a sessão isolada de código.
 4. **Validação e entrega:** confira o app no **Navegador**, use **Comparar com Figma** ou **Inspecionar e corrigir** para refinar o visual e use **Salvar .fig** ou **Copiar p/ Figma** quando concluir.
 
-> **Testar sem credenciais:** ative **Usar simulador local** em **Configurar agente** e crie um projeto com **Usar template → Acme Design System → Acme Checkout**.
+> **Testar sem credenciais:** ative **Usar simulador local** em **Configurar agente** e crie um projeto com **Usar template → shadcn/ui → Checkout**.
 
 ## Como executar
 

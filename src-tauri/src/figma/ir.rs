@@ -161,14 +161,12 @@ fn convert_node<'a>(
     if let Some(al) = &node.auto_layout {
         match registry.styling.as_str() {
             "tailwind" => layout_classes.extend(auto_layout_to_tailwind(al)),
-            "mui_sx" => layout_classes.extend(auto_layout_to_mui_sx(al)),
             _ => layout_classes.extend(auto_layout_to_css(al)),
         }
     }
     if node.corner_radius > 0.0 {
         match registry.styling.as_str() {
             "tailwind" => layout_classes.push(radius_to_tailwind(node.corner_radius)),
-            "mui_sx" => layout_classes.push(format!("borderRadius: '{}px'", node.corner_radius.round() as i32)),
             _ => layout_classes.push(format!("border-radius: {}px", node.corner_radius.round() as i32)),
         }
     }
@@ -428,37 +426,6 @@ fn auto_layout_to_css(al: &AutoLayout) -> Vec<String> {
     props
 }
 
-fn auto_layout_to_mui_sx(al: &AutoLayout) -> Vec<String> {
-    let mut props = vec![
-        "display: 'flex'".to_string(),
-        format!(
-            "flexDirection: '{}'",
-            if al.mode == "VERTICAL" { "column" } else { "row" }
-        ),
-    ];
-    if al.spacing > 0.0 {
-        let units = (al.spacing / 8.0 * 10.0).round() / 10.0;
-        props.push(format!("gap: {}", units));
-    }
-    if al.padding_top > 0.0 || al.padding_left > 0.0 {
-        let py = (al.padding_top / 8.0 * 10.0).round() / 10.0;
-        let px = (al.padding_left / 8.0 * 10.0).round() / 10.0;
-        props.push(format!("px: {}, py: {}", px, py));
-    }
-    match al.primary_align.as_str() {
-        "CENTER" => props.push("justifyContent: 'center'".into()),
-        "MAX" => props.push("justifyContent: 'flex-end'".into()),
-        "SPACE_BETWEEN" => props.push("justifyContent: 'space-between'".into()),
-        _ => {}
-    }
-    match al.counter_align.as_str() {
-        "CENTER" => props.push("alignItems: 'center'".into()),
-        "MAX" => props.push("alignItems: 'flex-end'".into()),
-        _ => {}
-    }
-    props
-}
-
 fn radius_to_tailwind(r: f64) -> String {
     let v = r.round() as i32;
     match v {
@@ -548,7 +515,6 @@ fn write_tree_md(out: &mut String, node: &DesignIRNode, depth: usize, styling: &
     if !node.layout_classes.is_empty() {
         let layout_str = match styling {
             "tailwind" => format!("tw=`{}`", node.layout_classes.join(" ")),
-            "mui_sx" => format!("sx={{{{ {} }}}}", node.layout_classes.join(", ")),
             _ => format!("css=`{}`", node.layout_classes.join("; ")),
         };
         meta.push(layout_str);
@@ -621,8 +587,8 @@ mod tests {
         assert_eq!(ir.audit.total_instances, 0);
         assert_eq!(ir.audit.mapped_instances, 0);
         assert_eq!(ir.used_imports.len(), 1);
-        assert_eq!(ir.llm_markdown.matches("acme-ds:button-primary").count(), 1);
-        assert!(!ir.llm_markdown.contains("acme-ds:button-secondary"));
+        assert_eq!(ir.llm_markdown.matches("shadcn-ui:button-primary").count(), 1);
+        assert!(!ir.llm_markdown.contains("shadcn-ui:button-secondary"));
     }
 
     #[test]

@@ -52,12 +52,7 @@ function ProjectPreview({ profile, template }: { profile: ProfileOption; templat
 
   if (error) return <p role="alert">Não foi possível carregar a prévia.</p>;
   if (!preview) return <p role="status">Carregando prévia…</p>;
-  return (
-    <>
-      <TemplateCanvas preview={preview} />
-      {template === "example" && <p className="mt-1 text-xs">Inclui a biblioteca de componentes.</p>}
-    </>
-  );
+  return <TemplateCanvas preview={preview} />;
 }
 
 export function ProjectHome({ workspace, currentPath, onResume, onStarted, onSettings, onManageProfiles }: Props) {

@@ -18,7 +18,6 @@ use crate::figma::{
     image_recovery::supply_from_opened_fig,
     parser::{parse_fig_file_with_archive, resolve_cross_file_references, DocumentRole},
     roundtrip::serialize_document_to_fig_bytes,
-    sample::{generate_sample_design_system_fig, generate_sample_screen_fig},
 };
 use serde::Deserialize;
 use std::fs;
@@ -62,7 +61,6 @@ pub(crate) enum Template {
     Login,
     Dashboard,
     Checkout,
-    Example,
     Custom(String),
 }
 
@@ -173,24 +171,15 @@ fn create(parent: &Path, name: &str, files: ProjectFiles) -> AppResult<Workspace
         ));
     }
     let parent = directory(parent)?;
-    let ProjectFiles {
-        mut ds,
-        screen,
-        library,
-    } = files;
+    let ProjectFiles { mut ds, screen } = files;
     let app = web_app::render(name, &ds)?;
     ds.token_config.target_files = vec![web_app::THEME_FILE.into()];
-    if web_app::stack_for(&ds) == web_app::Stack::Mui {
-        // The theme of the generated app has only one mode.
-        ds.token_config.mode_strategy = "none".into();
-    }
     let mut profiles = DesignSystemStore::with_builtin_presets();
     profiles.profiles.retain(|p| p.id != ds.id);
     profiles.active_id = ds.id.clone();
     profiles.profiles.push(ds);
 
     let mut contents = vec![("Telas.fig".to_owned(), screen)];
-    contents.extend(library.map(|bytes| ("Biblioteca.ds.fig".to_owned(), bytes)));
     contents.push((
         ".figmify/design-systems.json".into(),
         serde_json::to_vec_pretty(&profiles)?,
@@ -280,7 +269,6 @@ pub(crate) fn read_fig(path: &Path) -> AppResult<Vec<u8>> {
 struct ProjectFiles {
     ds: DesignSystemProfile,
     screen: Vec<u8>,
-    library: Option<Vec<u8>>,
 }
 
 impl Source {
@@ -296,7 +284,6 @@ impl Source {
                 return Ok(ProjectFiles {
                     ds: configured()?,
                     screen: read_fig(&path)?,
-                    library: None,
                 })
             }
             Self::Blank { preset } => {
@@ -314,26 +301,11 @@ impl Source {
                 let (label, layout) = match template {
                     Template::Custom(id) => {
                         let (ds, screen) = library()?.load(&id, profile_id)?;
-                        return Ok(ProjectFiles {
-                            ds,
-                            screen,
-                            library: None,
-                        });
+                        return Ok(ProjectFiles { ds, screen });
                     }
                     Template::Login => ("Login", Layout::Login),
                     Template::Dashboard => ("Painel", Layout::Dashboard),
                     Template::Checkout => ("Checkout", Layout::Checkout),
-                    Template::Example => {
-                        let ds = configured()?;
-                        if ds.id != "acme-ds" {
-                            return Err(invalid("Escolha um template deste Design System."));
-                        }
-                        return Ok(ProjectFiles {
-                            ds,
-                            screen: generate_sample_screen_fig()?,
-                            library: Some(generate_sample_design_system_fig()?),
-                        });
-                    }
                 };
                 let ds = configured()?;
                 let mut doc = create_blank_document("Telas.fig".into(), DocumentRole::Screen, None);
@@ -360,7 +332,6 @@ impl Source {
                 &Default::default(),
                 &Default::default(),
             )?,
-            library: None,
         })
     }
 }
@@ -377,6 +348,7 @@ pub(crate) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::figma::sample::{generate_sample_design_system_fig, generate_sample_screen_fig};
     use serde_json::json;
 
     #[test]
@@ -402,17 +374,36 @@ mod tests {
             ("tablet", (768., 1024.)),
         ] {
             let request: ProjectRequest = serde_json::from_value(json!({
-                "kind":"create", "parent":parent.path(), "name":preset, "profileId":"material-design-3",
+                "kind":"create", "parent":parent.path(), "name":preset, "profileId":"shadcn-ui",
                 "source":{"mode":"blank", "preset":preset}
             })).unwrap();
             let created = request.load(&current.design_systems).unwrap();
             let ws = open(created.target_repo_path.as_deref().unwrap()).unwrap();
-            assert_eq!(ws.active_ds().id, "material-design-3");
+            assert_eq!(ws.active_ds().id, "shadcn-ui");
             assert_eq!(ws.documents.len(), 1);
             let frame = &ws.documents[0].pages[0].children[0];
             assert_eq!((frame.width, frame.height), size);
             assert!(frame.children.is_empty());
             assert!(ws.history.by_doc.is_empty());
+        }
+    }
+
+    #[test]
+    fn built_in_templates_work_with_every_built_in_profile() {
+        let store = DesignSystemStore::default();
+        let parent = tempfile::tempdir().unwrap();
+        for profile in &store.profiles {
+            let ws = ProjectRequest::Create {
+                parent: parent.path().into(),
+                name: profile.id.clone(),
+                profile_id: profile.id.clone(),
+                source: Source::Template { template: Template::Checkout },
+            }
+            .load(&store)
+            .unwrap();
+            assert_eq!(ws.active_ds().id, profile.id);
+            let frame = &ws.documents[0].pages[0].children[0];
+            assert!(frame.children.iter().any(|node| node.instance_ref.is_some()), "{}", profile.id);
         }
     }
 
@@ -451,7 +442,6 @@ mod tests {
             assert!(result.children.iter().any(|n| n.instance_ref.is_some()));
             assert!(ws.history.by_doc.is_empty());
         }
-        assert!(preview(&current.design_systems, &ds.id, Template::Example).is_err());
     }
 
     #[test]
@@ -470,26 +460,15 @@ mod tests {
     }
 
     #[test]
-    fn only_acme_offers_the_example_with_a_library() {
-        let parent = tempfile::tempdir().unwrap();
-        let current = WorkspaceState::empty();
-        for profile in &current.design_systems.profiles {
-            let files = Source::Template {
-                template: Template::Example,
-            }
-            .resolve(&current.design_systems, &profile.id, Library::local);
-            if profile.id != "acme-ds" {
-                assert!(files.is_err());
-                continue;
-            }
-            let ws = create(parent.path(), &profile.id, files.unwrap()).unwrap();
-            assert_eq!(ws.active_ds().id, profile.id);
-            assert_eq!(ws.documents.len(), 2);
-            assert!(matches!(ws.documents[0].role, DocumentRole::DesignSystem));
-            assert!(matches!(ws.documents[1].role, DocumentRole::Screen));
-            assert_eq!(ws.raw_archives.len(), 2);
-        }
-        assert!(preview(&current.design_systems, "banco-laranja", Template::Example).is_err());
+    fn libraries_and_screens_are_told_apart_by_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("Biblioteca.ds.fig"), generate_sample_design_system_fig().unwrap()).unwrap();
+        fs::write(dir.path().join("Telas.fig"), generate_sample_screen_fig().unwrap()).unwrap();
+        let ws = open(dir.path()).unwrap();
+        assert_eq!(ws.documents.len(), 2);
+        assert!(matches!(ws.documents[0].role, DocumentRole::DesignSystem));
+        assert!(matches!(ws.documents[1].role, DocumentRole::Screen));
+        assert_eq!(ws.raw_archives.len(), 2);
     }
 
     #[test]
@@ -498,7 +477,7 @@ mod tests {
         let path = parent.path().join("origem.fig");
         let source = || {
             Source::Figma { path: path.clone() }
-                .resolve(&DesignSystemStore::default(), "acme-ds", Library::local)
+                .resolve(&DesignSystemStore::default(), "shadcn-ui", Library::local)
                 .unwrap()
         };
         fs::write(&path, b"broken").unwrap();
@@ -524,11 +503,11 @@ mod tests {
         fs::write(&fig, generate_sample_screen_fig().unwrap()).unwrap();
         for (name, source) in [
             ("Em branco", json!({"mode":"blank", "preset":"desktop"})),
-            ("Modelo", json!({"mode":"template", "template":"example"})),
+            ("Modelo", json!({"mode":"template", "template":"login"})),
             ("Do Figma", json!({"mode":"figma", "path":fig})),
         ] {
             let request: ProjectRequest = serde_json::from_value(json!({
-                "kind":"create", "parent":parent.path(), "name":name, "profileId":"acme-ds",
+                "kind":"create", "parent":parent.path(), "name":name, "profileId":"shadcn-ui",
                 "source":source
             }))
             .unwrap();
@@ -549,52 +528,28 @@ mod tests {
     }
 
     #[test]
-    fn created_material_apps_have_a_single_mode() {
+    fn a_scan_of_a_created_app_keeps_the_saved_modes() {
         let parent = tempfile::tempdir().unwrap();
-        let mut light = DesignSystemStore::with_builtin_presets();
-        light.active_id = "material-design-3".into();
-        light.sync_reference_tokens_into_active(vec![crate::figma::tokens::DesignToken::profile_token(
-            "surface", "md/sys/color/surface", "--md-sys-color-surface", "Cores", "color", "#FEF7FF", "DS.fig",
-        )]);
-        let dark = DesignSystemStore::default();
-        for (name, store, profile, modes) in [
-            ("Material", &dark, "material-design-3", "none"),
-            ("Material claro", &light, "material-design-3", "none"),
-            ("shadcn", &dark, "shadcn-ui", "class-dark"),
-        ] {
-            let request: ProjectRequest = serde_json::from_value(json!({
-                "kind":"create", "parent":parent.path(), "name":name, "profileId":profile,
-                "source":{"mode":"blank", "preset":"desktop"}
-            }))
-            .unwrap();
-            let ws = request.load(store).unwrap();
-            let root = ws.target_repo_path.as_deref().unwrap();
-            if profile == "material-design-3" {
-                let theme = fs::read_to_string(Path::new(root).join("src/theme.ts")).unwrap();
-                assert_eq!(theme.contains(r#"mode: "light""#), name == "Material claro");
-            }
-            let ds = ws.active_ds();
-            assert_eq!(ds.token_config.mode_strategy, modes, "{name}");
-            let scan = crate::design_systems::tokens_scanner::scan_repository_tokens(root, ds, &[], &[]).unwrap();
-            assert_eq!(scan.detected_mode_strategy, modes, "{name}");
-        }
-    }
-
-    #[test]
-    fn a_scan_of_a_created_app_keeps_a_single_mode() {
-        let parent = tempfile::tempdir().unwrap();
-        for profile in ["acme-ds", "shadcn-ui", "cupertino-ui", "material-design-3"] {
+        let mut store = DesignSystemStore::default();
+        let mut personal = store.active().clone();
+        personal.id = "minha-marca".into();
+        personal.is_builtin = false;
+        store.profiles.push(personal);
+        for profile in ["shadcn-ui", "shadcn-base-ui", "minha-marca"] {
             let request: ProjectRequest = serde_json::from_value(json!({
                 "kind":"create", "parent":parent.path(), "name":profile, "profileId":profile,
                 "source":{"mode":"blank", "preset":"desktop"}
             }))
             .unwrap();
-            let ws = request.load(&DesignSystemStore::default()).unwrap();
+            let ws = request.load(&store).unwrap();
             let root = ws.target_repo_path.as_deref().unwrap();
             let mut ds = ws.active_ds().clone();
-            ds.token_config.mode_strategy = "none".into();
-            let scan = crate::design_systems::tokens_scanner::scan_repository_tokens(root, &ds, &[], &[]).unwrap();
-            assert_eq!(scan.detected_mode_strategy, "none", "{profile}");
+            assert_eq!(ds.token_config.mode_strategy, "class-dark", "{profile}");
+            for modes in ["class-dark", "none"] {
+                ds.token_config.mode_strategy = modes.into();
+                let scan = crate::design_systems::tokens_scanner::scan_repository_tokens(root, &ds, &[], &[]).unwrap();
+                assert_eq!(scan.detected_mode_strategy, modes, "{profile}");
+            }
         }
     }
 
@@ -638,7 +593,6 @@ mod tests {
         let files = ProjectFiles {
             ds: profile(&DesignSystemStore::default(), "shadcn-ui").unwrap(),
             screen: b"broken".to_vec(),
-            library: None,
         };
         assert!(create(parent.path(), "Projeto", files).is_err());
         assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 0);

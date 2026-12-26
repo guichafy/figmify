@@ -30,9 +30,10 @@ import type {
   OwnRegistry,
   ShadcnAddOutcome,
   ShadcnAddPlan,
-  ShadcnItem,
+  ShadcnItemDetail,
   ShadcnProject,
   ShadcnRegistry,
+  ShadcnSearchPage,
   DesignIRDocument,
   DocumentRole,
   EditorDispatchResult,
@@ -239,10 +240,15 @@ export const api = {
   listShadcnRegistries: () => invoke<ShadcnRegistry[]>("list_shadcn_registries"),
   addShadcnRegistry: (name: string, template: string) =>
     invoke<DetectedShadcnConfig>("add_shadcn_registry", { name, template }),
+  /** Takes the address from the public directory. */
+  useShadcnRegistry: (name: string) => invoke<DetectedShadcnConfig>("use_shadcn_registry", { name }),
+  removeShadcnRegistry: (name: string) => invoke<DetectedShadcnConfig>("remove_shadcn_registry", { name }),
   refreshShadcnProject: () => invoke<WorkspaceSnapshot>("refresh_shadcn_project"),
   inspectShadcnProject: () => invoke<ShadcnProject>("inspect_shadcn_project"),
-  searchShadcnItems: (source: string, query: string) =>
-    invoke<ShadcnItem[]>("search_shadcn_items", { source, query }),
+  /** Without a source, looks in every registry of the project. */
+  searchShadcnItems: (source: string | null, query: string, kind: string | null, offset: number) =>
+    invoke<ShadcnSearchPage>("search_shadcn_items", { source, query, kind, offset }),
+  viewShadcnItem: (id: string) => invoke<ShadcnItemDetail>("view_shadcn_item", { id }),
   planShadcnAdd: (items: string[]) => invoke<ShadcnAddPlan>("plan_shadcn_add", { items }),
   addShadcnItems: (items: string[], overwrite: boolean, revision: string, confirmedInstall?: string) =>
     invoke<ShadcnAddOutcome>("add_shadcn_items", { items, overwrite, revision, confirmedInstall }),

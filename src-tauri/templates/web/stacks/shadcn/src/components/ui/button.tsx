@@ -5,13 +5,14 @@ import { cn } from "@/lib/utils";
 
 export interface ButtonProps extends ComponentProps<"button"> {
   variant?: "default" | "destructive" | "outline" | "secondary" | "ghost" | "link";
-  size?: "default" | "sm" | "lg" | "icon";
+  size?: "default" | "xs" | "sm" | "lg" | "icon" | "icon-xs" | "icon-sm" | "icon-lg";
   /** Gives the look of the button to its only child, such as a link. */
   asChild?: boolean;
-  children: ReactNode;
+  children?: ReactNode;
 }
 
-const buttonVariants = cva(
+/** Also for links, and for the components of registries that use it. */
+export const buttonVariants = cva(
   "inline-flex shrink-0 items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
@@ -25,17 +26,22 @@ const buttonVariants = cva(
       },
       size: {
         default: "h-9 px-4 py-2",
+        xs: "h-6 gap-1 px-2 text-xs",
         sm: "h-8 px-3",
         lg: "h-10 px-6",
         icon: "size-9",
+        "icon-xs": "size-6",
+        "icon-sm": "size-8",
+        "icon-lg": "size-10",
       },
     },
+    defaultVariants: { variant: "default", size: "default" },
   },
 );
 
 export function Button({
-  variant = "default",
-  size = "default",
+  variant,
+  size,
   asChild = false,
   type,
   className,

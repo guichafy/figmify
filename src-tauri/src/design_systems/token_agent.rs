@@ -46,7 +46,7 @@ pub fn build_token_task_instructions(
             out.push_str(
                 "\n### Tarefa de Tokens do Design System (MODO SOMENTE LEITURA / SUGESTÃO)\n\
 - **NÃO edite, crie nem remova arquivos do repositório** neste turno.\n\
-- Inspecione o repositório (ex.: `components.json`, arquivos CSS/`:root`/`@theme`/`.dark`, `tailwind.config.*`, temas MUI `createTheme`, arquivos de tokens JSON e, se aplicável, definições do pacote do Design System) e consulte `get_design_tokens` e `get_active_design_system` via MCP.\n\
+- Inspecione o repositório (ex.: `components.json`, arquivos CSS/`:root`/`@theme`/`.dark`, `tailwind.config.*`, arquivos de tokens JSON e, se aplicável, definições do pacote do Design System) e consulte `get_design_tokens` e `get_active_design_system` via MCP.\n\
 - Mapeie cada token do Figma para o token equivalente real no Design System ativo (`map_existing`), ou proponha a criação (`create_in_code`) / ajuste de valor (`update_value`) quando necessário.\n",
             );
         }
@@ -54,7 +54,7 @@ pub fn build_token_task_instructions(
             out.push_str(
                 "\n### Tarefa de Tokens do Design System (MODO CONFIGURAÇÃO NO PROJETO)\n\
 - Inspecione os arquivos reais de estilo/tema do repositório e consulte `get_design_tokens` e `get_active_design_system` via MCP.\n\
-- Configure os tokens do Figma diretamente nos arquivos reais consumidos pelo projeto (respeitando a stack do Design System ativo: Tailwind v4 `@theme`, shadcn `:root`/`.dark`, MUI `createTheme`, CSS vars ou DTCG JSON). Não crie arquivos órfãos sem importá-los e não instale pacotes sem autorização explícita.\n\
+- Configure os tokens do Figma diretamente nos arquivos reais consumidos pelo projeto (respeitando a stack do Design System ativo: Tailwind v4 `@theme`, shadcn `:root`/`.dark`, CSS vars ou DTCG JSON). Não crie arquivos órfãos sem importá-los e não instale pacotes sem autorização explícita.\n\
 - Ao final, emita o bloco estruturado atualizado refletindo exatamente o que ficou configurado.\n",
             );
         }
@@ -95,10 +95,10 @@ Ao concluir sua resposta, inclua **exatamente um** bloco cercado com a linguagem
 ```{fence}\n\
 {{\n\
   \"summary\": \"Resumo curto em português do Brasil do que foi mapeado ou configurado\",\n\
-  \"format\": \"tailwind-v4 | shadcn-css-vars | css-vars | mui-theme | dtcg-json | custom\",\n\
+  \"format\": \"tailwind-v4 | shadcn-css-vars | css-vars | dtcg-json | custom\",\n\
   \"targetFiles\": [\"src/index.css\"],\n\
   \"cssPrefix\": \"--color-\",\n\
-  \"modeStrategy\": \"class-dark | data-theme | media | mui-color-schemes | none\",\n\
+  \"modeStrategy\": \"class-dark | data-theme | media | none\",\n\
   \"notes\": \"Convenções importantes de uso dos tokens neste Design System\",\n\
   \"mappings\": [\n\
     {{\n\
@@ -255,7 +255,6 @@ pub fn simulate_token_proposal(
 
 fn default_target_for_format(format: &str) -> &'static str {
     match format {
-        "mui-theme" => "src/theme.ts",
         "dtcg-json" => "tokens/design-tokens.dtcg.json",
         "tailwind-v4" | "shadcn-css-vars" => "src/index.css",
         _ => "src/styles/tokens.css",

@@ -33,6 +33,7 @@ pub fn build_figma_compatible_schema() -> KiwiSchema {
         .clone()
 }
 
+#[cfg(test)]
 fn package_fig_zip(file_name: &str, node_changes: Value) -> AppResult<Vec<u8>> {
     package_fig_zip_rich(file_name, node_changes, json!([]), &[])
 }
@@ -111,10 +112,12 @@ pub fn package_fig_zip_rich(
     Ok(cursor.into_inner())
 }
 
+#[cfg(test)]
 fn color(r: f64, g: f64, b: f64, a: f64) -> Value {
     json!({ "r": r, "g": g, "b": b, "a": a })
 }
 
+#[cfg(test)]
 fn solid(r: f64, g: f64, b: f64, a: f64, var: Option<&str>) -> Value {
     let mut p = json!({
         "type": "SOLID",
@@ -128,10 +131,12 @@ fn solid(r: f64, g: f64, b: f64, a: f64, var: Option<&str>) -> Value {
     p
 }
 
+#[cfg(test)]
 fn matrix(x: f64, y: f64) -> Value {
     json!({ "m00": 1.0, "m01": 0.0, "m02": x, "m10": 0.0, "m11": 1.0, "m12": y })
 }
 
+#[cfg(test)]
 /// Generate a realistic Design System `.fig` file (`AcmeDesignSystem.fig`).
 pub fn generate_sample_design_system_fig() -> AppResult<Vec<u8>> {
     let nodes = json!([
@@ -155,7 +160,7 @@ pub fn generate_sample_design_system_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 1, "localID": 1 }, "position": "!" },
             "type": "SYMBOL",
             "name": "Button/Primary",
-            "componentKey": "acme-ds:button-primary",
+            "componentKey": "shadcn-ui:button-primary",
             "description": "Primary CTA button with solid brand fill and focus ring",
             "visible": true, "opacity": 1.0,
             "size": { "x": 168.0, "y": 42.0 },
@@ -183,7 +188,7 @@ pub fn generate_sample_design_system_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 1, "localID": 1 }, "position": "\"" },
             "type": "SYMBOL",
             "name": "Button/Secondary",
-            "componentKey": "acme-ds:button-secondary",
+            "componentKey": "shadcn-ui:button-secondary",
             "description": "Outline secondary action button",
             "visible": true, "opacity": 1.0,
             "size": { "x": 144.0, "y": 42.0 },
@@ -203,7 +208,7 @@ pub fn generate_sample_design_system_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 1, "localID": 1 }, "position": "#" },
             "type": "SYMBOL",
             "name": "Badge/Status",
-            "componentKey": "acme-ds:badge-status",
+            "componentKey": "shadcn-ui:badge-status",
             "description": "Semantic status pill badge (success, warning, neutral)",
             "visible": true, "opacity": 1.0,
             "size": { "x": 96.0, "y": 26.0 },
@@ -221,7 +226,7 @@ pub fn generate_sample_design_system_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 1, "localID": 1 }, "position": "$" },
             "type": "SYMBOL",
             "name": "Input/TextField",
-            "componentKey": "acme-ds:input-textfield",
+            "componentKey": "shadcn-ui:input-textfield",
             "description": "Accessible labeled form input with helper and error state",
             "visible": true, "opacity": 1.0,
             "size": { "x": 320.0, "y": 44.0 },
@@ -241,7 +246,7 @@ pub fn generate_sample_design_system_fig() -> AppResult<Vec<u8>> {
             "parentIndex": { "guid": { "sessionID": 1, "localID": 1 }, "position": "%" },
             "type": "SYMBOL",
             "name": "Card/Metric",
-            "componentKey": "acme-ds:card-metric",
+            "componentKey": "shadcn-ui:card-metric",
             "description": "KPI summary card with label, value, and delta trend",
             "visible": true, "opacity": 1.0,
             "size": { "x": 260.0, "y": 116.0 },
@@ -259,6 +264,7 @@ pub fn generate_sample_design_system_fig() -> AppResult<Vec<u8>> {
     package_fig_zip("AcmeDesignSystem.fig", nodes)
 }
 
+#[cfg(test)]
 /// Generate a realistic Product Screen `.fig` file (`CheckoutDashboard.fig`) that references
 /// components from `AcmeDesignSystem.fig` via external `componentKey`s.
 pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
@@ -348,10 +354,10 @@ pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
             "guid": { "sessionID": 2, "localID": 16 },
             "parentIndex": { "guid": { "sessionID": 2, "localID": 15 }, "position": "!" },
             "type": "INSTANCE", "name": "Badge/Status",
-            "componentKey": "acme-ds:badge-status",
+            "componentKey": "shadcn-ui:badge-status",
             "symbolData": {
                 "symbolID": { "sessionID": 99, "localID": 220 },
-                "componentKey": "acme-ds:badge-status",
+                "componentKey": "shadcn-ui:badge-status",
                 "symbolOverrides": [{ "name": "label", "textData": { "characters": "Pro Active" } }]
             },
             "visible": true, "opacity": 1.0,
@@ -363,10 +369,10 @@ pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
             "guid": { "sessionID": 2, "localID": 17 },
             "parentIndex": { "guid": { "sessionID": 2, "localID": 15 }, "position": "\"" },
             "type": "INSTANCE", "name": "Button/Secondary",
-            "componentKey": "acme-ds:button-secondary",
+            "componentKey": "shadcn-ui:button-secondary",
             "symbolData": {
                 "symbolID": { "sessionID": 99, "localID": 210 },
-                "componentKey": "acme-ds:button-secondary",
+                "componentKey": "shadcn-ui:button-secondary",
                 "symbolOverrides": [{ "name": "label", "textData": { "characters": "Export PDF" } }]
             },
             "visible": true, "opacity": 1.0,
@@ -380,10 +386,10 @@ pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
             "guid": { "sessionID": 2, "localID": 18 },
             "parentIndex": { "guid": { "sessionID": 2, "localID": 15 }, "position": "#" },
             "type": "INSTANCE", "name": "Button/Primary",
-            "componentKey": "acme-ds:button-primary",
+            "componentKey": "shadcn-ui:button-primary",
             "symbolData": {
                 "symbolID": { "sessionID": 99, "localID": 200 },
-                "componentKey": "acme-ds:button-primary",
+                "componentKey": "shadcn-ui:button-primary",
                 "symbolOverrides": [{ "name": "label", "textData": { "characters": "Upgrade Plan" } }]
             },
             "visible": true, "opacity": 1.0,
@@ -408,10 +414,10 @@ pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
             "guid": { "sessionID": 2, "localID": 21 },
             "parentIndex": { "guid": { "sessionID": 2, "localID": 20 }, "position": "!" },
             "type": "INSTANCE", "name": "Card/Metric",
-            "componentKey": "acme-ds:card-metric",
+            "componentKey": "shadcn-ui:card-metric",
             "symbolData": {
                 "symbolID": { "sessionID": 99, "localID": 240 },
-                "componentKey": "acme-ds:card-metric",
+                "componentKey": "shadcn-ui:card-metric",
                 "symbolOverrides": [
                     { "name": "title", "textData": { "characters": "Monthly Spend" } },
                     { "name": "value", "textData": { "characters": "$2,480" } }
@@ -428,10 +434,10 @@ pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
             "guid": { "sessionID": 2, "localID": 22 },
             "parentIndex": { "guid": { "sessionID": 2, "localID": 20 }, "position": "\"" },
             "type": "INSTANCE", "name": "Card/Metric",
-            "componentKey": "acme-ds:card-metric",
+            "componentKey": "shadcn-ui:card-metric",
             "symbolData": {
                 "symbolID": { "sessionID": 99, "localID": 240 },
-                "componentKey": "acme-ds:card-metric",
+                "componentKey": "shadcn-ui:card-metric",
                 "symbolOverrides": [
                     { "name": "title", "textData": { "characters": "Active Seats" } },
                     { "name": "value", "textData": { "characters": "18 / 25" } }
@@ -448,10 +454,10 @@ pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
             "guid": { "sessionID": 2, "localID": 23 },
             "parentIndex": { "guid": { "sessionID": 2, "localID": 20 }, "position": "#" },
             "type": "INSTANCE", "name": "Card/Metric",
-            "componentKey": "acme-ds:card-metric",
+            "componentKey": "shadcn-ui:card-metric",
             "symbolData": {
                 "symbolID": { "sessionID": 99, "localID": 240 },
-                "componentKey": "acme-ds:card-metric",
+                "componentKey": "shadcn-ui:card-metric",
                 "symbolOverrides": [
                     { "name": "title", "textData": { "characters": "ACP Agent Runs" } },
                     { "name": "value", "textData": { "characters": "1,420" } }
@@ -508,10 +514,10 @@ pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
             "guid": { "sessionID": 2, "localID": 33 },
             "parentIndex": { "guid": { "sessionID": 2, "localID": 32 }, "position": "!" },
             "type": "INSTANCE", "name": "Input/TextField",
-            "componentKey": "acme-ds:input-textfield",
+            "componentKey": "shadcn-ui:input-textfield",
             "symbolData": {
                 "symbolID": { "sessionID": 99, "localID": 230 },
-                "componentKey": "acme-ds:input-textfield",
+                "componentKey": "shadcn-ui:input-textfield",
                 "symbolOverrides": [{ "name": "placeholder", "textData": { "characters": "billing@acme.dev" } }]
             },
             "visible": true, "opacity": 1.0,
@@ -525,10 +531,10 @@ pub fn generate_sample_screen_fig() -> AppResult<Vec<u8>> {
             "guid": { "sessionID": 2, "localID": 34 },
             "parentIndex": { "guid": { "sessionID": 2, "localID": 32 }, "position": "\"" },
             "type": "INSTANCE", "name": "Input/TextField",
-            "componentKey": "acme-ds:input-textfield",
+            "componentKey": "shadcn-ui:input-textfield",
             "symbolData": {
                 "symbolID": { "sessionID": 99, "localID": 230 },
-                "componentKey": "acme-ds:input-textfield",
+                "componentKey": "shadcn-ui:input-textfield",
                 "symbolOverrides": [{ "name": "placeholder", "textData": { "characters": "VAT / CNPJ" } }]
             },
             "visible": true, "opacity": 1.0,

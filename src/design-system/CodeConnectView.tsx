@@ -897,7 +897,7 @@ export function CodeConnectView({
                 </label>
                 <input
                   id="cc-figma-key"
-                  placeholder="ex: acme-ds:button-primary"
+                  placeholder="ex: shadcn-ui:button-primary"
                   value={editing.figmaComponentKey ?? ""}
                   onChange={(e) =>
                     setEditing({ ...editing, figmaComponentKey: e.target.value })
